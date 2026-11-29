@@ -225,8 +225,20 @@
                 :showIcon="true"
                 :message="$t('label.ablestack.n2k.use')"
                 :description="$t('message.select.ablestack.n2k.primary.storage.migration')" />
+              <a-form-item v-if="showAblestackCloudMigrationOptions && !isAblestackN2KImport" :label="$t('label.vmware.import.guest.mode')">
+                <a-radio-group v-model:value="form.guestconfigurationmode" @change="resetGuestCredentials">
+                  <a-radio value="preserve">{{ $t('label.vmware.import.guest.preserve') }}</a-radio>
+                  <a-radio value="registeronly">{{ $t('label.vmware.import.guest.registeronly') }}</a-radio>
+                </a-radio-group>
+              </a-form-item>
+              <a-alert
+                v-if="registrationOnly"
+                class="ablestack-import-alert"
+                type="info"
+                show-icon
+                :message="$t('message.vmware.import.guest.registeronly')" />
               <migration-guest-credentials
-                v-if="showAblestackCloudMigrationOptions"
+                v-if="showAblestackCloudMigrationOptions && !registrationOnly"
                 :key="resource.id || resource.name"
                 ref="guestCredentials"
                 :nutanix="isAblestackN2KImport" />
@@ -830,7 +842,14 @@ export default {
         ['label.rootdisk', this.resourceDisks[this.selectedRootDiskIndex]?.label || this.resourceDisks[this.selectedRootDiskIndex]?.id],
         ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => disk.label || disk.id).join(', ')]] : []),
         ['label.network', networkLabel || this.$t('label.none')],
-        ...(form.useablestackv2k ? [['label.migration.source.guest.credentials', this.$t('label.vmware.import.guest.saved')]] : [])
+        ...(form.useablestackv2k ? [[
+          'label.vmware.import.guest.mode',
+          this.$t(this.registrationOnly ? 'label.vmware.import.guest.registeronly' : 'label.vmware.import.guest.preserve')
+        ]] : []),
+        ...(this.registrationOnly ? [[
+          'label.vmware.import.guest.verification',
+          this.$t('message.vmware.import.guest.registeronly')
+        ]] : form.useablestackv2k ? [['label.migration.source.guest.credentials', this.$t('label.vmware.import.guest.saved')]] : [])
       ].map(([label, value]) => ({ label, value }))
     },
     showAblestackV2KModeSelector () {
@@ -841,6 +860,10 @@ export default {
     },
     showAblestackCloudMigrationOptions () {
       return (this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter && this.form?.useablestackv2k) || this.isAblestackN2KImport
+    },
+    registrationOnly () {
+      return this.showAblestackCloudMigrationOptions && !this.isAblestackN2KImport &&
+        this.form?.guestconfigurationmode === 'registeronly'
     },
     showVmwareConversionOptions () {
       return this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter && !this.form?.useablestackv2k
@@ -1123,7 +1146,7 @@ export default {
         if (this.computeOffering.iscustomized && [this.cpuNumberKey, this.cpuSpeedKey, this.memoryKey].some(key => !(form[key] || this.computeOffering[key]))) return 'message.vmware.import.compute.required'
         if (this.computeOffering.iscustomizediops && (!(form[this.minIopsKey] > 0) || !(form[this.maxIopsKey] > 0) || form[this.minIopsKey] > form[this.maxIopsKey])) return 'message.vmware.import.compute.required'
         if (this.dataDisks.some(disk => !this.dataDisksOfferingsMapping[disk.id])) return 'message.select.disk.offering'
-        if (form.useablestackv2k && !this.$refs.guestCredentials?.parameters()) return 'message.migration.source.guest.invalid'
+        if (form.useablestackv2k && !this.registrationOnly && !this.$refs.guestCredentials?.parameters()) return 'message.migration.source.guest.invalid'
       } else if (stage === 5) {
         const mappings = Object.values(this.nicsNetworksMapping)
         const networks = new Set(mappings.map(mapping => mapping.network))
@@ -1132,6 +1155,9 @@ export default {
         }
       }
       return ''
+    },
+    resetGuestCredentials () {
+      this.$refs.guestCredentials?.reset()
     },
     initForm () {
       this.formRef = ref()
@@ -1143,6 +1169,7 @@ export default {
         forcemstoimportvmfiles: this.switches.forceMsToImportVmFiles,
         forceconverttopool: this.switches.forceConvertToPool,
         useablestackv2k: this.defaultUseAblestackV2K(),
+        guestconfigurationmode: 'preserve',
         starttargetvm: true,
         n2kretentiondays: 14,
         domainid: null,
@@ -1928,7 +1955,10 @@ export default {
             nicIpIndex++
           }
         }
-        if (useAblestackV2KWorkflow || useAblestackN2KWorkflow) {
+        if (useAblestackV2KWorkflow) {
+          params.guestconfigurationmode = this.form.guestconfigurationmode
+        }
+        if ((useAblestackV2KWorkflow && !this.registrationOnly) || useAblestackN2KWorkflow) {
           const guest = this.$refs.guestCredentials.parameters()
           if (!guest) return
           Object.assign(params, guest)

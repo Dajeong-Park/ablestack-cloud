@@ -56,6 +56,15 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String cloudServiceOfferingId;
     private String cloudNetworkIds;
     private String cloudNicSelectionJson;
+    private boolean registerOnly;
+
+    public boolean isRegisterOnly() {
+        return registerOnly;
+    }
+
+    public void setRegisterOnly(boolean registerOnly) {
+        this.registerOnly = registerOnly;
+    }
     private String cloudStorageId;
     private String cloudDiskOfferingId;
     private String cloudHostId;

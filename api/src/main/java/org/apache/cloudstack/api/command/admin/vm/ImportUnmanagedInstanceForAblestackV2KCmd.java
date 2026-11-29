@@ -44,6 +44,17 @@ public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigratio
     public String getCredentialProvider() { return "vmware"; }
 
     private static final String DEFAULT_SPLIT_MODE = "phase1";
+    public static final String GUEST_CONFIGURATION_MODE = "guestconfigurationmode";
+    public static final String GUEST_PRESERVE = "preserve";
+    public static final String GUEST_REGISTER_ONLY = "registeronly";
+
+    @Parameter(name = GUEST_CONFIGURATION_MODE, type = CommandType.STRING,
+            description = "Guest configuration mode: preserve (default), or registeronly to register a stopped VM without guest verification")
+    private String guestConfigurationMode;
+
+    public String getGuestConfigurationMode() {
+        return guestConfigurationMode;
+    }
 
     @Parameter(name = "split",
             type = CommandType.STRING,

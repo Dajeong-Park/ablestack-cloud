@@ -560,6 +560,30 @@ public class ImportVMTaskResponse extends BaseResponse {
     @SerializedName("operation")
     @Param(description = "The operation type in the import workspace")
     private String operation;
+    @SerializedName("guestconfigurationmode")
+    @Param(description = "Guest configuration mode selected for this VMware V2K migration")
+    private String guestConfigurationMode;
+
+    @SerializedName("guestconfigurationstatus")
+    @Param(description = "Guest verification outcome for this VMware V2K migration")
+    private String guestConfigurationStatus;
+
+    @SerializedName("targetvmipaddresses")
+    @Param(description = "IPv4 addresses assigned to the VM's Mold NICs")
+    private String targetVmIpAddresses;
+
+    public void setGuestConfigurationMode(String mode) {
+        this.guestConfigurationMode = mode;
+    }
+
+    public void setGuestConfigurationStatus(String status) {
+        this.guestConfigurationStatus = status;
+    }
+
+    public void setTargetVmIpAddresses(String addresses) {
+        this.targetVmIpAddresses = addresses;
+    }
+
     @SerializedName("workspacestatus")
     @Param(description = "Normalized status in the import workspace")
     private String workspaceStatus;

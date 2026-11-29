@@ -110,6 +110,18 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             return new Answer(cmd, false, "Missing required parameter(s) for ablestack_v2k command: " + String.join(", ", missingParams));
         }
 
+        if (cmd.isRegisterOnly()) {
+            Script help = new Script("ablestack_v2k", 10000L, logger);
+            help.add("run");
+            help.add("--help");
+            OutputInterpreter.AllLinesParser capabilities = new OutputInterpreter.AllLinesParser();
+            help.execute(capabilities);
+            if (!CLOUD_TARGET_PROVIDER.equals(targetProvider) || help.getExitValue() != 0
+                    || !StringUtils.contains(capabilities.getLines(), "--register-only")) {
+                return new Answer(cmd, false, "The selected V2K worker does not support Mold registration only.");
+            }
+        }
+
         final long timeout = (long) cmd.getWait() * 1000;
         final KVMStoragePoolManager storagePoolMgr = serverResource.getStoragePoolMgr();
         final KVMStoragePool targetStoragePool = getTargetStoragePool(cmd.getTargetStorageLocation(), storagePoolMgr);
@@ -133,6 +145,9 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             script.add("--dst", targetStoragePath);
             script.add("--split", StringUtils.defaultIfBlank(cmd.getSplitMode(), "phase1"));
             script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            if (cmd.isRegisterOnly()) {
+                script.add("--register-only");
+            }
             script.add("--target-provider", targetProvider);
             script.add("--target-format", cmd.getTargetFormat());
             script.add("--target-storage", cmd.getTargetStorage());

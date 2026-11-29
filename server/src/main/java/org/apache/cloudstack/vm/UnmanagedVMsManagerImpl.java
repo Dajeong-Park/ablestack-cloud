@@ -3726,6 +3726,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                                                             Map<String, String> serviceOfferingDetails,
                                                             ImportUnmanagedInstanceForAblestackV2KCmd cmd,
                                                             boolean forced) {
+        String guestMode = validateV2KGuestConfigurationMode(cmd, null);
         Long existingVcenterId = cmd.getExistingVcenterId();
         String vcenter = cmd.getVcenter();
         String datacenterName = cmd.getDatacenterName();
@@ -3792,7 +3793,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), clusterName, sourceHostName, existingVcenterId, username, null, serviceOfferingDetails,
                     buildNicSelectionMap(nicNetworkMap, nicIpAddressMap), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), displayName,
-                    workdir, gson.toJson(targetStoragePlan.toContextMap()));
+                    workdir, gson.toJson(targetStoragePlan.toContextMap(guestMode)));
             importVmTasksManager.updateImportVMTaskV2KStep(importVMTask, ImportVmTask.V2KStep.Phase1_In_Progress);
             startVmwareInstanceToKVMUsingAblestackV2K(sourceVMName, sourceVMwareInstance, convertHost, targetStorageLocation,
                     vcenter, username, password, cmd.getSplitMode(), persistedImportTask.getCreated(), workdir, targetStoragePlan,
@@ -3804,6 +3805,29 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
             throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, e.getMessage());
         }
+    }
+
+    private String validateV2KGuestConfigurationMode(ImportUnmanagedInstanceForAblestackV2KCmd cmd, ImportVMTaskVO task) {
+        String requested = cmd.getGuestConfigurationMode();
+        String preserve = ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_PRESERVE;
+        String registerOnly = ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY;
+        if (requested != null && !StringUtils.equalsAny(requested, preserve, registerOnly)) {
+            throw new InvalidParameterValueException("guestconfigurationmode must be preserve or registeronly");
+        }
+        String mode = task == null ? StringUtils.defaultIfBlank(requested, preserve)
+                : AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
+        if (task != null && requested != null && !mode.equals(requested)) {
+            throw new InvalidParameterValueException("The guest configuration mode is fixed for this migration task.");
+        }
+        if (registerOnly.equals(mode) && (cmd.getSourceGuestUsername() != null || cmd.getSourceGuestPassword() != null)) {
+            throw new InvalidParameterValueException("Mold registration only does not accept guest credentials.");
+        }
+        return mode;
+    }
+
+    private boolean isV2KRegistrationOnly(ImportVMTaskVO task) {
+        return ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(
+                AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()));
     }
 
     private AblestackSourceGuestCredentials getSourceGuestCredentials(AblestackMigrationImportCmd cmd) {
@@ -3936,6 +3960,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setCloudDisplayName(StringUtils.defaultIfBlank(displayName, cmd.getVmName()));
         cmd.setCloudCpuSpeed(DEFAULT_CLOUD_CPU_SPEED);
         cmd.setCloudNicSelectionJson(importTask.getNicNetworkMap());
+        cmd.setRegisterOnly(isV2KRegistrationOnly(importTask));
     }
 
     private String[] resolveAblestackCloudApiKeys(long userId) {
@@ -4097,6 +4122,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (!StringUtils.equals(task.getV2kStep(), ImportVmTask.V2KStep.Phase1_Completed.name())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not ready for phase2 execution", cmd.getImportVmTaskId()));
         }
+        validateV2KGuestConfigurationMode(cmd, task);
         HostVO convertHost = hostDao.findById(task.getConvertHostId());
         if (convertHost == null || convertHost.getStatus() != Status.Up) {
             throw new CloudRuntimeException(String.format("Original conversion host for task %s is unavailable", cmd.getImportVmTaskId()));
@@ -4182,6 +4208,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (!StringUtils.equals(task.getMigrationTool(), ImportVmTask.MigrationTool.AblestackV2K.getValue())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not an ablestack-v2k task", cmd.getImportVmTaskId()));
         }
+        String guestMode = validateV2KGuestConfigurationMode(cmd, task);
         if (resume && StringUtils.isBlank(task.getWorkdir())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s does not have a workdir to resume", cmd.getImportVmTaskId()));
         }
@@ -4248,7 +4275,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), task.getSourceClusterName(), task.getSourceHostName(), existingVcenterId, username, null,
                     getTaskServiceOfferingDetails(task), getTaskNicSelectionMap(task), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), targetVmName, workdir,
-                    gson.toJson(targetStoragePlan.toContextMap()));
+                    gson.toJson(targetStoragePlan.toContextMap(guestMode)));
             task.setState(ImportVmTask.TaskState.Running);
             task.setVmId(null);
             task.setUpdated(DateUtil.now());
@@ -4338,6 +4365,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (importedVm == null) {
             throw new CloudRuntimeException(String.format("ablestack-v2k Cloud cutover returned VM id %s but the VM was not found", cloudVmUuid));
         }
+        if (isV2KRegistrationOnly(task) && (!status.isRegistrationOnlyComplete() || importedVm.getState() != VirtualMachine.State.Stopped)) {
+            throw new CloudRuntimeException("Mold registration only requires a verified registration of a stopped VM.");
+        }
         markAblestackV2KTaskCompleted(task, importedVm.getId());
     }
 
@@ -4389,6 +4419,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 }
                 if (isCompletedV2KMigrationState(status.getMigrationState())
                         && StringUtils.containsIgnoreCase(status.getPhase(), "phase2")) {
+                    if (isV2KRegistrationOnly(task) && !status.isRegistrationOnlyComplete()) {
+                        throw new CloudRuntimeException("The V2K worker did not confirm completion of Mold registration only.");
+                    }
                     return status;
                 }
             }

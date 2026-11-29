@@ -18,6 +18,12 @@ package org.apache.cloudstack.vm;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import org.apache.commons.lang3.StringUtils;
+import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_CONFIGURATION_MODE;
+import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_PRESERVE;
+import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY;
 
 public class AblestackV2KTargetStoragePlan {
 
@@ -73,6 +79,26 @@ public class AblestackV2KTargetStoragePlan {
 
     public String getPoolType() {
         return poolType;
+    }
+
+    public static String guestConfigurationMode(String contextJson) {
+        if (StringUtils.isNotBlank(contextJson)) {
+            try {
+                JsonElement mode = new JsonParser().parse(contextJson).getAsJsonObject().get(GUEST_CONFIGURATION_MODE);
+                if (mode != null && mode.isJsonPrimitive() && GUEST_REGISTER_ONLY.equals(mode.getAsString())) {
+                    return GUEST_REGISTER_ONLY;
+                }
+            } catch (IllegalStateException | com.google.gson.JsonParseException ignored) {
+                // Older or unreadable contexts must use the verification policy.
+            }
+        }
+        return GUEST_PRESERVE;
+    }
+
+    public Map<String, String> toContextMap(String guestConfigurationMode) {
+        Map<String, String> context = toContextMap();
+        context.put(GUEST_CONFIGURATION_MODE, guestConfigurationMode);
+        return context;
     }
 
     public Map<String, String> toContextMap() {

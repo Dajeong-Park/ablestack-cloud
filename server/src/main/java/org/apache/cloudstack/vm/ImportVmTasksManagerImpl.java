@@ -51,7 +51,9 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.ImportVMTaskCredentialDao;
 import com.cloud.vm.dao.ImportVMTaskDao;
 import com.cloud.vm.dao.ImportVMTaskEventDao;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
+import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.google.gson.reflect.TypeToken;
 import org.apache.cloudstack.api.ApiErrorCode;
@@ -138,6 +140,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     private HostDao hostDao;
     @Inject
     private UserVmDao userVmDao;
+    @Inject
+    private NicDao nicDao;
     @Inject
     private ServiceOfferingDao serviceOfferingDao;
     @Inject
@@ -669,6 +673,15 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         response.setDatacenterName(task.getDatacenter());
         response.setSourceVMName(task.getSourceVMName());
         response.setMigrationTool(StringUtils.defaultIfBlank(task.getMigrationTool(), ImportVmTask.MigrationTool.Legacy.getValue()));
+        boolean registrationOnly = false;
+        if (isV2KTask(task)) {
+            String mode = AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
+            response.setGuestConfigurationMode(mode);
+            registrationOnly = ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(mode);
+            if (registrationOnly && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null) {
+                response.setGuestConfigurationStatus("SKIPPED");
+            }
+        }
         response.setSourceProvider(task.getSourceProvider());
         response.setTargetProvider(task.getTargetProvider());
         response.setTargetProfile(task.getTargetProfile());
@@ -718,6 +731,11 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             if (userVm != null) {
                 // Migrated VM could have been removed from CloudStack after the migration
                 response.setVirtualMachineId(userVm.getUuid());
+                if (registrationOnly) {
+                    response.setTargetVmIpAddresses(nicDao.listByVmId(userVm.getId()).stream()
+                            .map(nic -> nic.getIPv4Address()).filter(StringUtils::isNotBlank)
+                            .collect(java.util.stream.Collectors.joining(", ")));
+                }
             }
         }
         response.setCreated(task.getCreated());

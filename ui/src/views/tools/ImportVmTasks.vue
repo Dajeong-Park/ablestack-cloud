@@ -219,6 +219,20 @@
         </a-descriptions-item>
         <a-descriptions-item :label="$t('label.phase')">{{ selectedTask.phase || selectedTask.currentphase || '-' }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.state')">{{ selectedTask.migrationstate || selectedTask.state || '-' }}</a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.guestconfigurationmode" :label="$t('label.vmware.import.guest.mode')">
+          {{ $t('label.vmware.import.guest.' + selectedTask.guestconfigurationmode) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.guestconfigurationstatus === 'SKIPPED'" :label="$t('label.vmware.import.guest.verification')">
+          {{ $t('label.vmware.import.guest.skipped') }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.virtualmachineid" :label="$t('label.destination')">
+          <router-link :to="{ path: '/vm/' + selectedTask.virtualmachineid }">
+            {{ selectedTask.targetvmname || selectedTask.displayname || selectedTask.virtualmachineid }}
+          </router-link>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.targetvmipaddresses" :label="$t('label.ipaddress')">
+          {{ selectedTask.targetvmipaddresses }}
+        </a-descriptions-item>
         <a-descriptions-item :label="$t('label.workdir')">{{ selectedTask.workdir || '-' }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.credential.state')">
           {{ $t('label.credential.state.' + (selectedTask.credentialstate || 'unknown')) }}
@@ -265,7 +279,8 @@
         <a-descriptions-item :label="$t('label.phase')">{{ actionTask.phase || actionTask.currentphase || '-' }}</a-descriptions-item>
       </a-descriptions>
       <a-form v-if="actionConfirmVisible && ['resume', 'retryfromstart'].includes(selectedAction?.key)" layout="vertical">
-        <migration-guest-credentials ref="reentryGuest" :nutanix="isN2KTask(actionTask)" :optional="selectedAction.key === 'resume'" />
+        <a-alert v-if="isRegistrationOnly(actionTask)" type="info" show-icon :message="$t('message.vmware.import.guest.registeronly')" />
+        <migration-guest-credentials v-else ref="reentryGuest" :nutanix="isN2KTask(actionTask)" :optional="selectedAction.key === 'resume'" />
         <template v-if="actionTask?.sourcecredentialid">
           <p>{{ $t('label.source.credential.task.reuse') }}</p>
           <MigrationSourceCredentialPicker
@@ -291,7 +306,8 @@
         :message="$t('message.phase2.credential.reuse')"
         style="margin-bottom: 12px" />
       <a-form layout="vertical">
-        <migration-guest-credentials v-if="phase2Visible" ref="phase2Guest" :nutanix="isN2KTask(phase2Task)" />
+        <a-alert v-if="isRegistrationOnly(phase2Task)" type="info" show-icon :message="$t('message.vmware.import.guest.registeronly')" />
+        <migration-guest-credentials v-else ref="phase2Guest" :nutanix="isN2KTask(phase2Task)" />
         <template v-if="phase2Task?.sourcecredentialid">
           <MigrationSourceCredentialPicker
             v-model:value="replacementSource"
@@ -597,7 +613,7 @@ export default {
       this.phase2Form.password = ''
     },
     confirmPhase2 () {
-      const guest = this.$refs.phase2Guest.parameters()
+      const guest = this.isRegistrationOnly(this.phase2Task) ? {} : this.$refs.phase2Guest.parameters()
       if (!guest) return
       const credential = { guest, selection: this.replacementSource }
       if (!this.phase2Task.sourcecredentialid) {
@@ -757,7 +773,7 @@ export default {
       })
     },
     submitImportTaskReentryAction (record, action) {
-      const guest = this.$refs.reentryGuest.parameters()
+      const guest = this.isRegistrationOnly(record) ? {} : this.$refs.reentryGuest.parameters()
       if (!guest) {
         this.actionConfirmLoading = false
         return
@@ -809,6 +825,9 @@ export default {
     },
     hasAction (record, action) {
       return Array.isArray(record?.availableactions) && record.availableactions.includes(action)
+    },
+    isRegistrationOnly (record) {
+      return record?.guestconfigurationmode === 'registeronly'
     },
     isN2KTask (record) {
       return record?.migrationtool === 'ablestack_n2k' || record?.sourceprovider === 'nutanix'
