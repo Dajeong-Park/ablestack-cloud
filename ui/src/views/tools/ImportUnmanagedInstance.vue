@@ -901,7 +901,7 @@ export default {
         ['label.domainid', labelFor(this.domainSelectOptions, form.domainid)],
         ['label.account', form.account],
         ['label.project', labelFor(this.projectSelectOptions, form.projectid)],
-        ['label.compute.offering', this.computeOffering.name],
+        ['label.compute.offerings', this.computeOffering.name],
         ['label.target.storage.plan', this.storagePoolsForConversion.find(pool => pool.id === (form.convertstoragepoolid || this.selectedStoragePoolForConversion))?.name || this.$t('label.vmware.import.automatic')],
         ['label.rootdisk', this.resourceDisks[this.selectedRootDiskIndex]?.label || this.resourceDisks[this.selectedRootDiskIndex]?.id],
         ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => disk.label || disk.id).join(', ')]] : []),
