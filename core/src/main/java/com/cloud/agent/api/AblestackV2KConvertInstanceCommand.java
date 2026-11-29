@@ -55,6 +55,7 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String cloudZoneId;
     private String cloudServiceOfferingId;
     private String cloudNetworkIds;
+    private String cloudNicSelectionJson;
     private String cloudStorageId;
     private String cloudDiskOfferingId;
     private String cloudHostId;
@@ -213,6 +214,14 @@ public class AblestackV2KConvertInstanceCommand extends Command {
 
     public void setCloudNetworkIds(String cloudNetworkIds) {
         this.cloudNetworkIds = cloudNetworkIds;
+    }
+
+    public String getCloudNicSelectionJson() {
+        return cloudNicSelectionJson;
+    }
+
+    public void setCloudNicSelectionJson(String cloudNicSelectionJson) {
+        this.cloudNicSelectionJson = cloudNicSelectionJson;
     }
 
     public String getCloudStorageId() {

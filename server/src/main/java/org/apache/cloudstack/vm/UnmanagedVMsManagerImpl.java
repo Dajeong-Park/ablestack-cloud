@@ -3935,6 +3935,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 StringUtils.defaultIfBlank(displayName, cmd.getVmName())));
         cmd.setCloudDisplayName(StringUtils.defaultIfBlank(displayName, cmd.getVmName()));
         cmd.setCloudCpuSpeed(DEFAULT_CLOUD_CPU_SPEED);
+        cmd.setCloudNicSelectionJson(importTask.getNicNetworkMap());
     }
 
     private String[] resolveAblestackCloudApiKeys(long userId) {
