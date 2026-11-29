@@ -196,7 +196,8 @@
       :visible="detailVisible"
       :title="$t('label.import.vm.task.details')"
       class="import-vm-task-detail-drawer"
-      width="560"
+      width="min(560px, 100vw)"
+      :content-wrapper-style="{ top: 'var(--autoBannerHeight, 0px)', height: 'auto' }"
       @close="detailVisible = false">
       <a-descriptions v-if="selectedTask && !hasNativeHistory(selectedTask)" size="small" bordered :column="1">
         <a-descriptions-item :label="$t('label.id')">{{ selectedTask.id }}</a-descriptions-item>

@@ -623,7 +623,10 @@ export default {
     }
   },
   created () {
-    if (this.workspace) this.query = { ...this.$route.query }
+    if (this.workspace) {
+      this.query = { ...this.$route.query }
+      if (['zone', 'cluster', 'host'].includes(this.query.scope)) this.poolscope = this.query.scope
+    }
     this.page.unmanaged = parseInt(this.$route.query.unmanagedpage || 1)
     this.page.managed = parseInt(this.$route.query.managedpage || 1)
     if (!this.canListUnmanaged) this.volumeList = 'managed'

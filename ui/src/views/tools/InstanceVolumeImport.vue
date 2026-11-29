@@ -235,14 +235,18 @@ export default {
         this.fetchTasks()
       }
     },
+    '$route.name': {
+      immediate: true,
+      handler (name) {
+        if (name === 'managevolumes') {
+          this.$router.replace({ name: 'manageinstances', query: { ...this.$route.query, tab: 'volumes' } })
+        }
+      }
+    },
     '$route.query.tab' () { this.openLegacyPanel() }
   },
   mounted () {
-    if (this.$route.name === 'managevolumes') {
-      this.$router.replace({ name: 'manageinstances', query: { ...this.$route.query, tab: 'volumes' } })
-    } else {
-      this.openLegacyPanel()
-    }
+    this.openLegacyPanel()
   },
   beforeUnmount () {
     this.currentRequest = null
