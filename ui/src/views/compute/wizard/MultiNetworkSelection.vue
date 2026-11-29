@@ -349,17 +349,14 @@ export default {
   .ant-table-wrapper {
     margin: 2rem 0;
   }
-</style>
 
-
-<style scoped>
-.source-nic-addresses {
-  display: grid;
-  gap: 4px;
-  overflow-wrap: anywhere;
-  font-variant-numeric: tabular-nums;
-}
-.source-nic-empty {
-  color: var(--ui-text-secondary);
-}
+  .source-nic-addresses {
+    display: grid;
+    gap: 4px;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .source-nic-empty {
+    color: var(--ui-text-secondary);
+  }
 </style>
