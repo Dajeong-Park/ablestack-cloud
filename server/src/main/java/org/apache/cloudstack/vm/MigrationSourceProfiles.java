@@ -307,6 +307,7 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
             for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
                 String message = StringUtils.defaultString(cause.getMessage()).toLowerCase(Locale.ROOT);
                 if (cause instanceof javax.net.ssl.SSLException || message.contains("certificate")
+                        || message.contains("https hostname wrong") || message.contains("hostname verification")
                         || message.contains("host key") || message.contains("pkix")) return "TrustFailed";
                 if (message.contains("authentication") || message.contains("401") || message.contains("403")) return "AuthenticationFailed";
                 if (message.contains("unsupported") || message.contains("not support")) return "Unsupported";
