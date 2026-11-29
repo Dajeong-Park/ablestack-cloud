@@ -53,30 +53,33 @@ public class NutanixSourceAdapter implements MigrationSourceAdapter {
 
     private final javax.net.ssl.SSLSocketFactory sourceTrust;
 
-    public NutanixSourceAdapter() { this(null); }
+    public NutanixSourceAdapter() { sourceTrust = null; }
 
     public NutanixSourceAdapter(String approvedCertificate) {
-        sourceTrust = approvedCertificate == null ? null : approvedTrust(approvedCertificate);
+        sourceTrust = verifiedTrust(approvedCertificate);
     }
 
-    private static javax.net.ssl.SSLSocketFactory approvedTrust(String pem) {
+    private static javax.net.ssl.SSLSocketFactory verifiedTrust(String pem) {
         try {
-            java.security.KeyStore trust = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
-            trust.load(null);
-            java.security.cert.CertificateFactory factory = java.security.cert.CertificateFactory.getInstance("X.509");
-            int index = 0;
-            for (java.security.cert.Certificate certificate : factory.generateCertificates(
-                    new java.io.ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)))) {
-                trust.setCertificateEntry("source-" + index++, certificate);
+            java.security.KeyStore trust = null;
+            if (pem != null) {
+                trust = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+                trust.load(null);
+                java.security.cert.CertificateFactory factory = java.security.cert.CertificateFactory.getInstance("X.509");
+                int index = 0;
+                for (java.security.cert.Certificate certificate : factory.generateCertificates(
+                        new java.io.ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)))) {
+                    trust.setCertificateEntry("source-" + index++, certificate);
+                }
+                if (index == 0) throw new GeneralSecurityException("Missing certificate");
             }
-            if (index == 0) throw new GeneralSecurityException("Missing certificate");
             javax.net.ssl.TrustManagerFactory managers = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
             managers.init(trust);
             SSLContext tls = SSLContext.getInstance("TLS");
             tls.init(null, managers.getTrustManagers(), null);
             return tls.getSocketFactory();
         } catch (GeneralSecurityException | IOException e) {
-            throw new CloudRuntimeException("Invalid approved source certificate", e);
+            throw new CloudRuntimeException("Invalid source certificate trust configuration", e);
         }
     }
 
@@ -177,7 +180,10 @@ public class NutanixSourceAdapter implements MigrationSourceAdapter {
                 if (insecure) {
                     configureInsecureTls((HttpsURLConnection) connection);
                 } else if (sourceTrust != null) {
-                    ((HttpsURLConnection) connection).setSSLSocketFactory(sourceTrust);
+                    HttpsURLConnection https = (HttpsURLConnection) connection;
+                    https.setSSLSocketFactory(sourceTrust);
+                    // Do not accept hostname mismatches through a verifier installed globally by a different connector.
+                    https.setHostnameVerifier((hostname, session) -> false);
                 }
             }
             connection.setInstanceFollowRedirects(false);

@@ -284,7 +284,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     }
 
     private NutanixSourceAdapter sourceAdapter(MigrationSourceCredential credential) {
-        return new NutanixSourceAdapter(credential == null ? null : credential.getTrust());
+        return credential == null ? new NutanixSourceAdapter() : new NutanixSourceAdapter(credential.getTrust());
     }
 
     protected Logger logger = LogManager.getLogger(UnmanagedVMsManagerImpl.class);
