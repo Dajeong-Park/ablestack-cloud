@@ -820,6 +820,7 @@
   "label.source.credential.system": "System trust store",
   "label.source.credential.approved-ca": "Approved source CA",
   "label.source.credential.check": "Check connection",
+  "label.source.credential.row.actions": "Actions for {0}",
   "label.source.credential.check.Verified": "Connection verified",
   "label.source.credential.check.Unchecked": "Connection check required",
   "label.source.credential.check.TrustFailed": "Source certificate or host key mismatch",

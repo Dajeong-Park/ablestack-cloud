@@ -2,7 +2,7 @@
   <MoldDialog size="xl" :title="$t('label.import.workspace.credentials')" class="migration-credential-manager" @cancel="$emit('close')">
     <div class="source-profile-toolbar">
       <a-select v-model:value="provider" :aria-label="$t('label.migration.source.provider')" :options="providerOptions" @change="applyQuery" />
-      <a-input-search v-model:value="search" :aria-label="$t('label.source.credential.search')" :placeholder="$t('label.source.credential.search')" allow-clear @search="applyQuery" />
+      <a-input-search ref="search" v-model:value="search" :aria-label="$t('label.source.credential.search')" :placeholder="$t('label.source.credential.search')" allow-clear @search="applyQuery" />
       <a-button
         v-if="may('register') && may('test')"
         ref="register"
@@ -13,14 +13,6 @@
         <template #icon><plus-outlined /></template>
         {{ $t('label.source.credential.register') }}
       </a-button>
-    </div>
-    <div class="source-profile-row-actions">
-      <a-button v-if="may('test')" size="small" :loading="action === 'test'" :disabled="!selected || !!action" @click="runAction('test')">{{ $t('label.source.credential.check') }}</a-button>
-      <a-button v-if="may('update') && may('test')" ref="edit" size="small" :disabled="!selected || !!action" @click="openEditor(selected)">{{ $t('label.edit') }}</a-button>
-      <a-button v-if="may('update')" size="small" :disabled="!selected || !!action" @click="runAction('update', { active: !selected.active })">
-        {{ $t(selected?.active === false ? 'label.enable' : 'label.disable') }}
-      </a-button>
-      <a-button v-if="may('delete')" size="small" danger :disabled="!selected || !!action" @click="deleteOpen = true">{{ $t('label.delete') }}</a-button>
     </div>
     <a-alert v-if="readError" type="error" show-icon :message="$t('error.fetching.data')" />
     <div class="workspace-list source-credential-list">
@@ -45,6 +37,29 @@
             :show-tooltip="false"
             display-text />
           <TableOverflowText v-else-if="column.key === 'checkstatus'" :text="checkLabel(record)" />
+          <a-dropdown v-else-if="column.key === 'actions'" :trigger="['click']" placement="bottomRight">
+            <a-button
+              :id="'migration-credential-actions-' + record.id"
+              class="source-credential-row-action"
+              size="small"
+              :aria-label="$t('label.source.credential.row.actions', [record.name])"
+              aria-haspopup="menu"
+              :loading="action?.id === record.id"
+              :disabled="!!action"
+              @click.stop>
+              <template #icon><MoreOutlined /></template>
+            </a-button>
+            <template #overlay>
+              <a-menu @click="({ key }) => runRowAction(record, key)">
+                <a-menu-item v-if="may('test')" key="test">{{ $t('label.source.credential.check') }}</a-menu-item>
+                <a-menu-item v-if="may('update') && may('test')" key="edit">{{ $t('label.edit') }}</a-menu-item>
+                <a-menu-item v-if="may('update')" key="update">{{ $t(record.active ? 'label.disable' : 'label.enable') }}</a-menu-item>
+                <a-menu-item v-if="may('delete')" key="delete" danger>
+                  <span class="source-credential-delete-action">{{ $t('label.delete') }}</span>
+                </a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
         </template>
         <template #emptyText><Empty :description="$t('label.source.credential.empty')" /></template>
       </MoldListTable>
@@ -63,11 +78,11 @@
       :zone-id="zoneId"
       @saved="saved"
       @cancel="closeEditor" />
-    <MoldDialog v-if="deleteOpen" size="sm" :title="$t('label.source.credential.delete')" @cancel="deleteOpen = false">
-      <p>{{ $t('message.source.credential.delete', [selected?.name]) }}</p>
+    <MoldDialog v-if="deleteRecord" size="sm" :title="$t('label.source.credential.delete')" @cancel="closeDelete">
+      <p>{{ $t('message.source.credential.delete', [deleteRecord.name]) }}</p>
       <template #footer>
-        <a-button :disabled="!!action" @click="deleteOpen = false">{{ $t('label.cancel') }}</a-button>
-        <a-button danger type="primary" :loading="action === 'delete'" @click="runAction('delete')">{{ $t('label.delete') }}</a-button>
+        <a-button :disabled="!!action" @click="closeDelete">{{ $t('label.cancel') }}</a-button>
+        <a-button danger type="primary" :loading="action?.kind === 'delete'" @click="runAction(deleteRecord, 'delete')">{{ $t('label.delete') }}</a-button>
       </template>
     </MoldDialog>
   </MoldDialog>
@@ -76,6 +91,7 @@
 <script>
 import { markRaw } from 'vue'
 import { Empty } from 'ant-design-vue'
+import { MoreOutlined } from '@ant-design/icons-vue'
 import { getAPI, postAPI } from '@/api'
 import MoldDialog from '@/components/view/MoldDialog.vue'
 import MoldListTable from '@/components/view/MoldListTable.vue'
@@ -86,7 +102,7 @@ import MigrationSourceCredentialEditor from './MigrationSourceCredentialEditor.v
 
 export default {
   name: 'MigrationSourceCredentialManager',
-  components: { Empty, MoldDialog, MoldListTable, MoldListPagination, TableOverflowText, Status, MigrationSourceCredentialEditor },
+  components: { Empty, MoreOutlined, MoldDialog, MoldListTable, MoldListPagination, TableOverflowText, Status, MigrationSourceCredentialEditor },
   props: { zoneId: String },
   emits: ['close'],
   data () {
@@ -104,24 +120,27 @@ export default {
       selectedIds: [],
       editorOpen: false,
       editorRecord: null,
-      deleteOpen: false,
-      action: ''
+      deleteRecord: null,
+      action: null
     }
   },
   computed: {
     columns () {
-      return [
+      const columns = [
         ['label.name', 'name'], ['label.migration.source.provider', 'provider', 170],
         ['label.source.credential.address', 'endpoint', 290], ['label.source.credential.usage', 'active', 100],
         ['label.source.credential.last.check', 'checkstatus', 216]
       ].map(([label, key, width]) => ({ title: this.$t(label), dataIndex: key, key, ...(width ? { width } : {}) }))
+      if (this.may('test') || this.may('update') || this.may('delete')) {
+        columns.push({ title: this.$t('label.actions'), key: 'actions', width: 80, align: 'center', fixed: 'right' })
+      }
+      return columns
     },
     providerOptions () {
       return [{ value: '', label: this.$t('label.all') }, ...['vmware', 'nutanix', 'kvm'].map(value => ({
         value, label: this.$t('label.source.credential.provider.' + value)
       }))]
-    },
-    selected () { return this.rows.find(record => record.id === this.selectedIds[0]) }
+    }
   },
   mounted () { this.refresh() },
   beforeUnmount () { this.request = null },
@@ -137,12 +156,12 @@ export default {
       this.pageSize = size
       this.refresh()
     },
-    async refresh (selectId) {
+    async refresh (selectId, force = false) {
       const params = { page: this.page, pagesize: this.pageSize }
       if (this.provider) params.provider = this.provider
       if (this.search.trim()) params.keyword = this.search.trim()
       const key = JSON.stringify(params)
-      if (this.request?.key === key && !selectId) return
+      if (this.request?.key === key && !force) return
       const request = markRaw({ key })
       this.request = request
       this.loading = true
@@ -173,27 +192,50 @@ export default {
     },
     openEditor (record) { this.editorRecord = record; this.editorOpen = true },
     closeEditor () {
-      const button = this.editorRecord ? 'edit' : 'register'
+      const id = this.editorRecord?.id
       this.editorOpen = false
       this.editorRecord = null
-      this.$nextTick(() => this.$refs[button]?.$el?.focus())
+      if (id) this.focusRowAction(id)
+      else this.$nextTick(() => this.$refs.register?.$el?.focus())
     },
     saved (record) {
+      const isNew = !this.editorRecord
       this.closeEditor()
-      this.refresh(record.id)
+      this.refresh(isNew ? record.id : undefined, true)
     },
-    async runAction (kind, options = {}) {
-      if (!this.selected || this.action) return
-      const { id, revision } = this.selected
-      this.action = kind
+    closeDelete () {
+      if (this.action) return
+      const id = this.deleteRecord.id
+      this.deleteRecord = null
+      this.focusRowAction(id)
+    },
+    focusRowAction (id) {
+      this.$nextTick(() => {
+        const button = document.getElementById('migration-credential-actions-' + id)
+        if (button) button.focus({ preventScroll: true })
+        else if (this.$refs.search) this.$refs.search.focus()
+      })
+    },
+    runRowAction (record, kind) {
+      if (this.action) return
+      if (kind === 'edit') this.openEditor(record)
+      else if (kind === 'delete') this.deleteRecord = record
+      else if (kind === 'update') this.runAction(record, kind, { active: !record.active })
+      else this.runAction(record, kind)
+    },
+    async runAction (record, kind, options = {}) {
+      if (this.action) return
+      const { id, revision } = record
+      this.action = { id, kind }
       try {
         await postAPI(kind + 'MigrationSourceCredential', { id, revision, ...(this.zoneId ? { zoneid: this.zoneId } : {}), ...options })
-        if (kind === 'delete') this.deleteOpen = false
-        this.refresh(id)
+        if (kind === 'delete') this.deleteRecord = null
+        await this.refresh(undefined, true)
       } catch (error) {
         this.$notifyError(error)
       } finally {
-        this.action = ''
+        this.action = null
+        if (this.deleteRecord?.id !== id) this.focusRowAction(id)
       }
     }
   }
@@ -201,10 +243,11 @@ export default {
 </script>
 
 <style>
-.source-profile-toolbar, .source-profile-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block-end: 12px; }
+.source-profile-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block-end: 12px; }
 .source-profile-toolbar > .ant-select { width: 160px; }
 .source-profile-toolbar > .ant-input-search { width: min(240px, 100%); }
 .source-profile-toolbar > .ant-btn { margin-inline-start: auto; }
+.source-credential-delete-action { color: var(--ui-error-text); }
 .source-credential-list { min-height: 220px; }
 .source-credential-table { border: 1px solid var(--ui-border); border-radius: 4px; }
 .migration-credential-manager .ant-modal-body { min-height: min(340px, 52vh); }
