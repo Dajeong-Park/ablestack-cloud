@@ -232,7 +232,7 @@ public class ListVmsForImportCmd extends BaseListCmd implements MigrationSourceC
     }
 
     public boolean isInsecure() {
-        if (getBoundSourceCredential() != null) return false;
+        if (getBoundSourceCredential() != null) return getBoundSourceCredential().isInsecure();
         return Boolean.TRUE.equals(insecure);
     }
 

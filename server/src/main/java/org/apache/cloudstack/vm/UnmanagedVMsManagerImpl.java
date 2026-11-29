@@ -264,7 +264,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     @Override
     public void verifyMigrationSourceConnection(MigrationSourceCredential credential, Long zoneId) {
         if ("nutanix".equals(credential.getProvider())) {
-            sourceAdapter(credential).listVms(credential.getEndpoint(), credential.getUsername(), credential.getPassword(), "v3", false);
+            sourceAdapter(credential).listVms(credential.getEndpoint(), credential.getUsername(), credential.getPassword(), "v3", credential.isInsecure());
             return;
         }
         Long zone = zoneId;
@@ -3540,7 +3540,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                                                                           String instanceName, String keyword, Long startIndex, Long pageSize) {
         AblestackV2KListVmwareVmsCommand command = new AblestackV2KListVmwareVmsCommand(sourceConnection.vcenter, sourceConnection.datacenterName,
                 sourceConnection.username, sourceConnection.password, instanceName, keyword, startIndex, pageSize);
-        if (sourceConnection.credential != null) command.setSourceTrust(sourceConnection.credential.getTrust());
+        if (sourceConnection.credential != null) command.setSourceTrust(!sourceConnection.credential.isInsecure(), sourceConnection.credential.getTrust());
         command.setWait(300);
         Answer answer = agentManager.easySend(inventoryHost.getId(), command);
         if (!(answer instanceof AblestackV2KListVmwareVmsAnswer) || !answer.getResult()) {
@@ -3881,10 +3881,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             targetStoragePlan = resolveAblestackV2KTargetStoragePlan(sourceVM, sourceVmwareInstance, targetStorageLocation, importTaskCreatedTime);
         }
 
-        AblestackV2KConvertInstanceCommand cmd = new AblestackV2KConvertInstanceCommand(sourceVM, vcenterHost, vcenterUsername, vcenterPassword,
+        String conversionVcenter = savedSource == null ? vcenterHost : URI.create(savedSource.getEndpoint()).getHost();
+        AblestackV2KConvertInstanceCommand cmd = new AblestackV2KConvertInstanceCommand(sourceVM, conversionVcenter, vcenterUsername, vcenterPassword,
                 targetStorageLocation, splitMode);
         if (savedSource != null) {
-            cmd.setSourceTrust(savedSource.getTrust());
+            cmd.setSourceTrust(!savedSource.isInsecure(), savedSource.getTrust());
             sourceProfiles.attachTask(importTask.getUuid(), savedSource);
         }
         cmd.setResume(resume);
@@ -5151,7 +5152,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         AblestackN2KConvertInstanceCommand cmd = new AblestackN2KConvertInstanceCommand(sourceVM, prismEndpoint, username, password,
                 targetStorageLocation, splitMode, sourceApi, insecure, workdir);
         if (savedSource != null) {
-            cmd.setSourceTrust(savedSource.getTrust());
+            cmd.setSourceTrust(!savedSource.isInsecure(), savedSource.getTrust());
             sourceProfiles.attachTask(importTask.getUuid(), savedSource);
         }
         cmd.setResume(resume);

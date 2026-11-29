@@ -28,6 +28,7 @@ public class GetRemoteVmsCommand extends Command {
         sourceHostKey = hostKey;
     }
 
+    public boolean hasSavedSource() { return sourceSshPort != null; }
     public int getSourceSshPort() { return sourceSshPort == null ? 22 : sourceSshPort; }
     public String getSourceHostKey() { return sourceHostKey; }
 

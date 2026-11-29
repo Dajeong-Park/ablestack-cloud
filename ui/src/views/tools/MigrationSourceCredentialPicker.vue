@@ -22,6 +22,7 @@
     <a-descriptions v-if="value" bordered :column="1" size="small">
       <a-descriptions-item :label="$t('label.migration.source.provider')">{{ $t('label.source.credential.provider.' + value.provider) }}</a-descriptions-item>
       <a-descriptions-item :label="$t('label.source.credential.address')">{{ value.provider === 'kvm' ? value.endpoint + ':' + value.sshport : value.endpoint }}</a-descriptions-item>
+      <a-descriptions-item v-if="value.provider !== 'kvm'" :label="$t('label.source.credential.trust')">{{ $t('label.source.credential.' + value.trustmode) }}</a-descriptions-item>
       <a-descriptions-item :label="$t('label.source.credential.last.check')">{{ $t('label.source.credential.check.' + (value.checkstatus || 'Unchecked')) }}</a-descriptions-item>
     </a-descriptions>
     <MigrationSourceCredentialEditor

@@ -48,7 +48,7 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
     @Override
     public Answer execute(final GetRemoteVmsCommand command, final LibvirtComputingResource libvirtComputingResource) {
         String remoteIp = command.getRemoteIp();
-        if (command.getSourceHostKey() != null) {
+        if (command.hasSavedSource()) {
             if (!libvirtComputingResource.isHostSecured()) {
                 return new Answer(command, false, "Saved KVM credentials require a secured libvirt TLS agent");
             }
@@ -57,7 +57,16 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
                         command.getSourceSshPort(), command.getUsername(), null, command.getPassword(), "true", 10000, command.getSourceHostKey());
                 if (!Boolean.TRUE.equals(probe.first())) return new Answer(command, false, "SSH authentication check failed");
             } catch (Exception e) {
-                return new Answer(command, false, "SSH authentication or host key check failed");
+                for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+                    String message = org.apache.commons.lang3.StringUtils.defaultString(cause.getMessage());
+                    if (message.contains("SSH host key fingerprint")) {
+                        return new Answer(command, false, "SSH host key check failed");
+                    }
+                    if (message.contains("authentication") || message.contains("Authentication")) {
+                        return new Answer(command, false, "SSH authentication failed");
+                    }
+                }
+                return new Answer(command, false, "SSH connection check failed");
             }
         }
         String transport = libvirtComputingResource.isHostSecured() ? "qemu+tls" : "qemu+tcp";

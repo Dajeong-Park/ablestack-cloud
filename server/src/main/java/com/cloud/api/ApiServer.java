@@ -451,6 +451,14 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             Type type = new TypeToken<Map<String, String>>(){}.getType();
             Map<String, String> cmdInfo = ApiGsonHelper.getBuilder().create().fromJson(info, type);
             cmdInfoObj.putAll(ApiSensitiveParamUtils.redactValues(cmdInfo));
+            if (sourceProfiles != null && "complete".equalsIgnoreCase(jobEvent)
+                    && job.getStatus().done() && cmdInfo.containsKey("sourcecredentialid")) {
+                try {
+                    sourceProfiles.release(job.getUuid());
+                } catch (RuntimeException failure) {
+                    logger.warn("Unable to release migration source credential for job {}", job.getUuid(), failure);
+                }
+            }
             String eventTypeObj = cmdInfo.get("cmdEventType");
             if (eventTypeObj != null) {
                 cmdEventType = eventTypeObj;

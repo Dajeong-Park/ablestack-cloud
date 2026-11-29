@@ -31,8 +31,15 @@
             :disabled="pending"
             :options="[{ value: 'central', label: 'Prism Central' }, { value: 'element', label: 'Prism Element' }]" />
         </a-form-item>
-        <a-form-item v-if="isKvm" :label="$t('label.source.credential.fingerprint')" html-for="migration-source-credential-trust" :required="!record">
-          <a-input id="migration-source-credential-trust" v-model:value="form.trust" placeholder="SHA256:…" :disabled="pending" />
+        <a-form-item v-if="isKvm" :label="$t('label.source.credential.fingerprint')" html-for="migration-source-credential-trust">
+          <a-input
+            id="migration-source-credential-trust"
+            v-model:value="form.trust"
+            :placeholder="record?.trustmode === 'ssh-fingerprint' ? $t('label.source.credential.fingerprint.keep') : 'SHA256:…'"
+            :disabled="pending || form.clearHostKey" />
+          <a-checkbox v-if="record?.trustmode === 'ssh-fingerprint'" v-model:checked="form.clearHostKey" :disabled="pending">
+            {{ $t('label.source.credential.fingerprint.clear') }}
+          </a-checkbox>
         </a-form-item>
         <a-form-item v-else :label="$t('label.source.api')">
           <a-input value="v3" readonly />
@@ -109,7 +116,8 @@ export default {
         sshPort: record?.sshport || 22,
         prismType: record?.prismtype || 'central',
         trustMode: record?.trustmode || 'system',
-        trust: ''
+        trust: '',
+        clearHostKey: false
       },
       checking: false,
       saving: false,
@@ -121,16 +129,14 @@ export default {
     pending () { return this.checking || this.saving },
     ready () {
       const form = this.form
-      const trusted = this.isKvm
-        ? !!(form.trust.trim() || this.record)
-        : form.trustMode !== 'approved-ca' || !!(form.trust.trim() || this.record?.trustmode === 'approved-ca')
+      const trusted = this.isKvm || form.trustMode !== 'approved-ca' || !!(form.trust.trim() || this.record?.trustmode === 'approved-ca')
       return !!(form.name.trim() && form.endpoint.trim() && form.username.trim() && (form.password || this.record) && trusted)
     },
     providerOptions () {
       return ['vmware', 'nutanix', 'kvm'].map(value => ({ value, label: this.$t('label.source.credential.provider.' + value) }))
     },
     trustOptions () {
-      return ['system', 'approved-ca'].map(value => ({ value, label: this.$t('label.source.credential.' + value) }))
+      return ['system', 'approved-ca', 'insecure'].map(value => ({ value, label: this.$t('label.source.credential.' + value) }))
     },
     endpointExample () {
       return { vmware: 'https://vcenter.example.test', nutanix: 'https://prism.example.test:9440', kvm: 'kvm.example.test' }[this.form.provider]
@@ -144,6 +150,8 @@ export default {
     parameters () {
       const form = this.form
       const record = this.record
+      const trust = form.clearHostKey ? '' : form.trust.trim()
+      const submitTrust = form.clearHostKey || (trust && (this.isKvm || form.trustMode === 'approved-ca'))
       return {
         ...(record ? { id: record.id, revision: record.revision } : {}),
         ...(this.zoneId ? { zoneid: this.zoneId } : {}),
@@ -154,8 +162,8 @@ export default {
         ...(form.password ? { password: form.password } : {}),
         ...(form.provider === 'vmware' ? { datacenter: form.datacenter.trim() } : {}),
         ...(form.provider === 'nutanix' ? { prismtype: form.prismType } : {}),
-        ...(this.isKvm ? { sshport: form.sshPort } : {}),
-        ...(!this.isKvm && form.trustMode === 'system' ? { trust: '' } : form.trust.trim() ? { trust: form.trust.trim() } : {})
+        ...(this.isKvm ? { sshport: form.sshPort } : { trustmode: form.trustMode }),
+        ...(submitTrust ? { trust } : {})
       }
     },
     async verify () {

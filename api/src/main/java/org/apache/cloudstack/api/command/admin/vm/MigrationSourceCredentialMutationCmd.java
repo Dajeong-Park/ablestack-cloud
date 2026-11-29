@@ -65,6 +65,9 @@ public abstract class MigrationSourceCredentialMutationCmd extends BaseCmd {
     @Parameter(name = "trust", type = CommandType.STRING, length = 16384, description = "Source credential trust")
     private String trust;
 
+    @Parameter(name = "trustmode", type = CommandType.STRING, length = 16, description = "TLS certificate verification mode")
+    private String trustMode;
+
     @Parameter(name = "prismtype", type = CommandType.STRING, description = "Source credential prismtype")
     private String prismType;
 
@@ -84,6 +87,7 @@ public abstract class MigrationSourceCredentialMutationCmd extends BaseCmd {
     public String getDatacenter() { return datacenter; }
     public Integer getSshPort() { return sshPort; }
     public String getTrust() { return trust; }
+    public String getTrustMode() { return trustMode; }
     public String getPrismType() { return prismType; }
     public Boolean getActive() { return active; }
     public Long getZoneId() { return zoneId; }

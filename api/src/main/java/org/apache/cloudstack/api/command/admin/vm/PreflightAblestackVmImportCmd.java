@@ -215,7 +215,7 @@ public class PreflightAblestackVmImportCmd extends BaseCmd implements MigrationS
     }
 
     public boolean isInsecure() {
-        if (getBoundSourceCredential() != null) return false;
+        if (getBoundSourceCredential() != null) return getBoundSourceCredential().isInsecure();
         return Boolean.TRUE.equals(insecure);
     }
 

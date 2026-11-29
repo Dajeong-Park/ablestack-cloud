@@ -27,11 +27,12 @@ public final class MigrationSourceCredential {
     private final String password;
     private final String datacenter;
     private final int sshPort;
+    private final String trustMode;
     private final String trust;
     private final String prismType;
 
     public MigrationSourceCredential(String id, long revision, String provider, String endpoint, String username,
-            String password, String datacenter, int sshPort, String trust, String prismType) {
+            String password, String datacenter, int sshPort, String trustMode, String trust, String prismType) {
         this.id = id;
         this.revision = revision;
         this.provider = provider;
@@ -40,6 +41,7 @@ public final class MigrationSourceCredential {
         this.password = password;
         this.datacenter = datacenter;
         this.sshPort = sshPort;
+        this.trustMode = trustMode;
         this.trust = trust;
         this.prismType = prismType;
     }
@@ -52,6 +54,8 @@ public final class MigrationSourceCredential {
     public String getPassword() { return password; }
     public String getDatacenter() { return datacenter; }
     public int getSshPort() { return sshPort; }
+    public String getTrustMode() { return trustMode; }
+    public boolean isInsecure() { return "insecure".equals(trustMode); }
     public String getTrust() { return trust; }
     public String getPrismType() { return prismType; }
 }

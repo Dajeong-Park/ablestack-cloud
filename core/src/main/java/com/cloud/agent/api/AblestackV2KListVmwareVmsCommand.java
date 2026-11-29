@@ -20,8 +20,8 @@ public class AblestackV2KListVmwareVmsCommand extends Command {
     private boolean verifySourceTls;
     private String sourceCertificate;
 
-    public void setSourceTrust(String certificate) {
-        this.verifySourceTls = true;
+    public void setSourceTrust(boolean verifyTls, String certificate) {
+        this.verifySourceTls = verifyTls;
         this.sourceCertificate = certificate;
     }
 

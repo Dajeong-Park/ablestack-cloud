@@ -123,7 +123,7 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
         MigrationSourceCredential old = current(id);
         expectRevision(old, cmd.getRevision());
         boolean replace = cmd.getEndpoint() != null || cmd.getUsername() != null || cmd.getPassword() != null
-                || cmd.getDatacenter() != null || cmd.getSshPort() != null || cmd.getTrust() != null || cmd.getPrismType() != null;
+                || cmd.getDatacenter() != null || cmd.getSshPort() != null || cmd.getTrust() != null || cmd.getTrustMode() != null || cmd.getPrismType() != null;
         MigrationSourceCredential next = replace ? draft(cmd, old, id, old.getRevision() + 1) : old;
         if (cmd.getProvider() != null && !old.getProvider().equals(provider(cmd.getProvider()))) {
             throw invalid("The credential provider cannot change");
@@ -139,6 +139,7 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
             }
             update(txn, "UPDATE migration_source_profile SET name=COALESCE(?,name),active=COALESCE(?,active),revision=? WHERE uuid=?",
                     name, cmd.getActive(), next.getRevision(), id);
+            if (replace) purgeUnusedVersions(txn, id);
             if (replace || Boolean.TRUE.equals(cmd.getActive())) stamp(txn, id, "Verified");
             audit(txn, next, cmd.getActive() == null ? "Update" : Boolean.TRUE.equals(cmd.getActive()) ? "Activate" : "Deactivate", "Success");
             return readResponse(txn, id);
@@ -151,7 +152,7 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
         MigrationSourceCredential old = cmd.getId() == null ? null : current(uuid(cmd.getId()));
         if (old != null) expectRevision(old, cmd.getRevision());
         boolean draftCheck = old == null || cmd.getEndpoint() != null || cmd.getUsername() != null || cmd.getPassword() != null
-                || cmd.getDatacenter() != null || cmd.getSshPort() != null || cmd.getTrust() != null || cmd.getPrismType() != null;
+                || cmd.getDatacenter() != null || cmd.getSshPort() != null || cmd.getTrust() != null || cmd.getTrustMode() != null || cmd.getPrismType() != null;
         MigrationSourceCredential value = draftCheck ? draft(cmd, old, old == null ? null : old.getId(), old == null ? 0 : old.getRevision()) : old;
         String result = check(value, cmd);
         if (draftCheck) {
@@ -195,16 +196,14 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
             MigrationSourceCredential value = read(txn, key, null, true, true);
             checkSelection(request, value);
             attach(txn, "job", jobId, value);
+            request.bindSourceCredential(value);
             audit(txn, value, "Submit", "Success");
             return null;
         });
     }
 
     public void release(String jobId) {
-        mutate(txn -> {
-            update(txn, "DELETE FROM migration_source_reference WHERE reference_type='job' AND reference_uuid=?", jobId);
-            return null;
-        });
+        releaseReference("job", jobId);
     }
 
     public MigrationSourceCredential bind(MigrationSourceCredentialRequest request, String taskId) {
@@ -267,10 +266,33 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
     }
 
     public void clearTask(String taskId) {
+        releaseReference("task", taskId);
+    }
+
+    private void releaseReference(String type, String reference) {
         mutate(txn -> {
-            update(txn, "DELETE FROM migration_source_reference WHERE reference_type='task' AND reference_uuid=?", taskId);
+            String profileId;
+            try (PreparedStatement stmt = query(txn, "SELECT profile_uuid FROM migration_source_reference"
+                    + " WHERE reference_type=? AND reference_uuid=?", type, reference);
+                    ResultSet row = stmt.executeQuery()) {
+                if (!row.next()) return null;
+                profileId = row.getString(1);
+            }
+            try (PreparedStatement stmt = query(txn, "SELECT uuid FROM migration_source_profile WHERE uuid=? FOR UPDATE", profileId);
+                    ResultSet profile = stmt.executeQuery()) {
+                if (!profile.next()) return null;
+            }
+            update(txn, "DELETE FROM migration_source_reference WHERE reference_type=? AND reference_uuid=?", type, reference);
+            purgeUnusedVersions(txn, profileId);
             return null;
         });
+    }
+
+    private static void purgeUnusedVersions(TransactionLegacy txn, String profileId) throws SQLException {
+        update(txn, "UPDATE migration_source_version v JOIN migration_source_profile p ON p.uuid=v.profile_uuid"
+                + " LEFT JOIN migration_source_reference r ON r.profile_uuid=v.profile_uuid AND r.revision=v.revision"
+                + " SET v.encrypted_payload='' WHERE p.uuid=? AND v.revision<p.revision"
+                + " AND r.reference_uuid IS NULL AND v.encrypted_payload<>''", profileId);
     }
 
     private String check(MigrationSourceCredential value, MigrationSourceCredentialMutationCmd cmd) {
@@ -340,7 +362,7 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
         if (payload == null) throw invalid("Credential connection information is unavailable");
         return new MigrationSourceCredential(rs.getString("uuid"), rs.getLong("revision"), rs.getString("provider"),
                 rs.getString("endpoint"), rs.getString("username"), payload.password, rs.getString("datacenter"),
-                rs.getInt("ssh_port"), payload.trust, rs.getString("prism_type"));
+                rs.getInt("ssh_port"), rs.getString("trust_mode"), payload.trust, rs.getString("prism_type"));
     }
 
     private MigrationSourceCredentialResponse readResponse(TransactionLegacy txn, String id) throws SQLException {
@@ -371,11 +393,10 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
     }
 
     private void insertVersion(TransactionLegacy txn, MigrationSourceCredential value) throws SQLException {
-        String mode = "kvm".equals(value.getProvider()) ? "ssh-fingerprint" : value.getTrust() == null ? "system" : "approved-ca";
         String cipher = DBEncryptionUtil.encrypt(gson.toJson(new SecretPayload(value.getPassword(), value.getTrust())));
         update(txn, "INSERT INTO migration_source_version (profile_uuid,revision,endpoint,username,datacenter,ssh_port,prism_type,trust_mode,encrypted_payload)"
                 + " VALUES (?,?,?,?,?,?,?,?,?)", value.getId(), value.getRevision(), value.getEndpoint(), value.getUsername(),
-                value.getDatacenter(), value.getSshPort(), value.getPrismType(), mode, cipher);
+                value.getDatacenter(), value.getSshPort(), value.getPrismType(), value.getTrustMode(), cipher);
     }
 
     private void attach(TransactionLegacy txn, String type, String id, MigrationSourceCredential value) throws SQLException {
@@ -407,19 +428,32 @@ public class MigrationSourceProfiles implements MigrationSourceCredentialService
         int port = cmd.getSshPort() == null ? old == null ? 22 : old.getSshPort() : cmd.getSshPort();
         if (port < 1 || port > 65535) throw invalid("Invalid SSH port");
         String trust = StringUtils.trimToNull(first(cmd.getTrust(), old == null ? null : old.getTrust()));
+        String trustMode = cmd.getTrustMode();
         if ("kvm".equals(kind)) {
-            if (trust == null || !trust.matches("(?i)(?:[0-9a-f]{64}|SHA256:[A-Za-z0-9+/]{43})")) {
-                throw invalid("Provide the trusted SSH host key SHA-256 fingerprint");
+            if (trustMode != null) throw invalid("TLS verification mode applies only to HTTPS sources");
+            if (trust != null && !trust.matches("(?:[0-9a-fA-F]{64}|SHA256:[A-Za-z0-9+/]{43})")) {
+                throw invalid("Enter an SSH host key SHA-256 fingerprint");
             }
-        } else if (trust != null && (trust.length() > 16384 || !trust.startsWith("-----BEGIN CERTIFICATE-----"))) {
-            throw invalid("Provide an approved CA certificate in PEM format");
+            trustMode = trust == null ? "ssh-unverified" : "ssh-fingerprint";
+        } else {
+            if (trustMode == null) {
+                trustMode = cmd.getTrust() == null && old != null ? old.getTrustMode() : trust == null ? "system" : "approved-ca";
+            }
+            if (!Set.of("system", "approved-ca", "insecure").contains(trustMode)) throw invalid("Invalid TLS certificate verification mode");
+            if ("approved-ca".equals(trustMode)) {
+                if (trust == null || trust.length() > 16384 || !trust.startsWith("-----BEGIN CERTIFICATE-----")) {
+                    throw invalid("Provide an approved CA certificate in PEM format");
+                }
+            } else {
+                trust = null;
+            }
         }
         String prismType = first(cmd.getPrismType(), old == null ? null : old.getPrismType());
         if ("nutanix".equals(kind)) {
             prismType = StringUtils.defaultIfBlank(prismType, "central").toLowerCase(Locale.ROOT);
             if (!Set.of("central", "element").contains(prismType)) throw invalid("Unknown Prism type");
         }
-        return new MigrationSourceCredential(id, rev, kind, endpoint, username, secret, datacenter, port, trust, prismType);
+        return new MigrationSourceCredential(id, rev, kind, endpoint, username, secret, datacenter, port, trustMode, trust, prismType);
     }
 
     private static String endpoint(String provider, String value) {

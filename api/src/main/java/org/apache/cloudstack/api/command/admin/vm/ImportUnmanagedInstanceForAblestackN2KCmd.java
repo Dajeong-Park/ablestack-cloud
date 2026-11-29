@@ -143,7 +143,7 @@ public class ImportUnmanagedInstanceForAblestackN2KCmd extends AblestackMigratio
     }
 
     public boolean isInsecure() {
-        if (getBoundSourceCredential() != null) return false;
+        if (getBoundSourceCredential() != null) return getBoundSourceCredential().isInsecure();
         return BooleanUtils.toBooleanDefaultIfNull(insecure, true);
     }
 
