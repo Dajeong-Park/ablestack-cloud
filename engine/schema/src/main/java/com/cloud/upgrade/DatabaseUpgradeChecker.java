@@ -581,6 +581,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaSharedFSComputeUpgrade.KEY, () -> com.cloud.upgrade.dao.EuropaSharedFSComputeUpgrade.migrate(conn));
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaImportWorkspaceUpgrade.KEY,
                         () -> com.cloud.upgrade.dao.EuropaImportWorkspaceUpgrade.migrate(conn));
+                runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaMigrationSourceCredentialUpgrade.KEY,
+                        () -> com.cloud.upgrade.dao.EuropaMigrationSourceCredentialUpgrade.migrate(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.S11, () -> com.cloud.upgrade.dao.EuropaVmProcessConfigUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-s12-process-profile-v1", () -> com.cloud.upgrade.dao.EuropaVmProcessProfileUpgrade.migrate(conn));
                 // Existing 4.23 installations have already completed S4 and the legacy authentication hooks.

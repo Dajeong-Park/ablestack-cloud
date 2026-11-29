@@ -24,6 +24,8 @@ import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.user.Account;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
+import org.apache.cloudstack.api.MigrationSourceCredentialRequest;
+import org.apache.cloudstack.vm.MigrationSourceCredential;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.Parameter;
@@ -48,7 +50,35 @@ import javax.inject.Inject;
         responseHasSensitiveInfo = false,
         authorized = {RoleType.Admin},
         since = "4.22")
-public class PreflightAblestackVmImportCmd extends BaseCmd {
+public class PreflightAblestackVmImportCmd extends BaseCmd implements MigrationSourceCredentialRequest {
+
+    @Parameter(name = "sourcecredentialid", type = CommandType.STRING, description = "Saved migration source credential ID")
+    private String sourceCredentialId;
+    @Parameter(name = "sourcecredentialrevision", type = CommandType.LONG, description = "Credential revision used to read the original inventory")
+    private Long sourceCredentialRevision;
+    private transient MigrationSourceCredential sourceCredential;
+
+    @Override
+    public String getSourceCredentialId() { return sourceCredentialId; }
+    @Override
+    public Long getSourceCredentialRevision() { return sourceCredentialRevision; }
+    public MigrationSourceCredential getBoundSourceCredential() { return sourceCredential; }
+
+    @Override
+    public boolean hasInlineSourceConnection() {
+        return host != null || username != null || password != null || Boolean.TRUE.equals(insecure);
+    }
+
+    @Override
+    public String getCredentialProvider() {
+        return "nutanix";
+    }
+
+    @Override
+    public void bindSourceCredential(MigrationSourceCredential credential) {
+        this.sourceCredential = credential;
+    }
+
 
     @Inject
     public VmImportService vmImportService;
@@ -155,18 +185,28 @@ public class PreflightAblestackVmImportCmd extends BaseCmd {
     }
 
     public String getHost() {
+        if (sourceCredential != null) {
+            return sourceCredential.getEndpoint();
+        }
         return host;
     }
 
     public String getUsername() {
+        if (sourceCredential != null) {
+            return sourceCredential.getUsername();
+        }
         return username;
     }
 
     public String getPassword() {
+        if (sourceCredential != null) {
+            return sourceCredential.getPassword();
+        }
         return password;
     }
 
     public String getSourceApi() {
+        if (getBoundSourceCredential() != null && "nutanix".equals(getCredentialProvider())) return "v3";
         return sourceApi;
     }
 
@@ -175,6 +215,7 @@ public class PreflightAblestackVmImportCmd extends BaseCmd {
     }
 
     public boolean isInsecure() {
+        if (getBoundSourceCredential() != null) return false;
         return Boolean.TRUE.equals(insecure);
     }
 

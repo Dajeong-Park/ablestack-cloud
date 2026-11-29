@@ -51,6 +51,35 @@ import java.util.Map;
 
 public class NutanixSourceAdapter implements MigrationSourceAdapter {
 
+    private final javax.net.ssl.SSLSocketFactory sourceTrust;
+
+    public NutanixSourceAdapter() { this(null); }
+
+    public NutanixSourceAdapter(String approvedCertificate) {
+        sourceTrust = approvedCertificate == null ? null : approvedTrust(approvedCertificate);
+    }
+
+    private static javax.net.ssl.SSLSocketFactory approvedTrust(String pem) {
+        try {
+            java.security.KeyStore trust = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            trust.load(null);
+            java.security.cert.CertificateFactory factory = java.security.cert.CertificateFactory.getInstance("X.509");
+            int index = 0;
+            for (java.security.cert.Certificate certificate : factory.generateCertificates(
+                    new java.io.ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)))) {
+                trust.setCertificateEntry("source-" + index++, certificate);
+            }
+            if (index == 0) throw new GeneralSecurityException("Missing certificate");
+            javax.net.ssl.TrustManagerFactory managers = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            managers.init(trust);
+            SSLContext tls = SSLContext.getInstance("TLS");
+            tls.init(null, managers.getTrustManagers(), null);
+            return tls.getSocketFactory();
+        } catch (GeneralSecurityException | IOException e) {
+            throw new CloudRuntimeException("Invalid approved source certificate", e);
+        }
+    }
+
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 60_000;
     private static final String API_AUTO = "auto";
@@ -144,9 +173,14 @@ public class NutanixSourceAdapter implements MigrationSourceAdapter {
         try {
             URL url = new URL(endpoint + path);
             connection = (HttpURLConnection) url.openConnection();
-            if (insecure && connection instanceof HttpsURLConnection) {
-                configureInsecureTls((HttpsURLConnection) connection);
+            if (connection instanceof HttpsURLConnection) {
+                if (insecure) {
+                    configureInsecureTls((HttpsURLConnection) connection);
+                } else if (sourceTrust != null) {
+                    ((HttpsURLConnection) connection).setSSLSocketFactory(sourceTrust);
+                }
             }
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod(method);
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);

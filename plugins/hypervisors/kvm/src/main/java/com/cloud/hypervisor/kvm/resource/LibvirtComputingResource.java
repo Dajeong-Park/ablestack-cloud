@@ -8177,24 +8177,29 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     Scp volume from remote host to local directory
      */
     public String copyVolume(String srcIp, String username, String password, String localDir, String remoteFile, String tmpPath, int timeoutInSecs) {
+        return copyVolume(srcIp, username, password, localDir, remoteFile, tmpPath, timeoutInSecs, 22, null);
+    }
+
+    public String copyVolume(String srcIp, String username, String password, String localDir, String remoteFile,
+            String tmpPath, int timeoutInSecs, int sshPort, String sourceHostKey) {
         String outputFile = UUID.randomUUID().toString();
         String temporaryFile = Paths.get(tmpPath, outputFile).toString();
         String quotedTemporaryFile = shellQuote(temporaryFile);
         try {
             String command = "umask 077; qemu-img convert -O qcow2 -- " + shellQuote(remoteFile) + " " + quotedTemporaryFile;
             logger.debug("Converting remote disk file {} to {} (timeout: {} seconds)", remoteFile, temporaryFile, timeoutInSecs);
-            Pair<Boolean, String> conversion = SshHelper.sshExecute(srcIp, 22, username, null, password, command, timeoutInSecs * 1000);
+            Pair<Boolean, String> conversion = SshHelper.sshExecute(srcIp, sshPort, username, null, password, command, timeoutInSecs * 1000, sourceHostKey);
             if (!Boolean.TRUE.equals(conversion.first())) {
                 throw new CloudRuntimeException("Remote disk conversion failed: " + conversion.second());
             }
-            SshHelper.scpFrom(srcIp, 22, username, null, password, localDir, quotedTemporaryFile);
+            SshHelper.scpFrom(srcIp, sshPort, username, null, password, localDir, quotedTemporaryFile, sourceHostKey);
             return outputFile;
         } catch (Exception e) {
             FileUtils.deleteQuietly(new File(localDir, outputFile));
             throw new CloudRuntimeException("Unable to copy remote KVM disk", e);
         } finally {
             try {
-                Pair<Boolean, String> cleanup = SshHelper.sshExecute(srcIp, 22, username, null, password, "rm -f -- " + quotedTemporaryFile);
+                Pair<Boolean, String> cleanup = SshHelper.sshExecute(srcIp, sshPort, username, null, password, "rm -f -- " + quotedTemporaryFile, 10000, sourceHostKey);
                 if (!Boolean.TRUE.equals(cleanup.first())) {
                     logger.warn("Unable to remove the temporary remote KVM disk {} from {}", temporaryFile, srcIp);
                 }

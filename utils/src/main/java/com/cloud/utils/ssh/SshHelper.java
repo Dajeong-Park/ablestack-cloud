@@ -95,12 +95,18 @@ public class SshHelper {
     }
 
     public static void scpFrom(String host, int port, String user, File permKeyFile, String password, String localTargetDirectory, String remoteTargetFile) throws Exception {
+        scpFrom(host, port, user, permKeyFile, password, localTargetDirectory, remoteTargetFile, null);
+    }
+
+    public static void scpFrom(String host, int port, String user, File pemKeyFile, String password,
+            String localTargetDirectory, String remoteTargetFile, String fingerprint) throws Exception {
+        File permKeyFile = pemKeyFile;
         com.trilead.ssh2.Connection conn = null;
         com.trilead.ssh2.SCPClient scpClient = null;
 
         try {
             conn = new com.trilead.ssh2.Connection(host, port);
-            conn.connect(null, DEFAULT_CONNECT_TIMEOUT, DEFAULT_KEX_TIMEOUT);
+            conn.connect(verifyFingerprint(fingerprint), DEFAULT_CONNECT_TIMEOUT, DEFAULT_KEX_TIMEOUT);
 
             if (permKeyFile == null) {
                 if (!conn.authenticateWithPassword(user, password)) {
@@ -241,12 +247,38 @@ public class SshHelper {
 
     public static Pair<Boolean, String> sshExecute(String host, int port, String user, File pemKeyFile, String password, String command, int connectTimeoutInMs, int kexTimeoutInMs,
             int waitResultTimeoutInMs) throws Exception {
+        return sshExecute(host, port, user, pemKeyFile, password, command, connectTimeoutInMs, kexTimeoutInMs, waitResultTimeoutInMs, null);
+    }
+
+    public static Pair<Boolean, String> sshExecute(String host, int port, String user, File pemKeyFile, String password,
+            String command, int timeout, String fingerprint) throws Exception {
+        return sshExecute(host, port, user, pemKeyFile, password, command, DEFAULT_CONNECT_TIMEOUT, DEFAULT_KEX_TIMEOUT, timeout, fingerprint);
+    }
+
+    private static com.trilead.ssh2.ServerHostKeyVerifier verifyFingerprint(String fingerprint) {
+        if (fingerprint == null) return null;
+        return (hostname, port, algorithm, key) -> {
+            byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(key);
+            String expected = fingerprint.startsWith("SHA256:") ? fingerprint.substring(7) : fingerprint;
+            byte[] bytes;
+            if (fingerprint.startsWith("SHA256:")) {
+                bytes = java.util.Base64.getDecoder().decode(expected);
+            } else {
+                bytes = org.apache.commons.codec.binary.Hex.decodeHex(expected.toCharArray());
+            }
+            if (!java.security.MessageDigest.isEqual(bytes, hash)) throw new java.io.IOException("SSH host key fingerprint did not match");
+            return true;
+        };
+    }
+
+    private static Pair<Boolean, String> sshExecute(String host, int port, String user, File pemKeyFile, String password,
+            String command, int connectTimeoutInMs, int kexTimeoutInMs, int waitResultTimeoutInMs, String fingerprint) throws Exception {
 
         com.trilead.ssh2.Connection conn = null;
         com.trilead.ssh2.Session sess = null;
         try {
             conn = new com.trilead.ssh2.Connection(host, port);
-            conn.connect(null, connectTimeoutInMs, kexTimeoutInMs);
+            conn.connect(verifyFingerprint(fingerprint), connectTimeoutInMs, kexTimeoutInMs);
 
             if (pemKeyFile == null) {
                 if (!conn.authenticateWithPassword(user, password)) {

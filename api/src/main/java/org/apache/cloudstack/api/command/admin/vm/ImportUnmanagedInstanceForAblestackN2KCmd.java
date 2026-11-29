@@ -42,6 +42,9 @@ import org.apache.commons.lang3.StringUtils;
         since = "4.22")
 public class ImportUnmanagedInstanceForAblestackN2KCmd extends AblestackMigrationImportCmd {
 
+    @Override
+    public String getCredentialProvider() { return "nutanix"; }
+
     private static final String DEFAULT_SPLIT_MODE = "phase1";
     private static final String DEFAULT_SOURCE_API = "v3";
     private static final Long DEFAULT_RETENTION_SECONDS = 1209600L;
@@ -130,10 +133,17 @@ public class ImportUnmanagedInstanceForAblestackN2KCmd extends AblestackMigratio
     }
 
     public String getSourceApi() {
+        if (getBoundSourceCredential() != null) return "v3";
         return StringUtils.defaultIfBlank(sourceApi, DEFAULT_SOURCE_API);
     }
 
+    @Override
+    public boolean hasInlineSourceConnection() {
+        return super.hasInlineSourceConnection() || Boolean.TRUE.equals(insecure);
+    }
+
     public boolean isInsecure() {
+        if (getBoundSourceCredential() != null) return false;
         return BooleanUtils.toBooleanDefaultIfNull(insecure, true);
     }
 

@@ -123,6 +123,11 @@
       <ManageVolumes embedded workspace @workspace-changed="taskChanged" />
     </MoldDialog>
 
+    <MigrationSourceCredentialManager
+      v-if="panel === 'credentials'"
+      :zone-id="$route.query.zoneid"
+      @close="closePanel" />
+
     <MoldDialog v-if="panel === 'manage'" size="xl" :title="$t('label.import.workspace.manage')" @cancel="closePanel">
       <a-tabs v-model:activeKey="manageTab" destroy-inactive-tab-pane>
         <a-tab-pane v-if="canUnmanage" key="release" :tab="$t('label.import.workspace.operation.unmanage-vm')">
@@ -141,7 +146,8 @@ import { markRaw } from 'vue'
 import { getAPI } from '@/api'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import MoldDialog from '@/components/view/MoldDialog'
-import { FileImageOutlined } from '@ant-design/icons-vue'
+import { FileImageOutlined, SafetyCertificateOutlined } from '@ant-design/icons-vue'
+import MigrationSourceCredentialManager from './MigrationSourceCredentialManager.vue'
 import ManageInstances from './ManageInstances.vue'
 import ManageVolumes from './ManageVolumes.vue'
 import ImportVmTasks from './ImportVmTasks.vue'
@@ -159,7 +165,7 @@ const statuses = ['Queued', 'Running', 'Waiting', 'Completed', 'Failed', 'Cancel
 
 export default {
   name: 'InstanceVolumeImport',
-  components: { Breadcrumb, FileImageOutlined, MoldDialog, ManageInstances, ManageVolumes, ImportVmTasks },
+  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, ManageVolumes, ImportVmTasks },
   data () {
     return {
       tasks: [],
@@ -196,7 +202,8 @@ export default {
         ['kvm', 'desktop-outlined', this.sources.unmanaged || this.sources.external],
         ['image', 'file-image-outlined', this.sources.local || this.sources.shared],
         ['volume', 'database-outlined', 'listVolumesForImport' in this.apis],
-        ['manage', 'interaction-outlined', this.canUnmanage || this.sources.unmanaged]
+        ['manage', 'interaction-outlined', this.canUnmanage || this.sources.unmanaged],
+        ['credentials', 'SafetyCertificateOutlined', 'listMigrationSourceCredentials' in this.apis]
       ].filter(([, , allowed]) => allowed).map(([key, icon]) => ({ key, icon, label: 'label.import.workspace.' + key }))
     },
     panelSources () {

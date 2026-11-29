@@ -612,6 +612,7 @@ export default {
     CheckBoxSelectPair
   },
   props: {
+    savedSource: Object,
     wizard: { type: Boolean, default: false },
     workspaceOperation: { type: String, default: '' },
     sourceidentity: { type: String, default: undefined },
@@ -1536,11 +1537,17 @@ export default {
       this.preflightResult = null
       this.resetStorageOptionsForConversion()
     },
+    applySavedSource (params) {
+      if (!this.savedSource) return
+      for (const field of ['host', 'username', 'password', 'vcenter', 'insecure', 'existingvcenterid']) delete params[field]
+      params.sourcecredentialid = this.savedSource.id
+      params.sourcecredentialrevision = this.savedSource.revision
+    },
     runAblestackN2KPreflight () {
       if (!this.isAblestackN2KImport) {
         return
       }
-      if (!this.exthost || !this.username || !this.password) {
+      if (!this.savedSource && (!this.exthost || !this.username || !this.password)) {
         this.$notification.error({
           message: this.$t('message.request.failed'),
           description: this.$t('message.please.enter.valid.value') + ': ' + this.$t('label.nutanix.prism.endpoint')
@@ -1570,7 +1577,9 @@ export default {
         params.convertinstancepoolid = selectedPoolForConversion
       }
       this.preflightLoading = true
-      getAPI('preflightAblestackVmImport', params).then(json => {
+      this.applySavedSource(params)
+      const preflight = this.savedSource ? postAPI : getAPI
+      preflight('preflightAblestackVmImport', params).then(json => {
         this.preflightResult = json.preflightablestackvmimportresponse || json.ablestackvmimportpreflightresponse || {}
       }).catch(error => {
         this.$notifyError(error)
@@ -1819,6 +1828,7 @@ export default {
           if (!guest) return
           Object.assign(params, guest)
         }
+        this.applySavedSource(params)
         this.updateLoading(true)
         const name = params.name
         return new Promise((resolve, reject) => {

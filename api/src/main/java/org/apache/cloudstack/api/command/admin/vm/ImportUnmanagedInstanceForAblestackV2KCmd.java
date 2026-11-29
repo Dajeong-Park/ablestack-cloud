@@ -40,6 +40,9 @@ import org.apache.commons.lang3.StringUtils;
         since = "4.19.0")
 public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigrationImportCmd {
 
+    @Override
+    public String getCredentialProvider() { return "vmware"; }
+
     private static final String DEFAULT_SPLIT_MODE = "phase1";
 
     @Parameter(name = "split",

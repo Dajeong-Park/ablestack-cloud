@@ -25,6 +25,8 @@ import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
+import org.apache.cloudstack.api.MigrationSourceCredentialRequest;
+import org.apache.cloudstack.vm.MigrationSourceCredential;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.Parameter;
@@ -52,7 +54,35 @@ import javax.inject.Inject;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.19.0")
-public class ImportVmCmd extends ImportUnmanagedInstanceCmd {
+public class ImportVmCmd extends ImportUnmanagedInstanceCmd implements MigrationSourceCredentialRequest {
+
+    @Parameter(name = "sourcecredentialid", type = CommandType.STRING, description = "Saved migration source credential ID")
+    private String sourceCredentialId;
+    @Parameter(name = "sourcecredentialrevision", type = CommandType.LONG, description = "Credential revision used to read the original inventory")
+    private Long sourceCredentialRevision;
+    private transient MigrationSourceCredential sourceCredential;
+
+    @Override
+    public String getSourceCredentialId() { return sourceCredentialId; }
+    @Override
+    public Long getSourceCredentialRevision() { return sourceCredentialRevision; }
+    public MigrationSourceCredential getBoundSourceCredential() { return sourceCredential; }
+
+    @Override
+    public boolean hasInlineSourceConnection() {
+        return host != null || vcenter != null || username != null || password != null || existingVcenterId != null;
+    }
+
+    @Override
+    public String getCredentialProvider() {
+        return "external".equalsIgnoreCase(getImportSource()) ? "kvm" : null;
+    }
+
+    @Override
+    public void bindSourceCredential(MigrationSourceCredential credential) {
+        this.sourceCredential = credential;
+    }
+
 
     @Inject
     public VmImportService vmImportService;
@@ -212,10 +242,16 @@ public class ImportVmCmd extends ImportUnmanagedInstanceCmd {
     }
 
     public String getVcenter() {
+        if (sourceCredential != null) {
+            return sourceCredential.getEndpoint();
+        }
         return vcenter;
     }
 
     public String getDatacenterName() {
+        if (sourceCredential != null && datacenterName == null) {
+            return sourceCredential.getDatacenter();
+        }
         return datacenterName;
     }
 
@@ -224,14 +260,23 @@ public class ImportVmCmd extends ImportUnmanagedInstanceCmd {
     }
 
     public String getUsername() {
+        if (sourceCredential != null) {
+            return sourceCredential.getUsername();
+        }
         return username;
     }
 
     public String getPassword() {
+        if (sourceCredential != null) {
+            return sourceCredential.getPassword();
+        }
         return password;
     }
 
     public String getHost() {
+        if (sourceCredential != null) {
+            return sourceCredential.getEndpoint();
+        }
         return host;
     }
 

@@ -127,6 +127,7 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
                 script.add("--resume");
             }
             script.add("run");
+            if (cmd.isVerifySourceTls()) script.add("--insecure", "0");
             script.add("--vcenter", cmd.getVcenter());
             script.add("--cred-file", credentialFile.toString());
             script.add("--dst", targetStoragePath);
@@ -166,6 +167,7 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
                 environment.put("V2K_CLOUD_API_KEY", cmd.getCloudApiKey());
                 environment.put("V2K_CLOUD_SECRET_KEY", cmd.getCloudSecretKey());
             }
+            applySourceCertificate(cmd.getSourceCertificate(), cmd.getWorkdir(), environment);
             String result = environment.isEmpty() ? script.execute(outputLogger) : script.execute(outputLogger, environment);
             int exitValue = script.getExitValue();
             if (exitValue != 0) {
@@ -199,8 +201,8 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
         Files.createDirectories(workdir);
         Path credentialFile = workdir.resolve("govc.env");
         Set<PosixFilePermission> permissions = EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-        String content = String.format("GOVC_URL=%s%nGOVC_USERNAME=%s%nGOVC_PASSWORD=%s%nGOVC_INSECURE=1%n",
-                shellQuote(buildGovcUrl(cmd.getVcenter())), shellQuote(cmd.getUsername()), shellQuote(cmd.getPassword()));
+        String content = String.format("GOVC_URL=%s%nGOVC_USERNAME=%s%nGOVC_PASSWORD=%s%nGOVC_INSECURE=%s%n",
+                shellQuote(buildGovcUrl(cmd.getVcenter())), shellQuote(cmd.getUsername()), shellQuote(cmd.getPassword()), cmd.isVerifySourceTls() ? "0" : "1");
         Files.write(credentialFile, content.getBytes(StandardCharsets.UTF_8));
         Files.setPosixFilePermissions(credentialFile, permissions);
         return credentialFile;
@@ -240,5 +242,16 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
 
     private String shellQuote(String value) {
         return "'" + StringUtils.defaultString(value).replace("'", "'\"'\"'") + "'";
+    }
+
+    private void applySourceCertificate(String pem, String workdir, Map<String, String> environment) throws IOException {
+        if (pem == null) return;
+        Path certificate = Path.of(workdir, "source-ca.pem");
+        Files.writeString(certificate, pem);
+        Files.setPosixFilePermissions(certificate, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        environment.put("GOVC_TLS_CA_CERTS", certificate.toString());
+        environment.put("SSL_CERT_FILE", certificate.toString());
+        environment.put("REQUESTS_CA_BUNDLE", certificate.toString());
+        environment.put("CURL_CA_BUNDLE", certificate.toString());
     }
 }

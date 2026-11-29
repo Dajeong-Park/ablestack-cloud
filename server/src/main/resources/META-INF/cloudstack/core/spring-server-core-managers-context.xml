@@ -148,6 +148,7 @@
     <bean id="vmCloneBatchManager" class="com.cloud.vm.VmCloneBatchManager" />
     <bean id="importWorkspaceHistory" class="org.apache.cloudstack.vm.ImportWorkspaceHistory" />
     <bean id="importWorkspaceOperations" class="org.apache.cloudstack.vm.ImportWorkspaceOperations" />
+    <bean id="migrationSourceProfiles" class="org.apache.cloudstack.vm.MigrationSourceProfiles" />
     <bean id="autoScaleCreationRequestManager" class="com.cloud.network.as.AutoScaleCreationRequestManager" />
 
     <bean id="autoScaleManagerImpl" class="com.cloud.network.as.AutoScaleManagerImpl" />

@@ -48,6 +48,18 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
     @Override
     public Answer execute(final GetRemoteVmsCommand command, final LibvirtComputingResource libvirtComputingResource) {
         String remoteIp = command.getRemoteIp();
+        if (command.getSourceHostKey() != null) {
+            if (!libvirtComputingResource.isHostSecured()) {
+                return new Answer(command, false, "Saved KVM credentials require a secured libvirt TLS agent");
+            }
+            try {
+                com.cloud.utils.Pair<Boolean, String> probe = com.cloud.utils.ssh.SshHelper.sshExecute(remoteIp,
+                        command.getSourceSshPort(), command.getUsername(), null, command.getPassword(), "true", 10000, command.getSourceHostKey());
+                if (!Boolean.TRUE.equals(probe.first())) return new Answer(command, false, "SSH authentication check failed");
+            } catch (Exception e) {
+                return new Answer(command, false, "SSH authentication or host key check failed");
+            }
+        }
         String transport = libvirtComputingResource.isHostSecured() ? "qemu+tls" : "qemu+tcp";
         String hypervisorURI = String.format("%s://%s/system", transport, remoteIp);
         HashMap<String, UnmanagedInstanceTO> unmanagedInstances = new HashMap<>();

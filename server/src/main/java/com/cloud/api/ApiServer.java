@@ -85,6 +85,8 @@ import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ImportWorkspaceCommand;
+import org.apache.cloudstack.api.MigrationSourceCredentialRequest;
+import org.apache.cloudstack.vm.MigrationSourceProfiles;
 import org.apache.cloudstack.vm.ImportWorkspaceOperations;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ApiServerService;
@@ -247,6 +249,8 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
     private AsyncJobManager asyncMgr;
     @Inject
     private ImportWorkspaceOperations importWorkspace;
+    @Inject
+    private MigrationSourceProfiles sourceProfiles;
     @Inject
     private DispatchChainFactory dispatchChainFactory;
     @Inject
@@ -974,18 +978,28 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         job.setDispatcher(asyncDispatcher.getName());
 
         final boolean trackImport = ImportWorkspaceOperations.tracks(asyncCmd, params);
-        if (trackImport) {
-            importWorkspace.reserve((ImportWorkspaceCommand) asyncCmd, params.get("ctxImportWorkspaceRequestHash"), callerUserId, caller.getId());
-        }
+        boolean sourceReserved = false;
+        boolean historyReserved = false;
         final long jobId;
         try {
+            if (asyncCmd instanceof MigrationSourceCredentialRequest) {
+                MigrationSourceCredentialRequest source = (MigrationSourceCredentialRequest) asyncCmd;
+                if (source.getSourceCredentialId() != null) {
+                    sourceProfiles.reserve(source, job.getUuid());
+                    sourceReserved = true;
+                }
+            }
+            if (trackImport) {
+                importWorkspace.reserve((ImportWorkspaceCommand) asyncCmd, params.get("ctxImportWorkspaceRequestHash"), callerUserId, caller.getId());
+                historyReserved = true;
+            }
             jobId = asyncMgr.submitAsyncJob(job);
         } catch (RuntimeException failure) {
-            if (trackImport) {
-                importWorkspace.rejected(injectedJobId);
-            }
+            if (historyReserved) importWorkspace.rejected(injectedJobId);
+            if (sourceReserved) sourceProfiles.release(job.getUuid());
             throw failure;
         }
+        if (jobId == 0L && sourceReserved) sourceProfiles.release(job.getUuid());
         if (trackImport && jobId != 0L) {
             importWorkspace.accepted(injectedJobId);
         }

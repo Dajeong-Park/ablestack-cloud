@@ -62,7 +62,7 @@
           v-bind="mode === 'instances' ? { title: wizardTitle, size: 'xl', closable: !importUnmanagedInstanceLoading } : {}"
           @cancel="closeImportWizard">
           <a-steps v-if="mode === 'instances'" :current="wizardStep" size="small" class="import-wizard-steps">
-            <a-step :title="$t('label.destination')" />
+            <a-step :title="$t(useSavedSource ? 'label.source.credential.wizard.step' : 'label.destination')" />
             <a-step :title="$t(isDiskImport ? 'label.disk' : 'label.instances.listing')" />
             <a-step :title="$t('label.details')" />
           </a-steps>
@@ -79,8 +79,23 @@
             </template>
           </a-alert>
           <br />
+          <div v-if="credentialProvider" class="source-credential-step">
+            <a-button
+              v-if="credentialProvider === 'vmware' && canUseRegisteredVcenter"
+              type="link"
+              @click="toggleRegisteredVcenter">
+              {{ $t(useSavedSource ? 'label.source.credential.wizard.existing' : 'label.source.credential.wizard.saved') }}
+            </a-button>
+            <MigrationSourceCredentialPicker
+              v-if="useSavedSource"
+              :key="credentialProvider"
+              :provider="credentialProvider"
+              :zone-id="zoneId"
+              :value="savedSource"
+              @update:value="setSavedSource" />
+          </div>
           <a-row :gutter="12">
-            <a-card v-if="mode !== 'instances' || isExternal" class="source-dest-card">
+            <a-card v-if="mode !== 'instances' || isExternal && !useSavedSource" class="source-dest-card">
               <a-col :md="24" :lg="48">
                 <a-form
                   style="min-width: 170px"
@@ -271,8 +286,9 @@
                       @change="value => onSelectClusterId(value)"
                     ></a-select>
                   </a-form-item>
-                  <a-form-item v-if="isDestinationKVM && isMigrateFromVmware && clusterId != undefined">
+                  <a-form-item v-if="isDestinationKVM && isMigrateFromVmware && clusterId != undefined && !useSavedSource">
                     <SelectVmwareVcenter
+                      :existing-only="showRegisteredVcenter"
                       :zoneid="zoneId"
                       :clusterid="clusterId"
                       :zones="options.zones"
@@ -283,7 +299,7 @@
                       @listedVmwareUnmanagedInstances="($e) => onListUnmanagedInstancesFromVmware($e)"
                     />
                   </a-form-item>
-                  <template v-if="isDestinationKVM && isMigrateFromNutanix && clusterId != undefined">
+                  <template v-if="isDestinationKVM && isMigrateFromNutanix && clusterId != undefined && !useSavedSource">
                     <a-form-item
                       name="hostname"
                       ref="hostname">
@@ -388,7 +404,7 @@
               </a-col>
             </a-card>
           </a-row>
-          <a-row v-if="isExternal">
+          <a-row v-if="isExternal && !useSavedSource">
             <a-col class="fetch-instances-column">
               <div>
                 <a-button
@@ -654,6 +670,7 @@
             :isOpen="showUnmanageForm"
             :loadingGuestOsMappings="loadingGuestOsMappings"
             :selectedVmwareVcenter="selectedVmwareVcenter"
+            :saved-source="savedSource"
             :sourceprovider="selectedSourceProvider"
             :sourceapi="values?.sourceapi || form.sourceapi"
             :insecure="values?.insecure ?? form.insecure"
@@ -669,7 +686,7 @@
             <a-button :disabled="importUnmanagedInstanceLoading" @click="closeImportWizard">{{ $t('label.cancel') }}</a-button>
             <a-button v-if="wizardStep > 0" :disabled="importUnmanagedInstanceLoading" @click="previousImportStep">{{ $t('label.previous') }}</a-button>
             <a-button v-if="wizardStep < 2" type="primary" :loading="checkingDisk" :disabled="!canAdvanceImportWizard" @click="nextImportStep">
-              {{ $t('label.next') }}
+              {{ $t(wizardStep === 0 && useSavedSource ? 'label.source.credential.wizard.inventory' : 'label.next') }}
             </a-button>
           </template>
         </component>
@@ -696,12 +713,14 @@ import MoldDialog from '@/components/view/MoldDialog'
 import { Modal } from 'ant-design-vue'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import SelectVmwareVcenter from '@/views/tools/SelectVmwareVcenter'
+import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
 import TooltipLabel from '@/components/widgets/TooltipLabel.vue'
 import ImportVmTasks from '@/views/tools/ImportVmTasks.vue'
 
 export default {
   mixins: [listRefreshMixin(['fetchImportVmTasks'], { active: vm => String(vm.activeTabKey) === '2' && !!vm.zoneId && (vm.mode === 'tasks' || vm.isAblestackCloudMigration) })],
   components: {
+    MigrationSourceCredentialPicker,
     TooltipLabel,
     Breadcrumb,
     Status,
@@ -913,6 +932,9 @@ export default {
       AllSourceActions,
       wizardOpen: false,
       wizardStep: 0,
+      savedSource: undefined,
+      showRegisteredVcenter: false,
+      sourceInventorySerial: 0,
       checkedDisk: null,
       checkingDisk: false,
       optionRequestIds: {},
@@ -967,6 +989,15 @@ export default {
       }
       return this.AllSourceActions.filter(action => requirements[action.name].every(api => api in apis))
     },
+    credentialProvider () {
+      if (!this.workspace || this.mode !== 'instances' || !('listMigrationSourceCredentials' in this.$store.getters.apis)) return ''
+      if (this.isMigrateFromVmware) return 'vmware'
+      if (this.isMigrateFromNutanix) return 'nutanix'
+      if (this.isExternal) return 'kvm'
+      return ''
+    },
+    canUseRegisteredVcenter () { return 'listVmwareDcs' in this.$store.getters.apis && 'listVmwareDcVms' in this.$store.getters.apis },
+    useSavedSource () { return !!this.credentialProvider && !this.showRegisteredVcenter },
     canAdvanceImportWizard () {
       if (this.mode !== 'instances') return 'importUnmanagedInstance' in this.$store.getters.apis && this.unmanagedInstancesSelectedRowKeys.length > 0
       if (this.wizardStep === 1) {
@@ -976,6 +1007,7 @@ export default {
       }
       if (!this.zoneId || !this.clusterId) return false
       if (this.isDiskImport) return !!this.poolId
+      if (this.useSavedSource) return !!this.savedSource && !this.unmanagedInstancesLoading
       if (this.isMigrateFromVmware) return !!this.selectedVmwareVcenter && !this.unmanagedInstancesLoading
       if (this.isExternal || this.isMigrateFromNutanix) {
         return !!(this.form.hostname?.trim() && this.form.username?.trim() && this.form.password)
@@ -1251,6 +1283,8 @@ export default {
       Object.keys(this.optionLoading).forEach(key => { this.optionLoading[key] = false })
       this.poolscope = 'cluster'
       this.wizardStep = 0
+      this.showRegisteredVcenter = false
+      this.setSavedSource(undefined)
       this.checkedDisk = null
       this.checkingDisk = false
       this.wizardOpen = true
@@ -1267,6 +1301,7 @@ export default {
       if (this.importUnmanagedInstanceLoading) return
       this.optionRequestIds = {}
       this.wizardOpen = false
+      this.setSavedSource(undefined)
       this.showUnmanageForm = false
       this.checkingDisk = false
       this.checkedDisk = null
@@ -1281,7 +1316,7 @@ export default {
       if (!this.canAdvanceImportWizard || this.checkingDisk) return
       if (this.wizardStep === 0) {
         this.wizardStep = 1
-        if (this.isExternal || this.isMigrateFromNutanix) this.fetchUnmanagedInstances()
+        if (this.useSavedSource || this.isExternal || this.isMigrateFromNutanix) this.fetchUnmanagedInstances()
         return
       }
       if (this.isDiskImport) {
@@ -1576,6 +1611,7 @@ export default {
       const params = {
         importvmtaskid: taskRecord.id,
         ...credential.guest,
+        ...(credential.selection ? { sourcecredentialid: credential.selection.id, sourcecredentialrevision: credential.selection.revision } : {}),
         split: 'phase2',
         zoneid: taskRecord.zoneid,
         clusterid: taskRecord.clusterid,
@@ -1605,7 +1641,7 @@ export default {
       if (credential.starttargetvm !== undefined) {
         params.starttargetvm = credential.starttargetvm
       }
-      if (!isN2KTask && this.selectedVmwareVcenter) {
+      if (!isN2KTask && this.selectedVmwareVcenter && !taskRecord.sourcecredentialid && !credential.selection) {
         if (this.selectedVmwareVcenter.existingvcenterid) {
           params.existingvcenterid = this.selectedVmwareVcenter.existingvcenterid
         } else {
@@ -1706,7 +1742,59 @@ export default {
         this.fetchExternalInstances()
       }
     },
+    toggleRegisteredVcenter () {
+      this.showRegisteredVcenter = !this.showRegisteredVcenter
+      this.setSavedSource(undefined)
+    },
+    setSavedSource (credential) {
+      this.savedSource = credential
+      this.sourceInventorySerial++
+      this.unmanagedInstancesLoading = false
+      this.unmanagedInstances = []
+      this.itemCount.unmanaged = 0
+      this.unmanagedInstancesSelectedRowKeys = []
+      this.page.unmanaged = 1
+      if (this.credentialProvider === 'vmware') {
+        this.selectedVmwareVcenter = credential ? { sourcecredentialid: credential.id } : undefined
+      }
+    },
+    async fetchSavedSourceInventory (page, pageSize) {
+      const credential = this.savedSource
+      if (!credential || !this.clusterId || !this.zoneId) return
+      const serial = ++this.sourceInventorySerial
+      this.page.unmanaged = page || this.page.unmanaged
+      this.pageSize.unmanaged = pageSize || this.pageSize.unmanaged
+      this.unmanagedInstances = []
+      this.unmanagedInstancesSelectedRowKeys = []
+      this.unmanagedInstancesLoading = true
+      const params = {
+        sourcecredentialid: credential.id,
+        sourcecredentialrevision: credential.revision,
+        sourceprovider: credential.provider,
+        hypervisor: credential.provider === 'vmware' ? 'VMware' : 'KVM',
+        zoneid: this.zoneId,
+        clusterid: this.clusterId,
+        page: this.page.unmanaged,
+        pagesize: this.pageSize.unmanaged
+      }
+      if (this.searchParams.unmanaged.keyword) params.keyword = this.searchParams.unmanaged.keyword
+      try {
+        const data = await postAPI('listVmsForImport', params)
+        if (this.sourceInventorySerial !== serial || !this.wizardOpen) return
+        const body = data.listvmsforimportresponse || {}
+        this.unmanagedInstances = body.unmanagedinstance || []
+        this.itemCount.unmanaged = body.count || 0
+      } catch (error) {
+        if (this.sourceInventorySerial === serial) this.$notifyError(error)
+      } finally {
+        if (this.sourceInventorySerial === serial) this.unmanagedInstancesLoading = false
+      }
+    },
     fetchUnmanagedInstances (page, pageSize) {
+      if (this.useSavedSource) {
+        this.fetchSavedSourceInventory(page, pageSize)
+        return
+      }
       if (this.isExternal) {
         this.fetchExtKVMInstances(page, pageSize)
         return

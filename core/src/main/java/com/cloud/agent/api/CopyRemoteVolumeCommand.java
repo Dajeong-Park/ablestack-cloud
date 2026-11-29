@@ -22,6 +22,17 @@ package com.cloud.agent.api;
 import com.cloud.agent.api.to.StorageFilerTO;
 
 public class CopyRemoteVolumeCommand extends Command {
+    private Integer sourceSshPort;
+    private String sourceHostKey;
+
+    public void setSourceTrust(int port, String hostKey) {
+        sourceSshPort = port;
+        sourceHostKey = hostKey;
+    }
+
+    public int getSourceSshPort() { return sourceSshPort == null ? 22 : sourceSshPort; }
+    public String getSourceHostKey() { return sourceHostKey; }
+
     String remoteIp;
     String username;
     @LogLevel(LogLevel.Log4jLevel.Off)

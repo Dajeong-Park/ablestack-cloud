@@ -92,6 +92,9 @@ import static org.apache.cloudstack.vm.ImportVmTask.Step.Importing;
 import static org.apache.cloudstack.vm.ImportVmTask.Step.Prepare;
 
 public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
+    @Inject
+    private MigrationSourceProfiles sourceProfiles;
+
 
     protected Logger logger = LogManager.getLogger(ImportVmTasksManagerImpl.class);
     private static final String V2K_STATUS_PREFIX = "[V2K] ";
@@ -249,6 +252,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
                 throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Cannot clear import VM task credentials while the task is running");
             }
             boolean removed = removeImportVMTaskSourceCredentials(task);
+            if (sourceProfiles != null) sourceProfiles.clearTask(task.getUuid());
             appendImportVMTaskEvent(task, EVENT_TYPE_ACTION, null, removed ? "Cleared import VM task credentials" : "No import VM task credentials to clear",
                     actionPayload(action));
             return createImportVMTaskResponse(importVMTaskDao.findById(task.getId()));
@@ -688,6 +692,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         setAblestackV2KStatus(response, task);
         setAblestackN2KStatus(response, task, reconcileN2K);
         response.setCredentialState(getCredentialState(task));
+        if (sourceProfiles != null && isAblestackImportTask(task)) sourceProfiles.describeTask(task.getUuid(), response);
         response.setAvailableActions(getAvailableActions(task));
 
         Date updated = task.getUpdated();

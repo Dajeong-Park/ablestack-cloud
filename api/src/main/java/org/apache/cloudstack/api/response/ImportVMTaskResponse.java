@@ -195,6 +195,19 @@ public class ImportVMTaskResponse extends BaseResponse {
     @SerializedName("credentialstate")
     @Param(description = "the source credential state for the import task")
     private String credentialState;
+    @SerializedName("sourcecredentialid")
+    private String sourceCredentialId;
+    @SerializedName("sourcecredentialrevision")
+    private Long sourceCredentialRevision;
+    @SerializedName("sourcecredentialendpoint")
+    private String sourceCredentialEndpoint;
+
+    public void setSourceCredentialReference(String id, long revision, String endpoint) {
+        sourceCredentialId = id;
+        sourceCredentialRevision = revision;
+        sourceCredentialEndpoint = endpoint;
+    }
+
 
     @SerializedName("availableactions")
     @Param(description = "the currently available task actions")

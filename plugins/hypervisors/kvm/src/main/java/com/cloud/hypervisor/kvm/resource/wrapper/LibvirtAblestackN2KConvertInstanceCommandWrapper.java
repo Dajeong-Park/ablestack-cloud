@@ -40,6 +40,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @ResourceWrapper(handles = AblestackN2KConvertInstanceCommand.class)
@@ -173,8 +174,10 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
             String logPrefix = String.format("(%s) ablestack_n2k run progress", cmd.getVmName());
             OutputInterpreter outputLogger = new CapturingLineByLineOutputLogger(logPrefix);
             AblestackSourceGuestCredentials guestCredentials = cmd.getSourceGuestCredentials();
-            String result = guestCredentials == null ? script.execute(outputLogger)
-                    : script.execute(outputLogger, guestCredentials.toEnvironment("N2K"));
+            Map<String, String> environment = guestCredentials == null ? new java.util.HashMap<>()
+                    : new java.util.HashMap<>(guestCredentials.toEnvironment("N2K"));
+            applySourceCertificate(cmd.getSourceCertificate(), cmd.getWorkdir(), environment);
+            String result = environment.isEmpty() ? script.execute(outputLogger) : script.execute(outputLogger, environment);
             int exitValue = script.getExitValue();
             if (exitValue != 0) {
                 return new Answer(cmd, false, StringUtils.defaultIfBlank(result,
@@ -288,4 +291,15 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
         }
     }
 
+
+    private void applySourceCertificate(String pem, String workdir, Map<String, String> environment) throws IOException {
+        if (pem == null) return;
+        Path certificate = Path.of(workdir, "source-ca.pem");
+        Files.writeString(certificate, pem);
+        Files.setPosixFilePermissions(certificate, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        environment.put("GOVC_TLS_CA_CERTS", certificate.toString());
+        environment.put("SSL_CERT_FILE", certificate.toString());
+        environment.put("REQUESTS_CA_BUNDLE", certificate.toString());
+        environment.put("CURL_CA_BUNDLE", certificate.toString());
+    }
 }

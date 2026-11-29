@@ -266,9 +266,19 @@
       </a-descriptions>
       <a-form v-if="actionConfirmVisible && ['resume', 'retryfromstart'].includes(selectedAction?.key)" layout="vertical">
         <migration-guest-credentials ref="reentryGuest" :nutanix="isN2KTask(actionTask)" :optional="selectedAction.key === 'resume'" />
+        <template v-if="actionTask?.sourcecredentialid">
+          <p>{{ $t('label.source.credential.task.reuse') }}</p>
+          <MigrationSourceCredentialPicker
+            v-model:value="replacementSource"
+            optional
+            :provider="actionTask.sourceprovider"
+            :same-endpoint="actionTask.sourcecredentialendpoint"
+            :zone-id="actionTask.zoneid" />
+        </template>
       </a-form>
     </a-modal>
     <a-modal
+      v-if="phase2Visible"
       :visible="phase2Visible"
       :title="$t('label.phase2.execute')"
       :okText="$t('label.ok')"
@@ -282,13 +292,21 @@
         style="margin-bottom: 12px" />
       <a-form layout="vertical">
         <migration-guest-credentials v-if="phase2Visible" ref="phase2Guest" :nutanix="isN2KTask(phase2Task)" />
-        <a-form-item :label="phase2EndpointLabel">
+        <template v-if="phase2Task?.sourcecredentialid">
+          <MigrationSourceCredentialPicker
+            v-model:value="replacementSource"
+            optional
+            :provider="phase2Task.sourceprovider"
+            :same-endpoint="phase2Task.sourcecredentialendpoint"
+            :zone-id="phase2Task.zoneid" />
+        </template>
+        <a-form-item v-if="!phase2Task?.sourcecredentialid" :label="phase2EndpointLabel">
           <a-input v-model:value="phase2Form.endpoint" />
         </a-form-item>
-        <a-form-item :label="$t('label.username')">
+        <a-form-item v-if="!phase2Task?.sourcecredentialid" :label="$t('label.username')">
           <a-input v-model:value="phase2Form.username" />
         </a-form-item>
-        <a-form-item :label="$t('label.password')">
+        <a-form-item v-if="!phase2Task?.sourcecredentialid" :label="$t('label.password')">
           <a-input-password v-model:value="phase2Form.password" />
         </a-form-item>
         <a-form-item v-if="isN2KTask(phase2Task)" :label="$t('label.source.api')">
@@ -311,7 +329,7 @@
             :precision="0"
             style="width: 100%" />
         </a-form-item>
-        <a-form-item v-if="isN2KTask(phase2Task)" :label="$t('label.skip.tls.verify')">
+        <a-form-item v-if="isN2KTask(phase2Task) && !phase2Task?.sourcecredentialid" :label="$t('label.skip.tls.verify')">
           <a-switch v-model:checked="phase2Form.insecure" />
         </a-form-item>
       </a-form>
@@ -324,6 +342,7 @@ import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import { getAPI, postAPI } from '@/api'
 import { Empty } from 'ant-design-vue'
 import MigrationGuestCredentials from './MigrationGuestCredentials.vue'
+import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
 import Status from '@/components/widgets/Status'
 import MoldListTable from '@/components/view/MoldListTable.vue'
 import MoldListPagination from '@/components/view/MoldListPagination.vue'
@@ -335,6 +354,7 @@ export default {
   components: {
     Empty,
     MigrationGuestCredentials,
+    MigrationSourceCredentialPicker,
     MoldListTable,
     MoldListPagination,
     TableOverflowText,
@@ -474,6 +494,7 @@ export default {
       taskEvents: [],
       eventsLoading: false,
       phase2Visible: false,
+      replacementSource: undefined,
       phase2Task: null,
       phase2Form: {
         endpoint: '',
@@ -570,6 +591,7 @@ export default {
       this.phase2Visible = true
     },
     closePhase2Modal () {
+      this.replacementSource = undefined
       this.phase2Visible = false
       this.phase2Task = null
       this.phase2Form.password = ''
@@ -577,16 +599,18 @@ export default {
     confirmPhase2 () {
       const guest = this.$refs.phase2Guest.parameters()
       if (!guest) return
-      const credential = { guest }
-      if (this.phase2Form.endpoint) credential.endpoint = this.phase2Form.endpoint
-      if (this.phase2Form.username) credential.username = this.phase2Form.username
-      if (this.phase2Form.password) credential.password = this.phase2Form.password
+      const credential = { guest, selection: this.replacementSource }
+      if (!this.phase2Task.sourcecredentialid) {
+        if (this.phase2Form.endpoint) credential.endpoint = this.phase2Form.endpoint
+        if (this.phase2Form.username) credential.username = this.phase2Form.username
+        if (this.phase2Form.password) credential.password = this.phase2Form.password
+      }
       if (this.isN2KTask(this.phase2Task)) {
         credential.sourceapi = 'v3'
         if (this.phase2Form.starttargetvm !== null && this.phase2Form.starttargetvm !== undefined) {
           credential.starttargetvm = this.phase2Form.starttargetvm
         }
-        credential.insecure = this.phase2Form.insecure !== false
+        if (!this.phase2Task.sourcecredentialid) credential.insecure = this.phase2Form.insecure !== false
         const retentionDays = Number(this.phase2Form.retentiondays || 14)
         if (!Number.isFinite(retentionDays) || retentionDays < 1) {
           this.$notification.error({
@@ -697,6 +721,7 @@ export default {
       this.actionConfirmVisible = true
     },
     closeActionConfirm () {
+      this.replacementSource = undefined
       this.actionConfirmVisible = false
       this.actionConfirmLoading = false
       this.actionTask = null
@@ -753,7 +778,11 @@ export default {
       }
       if (isN2KTask) {
         params.sourceapi = 'v3'
-        params.insecure = true
+        if (!record.sourcecredentialid) params.insecure = true
+      }
+      if (this.replacementSource) {
+        params.sourcecredentialid = this.replacementSource.id
+        params.sourcecredentialrevision = this.replacementSource.revision
       }
       postAPI(importApi, params).then(() => {
         this.closeActionConfirm()
