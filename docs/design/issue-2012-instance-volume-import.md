@@ -31,7 +31,19 @@ under the License.
 
 현재 `ui/src/config/section/tools.js`의 `manageinstances`와 `managevolumes`가 분리되어 있다. `ManageInstances.vue`, `ImportUnmanagedInstance.vue`와 `ManageVolumes.vue`가 각 화면을 구성한다. `VolumeImportUnmanageManagerImpl`은 조회와 등록을 KVM의 `LibvirtGetVolumesOnStorageCommandWrapper`를 통해 수행한다. Agent는 QCOW2/RAW를 조사하고 RBD 풀에서는 RBD 경로를 구성한다. 응답은 `storagetype`, `format`, `size`, `virtualsize`를 이미 보낸다. 실제 3종 이미지의 등록·부팅·관리 해제는 아래 시험에서 확인한다.
 
-## UI
+## 작업 목록 첫 화면과 공통 작업 이력
+
+[#2021](https://github.com/ablecloud-team/ablestack-cloud/issues/2021)에서 아래 초기 UI의 탭 배치를 개정한다. 메뉴 진입 시 공통 작업 목록을 기본으로 열고 가상머신 표준 도구 모음에서 가져오기 기능을 실행한다. VMware는 아이콘과 텍스트가 있는 라운드 버튼이다. Nutanix, KVM, 저장소 이미지, 볼륨, 인스턴스 관리 해제·지정은 아이콘으로 표시되고 그 뒤에 검색 필터와 검색 상자가 온다.
+
+VMware·Nutanix의 기존 이관 작업과 KVM·이미지·볼륨·관리 작업의 새 기록을 동일한 서버 목록에 표시한다. 기존 이관은 원래 작업 UUID로 단계와 진행률을 갱신한다. 다른 작업은 접수 및 상태 변경을 서버에서 기록한다. 작업 유형·상태·키워드 필터는 전체 목록에 대해 페이지네이션보다 먼저 적용한다. 자세한 작업 유형, 호환성, 조회·저장 계약 및 검증 기준은 이슈에 있다.
+
+| 라이트 모드 | 다크 모드 |
+| --- | --- |
+| [라이트 목업](assets/issue-2021/import-tasks-light.png) | [다크 목업](assets/issue-2021/import-tasks-dark.png) |
+
+## 초기 UI 설계
+
+다음은 통합 당시 설계다. 첫 화면과 액션의 진입 위치는 위 개정안의 기준을 적용한다.
 
 - **인스턴스 가져오기** 탭은 VMware(V2K)·Nutanix(N2K) 이관과 Mold 비관리 VM·원격 KVM·로컬 QCOW/RAW·공유 QCOW/RAW 등록으로 진입한다. 원본, 대상, 원본 VM 또는 디스크 정보, 인스턴스 설정, 검토·실행 순으로 진행한다. 검토에는 실제 검사 형식, 디스크 용량·대상 풀, NIC 매핑을 표시한다. 확장자로 형식 후보를 안내하되 서버 관측을 최종 결과로 사용한다.
 - VMware 비관리 VM 등록 진입점과 선택 옵션을 UI에서 제거한다. 기존 URL, 책갈피 및 직접 진입으로 해당 폼이 열리지 않는지 확인한다. VMware 이관과 기존 비관리 VM API 호출을 별도로 회귀 검증한다.
