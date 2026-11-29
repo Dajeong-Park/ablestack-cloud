@@ -38,7 +38,7 @@ import org.apache.commons.lang3.StringUtils;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.19.0")
-public class ImportUnmanagedInstanceForAblestackV2KCmd extends ImportVmCmd {
+public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigrationImportCmd {
 
     private static final String DEFAULT_SPLIT_MODE = "phase1";
 

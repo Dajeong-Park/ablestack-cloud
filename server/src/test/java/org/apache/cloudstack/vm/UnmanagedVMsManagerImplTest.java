@@ -469,6 +469,26 @@ public class UnmanagedVMsManagerImplTest {
     }
 
     @Test
+    public void startAblestackV2KConversionAcceptsSuccessfulAgentAnswer() throws Exception {
+        Command command = mock(Command.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(agentManager.send(1L, command)).thenReturn(new Answer(command, true, "worker started"));
+
+        unmanagedVMsManager.startAblestackV2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void startAblestackV2KConversionRejectsUnsuccessfulAgentAnswer() throws Exception {
+        Command command = mock(Command.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(agentManager.send(1L, command)).thenReturn(new Answer(command, false, "worker failed"));
+
+        unmanagedVMsManager.startAblestackV2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test
     public void startAblestackN2KConversionAcceptsSuccessfulAgentAnswer() throws Exception {
         Command command = mock(Command.class);
         HostVO host = mock(HostVO.class);

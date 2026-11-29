@@ -23,7 +23,10 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String vmName;
     private String prismEndpoint;
     private String username;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String password;
+    @LogLevel(LogLevel.Log4jLevel.Off)
+    private AblestackSourceGuestCredentials sourceGuestCredentials;
     private DataStoreTO targetStorageLocation;
     private String splitMode;
     private String sourceApi;
@@ -36,7 +39,9 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String targetDestinationPath;
     private String targetProvider;
     private String cloudEndpoint;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudApiKey;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudSecretKey;
     private String cloudZoneId;
     private String cloudServiceOfferingId;
@@ -69,6 +74,14 @@ public class AblestackN2KConvertInstanceCommand extends Command {
         this.sourceApi = sourceApi;
         this.insecure = insecure;
         this.workdir = workdir;
+    }
+
+    public AblestackSourceGuestCredentials getSourceGuestCredentials() {
+        return sourceGuestCredentials;
+    }
+
+    public void setSourceGuestCredentials(AblestackSourceGuestCredentials sourceGuestCredentials) {
+        this.sourceGuestCredentials = sourceGuestCredentials;
     }
 
     public String getVmName() {

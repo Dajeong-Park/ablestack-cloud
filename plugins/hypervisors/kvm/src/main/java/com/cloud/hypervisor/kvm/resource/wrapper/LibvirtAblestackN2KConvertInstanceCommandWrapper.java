@@ -17,6 +17,7 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import com.cloud.agent.api.AblestackN2KConvertInstanceCommand;
+import com.cloud.agent.api.AblestackSourceGuestCredentials;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.NfsTO;
@@ -171,7 +172,9 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
 
             String logPrefix = String.format("(%s) ablestack_n2k run progress", cmd.getVmName());
             OutputInterpreter outputLogger = new CapturingLineByLineOutputLogger(logPrefix);
-            String result = script.execute(outputLogger);
+            AblestackSourceGuestCredentials guestCredentials = cmd.getSourceGuestCredentials();
+            String result = guestCredentials == null ? script.execute(outputLogger)
+                    : script.execute(outputLogger, guestCredentials.toEnvironment("N2K"));
             int exitValue = script.getExitValue();
             if (exitValue != 0) {
                 return new Answer(cmd, false, StringUtils.defaultIfBlank(result,

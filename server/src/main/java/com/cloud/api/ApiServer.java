@@ -66,6 +66,7 @@ import io.opentelemetry.instrumentation.annotations.WithSpan;
 
 import com.cloud.cluster.ManagementServerHostVO;
 import com.cloud.cluster.dao.ManagementServerHostDao;
+import com.cloud.utils.crypt.EncryptionSecretKeyChecker;
 import com.cloud.utils.Ternary;
 import com.cloud.projects.Project;
 import com.cloud.user.Account;
@@ -94,6 +95,7 @@ import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.auth.APIAuthenticationManager;
+import org.apache.cloudstack.api.command.admin.vm.AblestackMigrationImportCmd;
 import org.apache.cloudstack.api.command.admin.host.ListHostsCmd;
 import org.apache.cloudstack.api.command.admin.router.ListRoutersCmd;
 import org.apache.cloudstack.api.command.admin.storage.ListStoragePoolsCmd;
@@ -905,6 +907,14 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             // Extract the uuid before params are processed and id reflects internal db id
             objectUuid = params.get(ApiConstants.ID);
             dispatchChainFactory.getStandardDispatchChain().dispatch(new DispatchTask(asyncCmd, params));
+        }
+
+        if (asyncCmd instanceof AblestackMigrationImportCmd) {
+            AblestackMigrationImportCmd migration = (AblestackMigrationImportCmd) asyncCmd;
+            migration.validateSourceGuestCredentials();
+            if (migration.getSourceGuestPassword() != null && !EncryptionSecretKeyChecker.useEncryption()) {
+                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Source guest credentials require encrypted asynchronous jobs");
+            }
         }
 
         if (callerUserId != null) {

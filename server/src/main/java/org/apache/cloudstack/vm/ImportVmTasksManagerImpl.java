@@ -672,7 +672,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             return;
         }
 
-        AblestackV2KStatusCommand statusCommand = new AblestackV2KStatusCommand(task.getSourceVMName());
+        AblestackV2KStatusCommand statusCommand = new AblestackV2KStatusCommand(task.getSourceVMName(), task.getWorkdir());
         statusCommand.setWait(30);
         try {
             Answer answer = agentManager.send(host.getId(), statusCommand);

@@ -210,6 +210,9 @@
         <a-descriptions-item :label="$t('label.state')">{{ actionTask.state || '-' }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.phase')">{{ actionTask.phase || actionTask.currentphase || '-' }}</a-descriptions-item>
       </a-descriptions>
+      <a-form v-if="actionConfirmVisible && ['resume', 'retryfromstart'].includes(selectedAction?.key)" layout="vertical">
+        <migration-guest-credentials ref="reentryGuest" :nutanix="isN2KTask(actionTask)" :optional="selectedAction.key === 'resume'" />
+      </a-form>
     </a-modal>
     <a-modal
       :visible="phase2Visible"
@@ -217,13 +220,14 @@
       :okText="$t('label.ok')"
       :cancelText="$t('label.cancel')"
       @ok="confirmPhase2"
-      @cancel="phase2Visible = false">
+      @cancel="closePhase2Modal">
       <a-alert
         type="info"
         :showIcon="true"
         :message="$t('message.phase2.credential.reuse')"
         style="margin-bottom: 12px" />
       <a-form layout="vertical">
+        <migration-guest-credentials v-if="phase2Visible" ref="phase2Guest" :nutanix="isN2KTask(phase2Task)" />
         <a-form-item :label="phase2EndpointLabel">
           <a-input v-model:value="phase2Form.endpoint" />
         </a-form-item>
@@ -264,12 +268,14 @@
 <script>
 import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import { getAPI, postAPI } from '@/api'
+import MigrationGuestCredentials from './MigrationGuestCredentials.vue'
 import Status from '@/components/widgets/Status'
 
 export default {
   name: 'ImportVmTasks',
   directives: { scrollActivity },
   components: {
+    MigrationGuestCredentials,
     Status
   },
   props: {
@@ -468,8 +474,15 @@ export default {
       }
       this.phase2Visible = true
     },
+    closePhase2Modal () {
+      this.phase2Visible = false
+      this.phase2Task = null
+      this.phase2Form.password = ''
+    },
     confirmPhase2 () {
-      const credential = {}
+      const guest = this.$refs.phase2Guest.parameters()
+      if (!guest) return
+      const credential = { guest }
       if (this.phase2Form.endpoint) credential.endpoint = this.phase2Form.endpoint
       if (this.phase2Form.username) credential.username = this.phase2Form.username
       if (this.phase2Form.password) credential.password = this.phase2Form.password
@@ -489,11 +502,9 @@ export default {
         }
         credential.retentionseconds = Math.round(retentionDays * 24 * 60 * 60)
       }
-      this.phase2Visible = false
-      this.$emit('start-phase2', {
-        task: this.phase2Task,
-        credential
-      })
+      const task = this.phase2Task
+      this.closePhase2Modal()
+      this.$emit('start-phase2', { task, credential })
     },
     openTaskDetail (record) {
       this.selectedTask = record
@@ -618,11 +629,17 @@ export default {
       })
     },
     submitImportTaskReentryAction (record, action) {
+      const guest = this.$refs.reentryGuest.parameters()
+      if (!guest) {
+        this.actionConfirmLoading = false
+        return
+      }
       const isN2KTask = this.isN2KTask(record)
       const importApi = isN2KTask ? 'importUnmanagedInstanceForAblestackN2K' : 'importUnmanagedInstanceForAblestackV2K'
       const params = {
         importvmtaskid: record.id,
         taskaction: action.key,
+        ...guest,
         split: record.currentphase === 'phase2' || String(record.migrationstep || record.v2kstep || '').toLowerCase().includes('phase2') ? 'phase2' : 'phase1',
         zoneid: record.zoneid,
         clusterid: record.clusterid,

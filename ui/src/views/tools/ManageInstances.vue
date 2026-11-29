@@ -1560,6 +1560,7 @@ export default {
       const responseKey = isN2KTask ? 'importunmanagedinstanceforablestackn2kresponse' : 'importunmanagedinstanceforablestackv2kresponse'
       const params = {
         importvmtaskid: taskRecord.id,
+        ...credential.guest,
         split: 'phase2',
         zoneid: taskRecord.zoneid,
         clusterid: taskRecord.clusterid,

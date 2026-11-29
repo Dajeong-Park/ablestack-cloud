@@ -8178,30 +8178,29 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
      */
     public String copyVolume(String srcIp, String username, String password, String localDir, String remoteFile, String tmpPath, int timeoutInSecs) {
         String outputFile = UUID.randomUUID().toString();
+        String temporaryFile = Paths.get(tmpPath, outputFile).toString();
+        String quotedTemporaryFile = shellQuote(temporaryFile);
         try {
-            StringBuilder command = new StringBuilder("qemu-img convert -O qcow2 ");
-            command.append(remoteFile);
-            command.append(" " + tmpPath);
-            command.append(outputFile);
-            logger.debug(String.format("Converting remote disk file: %s, output file: %s%s (timeout: %d secs)", remoteFile, tmpPath, outputFile, timeoutInSecs));
-            SshHelper.sshExecute(srcIp, 22, username, null, password, command.toString(), timeoutInSecs * 1000);
-            logger.debug("Copying converted remote disk file " + outputFile + " to: " + localDir);
-            SshHelper.scpFrom(srcIp, 22, username, null, password, localDir, tmpPath + outputFile);
-            logger.debug("Successfully copied converted remote disk file to: " + localDir + "/" + outputFile);
+            String command = "umask 077; qemu-img convert -O qcow2 -- " + shellQuote(remoteFile) + " " + quotedTemporaryFile;
+            logger.debug("Converting remote disk file {} to {} (timeout: {} seconds)", remoteFile, temporaryFile, timeoutInSecs);
+            Pair<Boolean, String> conversion = SshHelper.sshExecute(srcIp, 22, username, null, password, command, timeoutInSecs * 1000);
+            if (!Boolean.TRUE.equals(conversion.first())) {
+                throw new CloudRuntimeException("Remote disk conversion failed: " + conversion.second());
+            }
+            SshHelper.scpFrom(srcIp, 22, username, null, password, localDir, quotedTemporaryFile);
             return outputFile;
         } catch (Exception e) {
+            FileUtils.deleteQuietly(new File(localDir, outputFile));
+            throw new CloudRuntimeException("Unable to copy remote KVM disk", e);
+        } finally {
             try {
-                String deleteRemoteConvertedFileCmd = String.format("rm -f %s%s", tmpPath, outputFile);
-                SshHelper.sshExecute(srcIp, 22, username, null, password, deleteRemoteConvertedFileCmd);
-            } catch (Exception ignored) {
+                Pair<Boolean, String> cleanup = SshHelper.sshExecute(srcIp, 22, username, null, password, "rm -f -- " + quotedTemporaryFile);
+                if (!Boolean.TRUE.equals(cleanup.first())) {
+                    logger.warn("Unable to remove the temporary remote KVM disk {} from {}", temporaryFile, srcIp);
+                }
+            } catch (Exception e) {
+                logger.warn("Unable to remove the temporary remote KVM disk {} from {}", temporaryFile, srcIp, e);
             }
-
-            try {
-                FileUtils.deleteQuietly(new File(localDir + "/" + outputFile));
-            } catch (Exception ignored) {
-            }
-
-            throw new RuntimeException(e);
         }
     }
 

@@ -29,7 +29,6 @@ import com.cloud.hypervisor.kvm.resource.LibvirtDomainXMLParser;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
-import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VirtualMachine;
 import org.apache.cloudstack.vm.UnmanagedInstanceTO;
@@ -49,7 +48,8 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
     @Override
     public Answer execute(final GetRemoteVmsCommand command, final LibvirtComputingResource libvirtComputingResource) {
         String remoteIp = command.getRemoteIp();
-        String hypervisorURI = "qemu+tcp://" + remoteIp + "/system";
+        String transport = libvirtComputingResource.isHostSecured() ? "qemu+tls" : "qemu+tcp";
+        String hypervisorURI = String.format("%s://%s/system", transport, remoteIp);
         HashMap<String, UnmanagedInstanceTO> unmanagedInstances = new HashMap<>();
         try {
             Connect conn = LibvirtConnection.getConnection(hypervisorURI);
@@ -76,7 +76,7 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
         } catch (final LibvirtException e) {
             logger.error("Failed to list stopped VMs on remote host " + remoteIp + ", due to: " + e.getMessage(), e);
             if (e.getMessage().toLowerCase().contains("connection refused")) {
-                return new Answer(command, false, "Unable to connect to remote host " + remoteIp + ", please check the libvirtd tcp connectivity and retry");
+                return new Answer(command, false, "Unable to connect to remote host " + remoteIp + " over " + transport + ". Check the libvirt listener and retry.");
             }
             return new Answer(command, false, "Unable to list stopped VMs on remote host " + remoteIp + ", due to: " + e.getMessage());
         }
@@ -100,7 +100,7 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
             instance.setHypervisorType(Hypervisor.HypervisorType.KVM.name());
             instance.setPowerState(getPowerState(libvirtComputingResource.getVmState(conn,domain.getName())));
             instance.setNics(getUnmanagedInstanceNics(parser.getInterfaces()));
-            instance.setDisks(getUnmanagedInstanceDisks(parser.getDisks(),libvirtComputingResource, domain));
+            instance.setDisks(getUnmanagedInstanceDisks(parser.getDisks(), domain));
             instance.setVncPassword(parser.getVncPasswd() + "aaaaaaaaaaaaaa"); // Suffix back extra characters for DB compatibility
 
             return instance;
@@ -138,7 +138,6 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
     }
 
     private List<UnmanagedInstanceTO.Disk> getUnmanagedInstanceDisks(List<LibvirtVMDef.DiskDef> disksInfo,
-                                                                     LibvirtComputingResource libvirtComputingResource,
                                                                      Domain dm){
         final ArrayList<UnmanagedInstanceTO.Disk> disks = new ArrayList<>(disksInfo.size());
         int counter = 0;
@@ -164,28 +163,13 @@ public final class LibvirtGetRemoteVmsCommandWrapper extends CommandWrapper<GetR
             disk.setLabel(diskDef.getDiskLabel());
             disk.setController(diskDef.getBusType().toString());
 
-            Pair<String, String> sourceHostPath = getSourceHostPath(libvirtComputingResource, diskDef.getSourcePath());
-            if (sourceHostPath != null) {
-                disk.setDatastoreHost(sourceHostPath.first());
-                disk.setDatastorePath(sourceHostPath.second());
-            } else {
-                disk.setDatastorePath(diskDef.getSourcePath());
-                disk.setDatastoreHost(diskDef.getSourceHost());
-            }
+            disk.setDatastorePath(diskDef.getSourcePath());
+            disk.setDatastoreHost(diskDef.getSourceHost());
 
             disk.setDatastoreType(diskDef.getDiskType().toString());
             disk.setDatastorePort(diskDef.getSourceHostPort());
             disks.add(disk);
         }
         return disks;
-    }
-
-    private Pair<String, String> getSourceHostPath(LibvirtComputingResource libvirtComputingResource, String diskPath) {
-        int pathEnd = diskPath.lastIndexOf("/");
-        if (pathEnd >= 0) {
-            diskPath = diskPath.substring(0, pathEnd);
-            return libvirtComputingResource.getSourceHostPath(diskPath);
-        }
-        return null;
     }
 }

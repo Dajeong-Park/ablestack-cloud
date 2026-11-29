@@ -193,6 +193,11 @@
                 :showIcon="true"
                 :message="$t('label.ablestack.n2k.use')"
                 :description="$t('message.select.ablestack.n2k.primary.storage.migration')" />
+              <migration-guest-credentials
+                v-if="showAblestackCloudMigrationOptions"
+                :key="resource.id || resource.name"
+                ref="guestCredentials"
+                :nutanix="isAblestackN2KImport" />
               <a-form-item v-if="isAblestackN2KImport" name="starttargetvm" ref="starttargetvm">
                 <template #label>
                   <tooltip-label
@@ -579,6 +584,7 @@
 <script>
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import MigrationGuestCredentials from './MigrationGuestCredentials.vue'
 import _ from 'lodash'
 import InfoCard from '@/components/view/InfoCard'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
@@ -593,6 +599,7 @@ import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
 export default {
   name: 'ImportUnmanagedInstances',
   components: {
+    MigrationGuestCredentials,
     InfoCard,
     TooltipLabel,
     ComputeOfferingSelection,
@@ -1805,10 +1812,16 @@ export default {
             nicIpIndex++
           }
         }
+        if (useAblestackV2KWorkflow || useAblestackN2KWorkflow) {
+          const guest = this.$refs.guestCredentials.parameters()
+          if (!guest) return
+          Object.assign(params, guest)
+        }
         this.updateLoading(true)
         const name = params.name
         return new Promise((resolve, reject) => {
           postAPI(importapi, params).then(response => {
+            if (this.$refs.guestCredentials) this.$refs.guestCredentials.reset()
             var jobId
             if (importapi === 'importUnmanagedInstanceForAblestackV2K') {
               jobId = response.importunmanagedinstanceforablestackv2kresponse.jobid
@@ -1922,6 +1935,7 @@ export default {
       this.onAblestackV2KModeChange(this.form.useablestackv2k)
     },
     closeAction () {
+      if (this.$refs.guestCredentials) this.$refs.guestCredentials.reset()
       this.$emit('close-action')
     },
     isOfferingConstrained (serviceOffering) {

@@ -17,6 +17,7 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import com.cloud.agent.api.AblestackV2KConvertInstanceCommand;
+import com.cloud.agent.api.AblestackSourceGuestCredentials;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.NfsTO;
@@ -38,7 +39,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @ResourceWrapper(handles = AblestackV2KConvertInstanceCommand.class)
@@ -113,10 +116,13 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
         final String targetStoragePath = StringUtils.defaultIfBlank(cmd.getTargetDestinationPath(), getTargetStoragePath(cmd, targetStoragePool));
 
         try {
+            String workdir = CLOUD_TARGET_PROVIDER.equals(targetProvider)
+                    ? LibvirtAblestackV2KStatusCommandWrapper.resolveCloudTaskWorkdir(cmd.getWorkdir()) : cmd.getWorkdir();
+            cmd.setWorkdir(workdir);
             Path credentialFile = createV2KCredentialFile(cmd);
             Path cloudCredentialFile = createV2KCloudCredentialFile(cmd, targetProvider);
             Script script = new Script("ablestack_v2k", timeout, logger);
-            script.add("--workdir", cmd.getWorkdir());
+            script.add("--workdir", workdir);
             if (cmd.isResume()) {
                 script.add("--resume");
             }
@@ -151,7 +157,12 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
 
             String logPrefix = String.format("(%s) ablestack_v2k run progress", cmd.getVmName());
             OutputInterpreter.LineByLineOutputLogger outputLogger = new OutputInterpreter.LineByLineOutputLogger(logger, logPrefix);
-            String result = script.execute(outputLogger);
+            AblestackSourceGuestCredentials guestCredentials = cmd.getSourceGuestCredentials();
+            Map<String, String> environment = guestCredentials == null ? new HashMap<>() : guestCredentials.toEnvironment("V2K");
+            if (CLOUD_TARGET_PROVIDER.equals(targetProvider)) {
+                environment.put(LibvirtAblestackV2KStatusCommandWrapper.CLOUD_TASK_WORKDIR_ENV, workdir);
+            }
+            String result = environment.isEmpty() ? script.execute(outputLogger) : script.execute(outputLogger, environment);
             int exitValue = script.getExitValue();
             if (exitValue != 0) {
                 return new Answer(cmd, false, StringUtils.defaultIfBlank(result,

@@ -23,7 +23,10 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String vmName;
     private String vcenter;
     private String username;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String password;
+    @LogLevel(LogLevel.Log4jLevel.Off)
+    private AblestackSourceGuestCredentials sourceGuestCredentials;
     private DataStoreTO targetStorageLocation;
     private String splitMode;
     private String workdir;
@@ -34,7 +37,9 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String targetProfile;
     private String targetProvider;
     private String cloudEndpoint;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudApiKey;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudSecretKey;
     private String cloudZoneId;
     private String cloudServiceOfferingId;
@@ -61,6 +66,14 @@ public class AblestackV2KConvertInstanceCommand extends Command {
         this.password = password;
         this.targetStorageLocation = targetStorageLocation;
         this.splitMode = splitMode;
+    }
+
+    public AblestackSourceGuestCredentials getSourceGuestCredentials() {
+        return sourceGuestCredentials;
+    }
+
+    public void setSourceGuestCredentials(AblestackSourceGuestCredentials sourceGuestCredentials) {
+        this.sourceGuestCredentials = sourceGuestCredentials;
     }
 
     public String getVmName() {

@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,7 +44,13 @@ import java.util.stream.Stream;
 @ResourceWrapper(handles = AblestackV2KStatusCommand.class)
 public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<AblestackV2KStatusCommand, Answer, LibvirtComputingResource> {
 
-    private static final Path V2K_FLEET_ROOT = Path.of("/var/lib/ablestack-v2k/fleet");
+    static final String CLOUD_TASK_WORKDIR_ENV = "V2K_CLOUD_TASK_WORKDIR";
+    private static final Path V2K_WORK_ROOT = Path.of("/var/lib/ablestack-v2k");
+    private static final Path V2K_FLEET_ROOT = V2K_WORK_ROOT.resolve("fleet");
+
+    static String resolveCloudTaskWorkdir(String requested) {
+        return V2K_WORK_ROOT.resolve(requested).normalize().toString();
+    }
     private static final Pattern JSON_STRING_FIELD_PATTERN = Pattern.compile("\"%s\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern CLOUD_CUTOVER_COMPLETED_PATTERN = Pattern.compile("Cloud cutover completed:\\s*([0-9a-fA-F-]{36})");
     private static final String CLOUD_TARGET_PROVIDER = "ablestack-cloud";
@@ -56,12 +63,17 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
 
         final long timeout = (long) cmd.getWait() * 1000;
         Script script = new Script("ablestack_v2k", timeout, logger);
+        String workdirFilter = StringUtils.isBlank(cmd.getWorkdir()) ? null : resolveCloudTaskWorkdir(cmd.getWorkdir());
+        if (workdirFilter != null) {
+            script.add("--workdir", workdirFilter);
+        }
         script.add("status");
         script.add("--vm", cmd.getVmName());
         script.add("--json");
 
         OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
-        String result = script.execute(parser);
+        String result = workdirFilter == null ? script.execute(parser)
+                : script.execute(parser, Map.of(CLOUD_TASK_WORKDIR_ENV, workdirFilter));
         int exitValue = script.getExitValue();
         if (exitValue != 0) {
             return new AblestackV2KStatusAnswer(cmd, false,
@@ -70,8 +82,11 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
 
         String output = StringUtils.defaultIfBlank(parser.getLines(), StringUtils.defaultString(result));
         AblestackV2KStatusAnswer jsonAnswer = parseJsonStatus(cmd, output);
-        if (jsonAnswer != null) {
+        if (jsonAnswer != null && (workdirFilter == null || StringUtils.equals(workdirFilter, jsonAnswer.getWorkdir()))) {
             return jsonAnswer;
+        }
+        if (workdirFilter != null) {
+            return new AblestackV2KStatusAnswer(cmd, false, "No v2k status for the requested task workdir");
         }
 
         String[] lines = output.split("\\r?\\n");
