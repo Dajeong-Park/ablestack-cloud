@@ -4186,7 +4186,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             triggerAblestackV2KPhase2MonitoringInBackground(task.getUuid());
         } catch (RuntimeException e) {
             logger.error(String.format("Error while executing ablestack-v2k phase2 workflow for task %s", task.getUuid()), e);
-            cleanupAblestackV2KDomain(task, convertHost);
+            if (!isV2KRegistrationOnly(task)) {
+                cleanupAblestackV2KDomain(task, convertHost);
+            }
             importVmTasksManager.updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed, StringUtils.defaultIfBlank(e.getMessage(), "ablestack-v2k phase2 workflow failed"));
             throw e;
         }
@@ -4336,7 +4338,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                         if (latestTask != null && latestTask.getVmId() == null && latestTask.getState() == ImportVmTask.TaskState.Running) {
                             String errorMessage = StringUtils.defaultIfBlank(e.getMessage(), "ablestack-v2k phase2 background monitoring failed");
                             String description = buildDescriptionWithV2KStatusPrefix(latestTask.getDescription(), errorMessage);
-                            cleanupAblestackV2KDomain(latestTask);
+                            // Registration can be resumed with the same workdir and registered volumes.
+                            if (!isV2KRegistrationOnly(latestTask)) {
+                                cleanupAblestackV2KDomain(latestTask);
+                            }
                             importVmTasksManager.updateImportVMTaskErrorState(latestTask, ImportVmTask.TaskState.Failed, description);
                         }
                     } finally {

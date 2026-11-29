@@ -919,7 +919,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             return;
         }
 
-        if (previousTaskState != ImportVmTask.TaskState.Failed && taskState == ImportVmTask.TaskState.Failed) {
+        if (previousTaskState != ImportVmTask.TaskState.Failed && taskState == ImportVmTask.TaskState.Failed
+                && !ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(
+                        AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()))) {
             cleanupAblestackV2KDomain(task);
         }
 
