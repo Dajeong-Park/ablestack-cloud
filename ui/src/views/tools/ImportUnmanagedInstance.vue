@@ -2250,7 +2250,8 @@ export default {
   }
 
   > .migration-guest-fingerprint {
-    grid-column: 1 / -1;
+    grid-column-start: 1;
+    grid-column-end: -1;
   }
 
   .ant-form-item-label > label {
