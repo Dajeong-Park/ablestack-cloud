@@ -1157,7 +1157,7 @@ export default {
       return ''
     },
     resetGuestCredentials () {
-      this.$refs.guestCredentials?.reset()
+      if (this.$refs.guestCredentials) this.$refs.guestCredentials.reset()
     },
     initForm () {
       this.formRef = ref()
