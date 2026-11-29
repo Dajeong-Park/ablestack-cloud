@@ -2089,7 +2089,7 @@ export default {
   margin-bottom: 0;
 
   :deep(.ant-table-content) {
-    max-block-size: min(45vh, 30rem);
+    max-block-size: ~"min(45vh, 30rem)";
     overflow: auto;
   }
 
