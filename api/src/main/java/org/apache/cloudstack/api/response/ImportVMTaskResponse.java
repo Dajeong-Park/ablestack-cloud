@@ -564,6 +564,14 @@ public class ImportVMTaskResponse extends BaseResponse {
     @Param(description = "Guest configuration mode selected for this VMware V2K migration")
     private String guestConfigurationMode;
 
+    @SerializedName("keepsourcevmrunning")
+    @Param(description = "Whether the VMware source power state is retained for stopped registration")
+    private Boolean keepSourceVmRunning;
+
+    public void setKeepSourceVmRunning(boolean keepSourceVmRunning) {
+        this.keepSourceVmRunning = keepSourceVmRunning;
+    }
+
     @SerializedName("guestconfigurationstatus")
     @Param(description = "Guest verification outcome for this VMware V2K migration")
     private String guestConfigurationStatus;

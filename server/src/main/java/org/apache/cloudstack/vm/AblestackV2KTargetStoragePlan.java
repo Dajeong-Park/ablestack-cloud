@@ -24,6 +24,7 @@ import org.apache.commons.lang3.StringUtils;
 import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_CONFIGURATION_MODE;
 import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_PRESERVE;
 import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY;
+import static org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd.KEEP_SOURCE_VM_RUNNING;
 
 public class AblestackV2KTargetStoragePlan {
 
@@ -81,23 +82,33 @@ public class AblestackV2KTargetStoragePlan {
         return poolType;
     }
 
-    public static String guestConfigurationMode(String contextJson) {
+    private static JsonElement contextField(String contextJson, String name) {
         if (StringUtils.isNotBlank(contextJson)) {
             try {
-                JsonElement mode = new JsonParser().parse(contextJson).getAsJsonObject().get(GUEST_CONFIGURATION_MODE);
-                if (mode != null && mode.isJsonPrimitive() && GUEST_REGISTER_ONLY.equals(mode.getAsString())) {
-                    return GUEST_REGISTER_ONLY;
-                }
+                return new JsonParser().parse(contextJson).getAsJsonObject().get(name);
             } catch (IllegalStateException | com.google.gson.JsonParseException ignored) {
                 // Older or unreadable contexts must use the verification policy.
             }
         }
-        return GUEST_PRESERVE;
+        return null;
     }
 
-    public Map<String, String> toContextMap(String guestConfigurationMode) {
+    public static String guestConfigurationMode(String contextJson) {
+        JsonElement mode = contextField(contextJson, GUEST_CONFIGURATION_MODE);
+        return mode != null && mode.isJsonPrimitive() && GUEST_REGISTER_ONLY.equals(mode.getAsString()) ? GUEST_REGISTER_ONLY : GUEST_PRESERVE;
+    }
+
+    public static boolean keepSourceVmRunning(String contextJson) {
+        JsonElement keepPower = contextField(contextJson, KEEP_SOURCE_VM_RUNNING);
+        return keepPower != null && keepPower.isJsonPrimitive() && keepPower.getAsBoolean();
+    }
+
+    public Map<String, String> toContextMap(String guestConfigurationMode, boolean keepSourceVmRunning) {
         Map<String, String> context = toContextMap();
         context.put(GUEST_CONFIGURATION_MODE, guestConfigurationMode);
+        if (GUEST_REGISTER_ONLY.equals(guestConfigurationMode)) {
+            context.put(KEEP_SOURCE_VM_RUNNING, Boolean.toString(keepSourceVmRunning));
+        }
         return context;
     }
 

@@ -47,6 +47,7 @@ public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigratio
     public static final String GUEST_CONFIGURATION_MODE = "guestconfigurationmode";
     public static final String GUEST_PRESERVE = "preserve";
     public static final String GUEST_REGISTER_ONLY = "registeronly";
+    public static final String KEEP_SOURCE_VM_RUNNING = "keepsourcevmrunning";
 
     @Parameter(name = GUEST_CONFIGURATION_MODE, type = CommandType.STRING,
             description = "Guest configuration mode: preserve (default), or registeronly to register a stopped VM without guest verification")
@@ -54,6 +55,14 @@ public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigratio
 
     public String getGuestConfigurationMode() {
         return guestConfigurationMode;
+    }
+
+    @Parameter(name = KEEP_SOURCE_VM_RUNNING, type = CommandType.BOOLEAN,
+            description = "Keep the VMware source power state unchanged when importing a disk snapshot in registeronly mode")
+    private Boolean keepSourceVmRunning;
+
+    public Boolean getKeepSourceVmRunning() {
+        return keepSourceVmRunning;
     }
 
     @Parameter(name = "split",

@@ -3793,7 +3793,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), clusterName, sourceHostName, existingVcenterId, username, null, serviceOfferingDetails,
                     buildNicSelectionMap(nicNetworkMap, nicIpAddressMap), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), displayName,
-                    workdir, gson.toJson(targetStoragePlan.toContextMap(guestMode)));
+                    workdir, gson.toJson(targetStoragePlan.toContextMap(guestMode, Boolean.TRUE.equals(cmd.getKeepSourceVmRunning()))));
             importVmTasksManager.updateImportVMTaskV2KStep(importVMTask, ImportVmTask.V2KStep.Phase1_In_Progress);
             startVmwareInstanceToKVMUsingAblestackV2K(sourceVMName, sourceVMwareInstance, convertHost, targetStorageLocation,
                     vcenter, username, password, cmd.getSplitMode(), persistedImportTask.getCreated(), workdir, targetStoragePlan,
@@ -3818,6 +3818,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 : AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
         if (task != null && requested != null && !mode.equals(requested)) {
             throw new InvalidParameterValueException("The guest configuration mode is fixed for this migration task.");
+        }
+        Boolean keepPower = cmd.getKeepSourceVmRunning();
+        if (Boolean.TRUE.equals(keepPower) && !registerOnly.equals(mode)) {
+            throw new InvalidParameterValueException("Keeping the VMware source powered requires Mold registration only.");
+        }
+        if (task != null && keepPower != null && keepPower != AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson())) {
+            throw new InvalidParameterValueException("The VMware source power policy is fixed for this migration task.");
         }
         if (registerOnly.equals(mode) && (cmd.getSourceGuestUsername() != null || cmd.getSourceGuestPassword() != null)) {
             throw new InvalidParameterValueException("Mold registration only does not accept guest credentials.");
@@ -3961,6 +3968,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setCloudCpuSpeed(DEFAULT_CLOUD_CPU_SPEED);
         cmd.setCloudNicSelectionJson(importTask.getNicNetworkMap());
         cmd.setRegisterOnly(isV2KRegistrationOnly(importTask));
+        cmd.setKeepSourceVmRunning(cmd.isRegisterOnly() && AblestackV2KTargetStoragePlan.keepSourceVmRunning(importTask.getTargetContextJson()));
     }
 
     private String[] resolveAblestackCloudApiKeys(long userId) {
@@ -4277,7 +4285,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), task.getSourceClusterName(), task.getSourceHostName(), existingVcenterId, username, null,
                     getTaskServiceOfferingDetails(task), getTaskNicSelectionMap(task), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), targetVmName, workdir,
-                    gson.toJson(targetStoragePlan.toContextMap(guestMode)));
+                    gson.toJson(targetStoragePlan.toContextMap(guestMode,
+                            AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()))));
             task.setState(ImportVmTask.TaskState.Running);
             task.setVmId(null);
             task.setUpdated(DateUtil.now());

@@ -678,6 +678,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             String mode = AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
             response.setGuestConfigurationMode(mode);
             registrationOnly = ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(mode);
+            if (registrationOnly) {
+                response.setKeepSourceVmRunning(AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()));
+            }
             if (registrationOnly && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null) {
                 response.setGuestConfigurationStatus("SKIPPED");
             }

@@ -57,6 +57,15 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String cloudNetworkIds;
     private String cloudNicSelectionJson;
     private boolean registerOnly;
+    private boolean keepSourceVmRunning;
+
+    public boolean isKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
+
+    public void setKeepSourceVmRunning(boolean keepSourceVmRunning) {
+        this.keepSourceVmRunning = keepSourceVmRunning;
+    }
 
     public boolean isRegisterOnly() {
         return registerOnly;

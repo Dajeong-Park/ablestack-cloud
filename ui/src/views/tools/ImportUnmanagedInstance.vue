@@ -286,6 +286,15 @@
                   @handle-checkselectpair-change="updateSelectedKvmHostForConversion"
                 />
               </a-form-item>
+              <a-form-item v-if="registrationOnly" name="keepsourcevmrunning" class="vmware-source-power-option">
+                <a-checkbox v-model:checked="form.keepsourcevmrunning">{{ $t('label.vmware.import.source.power.keep') }}</a-checkbox>
+                <a-alert
+                  v-if="keepSourcePower"
+                  class="ablestack-import-alert vmware-source-power-note"
+                  type="info"
+                  show-icon
+                  :message="$t('message.vmware.import.source.power.keep')" />
+              </a-form-item>
               <a-form-item name="ablestackconverthostid" ref="ablestackconverthostid" v-if="showAblestackCloudMigrationOptions">
                 <check-box-select-pair
                   layout="vertical"
@@ -415,6 +424,7 @@
                   :minimumCpuspeed="isVmRunning ? resource.cpuspeed : null"
                   :minimumMemory="isVmRunning ? resource.memory : null"
                   :allowAllOfferings="selectedVmwareVcenter ? true : false"
+                  :hide-inheritance-note="vmwareStorageStage"
                   size="small"
                   @select-compute-item="($event) => updateComputeOffering($event)"
                   @handle-search-filter="($event) => fetchComputeOfferings($event)" />
@@ -441,20 +451,21 @@
               </a-form-item>
                   </div>
                 </section>
-                <section v-if="resourceDisks.length > 1" v-show="showWizardStage(4)" class="import-form-section">
+                <section v-if="resourceDisks.length > 1 || (vmwareStorageStage && resourceDisks.length === 1)" v-show="showWizardStage(4)" class="import-form-section">
                   <div class="import-form-section-header">
                     <hdd-outlined class="import-form-section-icon" />
                     <span>{{ $t('label.disk.selection') }}</span>
                   </div>
                   <div class="import-form-section-body">
-              <div v-if="resourceDisks.length > 1">
-                <a-form-item name="selection" ref="selection">
+              <div>
+                <a-form-item v-if="resourceDisks.length > 1" name="selection" ref="selection">
                   <template #label>
                     <tooltip-label :title="$t('label.disk.selection')" :tooltip="apiParams.datadiskofferinglist.description"/>
                   </template>
                 </a-form-item>
                 <a-form-item name="rootdiskid" ref="rootdiskid" :label="$t('label.select.root.disk')">
                   <a-select
+                    v-if="resourceDisks.length > 1"
                     v-model:value="form.rootdiskid"
                     defaultActiveFirstOption
                     showSearch
@@ -468,6 +479,7 @@
                     </a-select-option>
                   </a-select>
                   <a-table
+                    v-if="resourceDisks.length > 1"
                     :columns="selectedRootDiskColumns"
                     :dataSource="selectedRootDiskSources"
                     :pagination="false">
@@ -482,8 +494,16 @@
                       </template>
                     </template>
                   </a-table>
+                  <div v-else>{{ resourceDisks[0].label || resourceDisks[0].id }} · {{ getDiskCapacityLabel(resourceDisks[0].capacity) }}</div>
+                  <a-alert
+                    v-if="vmwareStorageStage && computeOffering?.diskofferingid"
+                    class="vmware-root-disk-policy ablestack-import-alert"
+                    type="info"
+                    show-icon
+                    :message="$t('message.vmware.import.root.disk.policy')" />
                 </a-form-item>
                 <multi-disk-selection
+                  v-if="resourceDisks.length > 1"
                   :items="dataDisks"
                   :zoneId="cluster.zoneid"
                   :selectionEnabled="false"
@@ -526,8 +546,15 @@
                     </a-form-item>
                   </a-col>
                 </a-row>
+                <a-alert
+                  v-if="showSourceAddresses || keepSourcePower"
+                  class="import-form-alert ablestack-import-alert"
+                  type="info"
+                  show-icon
+                  :message="$t(showSourceAddresses ? 'message.vmware.import.source.ip.observed' : 'message.vmware.import.source.power.network')" />
                 <multi-network-selection
                   :items="nics"
+                  :show-source-addresses="showSourceAddresses"
                   :zoneId="cluster.zoneid"
                   :domainid="form.domainid"
                   :account="form.account"
@@ -847,6 +874,9 @@ export default {
           this.$t(this.registrationOnly ? 'label.vmware.import.guest.registeronly' : 'label.vmware.import.guest.preserve')
         ]] : []),
         ...(this.registrationOnly ? [[
+          'label.vmware.import.source.power',
+          this.$t(this.keepSourcePower ? 'label.vmware.import.source.power.kept' : 'label.vmware.import.source.power.default')
+        ], [
           'label.vmware.import.guest.verification',
           this.$t('message.vmware.import.guest.registeronly')
         ]] : form.useablestackv2k ? [['label.migration.source.guest.credentials', this.$t('label.vmware.import.guest.saved')]] : [])
@@ -864,6 +894,15 @@ export default {
     registrationOnly () {
       return this.showAblestackCloudMigrationOptions && !this.isAblestackN2KImport &&
         this.form?.guestconfigurationmode === 'registeronly'
+    },
+    vmwareStorageStage () {
+      return this.staged && this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter
+    },
+    keepSourcePower () {
+      return this.registrationOnly && this.form?.keepsourcevmrunning === true
+    },
+    showSourceAddresses () {
+      return this.vmwareStorageStage && this.form?.useablestackv2k && this.form.guestconfigurationmode === 'preserve'
     },
     showVmwareConversionOptions () {
       return this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter && !this.form?.useablestackv2k
@@ -1125,6 +1164,9 @@ export default {
         }
       }
     },
+    'resource.name' () { this.resetGuestCredentials() },
+    'savedSource.id' () { this.resetGuestCredentials() },
+    'savedSource.revision' () { this.resetGuestCredentials() },
     'resource.guestOsMappings' (mappings) {
       if (mappings && mappings.length > 0) {
         this.form.osid = mappings[0].ostypeid
@@ -1157,6 +1199,7 @@ export default {
       return ''
     },
     resetGuestCredentials () {
+      if (this.form) this.form.keepsourcevmrunning = false
       if (this.$refs.guestCredentials) this.$refs.guestCredentials.reset()
     },
     initForm () {
@@ -1170,6 +1213,7 @@ export default {
         forceconverttopool: this.switches.forceConvertToPool,
         useablestackv2k: this.defaultUseAblestackV2K(),
         guestconfigurationmode: 'preserve',
+        keepsourcevmrunning: false,
         starttargetvm: true,
         n2kretentiondays: 14,
         domainid: null,
@@ -1623,6 +1667,8 @@ export default {
     onAblestackV2KModeChange (e) {
       const useAblestackV2K = typeof e === 'boolean' ? e : (e?.target?.value ?? this.form.useablestackv2k)
       if (!useAblestackV2K) {
+        this.form.guestconfigurationmode = 'preserve'
+        this.resetGuestCredentials()
         if (this.form.usevddk) {
           this.onUseVddkChange(true, false)
         }
@@ -1957,6 +2003,7 @@ export default {
         }
         if (useAblestackV2KWorkflow) {
           params.guestconfigurationmode = this.form.guestconfigurationmode
+          if (this.registrationOnly) params.keepsourcevmrunning = this.keepSourcePower
         }
         if ((useAblestackV2KWorkflow && !this.registrationOnly) || useAblestackN2KWorkflow) {
           const guest = this.$refs.guestCredentials.parameters()
@@ -2068,6 +2115,8 @@ export default {
       this.form.usevddk = false
       this.form.forceconverttopool = false
       this.form.forcemstoimportvmfiles = false
+      this.form.guestconfigurationmode = 'preserve'
+      this.resetGuestCredentials()
       this.form.starttargetvm = true
       this.form.n2kretentiondays = 14
       this.userModifiedVddkSetting = false
@@ -2098,6 +2147,12 @@ export default {
 </script>
 
 <style lang="less">
+.vmware-source-power-note,
+.vmware-root-disk-policy {
+  margin-block-start: 8px;
+  word-break: keep-all;
+}
+
 @import url('../../style/index');
 .ant-table-selection-column {
   // Fix for the table header if the row selection use radio buttons instead of checkboxes

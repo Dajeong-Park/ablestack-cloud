@@ -110,6 +110,9 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             return new Answer(cmd, false, "Missing required parameter(s) for ablestack_v2k command: " + String.join(", ", missingParams));
         }
 
+        if (cmd.isKeepSourceVmRunning() && !cmd.isRegisterOnly()) {
+            return new Answer(cmd, false, "Keeping the VMware source powered requires Mold registration only.");
+        }
         if (cmd.isRegisterOnly()) {
             Script help = new Script("ablestack_v2k", 10000L, logger);
             help.add("run");
@@ -119,6 +122,9 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             if (!CLOUD_TARGET_PROVIDER.equals(targetProvider) || help.getExitValue() != 0
                     || !StringUtils.contains(capabilities.getLines(), "--register-only")) {
                 return new Answer(cmd, false, "The selected V2K worker does not support Mold registration only.");
+            }
+            if (cmd.isKeepSourceVmRunning() && !StringUtils.contains(capabilities.getLines(), "--keep-source-vm-running")) {
+                return new Answer(cmd, false, "The selected V2K worker does not support registering a snapshot while preserving VMware power.");
             }
         }
 
@@ -144,7 +150,11 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             script.add("--cred-file", credentialFile.toString());
             script.add("--dst", targetStoragePath);
             script.add("--split", StringUtils.defaultIfBlank(cmd.getSplitMode(), "phase1"));
-            script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            if (cmd.isKeepSourceVmRunning()) {
+                script.add("--keep-source-vm-running");
+            } else {
+                script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            }
             if (cmd.isRegisterOnly()) {
                 script.add("--register-only");
             }

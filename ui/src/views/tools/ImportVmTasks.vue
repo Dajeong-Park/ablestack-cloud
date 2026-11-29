@@ -222,6 +222,9 @@
         <a-descriptions-item v-if="selectedTask.guestconfigurationmode" :label="$t('label.vmware.import.guest.mode')">
           {{ $t('label.vmware.import.guest.' + selectedTask.guestconfigurationmode) }}
         </a-descriptions-item>
+        <a-descriptions-item v-if="isRegistrationOnly(selectedTask)" :label="$t('label.vmware.import.source.power')">
+          {{ $t(sourcePowerPolicyLabel(selectedTask)) }}
+        </a-descriptions-item>
         <a-descriptions-item v-if="selectedTask.guestconfigurationstatus === 'SKIPPED'" :label="$t('label.vmware.import.guest.verification')">
           {{ $t('label.vmware.import.guest.skipped') }}
         </a-descriptions-item>
@@ -279,7 +282,9 @@
         <a-descriptions-item :label="$t('label.phase')">{{ actionTask.phase || actionTask.currentphase || '-' }}</a-descriptions-item>
       </a-descriptions>
       <a-form v-if="actionConfirmVisible && ['resume', 'retryfromstart'].includes(selectedAction?.key)" layout="vertical">
-        <a-alert v-if="isRegistrationOnly(actionTask)" type="info" show-icon :message="$t('message.vmware.import.guest.registeronly')" />
+        <a-alert v-if="isRegistrationOnly(actionTask)" type="info" show-icon
+          :message="$t(sourcePowerPolicyLabel(actionTask))"
+          :description="$t(registrationNotice(actionTask))" />
         <migration-guest-credentials v-else ref="reentryGuest" :nutanix="isN2KTask(actionTask)" :optional="selectedAction.key === 'resume'" />
         <template v-if="actionTask?.sourcecredentialid">
           <p>{{ $t('label.source.credential.task.reuse') }}</p>
@@ -306,7 +311,9 @@
         :message="$t('message.phase2.credential.reuse')"
         style="margin-bottom: 12px" />
       <a-form layout="vertical">
-        <a-alert v-if="isRegistrationOnly(phase2Task)" type="info" show-icon :message="$t('message.vmware.import.guest.registeronly')" />
+        <a-alert v-if="isRegistrationOnly(phase2Task)" type="info" show-icon
+          :message="$t(sourcePowerPolicyLabel(phase2Task))"
+          :description="$t(registrationNotice(phase2Task))" />
         <migration-guest-credentials v-else ref="phase2Guest" :nutanix="isN2KTask(phase2Task)" />
         <template v-if="phase2Task?.sourcecredentialid">
           <MigrationSourceCredentialPicker
@@ -828,6 +835,12 @@ export default {
     },
     isRegistrationOnly (record) {
       return record?.guestconfigurationmode === 'registeronly'
+    },
+    sourcePowerPolicyLabel (record) {
+      return record?.keepsourcevmrunning ? 'label.vmware.import.source.power.kept' : 'label.vmware.import.source.power.default'
+    },
+    registrationNotice (record) {
+      return record?.keepsourcevmrunning ? 'message.vmware.import.source.power.keep' : 'message.vmware.import.guest.registeronly'
     },
     isN2KTask (record) {
       return record?.migrationtool === 'ablestack_n2k' || record?.sourceprovider === 'nutanix'
