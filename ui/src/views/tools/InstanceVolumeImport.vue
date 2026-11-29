@@ -18,9 +18,9 @@
 <template>
   <div class="mold-workspace import-workspace" v-if="$route.name !== 'managevolumes'">
     <div class="content-breadcrumb">
-      <a-card class="breadcrumb-card breadcrumb-toolbar">
-        <div class="breadcrumb-toolbar-row">
-          <div class="breadcrumb-toolbar-path">
+      <a-card class="breadcrumb-card breadcrumb-toolbar" style="z-index: 10">
+        <a-row class="breadcrumb-toolbar-row">
+          <a-col class="breadcrumb-toolbar-path">
             <breadcrumb>
               <template #end>
                 <a-button v-if="canList" :loading="loading" shape="round" size="small" @click="fetchTasks()">
@@ -29,8 +29,8 @@
                 </a-button>
               </template>
             </breadcrumb>
-          </div>
-          <div class="breadcrumb-toolbar-actions">
+          </a-col>
+          <a-col class="breadcrumb-toolbar-actions">
             <div class="row-action-button">
               <a-button v-if="sources.vmware" :aria-label="$t('label.import.workspace.vmware')" shape="round" type="primary" @click="openSource('vmware')">
                 <template #icon><plus-outlined /></template>
@@ -42,41 +42,46 @@
                 </a-button>
               </a-tooltip>
             </div>
-            <a-input-search
-              v-if="canList"
-              v-model:value="searchInput"
-              class="breadcrumb-toolbar-search"
-              :aria-label="$t('label.import.workspace.search')"
-              :placeholder="$t('label.import.workspace.search')"
-              allow-clear
-              @search="search">
-              <template #addonBefore>
-                <a-popover v-model:visible="filterOpen" placement="bottomRight" trigger="click" :title="$t('label.filterby')">
-                  <template #content>
-                    <a-form layout="vertical" class="import-workspace-filters">
-                      <a-form-item :label="$t('label.import.workspace.operation')" html-for="import-operation">
-                        <a-select id="import-operation" v-model:value="draftOperation" :options="operationOptions" />
-                      </a-form-item>
-                      <a-form-item :label="$t('label.state')" html-for="import-status">
-                        <a-select id="import-status" v-model:value="draftStatus" :options="statusOptions" />
-                      </a-form-item>
-                      <div class="filter-buttons">
-                        <a-button size="small" @click="resetFilters">{{ $t('label.reset') }}</a-button>
-                        <a-button size="small" type="primary" @click="applyFilters">{{ $t('label.apply') }}</a-button>
-                      </div>
-                    </a-form>
+            <span v-if="canList" class="breadcrumb-toolbar-search">
+              <span class="filter-group">
+                <a-input-search
+                  v-model:value="searchInput"
+                  class="input-search"
+                  :aria-label="$t('label.import.workspace.search')"
+                  :placeholder="$t('label.import.workspace.search')"
+                  allow-clear
+                  @search="search">
+                  <template #addonBefore>
+                    <a-popover v-model:visible="filterOpen" placement="bottomRight" trigger="click" :title="$t('label.filterby')">
+                      <template #content>
+                        <a-form layout="vertical" class="import-workspace-filters">
+                          <a-form-item :label="$t('label.import.workspace.operation')" html-for="import-operation">
+                            <a-select id="import-operation" v-model:value="draftOperation" :options="operationOptions" />
+                          </a-form-item>
+                          <a-form-item :label="$t('label.state')" html-for="import-status">
+                            <a-select id="import-status" v-model:value="draftStatus" :options="statusOptions" />
+                          </a-form-item>
+                          <div class="filter-buttons">
+                            <a-button size="small" @click="resetFilters">{{ $t('label.reset') }}</a-button>
+                            <a-button size="small" type="primary" @click="applyFilters">{{ $t('label.apply') }}</a-button>
+                          </div>
+                        </a-form>
+                      </template>
+                      <a-button
+                        class="filter-button"
+                        size="small"
+                        :aria-label="$t('label.advanced.search')"
+                        :aria-expanded="filterOpen">
+                        <filter-two-tone v-if="query.operation || query.taskstatus" />
+                        <filter-outlined v-else />
+                      </a-button>
+                    </a-popover>
                   </template>
-                  <a-button
-                    :type="query.operation || query.taskstatus ? 'primary' : 'text'"
-                    :aria-label="$t('label.filterby')"
-                    :aria-expanded="filterOpen">
-                    <template #icon><filter-outlined /></template>
-                  </a-button>
-                </a-popover>
-              </template>
-            </a-input-search>
-          </div>
-        </div>
+                </a-input-search>
+              </span>
+            </span>
+          </a-col>
+        </a-row>
       </a-card>
     </div>
 
@@ -165,7 +170,7 @@ export default {
       currentRequest: null,
       pollTimer: null,
       submittedUntil: 0,
-      query: { page: 1, pagesize: 20 },
+      query: { page: 1, pagesize: this.$store.getters.defaultListViewPageSize },
       searchInput: '',
       filterOpen: false,
       draftOperation: '',
@@ -330,9 +335,6 @@ export default {
 </script>
 
 <style scoped>
-.import-workspace {
-  gap: 12px;
-}
 .import-workspace-error {
   flex: none;
 }
@@ -365,3 +367,5 @@ export default {
   }
 }
 </style>
+
+<style scoped lang="less" src="@/style/components/view/search-view.less" />

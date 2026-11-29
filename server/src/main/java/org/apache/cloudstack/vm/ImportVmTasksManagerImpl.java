@@ -168,8 +168,15 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             if (legacy != null) {
                 ImportVMTaskResponse response = createImportVMTaskResponse(legacy);
                 response.setOperation(row.operation());
-                response.setWorkspaceStatus(legacy.getState() == ImportVmTask.TaskState.Running && isPhase1CompletedWaiting(legacy)
-                        ? "Waiting" : row.status());
+                boolean waitingForCutover = legacy.getState() == ImportVmTask.TaskState.Running
+                        && !StringUtils.startsWith(legacy.getV2kStep(), "Phase2_") && isPhase1CompletedWaiting(legacy);
+                if (waitingForCutover) {
+                    response.setWorkspaceStatus("Waiting");
+                } else if (legacy.getState() == ImportVmTask.TaskState.Cancelling) {
+                    response.setWorkspaceStatus("Running");
+                } else {
+                    response.setWorkspaceStatus(legacy.getState().name());
+                }
                 responses.add(response);
             }
         }

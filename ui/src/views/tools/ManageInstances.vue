@@ -941,6 +941,7 @@ export default {
     }
   },
   created () {
+    if (this.workspace) this.query = { ...this.$route.query }
     this.page.unmanaged = parseInt(this.$route.query.unmanagedpage || 1)
     this.page.managed = parseInt(this.$route.query.managedpage || 1)
     this.page.tasks = parseInt(this.$route.query.tasks || 1)
@@ -1239,7 +1240,7 @@ export default {
       try {
         if (this.mode === 'instances' && !this.wizardOpen) return
         const source = this.showImportWorkspace ? this.sourceHypervisor : 'kvm'
-        await restoreImportOptions(this.$router, initial => this.onSelectHypervisor(source, initial))
+        await restoreImportOptions(this.$router, initial => this.onSelectHypervisor(source, initial), this.workspace ? this.query : undefined)
       } finally {
         this.initialOptionsPending = false
       }
@@ -1369,7 +1370,7 @@ export default {
     handleFetchOptionsSuccess (name, param, initial) {
       if (['zones', 'pods', 'clusters', 'hosts', 'pools'].includes(name)) {
         let paramid = ''
-        const query = initial?.query || { ...this.$route.query }
+        const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
         if (query[param.field] && _.find(this.options[name], (option) => option.id === query[param.field])) {
           paramid = query[param.field]
         }
@@ -1398,7 +1399,7 @@ export default {
     },
     updateQuery (field, value, initial) {
       if (this.mode === 'instances') return
-      const query = initial?.query || { ...this.$route.query }
+      const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
       if (query[field] === value + '') {
         return
       }
@@ -1407,7 +1408,7 @@ export default {
         query.managedpage = 1
         query.unmanagedpage = 1
       }
-      if (!initial) this.$router.push({ query })
+      if (!initial && !this.workspace) this.$router.push({ query })
     },
     resetLists () {
       this.page.unmanaged = 1
@@ -1717,7 +1718,7 @@ export default {
       const params = {
         clusterid: this.clusterId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1769,7 +1770,7 @@ export default {
       const params = {
         zoneid: this.zoneid
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1821,7 +1822,7 @@ export default {
         sourceapi: this.form.sourceapi || 'v3',
         insecure: this.form.insecure !== false
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1867,7 +1868,7 @@ export default {
         listall: true,
         clusterid: this.clusterId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.managed = page || parseInt(query.managedpage) || this.page.managed
       this.updateQuery('managedpage', this.page.managed)
       params.page = this.page.managed

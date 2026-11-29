@@ -48,7 +48,7 @@ public class ImportWorkspaceHistory {
                 + "SELECT uuid, "
                 + "CASE WHEN source_provider = 'nutanix' OR migration_tool = 'ablestack_n2k' THEN 'nutanix' ELSE 'vmware' END, "
                 + "zone_id, account_id, source_vm_name, COALESCE(target_vm_name, display_name), NULL, NULL, NULL, "
-                + "CASE WHEN state = 'Running' AND "
+                + "CASE WHEN state = 'Running' AND COALESCE(v2k_step, '') NOT LIKE 'Phase2!_%' ESCAPE '!' AND "
                 + "(v2k_step = 'Phase1_Completed' OR (current_phase = 'phase1' AND migration_state IN ('completed','done')) "
                 + "OR migration_step LIKE '%Phase1!_Completed%' ESCAPE '!') THEN 'Waiting' "
                 + "WHEN state = 'Cancelling' THEN 'Running' "

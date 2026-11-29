@@ -46,20 +46,15 @@
         </div>
         <TableOverflowText v-else :text="workspaceCell(record, column.key)" />
       </template>
-      <template #emptyText><a-empty :description="$t('label.import.workspace.empty')" /></template>
+      <template #emptyText><Empty :description="$t('label.import.workspace.empty')" /></template>
     </MoldListTable>
-    <a-pagination
-      class="row-element workspace-import-pagination"
-      size="small"
-      :current="page"
+    <MoldListPagination
+      class="workspace-import-pagination"
+      :page="page"
       :page-size="pageSize"
       :total="total"
-      :hide-on-single-page="false"
-      :show-total="showTotal"
-      show-size-changer
-      @change="onPaginationChange">
-      <template #buildOptionText="option"><span>{{ option.value }} / {{ $t('label.page') }}</span></template>
-    </a-pagination>
+      :loading="loading"
+      @change="onPaginationChange" />
   </div>
   <a-row :gutter="12" :class="{ 'workspace-task-overlays': workspace }">
     <a-col v-if="!workspace" :md="24" :lg="24">
@@ -249,7 +244,7 @@
             <div class="task-event-meta">{{ event.phase || '-' }} / {{ event.state || '-' }} / {{ event.step || '-' }}</div>
           </a-timeline-item>
         </a-timeline>
-        <a-empty v-else />
+        <Empty v-else />
       </a-spin>
       </template>
     </a-drawer>
@@ -326,17 +321,21 @@
 <script>
 import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import { getAPI, postAPI } from '@/api'
+import { Empty } from 'ant-design-vue'
 import MigrationGuestCredentials from './MigrationGuestCredentials.vue'
 import Status from '@/components/widgets/Status'
 import MoldListTable from '@/components/view/MoldListTable.vue'
+import MoldListPagination from '@/components/view/MoldListPagination.vue'
 import TableOverflowText from '@/components/view/TableOverflowText.vue'
 
 export default {
   name: 'ImportVmTasks',
   directives: { scrollActivity },
   components: {
+    Empty,
     MigrationGuestCredentials,
     MoldListTable,
+    MoldListPagination,
     TableOverflowText,
     Status
   },
@@ -540,9 +539,6 @@ export default {
       if (field === 'step') return record.displaystep || record.step || '-'
       if (field === 'created') return this.$toLocaleDate(record.created)
       return record[field] || '-'
-    },
-    showTotal (total, range) {
-      return this.$t('label.showing') + ' ' + (total ? range.join('–') : '0') + ' ' + this.$t('label.of') + ' ' + total
     },
     statusStyle (value) {
       return ({ Completed: 'Success', Waiting: 'Warning', Queued: 'Pending' })[value] || value || 'Pending'
@@ -1307,15 +1303,6 @@ export default {
   overflow: hidden;
   border: 1px solid var(--ui-border);
   border-radius: 4px;
-  background: var(--ui-bg-surface);
-}
-.workspace-import-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  padding: 10px 12px;
-  margin: 0;
   background: var(--ui-bg-surface);
 }
 .import-workspace-progress {

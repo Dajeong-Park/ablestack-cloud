@@ -623,6 +623,7 @@ export default {
     }
   },
   created () {
+    if (this.workspace) this.query = { ...this.$route.query }
     this.page.unmanaged = parseInt(this.$route.query.unmanagedpage || 1)
     this.page.managed = parseInt(this.$route.query.managedpage || 1)
     if (!this.canListUnmanaged) this.volumeList = 'managed'
@@ -865,7 +866,7 @@ export default {
       this.unmanagedVolumes = []
       this.managedVolumes = []
       try {
-        await restoreImportOptions(this.$router, initial => this.fetchOptions(this.params.zones, 'zones', undefined, initial))
+        await restoreImportOptions(this.$router, initial => this.fetchOptions(this.params.zones, 'zones', undefined, initial), this.workspace ? this.query : undefined)
       } finally {
         this.initialOptionsPending = false
       }
@@ -921,7 +922,7 @@ export default {
     handleFetchOptionsSuccess (name, param, initial) {
       if (['zones', 'pods', 'clusters', 'hosts', 'pools'].includes(name)) {
         let paramid = ''
-        const query = initial?.query || { ...this.$route.query }
+        const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
         if (query[param.field] && _.find(this.options[name], (option) => option.id === query[param.field])) {
           paramid = query[param.field]
         }
@@ -949,7 +950,7 @@ export default {
       }
     },
     updateQuery (field, value, initial) {
-      const query = initial?.query || { ...this.$route.query }
+      const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
       if (query[field] === value + '') {
         return
       }
@@ -960,7 +961,7 @@ export default {
         this.searchParams.managed.keyword = null
         this.searchParams.unmanaged.keyword = null
       }
-      if (!initial) this.$router.push({ query })
+      if (!initial && !this.workspace) this.$router.push({ query })
     },
     resetLists () {
       this.unmanagedListError = false
@@ -1115,7 +1116,7 @@ export default {
       const params = {
         storageid: this.poolId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1164,7 +1165,7 @@ export default {
         projectId: -1,
         storageid: this.poolId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.managed = page || parseInt(query.managedpage) || this.page.managed
       this.updateQuery('managedpage', this.page.managed)
       params.page = this.page.managed

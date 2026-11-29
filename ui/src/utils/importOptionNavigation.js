@@ -15,12 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Resolve dependent option defaults before publishing them to the router.
-export async function restoreImportOptions (router, load) {
+// Resolve dependent option defaults before publishing them to the router or storing them in a dialog.
+export async function restoreImportOptions (router, load, localQuery) {
   const route = router.currentRoute.value
-  const initial = { route, query: { ...route.query }, read: null }
+  const initial = { route, query: localQuery || { ...route.query }, read: null }
   await load(initial)
   if (router.currentRoute.value !== route) return
+  if (localQuery) return initial.read?.()
   const target = router.resolve({ path: route.path, query: initial.query, hash: route.hash })
   if (target.fullPath !== route.fullPath) await router.replace(target)
   if (router.currentRoute.value.fullPath === target.fullPath && initial.read) return initial.read()
