@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <a-row :gutter="12" v-if="isPageAllowed">
+  <a-row v-if="isPageAllowed" :gutter="12" :class="{ 'import-wizard-overlay': workspace && mode === 'instances' }">
     <a-col v-if="mode === 'legacy'" :span="24" class="content-breadcrumb">
       <a-card class="breadcrumb-card breadcrumb-toolbar">
       <a-row class="breadcrumb-toolbar-row">
@@ -2088,6 +2088,11 @@ export default {
 </script>
 
 <style scoped lang="less">
+.import-wizard-overlay,
+.import-wizard-overlay > :deep(.ant-col) {
+  display: contents;
+}
+
 .import-source-cards {
   display: grid;
   grid-template-columns: ~"repeat(auto-fit, minmax(min(100%, 238px), 1fr))";
