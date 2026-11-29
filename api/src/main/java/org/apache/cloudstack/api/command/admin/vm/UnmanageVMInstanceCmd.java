@@ -34,7 +34,7 @@ import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
-import org.apache.cloudstack.api.BaseAsyncCmd;
+import org.apache.cloudstack.api.ImportWorkspaceCommand;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.response.HostResponse;
@@ -53,7 +53,7 @@ import javax.inject.Inject;
         requestHasSensitiveInfo = false,
         authorized = {RoleType.Admin},
         since = "4.15.0")
-public class UnmanageVMInstanceCmd extends BaseAsyncCmd {
+public class UnmanageVMInstanceCmd extends ImportWorkspaceCommand {
 
 
     @Inject
@@ -127,6 +127,8 @@ public class UnmanageVMInstanceCmd extends BaseAsyncCmd {
                 response.setSuccess(true);
                 response.setHostId(result.second());
                 response.setDetails("VM unmanaged successfully");
+            } else if (getImportOperation() != null) {
+                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Failed to unmanage the instance");
             }
         } catch (Exception e) {
             throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, e.getMessage());

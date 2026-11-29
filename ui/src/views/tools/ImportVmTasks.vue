@@ -16,8 +16,53 @@
 // under the License.
 
 <template>
-  <a-row :gutter="12">
-    <a-col :md="24" :lg="24">
+  <div v-if="workspace" class="workspace-list import-task-list" :aria-label="$t('label.import.workspace.list')">
+    <MoldListTable
+      class="import-workspace-table"
+      viewport-scroll
+      :scope="scope"
+      :loading="loading"
+      :columns="workspaceColumns"
+      :data-source="tasks"
+      row-key="id"
+      :multiple="false"
+      :row-selection="{ selectedRowKeys }"
+      :context-actions="workspaceActions"
+      :pagination="false"
+      @selection-change="selectedRowKeys = $event">
+      <template #bodyCell="{ column, record }">
+        <a v-if="column.key === 'sourcevmname'" href="#" class="mold-list-name-cell" @click.prevent.stop="openTaskDetail(record)">
+          <TableOverflowText :text="record.sourcevmname || record.displayname || '-'" />
+        </a>
+        <status
+          v-else-if="column.key === 'state'"
+          :text="statusStyle(record.workspacestatus)"
+          :display-label="$t('label.import.workspace.status.' + record.workspacestatus)"
+          :show-tooltip="false"
+          display-text />
+        <div v-else-if="column.key === 'progress' && Number.isFinite(getSyncProgressPercent(record))" class="import-workspace-progress">
+          <a-progress :percent="getSyncProgressPercent(record)" size="small" :show-info="false" />
+          <span>{{ getSyncProgressPercent(record) }}%</span>
+        </div>
+        <TableOverflowText v-else :text="workspaceCell(record, column.key)" />
+      </template>
+      <template #emptyText><a-empty :description="$t('label.import.workspace.empty')" /></template>
+    </MoldListTable>
+    <a-pagination
+      class="row-element workspace-import-pagination"
+      size="small"
+      :current="page"
+      :page-size="pageSize"
+      :total="total"
+      :hide-on-single-page="false"
+      :show-total="showTotal"
+      show-size-changer
+      @change="onPaginationChange">
+      <template #buildOptionText="option"><span>{{ option.value }} / {{ $t('label.page') }}</span></template>
+    </a-pagination>
+  </div>
+  <a-row :gutter="12" :class="{ 'workspace-task-overlays': workspace }">
+    <a-col v-if="!workspace" :md="24" :lg="24">
       <a-card class="instances-card">
         <template #title>
           <div class="import-vm-tasks-header">
@@ -158,7 +203,18 @@
       class="import-vm-task-detail-drawer"
       width="560"
       @close="detailVisible = false">
-      <a-descriptions v-if="selectedTask" size="small" bordered :column="1">
+      <a-descriptions v-if="selectedTask && !hasNativeHistory(selectedTask)" size="small" bordered :column="1">
+        <a-descriptions-item :label="$t('label.id')">{{ selectedTask.id }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.import.workspace.source.name')">{{ selectedTask.sourcevmname || '-' }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.import.workspace.operation')">{{ workspaceCell(selectedTask, 'operation') }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.destination')">{{ selectedTask.targetvmname || '-' }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.state')">{{ $t('label.import.workspace.status.' + selectedTask.workspacestatus) }}</a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.sourcehostname" :label="$t('label.source.host')">{{ selectedTask.sourcehostname }}</a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.targethostname" :label="$t('label.host')">{{ selectedTask.targethostname }}</a-descriptions-item>
+        <a-descriptions-item v-if="selectedTask.resultresourceid" :label="$t('label.import.workspace.resource.id')">{{ selectedTask.resultresourceid }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.created')">{{ $toLocaleDate(selectedTask.created) }}</a-descriptions-item>
+      </a-descriptions>
+      <a-descriptions v-else-if="selectedTask" size="small" bordered :column="1">
         <a-descriptions-item :label="$t('label.name')">{{ selectedTask.displayname || selectedTask.sourcevmname }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.migration.tool')">{{ getMigrationToolLabel(selectedTask.migrationtool) }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.source.provider')">{{ getSourceProviderLabel(selectedTask.sourceprovider) }}</a-descriptions-item>
@@ -172,6 +228,7 @@
           {{ $t('label.credential.state.' + (selectedTask.credentialstate || 'unknown')) }}
         </a-descriptions-item>
       </a-descriptions>
+      <template v-if="selectedTask && hasNativeHistory(selectedTask)">
       <a-divider />
       <a-row justify="space-between" align="middle" style="margin-bottom: 12px">
         <a-col>{{ $t('label.events') }}</a-col>
@@ -194,6 +251,7 @@
         </a-timeline>
         <a-empty v-else />
       </a-spin>
+      </template>
     </a-drawer>
     <a-modal
       :visible="actionConfirmVisible"
@@ -270,15 +328,21 @@ import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import { getAPI, postAPI } from '@/api'
 import MigrationGuestCredentials from './MigrationGuestCredentials.vue'
 import Status from '@/components/widgets/Status'
+import MoldListTable from '@/components/view/MoldListTable.vue'
+import TableOverflowText from '@/components/view/TableOverflowText.vue'
 
 export default {
   name: 'ImportVmTasks',
   directives: { scrollActivity },
   components: {
     MigrationGuestCredentials,
+    MoldListTable,
+    TableOverflowText,
     Status
   },
   props: {
+    workspace: Boolean,
+    scope: { type: String, default: '' },
     tasks: {
       type: Array,
       required: true
@@ -400,6 +464,8 @@ export default {
       }
     ]
     return {
+      selectedRowKeys: [],
+      eventRequest: 0,
       columns,
       filters: ['all', 'running', 'completed', 'failed'],
       filterValue: 'running',
@@ -455,9 +521,41 @@ export default {
     },
     phase2EndpointLabel () {
       return this.isN2KTask(this.phase2Task) ? this.$t('label.nutanix.prism.endpoint') : this.$t('label.vcenter')
+    },
+    workspaceColumns () {
+      return [
+        ['label.import.workspace.source.name', 'sourcevmname'],
+        ['label.import.workspace.operation', 'operation', 144],
+        ['label.destination', 'targetvmname', 176],
+        ['label.state', 'state', 109],
+        ['label.currentstep', 'step', 172],
+        ['label.progress', 'progress', 115],
+        ['label.created', 'created', 145]
+      ].map(([label, key, width]) => ({ title: this.$t(label), key, dataIndex: key, ...(width ? { width } : {}) }))
     }
   },
   methods: {
+    workspaceCell (record, field) {
+      if (field === 'operation') return this.$t('label.import.workspace.operation.' + record.operation)
+      if (field === 'step') return record.displaystep || record.step || '-'
+      if (field === 'created') return this.$toLocaleDate(record.created)
+      return record[field] || '-'
+    },
+    showTotal (total, range) {
+      return this.$t('label.showing') + ' ' + (total ? range.join('–') : '0') + ' ' + this.$t('label.of') + ' ' + total
+    },
+    statusStyle (value) {
+      return ({ Completed: 'Success', Waiting: 'Warning', Queued: 'Pending' })[value] || value || 'Pending'
+    },
+    workspaceActions (record) {
+      return [
+        { key: 'details', label: this.$t('label.details'), icon: 'eye-outlined', handler: () => this.openTaskDetail(record) },
+        ...this.getTaskActions(record).map(action => ({ ...action, handler: () => this.openActionConfirm(record, action.key) }))
+      ]
+    },
+    hasNativeHistory (record) {
+      return !this.workspace || ['vmware', 'nutanix'].includes(record?.operation)
+    },
     fetchData () {
       this.$emit('fetch-import-vm-tasks')
     },
@@ -509,23 +607,27 @@ export default {
     openTaskDetail (record) {
       this.selectedTask = record
       this.detailVisible = true
-      this.fetchTaskEvents(record)
+      this.taskEvents = []
+      this.eventRequest++
+      if (this.hasNativeHistory(record)) this.fetchTaskEvents(record)
     },
     fetchTaskEvents (record) {
       if (!record?.id) {
         return
       }
+      if (!('listImportVmTaskEvents' in this.$store.getters.apis)) return
+      const request = ++this.eventRequest
       this.eventsLoading = true
       getAPI('listImportVmTaskEvents', {
         importvmtaskid: record.id,
         page: 1,
         pagesize: 50
       }).then(response => {
-        this.taskEvents = response.listimportvmtaskeventsresponse?.importvmtaskevent || []
+        if (this.eventRequest === request) this.taskEvents = response.listimportvmtaskeventsresponse?.importvmtaskevent || []
       }).catch(error => {
         this.$notifyError(error)
       }).finally(() => {
-        this.eventsLoading = false
+        if (this.eventRequest === request) this.eventsLoading = false
       })
     },
     getTaskActions (record) {
@@ -573,7 +675,11 @@ export default {
           confirmMessage: this.$t('message.confirm.clear.import.vm.task.credentials')
         }
       }
+      const permissions = this.$store.getters.apis
+      const legacyApi = this.isN2KTask(record) ? 'importUnmanagedInstanceForAblestackN2K' : 'importUnmanagedInstanceForAblestackV2K'
       availableActions.forEach(action => {
+        const api = ['phase2', 'resume', 'retryfromstart'].includes(action) ? legacyApi : 'executeImportVmTaskAction'
+        if (this.workspace && !(api in permissions)) return
         if (definitions[action]) {
           actions.push(definitions[action])
         }
@@ -654,8 +760,12 @@ export default {
       }
       postAPI(importApi, params).then(() => {
         this.closeActionConfirm()
-        this.$emit('fetch-import-vm-tasks')
-        window.setTimeout(() => this.$emit('fetch-import-vm-tasks'), 3000)
+        if (this.workspace) {
+          this.$emit('task-submitted')
+        } else {
+          this.$emit('fetch-import-vm-tasks')
+          window.setTimeout(() => this.$emit('fetch-import-vm-tasks'), 3000)
+        }
       }).catch(error => {
         this.actionConfirmLoading = false
         this.$notifyError(error)
@@ -732,6 +842,7 @@ export default {
       return Math.max(0, Math.min(100, Math.round(done * 100 / total)))
     },
     toFiniteNumber (value) {
+      if (value == null || value === '') return NaN
       const number = Number(value)
       return Number.isFinite(number) ? number : NaN
     },
@@ -1182,5 +1293,39 @@ export default {
     border-color: @primary-color;
     color: @dark-text-color-4;
   }
+}
+</style>
+
+<style scoped>
+.workspace-task-overlays {
+  display: contents;
+}
+.import-task-list {
+  overflow: hidden;
+}
+.import-workspace-table {
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: var(--ui-bg-surface);
+}
+.workspace-import-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 10px 12px;
+  margin: 0;
+  background: var(--ui-bg-surface);
+}
+.import-workspace-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.import-workspace-progress > span {
+  flex: 0 0 33px;
+  text-align: end;
 }
 </style>

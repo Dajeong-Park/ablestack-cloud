@@ -45,7 +45,7 @@
     </a-col>
     <a-col :md="24">
       <div>
-        <div v-if="mode === 'instances'" class="import-source-cards">
+        <div v-if="mode === 'instances' && !workspace" class="import-source-cards">
           <a-button
             v-for="action in allowedSourceActions"
             :key="action.name"
@@ -638,6 +638,7 @@
             :class="{ importform: mode !== 'instances' }"
             :sourceidentity="checkedDisk?.details?.SOURCE_IDENTITY"
             :wizard="mode === 'instances'"
+            :workspace-operation="workspaceOperation"
             :resource="selectedUnmanagedInstance"
             :cluster="selectedCluster"
             :host="selectedHost"
@@ -659,6 +660,7 @@
             @refresh-data="fetchInstances"
             @close-action="closeImportUnmanagedInstanceForm"
             @submitted="onImportSubmitted"
+            @workspace-changed="$emit('workspace-changed')"
             @loading-changed="updateManageInstanceActionLoading"
             @track-import-jobid="trackImportJobId"
           />
@@ -684,6 +686,7 @@ import { listRefreshMixin } from '@/utils/listRefreshMixin'
 
 import { ref, reactive, toRaw } from 'vue'
 import { postAPI, getAPI } from '@/api'
+import { importWorkspaceRequest } from '@/utils/importWorkspaceRequest'
 import _ from 'lodash'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import Status from '@/components/widgets/Status'
@@ -712,8 +715,11 @@ export default {
   },
   name: 'ManageVms',
   props: {
-    mode: { type: String, default: 'legacy' }
+    mode: { type: String, default: 'legacy' },
+    workspace: Boolean,
+    workspaceOperation: { type: String, default: '' }
   },
+  emits: ['workspace-changed'],
   directives: { scrollActivity },
   data () {
     const AllSourceActions = [
@@ -918,6 +924,7 @@ export default {
       managedInstancesLoading: false,
       managedInstances: [],
       managedInstancesSelectedRowKeys: [],
+      unmanagePending: false,
       showUnmanageForm: false,
       selectedUnmanagedInstance: {},
       initialOptionsPending: false,
@@ -1307,6 +1314,10 @@ export default {
       const taskZone = this.zoneId
       const hasTaskList = this.isAblestackCloudMigration && 'listImportVmTasks' in this.$store.getters.apis
       this.closeImportWizard()
+      if (this.workspace) {
+        this.$emit('workspace-changed')
+        return
+      }
       if (hasTaskList) this.$router.push({ path: '/manageinstances', query: { tab: 'tasks', zoneid: taskZone } })
     },
     filterOption (input, option) {
@@ -1605,10 +1616,13 @@ export default {
       }
       postAPI(importApi, params).then(response => {
         const jobId = response[responseKey].jobid
+        if (this.workspace) this.$emit('workspace-changed')
         if (isN2KTask) {
           this.finishN2KImportTaskBackgroundJob(jobId, this.$t('label.phase2.execute'), taskRecord.displayname || taskRecord.sourcevmname)
-          this.fetchImportVmTasks()
-          window.setTimeout(() => this.fetchImportVmTasks(), 3000)
+          if (!this.workspace) {
+            this.fetchImportVmTasks()
+            window.setTimeout(() => this.fetchImportVmTasks(), 3000)
+          }
           return
         }
         this.$pollJob({
@@ -1619,7 +1633,8 @@ export default {
           catchMessage: this.$t('error.fetching.async.job.result'),
           successMessage: this.$t('label.phase2.execute'),
           successMethod: () => {
-            this.fetchImportVmTasks()
+            if (this.workspace) this.$emit('workspace-changed')
+            else this.fetchImportVmTasks()
           },
           errorMethod: (result) => {
             this.$notifyError(result?.jobresult?.errortext || result)
@@ -2026,30 +2041,34 @@ export default {
         }
       })
     },
-    unmanageInstances () {
-      for (var index of this.managedInstancesSelectedRowKeys) {
-        const vm = this.managedInstances[index]
-        var params = { id: vm.id }
-        postAPI('unmanageVirtualMachine', params).then(json => {
-          const jobId = json.unmanagevirtualmachineresponse.jobid
-          this.$pollJob({
-            jobId,
-            title: this.$t('label.unmanage.instance'),
-            description: vm.name,
-            loadingMessage: `${this.$t('label.unmanage.instance')} ${vm.name} ${this.$t('label.in.progress')}`,
-            catchMessage: this.$t('error.fetching.async.job.result'),
-            successMessage: this.$t('message.success.unmanage.instance') + ' ' + vm.name,
-            successMethod: result => {
-              if (index === this.managedInstancesSelectedRowKeys[this.managedInstancesSelectedRowKeys.length - 1]) {
-                this.fetchInstances()
-              }
-            }
+    async unmanageInstances () {
+      if (this.unmanagePending) return
+      const selected = this.managedInstancesSelectedRowKeys.map(index => this.managedInstances[index])
+      this.unmanagePending = true
+      try {
+        const results = await Promise.allSettled(selected.map(async vm => {
+          const request = importWorkspaceRequest(this.workspace ? 'unmanage-vm' : '')
+          const response = await postAPI('unmanageVirtualMachine', { id: vm.id, ...request })
+          if (this.workspace) this.$emit('workspace-changed')
+          return new Promise(resolve => {
+            this.$pollJob({
+              jobId: response.unmanagevirtualmachineresponse.jobid,
+              title: this.$t('label.unmanage.instance'),
+              description: vm.name,
+              loadingMessage: this.$t('label.in.progress'),
+              catchMessage: this.$t('error.fetching.async.job.result'),
+              successMessage: this.$t('message.success.unmanage.instance') + ' ' + vm.name,
+              successMethod: resolve,
+              errorMethod: resolve,
+              catchMethod: resolve
+            })
           })
-        }).catch(error => {
-          this.$notifyError(error)
-        }).finally(() => {
-          this.loading = false
-        })
+        }))
+        results.filter(result => result.status === 'rejected').forEach(result => this.$notifyError(result.reason))
+        await this.fetchInstances()
+        if (this.workspace) this.$emit('workspace-changed')
+      } finally {
+        this.unmanagePending = false
       }
     },
     onListUnmanagedInstancesFromVmware (obj) {

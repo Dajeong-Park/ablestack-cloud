@@ -475,6 +475,7 @@ import { restoreImportOptions } from '@/utils/importOptionNavigation'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import { importWorkspaceRequest } from '@/utils/importWorkspaceRequest'
 import _ from 'lodash'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import Status from '@/components/widgets/Status'
@@ -495,8 +496,10 @@ export default {
   },
   name: 'ManageVolumes',
   props: {
-    embedded: { type: Boolean, default: false }
+    embedded: { type: Boolean, default: false },
+    workspace: Boolean
   },
+  emits: ['workspace-changed'],
   directives: { scrollActivity },
   data () {
     const unmanagedVolumesColumns = [
@@ -1255,7 +1258,10 @@ export default {
       }
 
       this.importUnmanagedVolumeLoading = true
-      const complete = () => { this.importUnmanagedVolumeLoading = false }
+      const complete = () => {
+        this.importUnmanagedVolumeLoading = false
+        if (this.workspace) this.$emit('workspace-changed')
+      }
       try {
         const result = await getAPI('listVolumesForImport', { storageid: params.storageid, path: params.path })
         const source = result.listvolumesforimportresponse?.volumeforimport?.[0]
@@ -1266,7 +1272,9 @@ export default {
           return
         }
         if (source.details?.SOURCE_IDENTITY) params.sourceidentity = source.details.SOURCE_IDENTITY
-        const response = await postAPI('importVolume', params)
+        const request = importWorkspaceRequest(this.workspace ? 'volume' : '')
+        const response = await postAPI('importVolume', { ...params, ...request })
+        if (this.workspace) this.$emit('workspace-changed')
         this.$pollJob({
           jobId: response.importvolumeresponse.jobid,
           title: this.$t('label.import.volume'),
@@ -1316,7 +1324,9 @@ export default {
       const pool = this.poolId
       try {
         const results = await Promise.allSettled(volumes.map(async volume => {
-          const response = await postAPI('unmanageVolume', { id: volume.id })
+          const request = importWorkspaceRequest(this.workspace ? 'unmanage-volume' : '')
+          const response = await postAPI('unmanageVolume', { id: volume.id, ...request })
+          if (this.workspace) this.$emit('workspace-changed')
           return new Promise(resolve => {
             this.$pollJob({
               jobId: response.unmanagevolumeresponse.jobid,
@@ -1332,6 +1342,7 @@ export default {
           })
         }))
         results.filter(result => result.status === 'rejected').forEach(result => this.$notifyError(result.reason))
+        if (this.workspace) this.$emit('workspace-changed')
         if (this.poolId === pool) {
           if (this.canListUnmanaged && results.every(result => result.status === 'fulfilled' && result.value)) this.volumeList = 'unmanaged'
           await this.fetchVolumes()

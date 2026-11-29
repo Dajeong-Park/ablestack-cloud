@@ -84,6 +84,8 @@ import org.apache.cloudstack.acl.apikeypair.ApiKeyPairPermission;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.api.ImportWorkspaceCommand;
+import org.apache.cloudstack.vm.ImportWorkspaceOperations;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.BaseAsyncCmd;
@@ -243,6 +245,8 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
     private org.apache.cloudstack.framework.jobs.dao.AsyncJobDao storageSnapshotJobDao;
     @Inject
     private AsyncJobManager asyncMgr;
+    @Inject
+    private ImportWorkspaceOperations importWorkspace;
     @Inject
     private DispatchChainFactory dispatchChainFactory;
     @Inject
@@ -425,6 +429,13 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             return;
         }
 
+        if (importWorkspace != null && "complete".equalsIgnoreCase(jobEvent)) {
+            try {
+                importWorkspace.complete(job);
+            } catch (RuntimeException failure) {
+                logger.warn("Unable to finalize import workspace job {}", job.getUuid(), failure);
+            }
+        }
         User userJobOwner = accountMgr.getUserIncludingRemoved(job.getUserId());
         Account jobOwner = accountMgr.getAccount(userJobOwner.getAccountId());
 
@@ -864,6 +875,10 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
 
     @Override
     public AsyncCmdResult processAsyncCmd(BaseAsyncCmd asyncCmd, Map<String, String> params, CallContext ctx, Long callerUserId, Account caller) throws Exception {
+        if (ImportWorkspaceOperations.tracks(asyncCmd, params)) {
+            return importWorkspace.submit(asyncCmd, params, callerUserId, caller,
+                    () -> processAsyncCmdInternal(asyncCmd, params, ctx, callerUserId, caller));
+        }
         if (asyncCmd instanceof org.apache.cloudstack.api.command.user.vm.CloneVMCmd) {
             return vmCloneBatches.submit(asyncCmd, params, () -> processAsyncCmdInternal(asyncCmd, params, ctx, callerUserId, caller));
         }
@@ -958,7 +973,22 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
                         injectedJobId);
         job.setDispatcher(asyncDispatcher.getName());
 
-        final long jobId = asyncMgr.submitAsyncJob(job);
+        final boolean trackImport = ImportWorkspaceOperations.tracks(asyncCmd, params);
+        if (trackImport) {
+            importWorkspace.reserve((ImportWorkspaceCommand) asyncCmd, params.get("ctxImportWorkspaceRequestHash"), callerUserId, caller.getId());
+        }
+        final long jobId;
+        try {
+            jobId = asyncMgr.submitAsyncJob(job);
+        } catch (RuntimeException failure) {
+            if (trackImport) {
+                importWorkspace.rejected(injectedJobId);
+            }
+            throw failure;
+        }
+        if (trackImport && jobId != 0L) {
+            importWorkspace.accepted(injectedJobId);
+        }
 
         if (jobId == 0L) {
             final String errorMsg = "Unable to schedule async job for command " + job.getCmd();

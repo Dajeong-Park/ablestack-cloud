@@ -16,81 +16,314 @@
 // under the License.
 
 <template>
-  <div v-if="!legacyUrl" class="instance-volume-import">
-    <a-card class="breadcrumb-card breadcrumb-toolbar">
-      <div class="breadcrumb-toolbar-row">
-        <div class="breadcrumb-toolbar-path">
-          <breadcrumb>
-            <template #end>
-              <a-tooltip :title="$t('label.refresh')">
-                <a-button shape="circle" :aria-label="$t('label.refresh')" @click="refresh">
-                  <template #icon><ReloadOutlined /></template>
+  <div class="mold-workspace import-workspace" v-if="$route.name !== 'managevolumes'">
+    <div class="content-breadcrumb">
+      <a-card class="breadcrumb-card breadcrumb-toolbar">
+        <div class="breadcrumb-toolbar-row">
+          <div class="breadcrumb-toolbar-path">
+            <breadcrumb>
+              <template #end>
+                <a-button v-if="canList" :loading="loading" shape="round" size="small" @click="fetchTasks()">
+                  <template #icon><reload-outlined /></template>
+                  {{ $t('label.refresh') }}
+                </a-button>
+              </template>
+            </breadcrumb>
+          </div>
+          <div class="breadcrumb-toolbar-actions">
+            <div class="row-action-button">
+              <a-button v-if="sources.vmware" :aria-label="$t('label.import.workspace.vmware')" shape="round" type="primary" @click="openSource('vmware')">
+                <template #icon><plus-outlined /></template>
+                {{ $t('label.import.workspace.vmware') }}
+              </a-button>
+              <a-tooltip v-for="action in actions" :key="action.key" :title="$t(action.label)">
+                <a-button :aria-label="$t(action.label)" shape="circle" @click="openAction(action.key)">
+                  <template #icon><component :is="action.icon" /></template>
                 </a-button>
               </a-tooltip>
-            </template>
-          </breadcrumb>
+            </div>
+            <a-input-search
+              v-if="canList"
+              v-model:value="searchInput"
+              class="breadcrumb-toolbar-search"
+              :aria-label="$t('label.import.workspace.search')"
+              :placeholder="$t('label.import.workspace.search')"
+              allow-clear
+              @search="search">
+              <template #addonBefore>
+                <a-popover v-model:visible="filterOpen" placement="bottomRight" trigger="click" :title="$t('label.filterby')">
+                  <template #content>
+                    <a-form layout="vertical" class="import-workspace-filters">
+                      <a-form-item :label="$t('label.import.workspace.operation')" html-for="import-operation">
+                        <a-select id="import-operation" v-model:value="draftOperation" :options="operationOptions" />
+                      </a-form-item>
+                      <a-form-item :label="$t('label.state')" html-for="import-status">
+                        <a-select id="import-status" v-model:value="draftStatus" :options="statusOptions" />
+                      </a-form-item>
+                      <div class="filter-buttons">
+                        <a-button size="small" @click="resetFilters">{{ $t('label.reset') }}</a-button>
+                        <a-button size="small" type="primary" @click="applyFilters">{{ $t('label.apply') }}</a-button>
+                      </div>
+                    </a-form>
+                  </template>
+                  <a-button
+                    :type="query.operation || query.taskstatus ? 'primary' : 'text'"
+                    :aria-label="$t('label.filterby')"
+                    :aria-expanded="filterOpen">
+                    <template #icon><filter-outlined /></template>
+                  </a-button>
+                </a-popover>
+              </template>
+            </a-input-search>
+          </div>
         </div>
-      </div>
-    </a-card>
+      </a-card>
+    </div>
 
-    <a-card v-if="activeTab" class="import-workspace">
-      <a-tabs
-        :activeKey="activeTab"
-        class="import-workspace-tabs"
-        @change="selectTab">
-        <a-tab-pane v-for="tab in tabs" :key="tab.key" :tab="$t(tab.label)" />
-      </a-tabs>
-      <ManageVolumes v-if="activeTab === 'volumes'" ref="workspace" embedded />
-      <ManageInstances v-else :key="activeTab" ref="workspace" :mode="activeTab" />
-    </a-card>
+    <a-alert v-if="listError" class="import-workspace-error" type="error" show-icon :message="$t('error.fetching.data')" />
+    <ImportVmTasks
+      v-if="canList"
+      workspace
+      :tasks="tasks"
+      :loading="loading && !loaded"
+      :scope="requestScope"
+      :total="total"
+      :page="query.page"
+      :page-size="query.pagesize"
+      @change-pagination="pageChanged"
+      @fetch-import-vm-tasks="fetchTasks()"
+      @task-submitted="taskChanged"
+      @start-phase2="$refs.wizard?.onStartPhase2($event)" />
     <a-result v-else status="403" :title="$t('message.you.are.not.authorized')" />
+
+    <ManageInstances
+      v-if="hasWizard || canList"
+      ref="wizard"
+      mode="instances"
+      workspace
+      :workspace-operation="wizardOperation"
+      @workspace-changed="taskChanged" />
+
+    <MoldDialog v-if="panel === 'kvm' || panel === 'image'" size="sm" :title="$t(panel === 'kvm' ? 'label.import.workspace.kvm' : 'label.import.workspace.image')" @cancel="closePanel">
+      <a-radio-group v-model:value="sourceChoice" class="import-source-choice">
+        <a-radio v-for="candidate in panelSources" :key="candidate" :value="candidate">{{ $t('label.import.workspace.source.' + candidate) }}</a-radio>
+      </a-radio-group>
+      <template #footer>
+        <a-button @click="closePanel">{{ $t('label.cancel') }}</a-button>
+        <a-button type="primary" :disabled="!sourceChoice" @click="openSource(sourceChoice)">{{ $t('label.next') }}</a-button>
+      </template>
+    </MoldDialog>
+
+    <MoldDialog v-if="panel === 'volume'" size="xl" :title="$t('label.import.workspace.volume')" @cancel="closePanel">
+      <ManageVolumes embedded workspace @workspace-changed="taskChanged" />
+    </MoldDialog>
+
+    <MoldDialog v-if="panel === 'manage'" size="xl" :title="$t('label.import.workspace.manage')" @cancel="closePanel">
+      <a-tabs v-model:activeKey="manageTab" destroy-inactive-tab-pane>
+        <a-tab-pane v-if="canUnmanage" key="release" :tab="$t('label.import.workspace.operation.unmanage-vm')">
+          <ManageInstances mode="release" workspace @workspace-changed="taskChanged" />
+        </a-tab-pane>
+        <a-tab-pane v-if="sources.unmanaged" key="adopt" :tab="$t('label.import.workspace.operation.manage-vm')">
+          <a-button type="primary" @click="openSource('unmanaged', 'manage-vm')">{{ $t('label.import.workspace.source.unmanaged') }}</a-button>
+        </a-tab-pane>
+      </a-tabs>
+    </MoldDialog>
   </div>
 </template>
 
 <script>
+import { markRaw } from 'vue'
+import { getAPI } from '@/api'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
+import MoldDialog from '@/components/view/MoldDialog'
+import { FileImageOutlined } from '@ant-design/icons-vue'
 import ManageInstances from './ManageInstances.vue'
 import ManageVolumes from './ManageVolumes.vue'
+import ImportVmTasks from './ImportVmTasks.vue'
 
-const workspaces = [
-  { key: 'instances', label: 'label.import.instance', any: ['importVm', 'importUnmanagedInstance', 'importUnmanagedInstanceForAblestackV2K', 'importUnmanagedInstanceForAblestackN2K'] },
-  { key: 'volumes', label: 'label.action.import.unmanage.volumes', any: ['listVolumesForImport'] },
-  { key: 'release', label: 'label.instances.unmanage.tab', any: ['unmanageVirtualMachine'] },
-  { key: 'tasks', label: 'label.import.vm.tasks', any: ['listImportVmTasks'] }
-]
+const sourcePermissions = {
+  vmware: ['listVmsForImport', 'importUnmanagedInstanceForAblestackV2K'],
+  nutanix: ['listVmsForImport', 'importUnmanagedInstanceForAblestackN2K'],
+  unmanaged: ['listUnmanagedInstances', 'importUnmanagedInstance'],
+  external: ['listVmsForImport', 'importVm'],
+  local: ['listVolumesForImport', 'importVm'],
+  shared: ['listVolumesForImport', 'importVm']
+}
+const operationTypes = ['vmware', 'nutanix', 'kvm', 'image', 'volume', 'manage-vm', 'unmanage-vm', 'unmanage-volume']
+const statuses = ['Queued', 'Running', 'Waiting', 'Completed', 'Failed', 'Cancelled']
 
 export default {
   name: 'InstanceVolumeImport',
-  components: { Breadcrumb, ManageInstances, ManageVolumes },
-  computed: {
-    legacyUrl () {
-      return this.$route.path === '/managevolumes' || this.$route.path.startsWith('/managevolumes/')
-    },
-    tabs () {
-      const apis = this.$store.getters.apis
-      return workspaces.filter(workspace => workspace.any.some(api => api in apis))
-    },
-    activeTab () {
-      const tab = this.$route.query.tab
-      return this.tabs.find(workspace => workspace.key === tab)?.key || this.tabs[0]?.key
+  components: { Breadcrumb, FileImageOutlined, MoldDialog, ManageInstances, ManageVolumes, ImportVmTasks },
+  data () {
+    return {
+      tasks: [],
+      total: 0,
+      loading: false,
+      loaded: false,
+      listError: false,
+      currentRequest: null,
+      pollTimer: null,
+      submittedUntil: 0,
+      query: { page: 1, pagesize: 20 },
+      searchInput: '',
+      filterOpen: false,
+      draftOperation: '',
+      draftStatus: '',
+      panel: '',
+      sourceChoice: '',
+      wizardOperation: '',
+      manageTab: 'release'
     }
+  },
+  computed: {
+    apis () { return this.$store.getters.apis || {} },
+    sources () {
+      return Object.fromEntries(Object.entries(sourcePermissions).map(([key, permissions]) =>
+        [key, permissions.every(api => api in this.apis)]))
+    },
+    hasWizard () { return Object.values(this.sources).some(Boolean) },
+    canList () { return 'listImportWorkspaceTasks' in this.apis && this.$route.name !== 'managevolumes' },
+    canUnmanage () { return 'unmanageVirtualMachine' in this.apis && 'listVirtualMachines' in this.apis },
+    actions () {
+      return [
+        ['nutanix', 'apartment-outlined', this.sources.nutanix],
+        ['kvm', 'desktop-outlined', this.sources.unmanaged || this.sources.external],
+        ['image', 'file-image-outlined', this.sources.local || this.sources.shared],
+        ['volume', 'database-outlined', 'listVolumesForImport' in this.apis],
+        ['manage', 'interaction-outlined', this.canUnmanage || this.sources.unmanaged]
+      ].filter(([, , allowed]) => allowed).map(([key, icon]) => ({ key, icon, label: 'label.import.workspace.' + key }))
+    },
+    panelSources () {
+      return (this.panel === 'kvm' ? ['unmanaged', 'external'] : ['local', 'shared']).filter(key => this.sources[key])
+    },
+    operationOptions () {
+      return [{ value: '', label: this.$t('label.all') }, ...operationTypes.map(value =>
+        ({ value, label: this.$t('label.import.workspace.operation.' + value) }))]
+    },
+    statusOptions () {
+      return [{ value: '', label: this.$t('label.all') }, ...statuses.map(value =>
+        ({ value, label: this.$t('label.import.workspace.status.' + value) }))]
+    },
+    requestParams () {
+      const projectid = this.$store.getters.project?.id
+      const zoneid = this.$route.query.zoneid
+      return { ...this.query, ...(zoneid ? { zoneid } : {}), ...(projectid ? { projectid } : {}) }
+    },
+    requestScope () { return this.canList ? JSON.stringify(this.requestParams) : '' }
   },
   watch: {
-    legacyUrl: {
+    requestScope: {
       immediate: true,
-      handler (legacyUrl) {
-        if (legacyUrl) this.$router.replace({ path: '/manageinstances', query: { ...this.$route.query, tab: 'volumes' } })
-      }
-    }
-  },
-  methods: {
-    selectTab (tab) {
-      if (tab !== this.activeTab && this.tabs.some(workspace => workspace.key === tab)) {
-        this.$router.push({ query: { tab } })
+      handler (next, previous) {
+        if (!next) return
+        const old = previous && JSON.parse(previous)
+        if (old && old.projectid !== this.requestParams.projectid && this.query.page !== 1) {
+          this.query.page = 1
+          return
+        }
+        if (old && (old.projectid !== this.requestParams.projectid || old.zoneid !== this.requestParams.zoneid)) {
+          this.tasks = []
+          this.total = 0
+          this.loaded = false
+        }
+        this.fetchTasks()
       }
     },
-    refresh () {
-      if (this.$refs.workspace) this.$refs.workspace.fetchData()
+    '$route.query.tab' () { this.openLegacyPanel() }
+  },
+  mounted () {
+    if (this.$route.name === 'managevolumes') {
+      this.$router.replace({ name: 'manageinstances', query: { ...this.$route.query, tab: 'volumes' } })
+    } else {
+      this.openLegacyPanel()
+    }
+  },
+  beforeUnmount () {
+    this.currentRequest = null
+    clearTimeout(this.pollTimer)
+  },
+  methods: {
+    fetchTasks () {
+      if (!this.canList) return
+      const scope = this.requestScope
+      if (this.currentRequest?.scope === scope) return this.currentRequest.promise
+      clearTimeout(this.pollTimer)
+      const request = markRaw({ scope })
+      this.currentRequest = request
+      this.loading = true
+      request.promise = getAPI('listImportWorkspaceTasks', this.requestParams, { preserveOnFailure: true }).then(response => {
+        if (this.currentRequest !== request) return
+        const result = response.listimportworkspacetasksresponse
+        this.tasks = result.importvmtask || []
+        this.total = result.count || 0
+        this.loaded = true
+        this.listError = false
+        const max = Math.max(1, Math.ceil(this.total / this.query.pagesize))
+        if (this.query.page > max) this.query.page = max
+      }).catch(() => {
+        if (this.currentRequest === request) this.listError = true
+      }).finally(() => {
+        if (this.currentRequest !== request) return
+        this.currentRequest = null
+        this.loading = false
+        this.scheduleRefresh()
+      })
+      return request.promise
+    },
+    scheduleRefresh () {
+      clearTimeout(this.pollTimer)
+      const submitting = Date.now() < this.submittedUntil
+      if (submitting || this.tasks.some(task => ['Running', 'Queued'].includes(task.workspacestatus))) {
+        this.pollTimer = setTimeout(() => this.fetchTasks(), submitting ? 3000 : 15000)
+      }
+    },
+    taskChanged () {
+      this.submittedUntil = Date.now() + 9000
+      this.fetchTasks()
+    },
+    search (text) {
+      this.query = { ...this.query, page: 1, keyword: (text || '').trim() || undefined }
+    },
+    resetFilters () {
+      this.draftOperation = ''
+      this.draftStatus = ''
+      this.applyFilters()
+    },
+    applyFilters () {
+      this.query = { ...this.query, page: 1, operation: this.draftOperation || undefined, taskstatus: this.draftStatus || undefined }
+      this.filterOpen = false
+    },
+    pageChanged (page, size) {
+      this.query = { ...this.query, page: size === this.query.pagesize ? page : 1, pagesize: size }
+    },
+    openLegacyPanel () {
+      const action = { volumes: 'volume', release: 'manage', instances: 'kvm' }[this.$route.query.tab]
+      if (action && this.actions.some(a => a.key === action)) this.openAction(action)
+    },
+    openAction (key) {
+      if (key === 'nutanix') {
+        this.openSource(key)
+        return
+      }
+      this.panel = key
+      this.sourceChoice = this.panelSources[0]
+      this.manageTab = this.canUnmanage ? 'release' : 'adopt'
+    },
+    closePanel () {
+      this.panel = ''
+      if (this.$route.query.tab && this.$route.query.tab !== 'tasks') {
+        const { tab, ...query } = this.$route.query
+        this.$router.replace({ query })
+      }
+    },
+    openSource (source, operation = '') {
+      const wizard = this.$refs.wizard
+      const action = wizard?.allowedSourceActions.find(action => action.name === source)
+      if (!action) return
+      this.closePanel()
+      this.wizardOperation = operation || ({ unmanaged: 'kvm', external: 'kvm', local: 'image', shared: 'image' }[source] || '')
+      wizard.openImportWizard(action)
     }
   }
 }
@@ -98,14 +331,37 @@ export default {
 
 <style scoped>
 .import-workspace {
-  margin-top: 12px;
+  gap: 12px;
 }
-
-.import-workspace > :deep(.ant-card-body) {
-  padding: 0 12px 12px;
+.import-workspace-error {
+  flex: none;
 }
-
-.import-workspace-tabs > :deep(.ant-tabs-content-holder) {
-  display: none;
+.import-workspace-filters {
+  min-width: 220px;
+}
+.import-workspace-filters .ant-form-item {
+  margin-bottom: 12px;
+}
+.filter-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.import-source-choice {
+  display: grid;
+  gap: 10px;
+}
+@media (min-width: 1024px) {
+  .import-workspace :deep(.breadcrumb-toolbar-row) {
+    flex-wrap: nowrap;
+  }
+  .import-workspace :deep(.breadcrumb-toolbar-search) {
+    min-width: 145px;
+  }
+}
+@media (max-width: 767px) {
+  .import-workspace :deep(.breadcrumb-toolbar-actions) {
+    justify-content: flex-start;
+  }
 }
 </style>

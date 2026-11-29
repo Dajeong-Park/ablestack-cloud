@@ -584,6 +584,7 @@
 <script>
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import { importWorkspaceRequest } from '@/utils/importWorkspaceRequest'
 import MigrationGuestCredentials from './MigrationGuestCredentials.vue'
 import _ from 'lodash'
 import InfoCard from '@/components/view/InfoCard'
@@ -612,6 +613,7 @@ export default {
   },
   props: {
     wizard: { type: Boolean, default: false },
+    workspaceOperation: { type: String, default: '' },
     sourceidentity: { type: String, default: undefined },
     cluster: {
       type: Object,
@@ -1820,7 +1822,9 @@ export default {
         this.updateLoading(true)
         const name = params.name
         return new Promise((resolve, reject) => {
-          postAPI(importapi, params).then(response => {
+          const track = importWorkspaceRequest(this.workspaceOperation)
+          postAPI(importapi, { ...params, ...track }).then(response => {
+            if (track.customjobid) this.$emit('workspace-changed')
             if (this.$refs.guestCredentials) this.$refs.guestCredentials.reset()
             var jobId
             if (importapi === 'importUnmanagedInstanceForAblestackV2K') {
@@ -1864,6 +1868,7 @@ export default {
                 resolve(result)
               },
               errorMethod: result => {
+                if (track.customjobid) this.$emit('workspace-changed')
                 this.updateLoading(false)
                 reject(result.jobresult.errortext)
               },

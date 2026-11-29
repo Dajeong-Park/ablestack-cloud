@@ -543,4 +543,26 @@ public class ImportVMTaskResponse extends BaseResponse {
     public void setAvailableActions(List<String> availableActions) {
         this.availableActions = availableActions;
     }
+
+    @SerializedName("operation")
+    @Param(description = "The operation type in the import workspace")
+    private String operation;
+    @SerializedName("workspacestatus")
+    @Param(description = "Normalized status in the import workspace")
+    private String workspaceStatus;
+    @SerializedName("sourcehostname")
+    @Param(description = "Source host for a tracked operation")
+    private String workspaceSourceHost;
+    @SerializedName("targethostname")
+    @Param(description = "Target host for a tracked operation")
+    private String workspaceTargetHost;
+    @SerializedName("resultresourceid")
+    @Param(description = "Resource UUID associated with a tracked operation")
+    private String resultResourceId;
+
+    public void setOperation(String operation) { this.operation = operation; }
+    public void setWorkspaceStatus(String workspaceStatus) { this.workspaceStatus = workspaceStatus; }
+    public void setWorkspaceSourceHost(String workspaceSourceHost) { this.workspaceSourceHost = workspaceSourceHost; }
+    public void setWorkspaceTargetHost(String workspaceTargetHost) { this.workspaceTargetHost = workspaceTargetHost; }
+    public void setResultResourceId(String resultResourceId) { this.resultResourceId = resultResourceId; }
 }

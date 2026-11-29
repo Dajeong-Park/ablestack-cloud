@@ -59,6 +59,10 @@ import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.admin.vm.ExecuteImportVMTaskActionCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTaskEventsCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTasksCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListImportWorkspaceTasksCmd;
+import org.apache.cloudstack.context.CallContext;
+import com.cloud.projects.Project;
+import com.cloud.projects.dao.ProjectDao;
 import org.apache.cloudstack.api.response.ImportVMTaskEventResponse;
 import org.apache.cloudstack.api.response.ImportVMTaskResponse;
 import org.apache.cloudstack.api.response.ListResponse;
@@ -114,6 +118,10 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     @Inject
     private ImportVMTaskDao importVMTaskDao;
     @Inject
+    private ImportWorkspaceHistory workspace;
+    @Inject
+    private ProjectDao projectDao;
+    @Inject
     private ImportVMTaskCredentialDao importVMTaskCredentialDao;
     @Inject
     private ImportVMTaskEventDao importVMTaskEventDao;
@@ -132,6 +140,42 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     @Inject
     private AgentManager agentManager;
     public ImportVmTasksManagerImpl() {
+    }
+
+    @Override
+    public ListResponse<ImportVMTaskResponse> listImportWorkspaceTasks(ListImportWorkspaceTasksCmd cmd) {
+        Account caller = CallContext.current().getCallingAccount();
+        if (!accountService.isRootAdmin(caller.getId())) {
+            throw new ServerApiException(ApiErrorCode.ACCOUNT_ERROR, "Import workspace requires administrator access");
+        }
+        Long accountId = null;
+        if (cmd.getProjectId() != null) {
+            Project project = projectDao.findById(cmd.getProjectId());
+            if (project == null) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Unable to find the project");
+            }
+            accountId = project.getProjectAccountId();
+        }
+        Pair<List<ImportWorkspaceHistory.Row>, Integer> rows = workspace.list(cmd.getZoneId(), accountId,
+                cmd.getOperation(), cmd.getTaskStatus(), cmd.getKeyword(), cmd.getStartIndex(), cmd.getPageSizeVal());
+        List<ImportVMTaskResponse> responses = new ArrayList<>();
+        for (ImportWorkspaceHistory.Row row : rows.first()) {
+            if (!row.nativeTask()) {
+                responses.add(row.response());
+                continue;
+            }
+            ImportVMTaskVO legacy = importVMTaskDao.findByUuid(row.id());
+            if (legacy != null) {
+                ImportVMTaskResponse response = createImportVMTaskResponse(legacy);
+                response.setOperation(row.operation());
+                response.setWorkspaceStatus(legacy.getState() == ImportVmTask.TaskState.Running && isPhase1CompletedWaiting(legacy)
+                        ? "Waiting" : row.status());
+                responses.add(response);
+            }
+        }
+        ListResponse<ImportVMTaskResponse> result = new ListResponse<>();
+        result.setResponses(responses, rows.second());
+        return result;
     }
 
     @Override
@@ -174,6 +218,13 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
 
     @Override
     public ImportVMTaskResponse executeImportVMTaskAction(ExecuteImportVMTaskActionCmd cmd) {
+        if ("delete".equalsIgnoreCase(cmd.getAction()) && workspace != null
+                && workspace.remove(cmd.getImportVmTaskId())) {
+            ImportVMTaskResponse deleted = new ImportVMTaskResponse();
+            deleted.setId(cmd.getImportVmTaskId());
+            deleted.setObjectName("importvmtask");
+            return deleted;
+        }
         ImportVMTaskVO task = getImportVMTaskOrThrow(cmd.getImportVmTaskId());
         ImportVmTask.Action action;
         try {

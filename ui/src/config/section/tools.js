@@ -77,7 +77,7 @@ export default {
       docHelp: 'adminguide/virtual_machines.html#importing-and-unmanaging-virtual-machine',
       resourceType: 'UserVm',
       permissionAny: ['importVm', 'importUnmanagedInstance', 'importUnmanagedInstanceForAblestackV2K', 'importUnmanagedInstanceForAblestackN2K',
-        'listVolumesForImport', 'unmanageVirtualMachine', 'listImportVmTasks'],
+        'listVolumesForImport', 'unmanageVirtualMachine', 'listImportWorkspaceTasks', 'listImportVmTasks'],
       component: () => import('@/views/tools/InstanceVolumeImport.vue')
     },
     {

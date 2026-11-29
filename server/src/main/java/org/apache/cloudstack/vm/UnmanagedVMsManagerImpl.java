@@ -185,6 +185,7 @@ import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAble
 import org.apache.cloudstack.api.command.admin.vm.ImportVmCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTaskEventsCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTasksCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListImportWorkspaceTasksCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListUnmanagedInstancesCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListVmsForImportCmd;
 import org.apache.cloudstack.api.command.admin.vm.PreflightAblestackVmImportCmd;
@@ -2626,6 +2627,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmdList.add(ImportUnmanagedInstanceForAblestackV2KCmd.class);
         cmdList.add(ImportUnmanagedInstanceForAblestackN2KCmd.class);
         cmdList.add(ListImportVMTasksCmd.class);
+        cmdList.add(ListImportWorkspaceTasksCmd.class);
         cmdList.add(ListImportVMTaskEventsCmd.class);
         cmdList.add(ExecuteImportVMTaskActionCmd.class);
         cmdList.add(PreflightAblestackVmImportCmd.class);
