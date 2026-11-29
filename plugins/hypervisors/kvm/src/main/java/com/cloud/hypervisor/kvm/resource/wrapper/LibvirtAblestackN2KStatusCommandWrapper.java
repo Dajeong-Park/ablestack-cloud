@@ -93,6 +93,11 @@ public class LibvirtAblestackN2KStatusCommandWrapper extends CommandWrapper<Able
                     StringUtils.defaultIfBlank(getString(targetResult, "vm_id"), getString(cloudRuntime, "vm_id")));
             AblestackN2KStatusAnswer answer = new AblestackN2KStatusAnswer(cmd, true, "OK", phase, migrationState, migrationStep,
                     syncPhysical, workdir, status.toString(), targetProvider, cloudVmId);
+            answer.setStoppedRegistrationComplete(completedCloudCutover && !getBoolean(checkpoint, "started")
+                    && getBoolean(cloudRuntime, "registration_only") && getBoolean(cloudRuntime, "validated")
+                    && "Stopped".equals(getString(cloudRuntime, "registered_vm_state"))
+                    && "SKIPPED".equals(getString(cloudRuntime, "guest_configuration_status"))
+                    && !getBoolean(cloudRuntime, "guest_configuration_verified"));
             applyStructuredProgress(answer, status);
             if (failedPhase != null) {
                 answer.setDisplayStep(failedPhase.equals("phase2") ? "PHASE2_FAILED" : "PHASE1_FAILED");

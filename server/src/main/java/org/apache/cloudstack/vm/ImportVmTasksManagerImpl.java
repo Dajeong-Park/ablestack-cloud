@@ -48,6 +48,7 @@ import com.cloud.vm.ImportVMTaskCredentialVO;
 import com.cloud.vm.ImportVMTaskEventVO;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.ImportVMTaskCredentialDao;
 import com.cloud.vm.dao.ImportVMTaskDao;
 import com.cloud.vm.dao.ImportVMTaskEventDao;
@@ -674,15 +675,12 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         response.setSourceVMName(task.getSourceVMName());
         response.setMigrationTool(StringUtils.defaultIfBlank(task.getMigrationTool(), ImportVmTask.MigrationTool.Legacy.getValue()));
         boolean registrationOnly = false;
-        if (isV2KTask(task)) {
+        if (isV2KTask(task) || isN2KTask(task)) {
             String mode = AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
             response.setGuestConfigurationMode(mode);
             registrationOnly = ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(mode);
             if (registrationOnly) {
                 response.setKeepSourceVmRunning(AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()));
-            }
-            if (registrationOnly && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null) {
-                response.setGuestConfigurationStatus("SKIPPED");
             }
         }
         response.setSourceProvider(task.getSourceProvider());
@@ -707,6 +705,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         response.setState(task.getState().name());
         setAblestackV2KStatus(response, task);
         setAblestackN2KStatus(response, task, reconcileN2K);
+        if (registrationOnly && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null) {
+            response.setGuestConfigurationStatus("SKIPPED");
+        }
         response.setCredentialState(getCredentialState(task));
         if (sourceProfiles != null && isAblestackImportTask(task)) sourceProfiles.describeTask(task.getUuid(), response);
         response.setAvailableActions(getAvailableActions(task));
@@ -840,6 +841,11 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
                 || importedVm.getDataCenterId() != task.getZoneId()
                 || (StringUtils.isNotBlank(task.getTargetVMName())
                 && !StringUtils.equalsAny(task.getTargetVMName(), importedVm.getName(), importedVm.getDisplayName()))) {
+            return false;
+        }
+        if (ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(
+                AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()))
+                && (!status.isStoppedRegistrationComplete() || importedVm.getState() != VirtualMachine.State.Stopped)) {
             return false;
         }
         Date updated = DateUtil.now();

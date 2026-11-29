@@ -228,7 +228,7 @@
               <a-form-item v-if="staged && isAblestackN2KImport" :label="$t('label.vmware.import.method')">
                 <a-tag color="blue">ABLESTACK N2K</a-tag>
               </a-form-item>
-              <a-form-item v-if="showAblestackCloudMigrationOptions && !isAblestackN2KImport" :label="$t('label.vmware.import.guest.mode')">
+              <a-form-item v-if="showAblestackCloudMigrationOptions && (staged || !isAblestackN2KImport)" :label="$t('label.vmware.import.guest.mode')">
                 <a-radio-group v-model:value="form.guestconfigurationmode" @change="resetGuestCredentials">
                   <a-radio value="preserve">{{ $t('label.vmware.import.guest.preserve') }}</a-radio>
                   <a-radio value="registeronly">{{ $t('label.vmware.import.guest.registeronly') }}</a-radio>
@@ -255,7 +255,7 @@
                   </template>
                   <a-input-number v-model:value="form.n2kretentiondays" :min="1" :max="365" :precision="0" />
                 </a-form-item>
-                <a-form-item name="starttargetvm" ref="starttargetvm">
+                <a-form-item v-if="!registrationOnly" name="starttargetvm" ref="starttargetvm">
                   <template #label>
                     <tooltip-label
                       :title="$t('label.n2k.start.target.vm')"
@@ -551,7 +551,7 @@
                   <span>{{ $t('message.ip.address.changes.effect.after.vm.restart') }}</span>
                 </a-form-item>
                 <a-alert
-                  v-if="isAblestackN2KImport && resource.nic && resource.nic.length > 0"
+                  v-if="isAblestackN2KImport && !keepSourcePower && resource.nic && resource.nic.length > 0"
                   class="import-form-alert ablestack-import-alert"
                   type="info"
                   :showIcon="true"
@@ -569,11 +569,17 @@
                   </a-col>
                 </a-row>
                 <a-alert
-                  v-if="showSourceAddresses || keepSourcePower"
+                  v-if="showSourceAddresses"
                   class="import-form-alert ablestack-import-alert"
                   type="info"
                   show-icon
                   :message="$t(sourceAddressNotice)" />
+                <a-alert
+                  v-if="keepSourcePower"
+                  class="import-form-alert ablestack-import-alert"
+                  type="info"
+                  show-icon
+                  :message="$t('message.vmware.import.source.power.network')" />
                 <multi-network-selection
                   :items="nics"
                   :show-source-addresses="showSourceAddresses"
@@ -907,13 +913,13 @@ export default {
         ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => disk.label || disk.id).join(', ')]] : []),
         ['label.network', networkLabel || this.$t('label.none')],
         ...(this.isAblestackN2KImport ? [
-          ['label.migration.source.guest.credentials', [this.n2kGuestTransport, this.$t('label.vmware.import.guest.saved')].filter(Boolean).join(' · ')],
+          ...(!this.registrationOnly ? [['label.migration.source.guest.credentials', [this.n2kGuestTransport, this.$t('label.vmware.import.guest.saved')].filter(Boolean).join(' · ')]] : []),
           ['label.hostname', this.kvmHostsForConversion.find(host => host.id === this.selectedKvmHostForConversion)?.name || this.$t('label.vmware.import.automatic')],
-          ['label.n2k.start.target.vm', this.$t(form.starttargetvm ? 'label.enabled' : 'label.disabled')],
+          ['label.n2k.start.target.vm', this.$t(!this.registrationOnly && form.starttargetvm ? 'label.enabled' : 'label.disabled')],
           ['label.n2k.snapshot.retention.days', form.n2kretentiondays],
           ['label.vmware.import.target.check', this.$t(this.preflightResult?.success ? 'label.nutanix.import.preflight.passed' : this.preflightResult ? 'label.nutanix.import.preflight.failed' : 'label.nutanix.import.preflight.unchecked')]
         ] : []),
-        ...(form.useablestackv2k ? [[
+        ...(this.showAblestackCloudMigrationOptions ? [[
           'label.vmware.import.guest.mode',
           this.$t(this.registrationOnly ? 'label.vmware.import.guest.registeronly' : 'label.vmware.import.guest.preserve')
         ]] : []),
@@ -922,7 +928,7 @@ export default {
           this.$t(this.keepSourcePower ? 'label.vmware.import.source.power.kept' : 'label.vmware.import.source.power.default')
         ], [
           'label.vmware.import.guest.verification',
-          this.$t('message.vmware.import.guest.registeronly')
+          this.$t('label.vmware.import.guest.skipped')
         ]] : form.useablestackv2k ? [['label.migration.source.guest.credentials', this.$t('label.vmware.import.guest.saved')]] : [])
       ].map(([label, value]) => ({ label, value }))
     },
@@ -936,8 +942,7 @@ export default {
       return (this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter && this.form?.useablestackv2k) || this.isAblestackN2KImport
     },
     registrationOnly () {
-      return this.showAblestackCloudMigrationOptions && !this.isAblestackN2KImport &&
-        this.form?.guestconfigurationmode === 'registeronly'
+      return this.showAblestackCloudMigrationOptions && this.form?.guestconfigurationmode === 'registeronly'
     },
     migrationStorageStage () {
       return this.staged && (this.isAblestackN2KImport || this.showAblestackV2KModeSelector)
@@ -953,7 +958,6 @@ export default {
       return this.form?.useablestackv2k && this.form.guestconfigurationmode === 'preserve'
     },
     sourceAddressNotice () {
-      if (!this.showSourceAddresses) return 'message.vmware.import.source.power.network'
       return this.isAblestackN2KImport ? 'message.nutanix.import.source.ip.observed' : 'message.vmware.import.source.ip.observed'
     },
     showVmwareConversionOptions () {
@@ -1138,6 +1142,7 @@ export default {
       return nics
     },
     preflightKey () {
+      if (!this.form) return ''
       const target = [this.cluster.id, this.selectedKvmHostForConversion, this.form.convertstoragepoolid || this.selectedStoragePoolForConversion]
       if (this.isAblestackN2KImport) {
         const source = this.savedSource ? [this.savedSource.id, this.savedSource.revision] : [this.exthost, this.sourceapi, this.insecure]
@@ -1440,10 +1445,8 @@ export default {
       if (this.computeOffering.iscustomized) {
         if (this.computeOffering.serviceofferingdetails) {
           this.updateFieldValue(this.cpuSpeedKey, this.computeOffering.cpuspeed)
-          console.log('111objethis.computeOffering.cpuspeedct :>> ', this.computeOffering.cpuspeed)
         } else {
           this.updateFieldValue(this.cpuSpeedKey, value)
-          console.log('222value :>> ', value)
         }
       }
     },
@@ -2013,7 +2016,7 @@ export default {
             return
           }
           params.retentionseconds = Math.round(retentionDays * 24 * 60 * 60)
-          params.starttargetvm = values.starttargetvm !== false
+          params.starttargetvm = !this.registrationOnly && values.starttargetvm !== false
           if (this.selectedKvmHostForConversion) {
             params.convertinstancehostid = this.selectedKvmHostForConversion
           }
@@ -2082,11 +2085,11 @@ export default {
             nicIpIndex++
           }
         }
-        if (useAblestackV2KWorkflow) {
+        if (useAblestackV2KWorkflow || useAblestackN2KWorkflow) {
           params.guestconfigurationmode = this.form.guestconfigurationmode
           if (this.registrationOnly) params.keepsourcevmrunning = this.keepSourcePower
         }
-        if ((useAblestackV2KWorkflow && !this.registrationOnly) || useAblestackN2KWorkflow) {
+        if ((useAblestackV2KWorkflow || useAblestackN2KWorkflow) && !this.registrationOnly) {
           const guest = this.$refs.guestCredentials.parameters()
           if (!guest) return
           Object.assign(params, guest)
@@ -2240,8 +2243,20 @@ export default {
   }
 }
 
-.vmware-import-configuration .n2k-import-guest > .ant-form-item:nth-of-type(5) {
-  grid-column: 1 / -1;
+.vmware-import-configuration .n2k-import-guest {
+  > .ant-form-item {
+    min-width: 0;
+    margin-block: 0;
+  }
+
+  > .migration-guest-fingerprint {
+    grid-column: 1 / -1;
+  }
+
+  .ant-form-item-label > label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .n2k-review-note { margin-block-end: 16px; }

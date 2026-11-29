@@ -22,6 +22,9 @@ import org.apache.cloudstack.api.ServerApiException;
 import org.apache.commons.lang3.StringUtils;
 
 public abstract class AblestackMigrationImportCmd extends ImportVmCmd {
+    public static final String GUEST_PRESERVE = "preserve";
+    public static final String GUEST_REGISTER_ONLY = "registeronly";
+
     @Parameter(name = "sourceguestusername", type = CommandType.STRING, description = "Source guest login for preserving the guest configuration")
     private String sourceGuestUsername;
 

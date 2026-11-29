@@ -343,7 +343,7 @@
             <a-select-option value="v3">{{ $t('label.nutanix.api.v3') }}</a-select-option>
           </a-select>
         </a-form-item>
-        <a-form-item v-if="isN2KTask(phase2Task)" :label="$t('label.n2k.target.vm.power.policy')">
+        <a-form-item v-if="isN2KTask(phase2Task) && !isRegistrationOnly(phase2Task)" :label="$t('label.n2k.target.vm.power.policy')">
           <a-select v-model:value="phase2Form.starttargetvm">
             <a-select-option :value="null">{{ $t('label.keep.current.setting') }}</a-select-option>
             <a-select-option :value="true">{{ $t('label.n2k.start.target.vm') }}</a-select-option>
@@ -636,7 +636,7 @@ export default {
       }
       if (this.isN2KTask(this.phase2Task)) {
         credential.sourceapi = 'v3'
-        if (this.phase2Form.starttargetvm !== null && this.phase2Form.starttargetvm !== undefined) {
+        if (!this.isRegistrationOnly(this.phase2Task) && this.phase2Form.starttargetvm != null) {
           credential.starttargetvm = this.phase2Form.starttargetvm
         }
         if (!this.phase2Task.sourcecredentialid) credential.insecure = this.phase2Form.insecure !== false

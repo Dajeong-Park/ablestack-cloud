@@ -67,6 +67,8 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String cloudDisplayName;
     private String cloudCpuSpeed;
     private Long retentionSeconds;
+    private boolean registrationOnly;
+    private boolean keepSourceVmRunning;
     private boolean startTargetVm = true;
     private boolean resume;
 
@@ -305,6 +307,22 @@ public class AblestackN2KConvertInstanceCommand extends Command {
 
     public void setRetentionSeconds(Long retentionSeconds) {
         this.retentionSeconds = retentionSeconds;
+    }
+
+    public boolean isRegistrationOnly() {
+        return registrationOnly;
+    }
+
+    public void setRegistrationOnly(boolean registrationOnly) {
+        this.registrationOnly = registrationOnly;
+    }
+
+    public boolean isKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
+
+    public void setKeepSourceVmRunning(boolean keepSourceVmRunning) {
+        this.keepSourceVmRunning = keepSourceVmRunning;
     }
 
     public boolean isStartTargetVm() {

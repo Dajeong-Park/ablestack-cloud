@@ -139,7 +139,10 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
             script.add("--cred-file", credentialFile.toString());
             script.add("--insecure", cmd.isInsecure() ? "1" : "0");
             script.add("--split", StringUtils.defaultIfBlank(cmd.getSplitMode(), "phase1"));
-            script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            script.add("--shutdown", cmd.isRegistrationOnly() && cmd.isKeepSourceVmRunning() ? "none" : DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            if (cmd.isRegistrationOnly()) {
+                script.add("--mold-register-only");
+            }
             script.add("--source-api", "v3");
             if (cmd.getRetentionSeconds() != null && cmd.getRetentionSeconds() > 0) {
                 script.add("--retention-seconds", String.valueOf(cmd.getRetentionSeconds()));
@@ -155,7 +158,7 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
                 script.add("--target-map-json", cmd.getTargetMapJson());
             }
             if (StringUtils.equals(targetProvider, CLOUD_TARGET_PROVIDER)) {
-                script.add(cmd.isStartTargetVm() ? "--start" : "--apply");
+                script.add(!cmd.isRegistrationOnly() && cmd.isStartTargetVm() ? "--start" : "--apply");
                 script.add("--cloud-cred-file", cloudCredentialFile.toString());
                 addIfNotBlank(script, "--cloud-zone-id", cmd.getCloudZoneId());
                 addIfNotBlank(script, "--cloud-service-offering-id", cmd.getCloudServiceOfferingId());

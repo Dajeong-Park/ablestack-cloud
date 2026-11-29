@@ -84,6 +84,27 @@ public class ImportUnmanagedInstanceForAblestackN2KCmd extends AblestackMigratio
             description = "start the imported Cloud target VM after ablestack-n2k phase2 cutover. Default is true")
     private Boolean startTargetVm;
 
+    @Parameter(name = "guestconfigurationmode", type = CommandType.STRING,
+            description = "Preserve and verify guest configuration, or registeronly to register a stopped VM without guest verification")
+    private String guestConfigurationMode;
+
+    @Parameter(name = "keepsourcevmrunning", type = CommandType.BOOLEAN,
+            description = "Keep the Nutanix source power state unchanged during Mold registration only")
+    private Boolean keepSourceVmRunning;
+
+    public String getGuestConfigurationMode() {
+        return StringUtils.trimToNull(guestConfigurationMode);
+    }
+
+    public Boolean getKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
+
+    public boolean hasSourceGuestConfigurationInput() {
+        return getSourceGuestUsername() != null || getSourceGuestPassword() != null
+                || sourceGuestOs != null || sourceGuestHost != null || sourceGuestHostKeySha256 != null;
+    }
+
     @Parameter(name = "sourceguestos", type = CommandType.STRING, description = "Source guest OS for configuration capture: linux or windows")
     private String sourceGuestOs;
 

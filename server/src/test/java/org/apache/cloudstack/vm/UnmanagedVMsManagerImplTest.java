@@ -50,6 +50,7 @@ import org.apache.cloudstack.api.ResponseGenerator;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceCmd;
+import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackN2KCmd;
 import org.apache.cloudstack.api.command.admin.vm.ImportVmCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListUnmanagedInstancesCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListVmsForImportCmd;
@@ -506,6 +507,31 @@ public class UnmanagedVMsManagerImplTest {
         when(agentManager.send(1L, command)).thenReturn(new Answer(command, false, "worker failed"));
 
         unmanagedVMsManager.startAblestackN2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test
+    public void nutanixGuestModeDefaultsToPreserveAndReusesStoredRegistration() {
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(cmd.getKeepSourceVmRunning()).thenReturn(null);
+        Assert.assertEquals("preserve", unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, null));
+        when(importVMTaskVO.getTargetContextJson()).thenReturn("{\"guestconfigurationmode\":\"registeronly\",\"keepsourcevmrunning\":true}");
+        Assert.assertEquals("registeronly", unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, importVMTaskVO));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void nutanixRegistrationCannotStartTheTarget() {
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(cmd.getGuestConfigurationMode()).thenReturn("registeronly");
+        when(cmd.getRequestedStartTargetVm()).thenReturn(true);
+        unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void nutanixRegistrationCannotChangeItsStoredPowerPolicy() {
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(importVMTaskVO.getTargetContextJson()).thenReturn("{\"guestconfigurationmode\":\"registeronly\",\"keepsourcevmrunning\":true}");
+        when(cmd.getKeepSourceVmRunning()).thenReturn(false);
+        unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, importVMTaskVO);
     }
 
     @Test

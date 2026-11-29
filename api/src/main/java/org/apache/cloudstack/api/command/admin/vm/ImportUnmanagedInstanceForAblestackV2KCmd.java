@@ -45,8 +45,6 @@ public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigratio
 
     private static final String DEFAULT_SPLIT_MODE = "phase1";
     public static final String GUEST_CONFIGURATION_MODE = "guestconfigurationmode";
-    public static final String GUEST_PRESERVE = "preserve";
-    public static final String GUEST_REGISTER_ONLY = "registeronly";
     public static final String KEEP_SOURCE_VM_RUNNING = "keepsourcevmrunning";
 
     @Parameter(name = GUEST_CONFIGURATION_MODE, type = CommandType.STRING,

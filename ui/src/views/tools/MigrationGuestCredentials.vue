@@ -35,7 +35,7 @@
       <a-form-item :label="$t('label.migration.source.guest.host')" :required="!optional">
         <a-input v-model:value="host" autocomplete="off" />
       </a-form-item>
-      <a-form-item v-if="os === 'linux'" :label="$t('label.migration.source.guest.ssh.fingerprint')" :required="!optional">
+      <a-form-item v-if="os === 'linux'" class="migration-guest-fingerprint" :label="$t('label.migration.source.guest.ssh.fingerprint')" :required="!optional">
         <a-input v-model:value="fingerprint" autocomplete="off" :maxlength="64" />
       </a-form-item>
     </template>

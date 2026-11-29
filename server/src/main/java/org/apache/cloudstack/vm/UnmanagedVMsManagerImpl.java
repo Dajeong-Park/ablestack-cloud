@@ -4813,6 +4813,31 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         return StringUtils.removeStart(poolName, File.separator);
     }
 
+    String validateN2KGuestConfigurationMode(ImportUnmanagedInstanceForAblestackN2KCmd cmd, ImportVMTaskVO task) {
+        String requested = cmd.getGuestConfigurationMode();
+        String preserve = ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_PRESERVE;
+        String registerOnly = ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_REGISTER_ONLY;
+        if (requested != null && !StringUtils.equalsAny(requested, preserve, registerOnly)) {
+            throw new InvalidParameterValueException("guestconfigurationmode must be preserve or registeronly");
+        }
+        String stored = task == null ? preserve : AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
+        if (task != null && requested != null && !stored.equals(requested)) {
+            throw new InvalidParameterValueException("Guest configuration mode cannot change for an existing Nutanix import task");
+        }
+        String mode = task == null ? StringUtils.defaultIfBlank(requested, preserve) : stored;
+        Boolean keepPower = cmd.getKeepSourceVmRunning();
+        if (Boolean.TRUE.equals(keepPower) && !registerOnly.equals(mode)) {
+            throw new InvalidParameterValueException("Keeping the Nutanix source powered requires Mold registration only");
+        }
+        if (task != null && keepPower != null && keepPower != AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson())) {
+            throw new InvalidParameterValueException("Source power policy cannot change for an existing Nutanix import task");
+        }
+        if (registerOnly.equals(mode) && (cmd.hasSourceGuestConfigurationInput() || Boolean.TRUE.equals(cmd.getRequestedStartTargetVm()))) {
+            throw new InvalidParameterValueException("Mold registration only does not accept guest credentials or starttargetvm=true");
+        }
+        return mode;
+    }
+
     protected void startAblestackN2KVmImport(ImportUnmanagedInstanceForAblestackN2KCmd cmd) {
         if (sourceProfiles != null) sourceProfiles.bind(cmd, cmd.getImportVmTaskId());
         if (StringUtils.isNotBlank(cmd.getImportVmTaskId()) && StringUtils.equalsIgnoreCase(cmd.getTaskAction(), TASK_ACTION_RESUME)) {
@@ -4830,6 +4855,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (!StringUtils.equalsIgnoreCase(cmd.getSplitMode(), "phase1") && !StringUtils.equalsIgnoreCase(cmd.getSplitMode(), "full")) {
             throw new InvalidParameterValueException("ablestack-n2k initial import supports split=phase1 or split=full");
         }
+        String guestMode = validateN2KGuestConfigurationMode(cmd, null);
         if (!StringUtils.equalsIgnoreCase(cmd.getSourceApi(), "v3")) {
             throw new InvalidParameterValueException("ablestack-n2k Cloud-managed execution currently requires sourceapi=v3");
         }
@@ -4864,7 +4890,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 cmd.getEventDescription(), null, null, true, 0);
         try {
             startNutanixToKvmConversionWithAblestackN2K(zone, cluster, instanceName, displayName, hostName, owner, userId,
-                    serviceOffering, nicNetworkMap, nicIpAddressMap, serviceOfferingDetails, cmd, cmd.isForced());
+                    serviceOffering, nicNetworkMap, nicIpAddressMap, serviceOfferingDetails, cmd, guestMode, cmd.isForced());
             ActionEventUtils.onCompletedActionEvent(userId, owner.getId(), EventVO.LEVEL_INFO, EventTypes.EVENT_VM_IMPORT,
                     cmd.getEventDescription(), null, ApiCommandResourceType.VirtualMachine.toString(), 0);
         } catch (RuntimeException e) {
@@ -4882,7 +4908,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                                                              Map<String, Network.IpAddresses> nicIpAddressMap,
                                                              Map<String, String> serviceOfferingDetails,
                                                              ImportUnmanagedInstanceForAblestackN2KCmd cmd,
-                                                             boolean forced) {
+                                                             String guestMode, boolean forced) {
         ImportVmTask importVMTask = null;
         try {
             HostVO convertHost = selectKVMHostForConversionInCluster(destinationCluster, cmd.getConvertInstanceHostId(), false);
@@ -4915,7 +4941,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             Map<String, String> sourceContext = new LinkedHashMap<>();
             sourceContext.put("sourceApi", cmd.getSourceApi());
             sourceContext.put("resolvedSourceApi", inventory.getSourceApi());
-            boolean startTargetVm = getAblestackN2KStartTargetVm(cmd, sourceContext);
+            boolean startTargetVm = !ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_REGISTER_ONLY.equals(guestMode)
+                    && getAblestackN2KStartTargetVm(cmd, sourceContext);
             sourceContext.put("insecure", Boolean.toString(cmd.isInsecure()));
             sourceContext.put("retentionSeconds", Long.toString(retentionSeconds));
             sourceContext.put("startTargetVm", Boolean.toString(startTargetVm));
@@ -4923,7 +4950,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), cmd.getHost(), cmd.getSourceApi(), gson.toJson(sourceNutanixInstance),
                     serviceOfferingDetails, buildNicSelectionMap(nicNetworkMap, nicIpAddressMap), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), displayName, workdir,
-                    cmd.getSplitMode(), gson.toJson(sourceContext), gson.toJson(targetStoragePlan.toContextMap()));
+                    cmd.getSplitMode(), gson.toJson(sourceContext),
+                    gson.toJson(targetStoragePlan.toContextMap(guestMode, Boolean.TRUE.equals(cmd.getKeepSourceVmRunning()))));
             importVmTasksManager.updateImportVMTaskV2KStep(importVMTask, ImportVmTask.V2KStep.Phase1_In_Progress);
             startNutanixInstanceToKVMUsingAblestackN2K(sourceVMName, convertHost, targetStorageLocation, cmd.getHost(),
                     cmd.getUsername(), cmd.getPassword(), cmd.getSplitMode(), cmd.getSourceApi(), cmd.isInsecure(), workdir,
@@ -4951,6 +4979,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (!StringUtils.equals(task.getMigrationTool(), ImportVmTask.MigrationTool.AblestackN2K.getValue())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not an ablestack-n2k task", cmd.getImportVmTaskId()));
         }
+        String guestMode = validateN2KGuestConfigurationMode(cmd, task);
         HostVO convertHost = hostDao.findById(task.getConvertHostId());
         if (convertHost == null || convertHost.getStatus() != Status.Up) {
             throw new CloudRuntimeException(String.format("Original conversion host for task %s is unavailable", cmd.getImportVmTaskId()));
@@ -4971,7 +5000,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         String targetVmName = StringUtils.defaultIfBlank(task.getTargetVMName(), task.getDisplayName());
         Map<String, String> sourceContext = getTaskSourceContextMap(task);
         long retentionSeconds = getAblestackN2KRetentionSeconds(cmd, sourceContext);
-        boolean startTargetVm = getAblestackN2KStartTargetVm(cmd, sourceContext);
+        boolean startTargetVm = !ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_REGISTER_ONLY.equals(guestMode)
+                && getAblestackN2KStartTargetVm(cmd, sourceContext);
         sourceContext.put("retentionSeconds", Long.toString(retentionSeconds));
         sourceContext.put("startTargetVm", Boolean.toString(startTargetVm));
 
@@ -5072,6 +5102,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (!StringUtils.equals(task.getMigrationTool(), ImportVmTask.MigrationTool.AblestackN2K.getValue())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not an ablestack-n2k task", cmd.getImportVmTaskId()));
         }
+        String guestMode = validateN2KGuestConfigurationMode(cmd, task);
         if (resume && StringUtils.isBlank(task.getWorkdir())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s does not have a workdir to resume", cmd.getImportVmTaskId()));
         }
@@ -5117,7 +5148,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         String sourceApi = StringUtils.defaultIfBlank(cmd.getSourceApi(), StringUtils.defaultIfBlank(sourceContext.get("sourceApi"), "v3"));
         boolean insecure = cmd.isInsecure();
         long retentionSeconds = getAblestackN2KRetentionSeconds(cmd, sourceContext);
-        boolean startTargetVm = getAblestackN2KStartTargetVm(cmd, sourceContext);
+        boolean startTargetVm = !ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_REGISTER_ONLY.equals(guestMode)
+                && getAblestackN2KStartTargetVm(cmd, sourceContext);
 
         try {
             if (!resume) {
@@ -5141,7 +5173,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), prismEndpoint, sourceApi, gson.toJson(sourceInstance),
                     getTaskServiceOfferingDetails(task), getTaskNicSelectionMap(task), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), targetVmName, workdir,
-                    splitMode, gson.toJson(sourceContext), gson.toJson(targetStoragePlan.toContextMap()));
+                    splitMode, gson.toJson(sourceContext), gson.toJson(targetStoragePlan.toContextMap(guestMode,
+                            AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()))));
             task.setState(ImportVmTask.TaskState.Running);
             task.setVmId(null);
             task.setUpdated(DateUtil.now());
@@ -5210,6 +5243,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setResume(resume);
         cmd.setSourceGuestCredentials(guestCredentials);
         cmd.setStartTargetVm(startTargetVm);
+        cmd.setRegistrationOnly(ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_REGISTER_ONLY.equals(
+                AblestackV2KTargetStoragePlan.guestConfigurationMode(importTask.getTargetContextJson())));
+        cmd.setKeepSourceVmRunning(cmd.isRegistrationOnly()
+                && AblestackV2KTargetStoragePlan.keepSourceVmRunning(importTask.getTargetContextJson()));
         cmd.setNfsHost(nfsHost);
         cmd.setRetentionSeconds(retentionSeconds);
         cmd.setTargetFormat(targetStoragePlan.getTargetFormat());
@@ -5405,6 +5442,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         UserVmVO importedVm = userVmDao.findByUuid(cloudVmUuid);
         if (importedVm == null) {
             throw new CloudRuntimeException(String.format("ablestack-n2k Cloud cutover returned VM id %s but the VM was not found", cloudVmUuid));
+        }
+        if (ImportUnmanagedInstanceForAblestackN2KCmd.GUEST_REGISTER_ONLY.equals(
+                AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()))
+                && (!status.isStoppedRegistrationComplete() || importedVm.getState() != VirtualMachine.State.Stopped)) {
+            throw new CloudRuntimeException("Mold registration requires verified registration of a stopped Nutanix VM");
         }
         markAblestackN2KTaskCompleted(task, importedVm.getId());
     }
