@@ -454,7 +454,8 @@
                       </span>
                     </template>
                     <a-table
-                      class="workspace-table workspace-import-table instances-card-table"
+                      class="workspace-import-table instances-card-table"
+                      :class="{ 'workspace-table': mode !== 'instances' }"
                       v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.instances'), scope: JSON.stringify([page, pageSize]) }"
                       v-if="!isExternal"
                       :loading="unmanagedInstancesLoading"
@@ -476,7 +477,8 @@
                       </template>
                     </a-table>
                     <a-table
-                      class="workspace-table workspace-import-table instances-card-table"
+                      class="workspace-import-table instances-card-table"
+                      :class="{ 'workspace-table': mode !== 'instances' }"
                       v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.instances'), scope: JSON.stringify([page, pageSize]) }"
                       v-if="isExternal"
                       :loading="unmanagedInstancesLoading"
@@ -547,7 +549,8 @@
                       </span>
                     </template>
                     <a-table
-                      class="workspace-table workspace-import-table instances-card-table"
+                      class="workspace-import-table instances-card-table"
+                      :class="{ 'workspace-table': mode !== 'instances' }"
                       v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.instances'), scope: JSON.stringify([page, pageSize]) }"
                       :loading="managedInstancesLoading"
                       :custom-row="managedRow"
@@ -2084,6 +2087,17 @@ export default {
 
 .import-wizard-candidates .instances-card-table {
   margin-bottom: 0;
+
+  :deep(.ant-table-content) {
+    max-block-size: min(45vh, 30rem);
+    overflow: auto;
+  }
+
+  :deep(.ant-table-thead) {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 5;
+  }
 }
 
 .import-wizard-candidates .instances-card-footer {

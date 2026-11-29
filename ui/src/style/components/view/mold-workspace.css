@@ -382,7 +382,7 @@
   min-block-size: 0;
 }
 
-.workspace-table.workspace-import-table .ant-table-container > :is(.ant-table-content, .ant-table-body):not(.ant-table-expanded-row *) {
+.workspace-import-table .ant-table-container > :is(.ant-table-content, .ant-table-body) {
   flex-basis: auto;
   min-block-size: 7.5rem;
   max-block-size: min(45vh, 30rem);
