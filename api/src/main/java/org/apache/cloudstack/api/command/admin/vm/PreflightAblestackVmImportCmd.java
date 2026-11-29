@@ -66,7 +66,7 @@ public class PreflightAblestackVmImportCmd extends BaseCmd implements MigrationS
 
     @Override
     public boolean hasInlineSourceConnection() {
-        return host != null || username != null || password != null || Boolean.TRUE.equals(insecure);
+        return host != null || username != null || password != null || insecure != null;
     }
 
     @Override
@@ -127,8 +127,7 @@ public class PreflightAblestackVmImportCmd extends BaseCmd implements MigrationS
 
     @Parameter(name = ApiConstants.HOST,
             type = CommandType.STRING,
-            required = true,
-            description = "source endpoint, for example Nutanix Prism Central endpoint")
+            description = "source endpoint for a direct connection, for example a Nutanix Prism Central endpoint")
     private String host;
 
     @Parameter(name = ApiConstants.USERNAME,

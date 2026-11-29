@@ -19,7 +19,7 @@
   <ResourceCreateWizard
     ref="frame"
     v-model:step="step"
-    :title="$t('label.import.workspace.vmware')"
+    :title="$t('label.import.workspace.' + provider)"
     :stages="stages"
     :validate-step="validateStep"
     :blocked="blocked"
@@ -31,7 +31,7 @@
     <div class="vmware-import-stage" :class="{ 'vmware-import-stage--inventory': step === 2 }" :data-wizard-step="step">
       <a-form v-if="step === 1" layout="vertical">
         <section class="vmware-import-section">
-          <h2 class="resource-create-section-title">{{ $t('label.vmware.import.source') }}</h2>
+          <h2 class="resource-create-section-title">{{ $t(nutanix ? 'label.nutanix.import.source' : 'label.vmware.import.source') }}</h2>
           <a-form-item v-if="registeredVcenterAllowed" :label="$t('label.migration.source.provider')">
             <a-radio-group :value="sourceMode" class="vmware-import-source-mode" @change="changeSourceMode($event.target.value)">
               <a-radio-button value="saved">{{ $t('label.vmware.import.source.saved') }}</a-radio-button>
@@ -40,7 +40,7 @@
           </a-form-item>
           <MigrationSourceCredentialPicker
             v-if="sourceMode === 'saved'"
-            provider="vmware"
+            :provider="provider"
             :value="credential"
             :zone-id="zoneId"
             compact
@@ -116,24 +116,29 @@
             <a-button size="small" :loading="detailLoading" @click="inventoryError ? loadInventory(true) : $refs.frame.next()">{{ $t('label.retry') }}</a-button>
           </template>
         </a-alert>
+        <a-alert v-if="ambiguousNames.size" type="warning" show-icon :message="$t('message.nutanix.import.duplicate.vm.names')" />
         <MoldListTable
           class="vmware-import-table"
           :columns="columns"
-          :data-source="records"
+          :data-source="visibleRecords"
           :row-key="vmKey"
-          :row-selection="{ selectedRowKeys: selectedRecord ? [vmKey(selectedRecord)] : [] }"
+          :row-selection="rowSelection"
           :multiple="false"
           :pagination="false"
           :loading="inventoryLoading"
           viewport-scroll
           @selection-change="selectVm">
           <template #bodyCell="{ column, text, record }">
-            <status v-if="column.key === 'powerstate'" :text="record.powerstate || record.state" display-text />
+            <status
+              v-if="column.key === 'powerstate'"
+              :text="record.powerstate || record.state || ''"
+              :display-label="nutanix ? powerLabel(record) : ''"
+              display-text />
             <TableOverflowText v-else :text="columnText(column.key, record, text)" />
           </template>
           <template #emptyText><Empty :description="$t(keyword ? 'message.vmware.import.search.empty' : 'message.vmware.import.inventory.empty')" /></template>
         </MoldListTable>
-        <MoldListPagination :page="page" :page-size="pageSize" :total="total" :loading="inventoryLoading" @change="changePage" />
+        <MoldListPagination :page="page" :page-size="pageSize" :total="visibleTotal" :loading="inventoryLoading" @change="changePage" />
       </section>
       <ImportUnmanagedInstance
         v-if="detail"
@@ -147,11 +152,11 @@
         :cluster="cluster"
         :host="emptyTarget"
         :pool="emptyTarget"
-        importsource="vmware"
+        :importsource="provider"
         :zoneid="zoneId"
         hypervisor="kvm"
-        sourceprovider="vmware"
-        :selected-vmware-vcenter="vmwareSource"
+        :sourceprovider="provider"
+        :selected-vmware-vcenter="nutanix ? null : sourceConnection"
         :saved-source="credential"
         :is-open="true"
         @submitted="$emit('submitted', $event)"
@@ -198,9 +203,10 @@ const stages = [
 ].map((label, index) => ({ id: index + 1, label }))
 
 export default {
-  name: 'VmwareImportWizard',
+  name: 'MigrationImportWizard',
   components: { Empty, ImportUnmanagedInstance, MigrationSourceCredentialPicker, MoldListTable, MoldListPagination, ReloadOutlined, ResourceCreateWizard, Status, TableOverflowText },
   props: {
+    provider: { type: String, required: true },
     zoneId: String,
     podId: String,
     clusterId: String,
@@ -243,6 +249,7 @@ export default {
     }
   },
   computed: {
+    nutanix () { return this.provider === 'nutanix' },
     infrastructure () {
       return [
         { key: 'zone', label: 'label.zoneid', value: this.zoneId, options: this.zones, loading: this.optionLoading.zones },
@@ -253,38 +260,74 @@ export default {
     registeredCenterOptions () {
       return this.registeredCenters.map(center => ({ value: center.id, label: [center.vcenter, center.name].filter(Boolean).join(' / ') }))
     },
-    vmwareSource () {
+    sourceConnection () {
       if (this.credential) return { sourcecredentialid: this.credential.id }
       if (this.registeredCenter) return { existingvcenterid: this.registeredCenter.id }
       return null
     },
     sourceParams () {
-      if (!this.vmwareSource || !this.zoneId || !this.podId || !this.clusterId) return null
+      if (!this.sourceConnection || !this.zoneId || !this.podId || !this.clusterId) return null
       return {
-        ...this.vmwareSource,
+        ...this.sourceConnection,
         ...(this.credential ? { sourcecredentialrevision: this.credential.revision } : {}),
-        sourceprovider: 'vmware',
-        hypervisor: 'VMware',
+        sourceprovider: this.provider,
+        hypervisor: this.nutanix ? 'KVM' : 'VMware',
         zoneid: this.zoneId,
         clusterid: this.clusterId
       }
     },
     inventoryKey () {
-      return this.sourceParams ? JSON.stringify([this.sourceParams, this.page, this.pageSize, this.keyword]) : ''
+      if (!this.sourceParams) return ''
+      return JSON.stringify(this.nutanix ? this.sourceParams : [this.sourceParams, this.page, this.pageSize, this.keyword])
+    },
+    filteredRecords () {
+      if (!this.nutanix || !this.keyword) return this.records
+      const keyword = this.keyword.toLowerCase()
+      return this.records.filter(record => record.name?.toLowerCase().includes(keyword))
+    },
+    visibleRecords () {
+      if (!this.nutanix) return this.records
+      const start = (this.page - 1) * this.pageSize
+      return this.filteredRecords.slice(start, start + this.pageSize)
+    },
+    visibleTotal () { return this.nutanix ? this.filteredRecords.length : this.total },
+    ambiguousNames () {
+      const duplicates = new Set()
+      if (!this.nutanix) return duplicates
+      const seen = new Set()
+      for (const row of this.records) {
+        const name = this.normalizedName(row)
+        if (seen.has(name)) duplicates.add(name)
+        seen.add(name)
+      }
+      return duplicates
+    },
+    rowSelection () {
+      return {
+        selectedRowKeys: this.selectedRecord ? [this.vmKey(this.selectedRecord)] : [],
+        ...(this.nutanix ? { getCheckboxProps: row => ({ disabled: !this.canSelect(row) }) } : {})
+      }
     },
     inventoryLoading () { return !!this.inventoryRequest },
     detailLoading () { return !!this.detailRequest },
     blocked () {
       if (this.step === 1) return !this.sourceParams
-      if (this.step === 2) return !this.selectedRecord || this.inventoryLoading
+      if (this.step === 2) return !this.selectedRecord || !this.canSelect(this.selectedRecord) || this.inventoryLoading
       return false
     },
     columns () {
-      return [
-        ['label.name', 'name', 190], ['label.state', 'powerstate', 112],
-        ['label.hostname', 'hostname', 118], ['label.os', 'osdisplayname', 160],
-        ['label.cluster', 'clustername', 130]
-      ].map(([label, key, width]) => ({ title: this.$t(label), key, dataIndex: key, width }))
+      const columns = this.nutanix
+        ? [
+          ['label.name', 'name', 226], ['label.state', 'powerstate', 106],
+          ['label.cpu', 'cpunumber', 70], ['label.memory', 'memory', 95],
+          ['label.os', 'osdisplayname', 177]
+        ]
+        : [
+          ['label.name', 'name', 190], ['label.state', 'powerstate', 112],
+          ['label.hostname', 'hostname', 118], ['label.os', 'osdisplayname', 160],
+          ['label.cluster', 'clustername', 130]
+        ]
+      return columns.map(([label, key, width]) => ({ title: this.$t(label), key, dataIndex: key, width }))
     },
     sourceName () { return (this.credential || this.registeredCenter)?.name },
     targetPath () {
@@ -292,12 +335,12 @@ export default {
     },
     summary () {
       const source = this.credential || this.registeredCenter
-      const fields = [{ label: 'label.vmware.import.source.name', value: source?.name }]
+      const fields = [{ label: this.nutanix ? 'label.source.credential.select' : 'label.vmware.import.source.name', value: source?.name }]
       if (source) {
-        fields.push(
-          { label: 'label.source.credential.address', value: this.credential?.endpoint || this.registeredCenter?.vcenter },
-          { label: 'label.vcenter.datacenter', value: this.credential?.datacenter || this.registeredCenter?.name }
-        )
+        fields.push({ label: this.nutanix ? 'label.nutanix.prism.endpoint' : 'label.source.credential.address', value: this.credential?.endpoint || this.registeredCenter?.vcenter })
+        fields.push(this.nutanix
+          ? { label: 'label.source.api', value: this.$t('label.nutanix.api.v3') }
+          : { label: 'label.vcenter.datacenter', value: this.credential?.datacenter || this.registeredCenter?.name })
       }
       if (this.credential) {
         fields.push(
@@ -316,7 +359,9 @@ export default {
           fields: [
             { label: 'label.name', value: record.name },
             { label: 'label.guest.os', value: this.columnText('osdisplayname', record, record.osdisplayname) },
-            { label: 'label.hostname', value: this.columnText('hostname', record, record.hostname) }
+            this.nutanix
+              ? { label: 'label.state', value: this.powerLabel(record) }
+              : { label: 'label.hostname', value: this.columnText('hostname', record, record.hostname) }
           ]
         })
       }
@@ -334,8 +379,27 @@ export default {
     this.registeredRequest = null
   },
   methods: {
-    vmKey (record) { return record.path || JSON.stringify([record.name, record.hostname, record.clustername]) },
+    powerLabel (record) {
+      const state = record.powerstate || record.state || ''
+      if (state.toLowerCase() === 'poweron') return this.$t('state.running')
+      if (state.toLowerCase() === 'poweroff') return this.$t('state.stopped')
+      return state
+    },
+    normalizedName (record) { return record.name?.trim().toLowerCase() || '' },
+    canSelect (record) {
+      if (!this.nutanix) return true
+      const name = this.normalizedName(record)
+      return !!name && !this.ambiguousNames.has(name)
+    },
+    vmKey (record) {
+      if (this.nutanix) {
+        if (!this.canSelect(record)) return 'unselectable-' + record.inventoryRow
+        return record.sourceinstanceid || record.uuid || record.id || this.normalizedName(record)
+      }
+      return record.path || JSON.stringify([record.name, record.hostname, record.clustername])
+    },
     columnText (key, record, text) {
+      if (key === 'memory' && Number(text) > 0) return this.$bytesToHumanReadableSize(Number(text) * 1024 * 1024)
       if (text) return String(text)
       if (key === 'hostname') return record.host || '-'
       if (key === 'clustername') return record.cluster || '-'
@@ -398,14 +462,14 @@ export default {
       if (this.keyword === keyword) return
       this.keyword = keyword
       this.page = 1
-      this.loadInventory()
+      if (!this.nutanix) this.loadInventory()
     },
     changePage (page, size) {
       this.page = this.pageSize === size ? page : 1
       this.pageSize = size
-      this.loadInventory()
+      if (!this.nutanix) this.loadInventory()
     },
-    listVmware (params) {
+    listSource (params) {
       return (this.credential ? postAPI : getAPI)('listVmsForImport', { ...this.sourceParams, ...params })
     },
     loadInventory (force = false) {
@@ -413,17 +477,19 @@ export default {
       if (!key) return
       if (this.inventoryRequest?.key === key) return this.inventoryRequest.promise
       if (!force && this.inventoryLoadedKey === key && !this.inventoryError) return
-      const params = { page: this.page, pagesize: this.pageSize, ...(this.keyword ? { keyword: this.keyword } : {}) }
+      const params = this.nutanix ? {} : { page: this.page, pagesize: this.pageSize, ...(this.keyword ? { keyword: this.keyword } : {}) }
       const request = markRaw({ key })
       this.inventoryRequest = request
       this.inventoryError = false
-      request.promise = this.listVmware(params).then(response => {
+      request.promise = this.listSource(params).then(response => {
         if (this.inventoryRequest !== request || this.inventoryKey !== key) return
         const result = response.listvmsforimportresponse || {}
-        this.records = result.unmanagedinstance || []
+        const rows = result.unmanagedinstance || []
+        this.records = this.nutanix ? rows.map((row, index) => ({ ...row, inventoryRow: index })) : rows
         this.total = result.count || 0
         this.inventoryLoadedKey = key
-        if (this.selectedRecord && !this.records.some(record => this.vmKey(record) === this.vmKey(this.selectedRecord))) this.selectVm([])
+        if (this.nutanix) this.page = Math.min(this.page, Math.max(1, Math.ceil(this.visibleTotal / this.pageSize)))
+        if (this.selectedRecord && !this.records.some(record => this.vmKey(record) === this.vmKey(this.selectedRecord) && this.canSelect(record))) this.selectVm([])
       }).catch(() => {
         if (this.inventoryRequest === request) this.inventoryError = true
       }).finally(() => {
@@ -433,7 +499,7 @@ export default {
     },
     selectVm (keys) {
       if (keys.length && this.selectedRecord && this.vmKey(this.selectedRecord) === keys[0]) return
-      this.selectedRecord = this.records.find(record => this.vmKey(record) === keys[0]) || null
+      this.selectedRecord = this.visibleRecords.find(record => this.vmKey(record) === keys[0] && this.canSelect(record)) || null
       this.detail = null
       this.detailError = false
       this.detailRequest = null
@@ -442,12 +508,16 @@ export default {
       if (this.detail || !this.selectedRecord || !this.sourceParams) return
       if (this.detailRequest) return this.detailRequest.promise
       const selected = this.selectedRecord
+      if (this.nutanix) {
+        this.detail = { ...selected, ostypename: selected.osdisplayname, state: selected.powerstate || selected.state }
+        return
+      }
       const request = markRaw({})
       this.detailRequest = request
       this.detailError = false
       request.promise = (async () => {
         try {
-          const response = await this.listVmware({ instancename: selected.name })
+          const response = await this.listSource({ instancename: selected.name })
           if (this.detailRequest !== request) return
           const records = response.listvmsforimportresponse?.unmanagedinstance || []
           const record = records.find(candidate => this.vmKey(candidate) === this.vmKey(selected)) ||
@@ -474,7 +544,7 @@ export default {
         return this.inventoryError && this.step === 1 ? 'error.fetching.data' : ''
       }
       if (stage === 2) {
-        if (!this.selectedRecord || this.inventoryLoading) return 'message.vmware.import.vm.required'
+        if (!this.selectedRecord || !this.canSelect(this.selectedRecord) || this.inventoryLoading) return 'message.vmware.import.vm.required'
         await this.loadDetail()
         return this.detail ? '' : 'message.vmware.import.detail.failed'
       }

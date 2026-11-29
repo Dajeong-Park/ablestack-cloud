@@ -219,12 +219,15 @@
                   @change="onAblestackV2KModeChange" />
               </a-form-item>
               <a-alert
-                v-if="isAblestackN2KImport"
+                v-if="!staged && isAblestackN2KImport"
                 class="ablestack-import-alert"
                 type="info"
                 :showIcon="true"
                 :message="$t('label.ablestack.n2k.use')"
                 :description="$t('message.select.ablestack.n2k.primary.storage.migration')" />
+              <a-form-item v-if="staged && isAblestackN2KImport" :label="$t('label.vmware.import.method')">
+                <a-tag color="blue">ABLESTACK N2K</a-tag>
+              </a-form-item>
               <a-form-item v-if="showAblestackCloudMigrationOptions && !isAblestackN2KImport" :label="$t('label.vmware.import.guest.mode')">
                 <a-radio-group v-model:value="form.guestconfigurationmode" @change="resetGuestCredentials">
                   <a-radio value="preserve">{{ $t('label.vmware.import.guest.preserve') }}</a-radio>
@@ -241,8 +244,27 @@
                 v-if="showAblestackCloudMigrationOptions && !registrationOnly"
                 :key="resource.id || resource.name"
                 ref="guestCredentials"
-                :nutanix="isAblestackN2KImport" />
-              <a-form-item v-if="isAblestackN2KImport" name="starttargetvm" ref="starttargetvm">
+                :nutanix="isAblestackN2KImport"
+                :class="{ 'n2k-import-guest': staged && isAblestackN2KImport }" />
+              <div v-if="staged && isAblestackN2KImport" class="n2k-import-options">
+                <a-form-item name="n2kretentiondays" ref="n2kretentiondays">
+                  <template #label>
+                    <tooltip-label
+                      :title="$t('label.n2k.snapshot.retention.days')"
+                      :tooltip="$t('message.n2k.snapshot.retention.days')" />
+                  </template>
+                  <a-input-number v-model:value="form.n2kretentiondays" :min="1" :max="365" :precision="0" />
+                </a-form-item>
+                <a-form-item name="starttargetvm" ref="starttargetvm">
+                  <template #label>
+                    <tooltip-label
+                      :title="$t('label.n2k.start.target.vm')"
+                      :tooltip="$t('message.n2k.start.target.vm')" />
+                  </template>
+                  <a-switch v-model:checked="form.starttargetvm" />
+                </a-form-item>
+              </div>
+              <a-form-item v-if="!staged && isAblestackN2KImport" name="starttargetvm" ref="starttargetvm">
                 <template #label>
                   <tooltip-label
                     :title="$t('label.n2k.start.target.vm')"
@@ -250,7 +272,7 @@
                 </template>
                 <a-switch v-model:checked="form.starttargetvm" />
               </a-form-item>
-              <a-form-item v-if="isAblestackN2KImport" name="n2kretentiondays" ref="n2kretentiondays">
+              <a-form-item v-if="!staged && isAblestackN2KImport" name="n2kretentiondays" ref="n2kretentiondays">
                 <template #label>
                   <tooltip-label
                     :title="$t('label.n2k.snapshot.retention.days')"
@@ -424,7 +446,7 @@
                   :minimumCpuspeed="isVmRunning ? resource.cpuspeed : null"
                   :minimumMemory="isVmRunning ? resource.memory : null"
                   :allowAllOfferings="selectedVmwareVcenter ? true : false"
-                  :hide-inheritance-note="vmwareStorageStage"
+                  :hide-inheritance-note="migrationStorageStage"
                   size="small"
                   @select-compute-item="($event) => updateComputeOffering($event)"
                   @handle-search-filter="($event) => fetchComputeOfferings($event)" />
@@ -451,7 +473,7 @@
               </a-form-item>
                   </div>
                 </section>
-                <section v-if="resourceDisks.length > 1 || (vmwareStorageStage && resourceDisks.length === 1)" v-show="showWizardStage(4)" class="import-form-section">
+                <section v-if="resourceDisks.length > 1 || (migrationStorageStage && resourceDisks.length === 1)" v-show="showWizardStage(4)" class="import-form-section">
                   <div class="import-form-section-header">
                     <hdd-outlined class="import-form-section-icon" />
                     <span>{{ $t('label.disk.selection') }}</span>
@@ -496,7 +518,7 @@
                   </a-table>
                   <div v-else>{{ resourceDisks[0].label || resourceDisks[0].id }} · {{ getDiskCapacityLabel(resourceDisks[0].capacity) }}</div>
                   <a-alert
-                    v-if="vmwareStorageStage && computeOffering?.diskofferingid"
+                    v-if="migrationStorageStage && computeOffering?.diskofferingid"
                     class="vmware-root-disk-policy ablestack-import-alert"
                     type="info"
                     show-icon
@@ -551,7 +573,7 @@
                   class="import-form-alert ablestack-import-alert"
                   type="info"
                   show-icon
-                  :message="$t(showSourceAddresses ? 'message.vmware.import.source.ip.observed' : 'message.vmware.import.source.power.network')" />
+                  :message="$t(sourceAddressNotice)" />
                 <multi-network-selection
                   :items="nics"
                   :show-source-addresses="showSourceAddresses"
@@ -618,7 +640,13 @@
                 </section>
                 <section v-if="staged && wizardStage === 6" class="vmware-import-review">
                   <h2 class="resource-create-section-title">{{ $t('label.vmware.import.review.details') }}</h2>
-                  <a-descriptions bordered size="small" :column="{ xs: 1, sm: 1, md: 2 }">
+                  <a-alert
+                    v-if="isAblestackN2KImport"
+                    class="ablestack-import-alert n2k-review-note"
+                    type="info"
+                    show-icon
+                    :message="$t('message.nutanix.import.review.phase2')" />
+                  <a-descriptions bordered size="small" :column="isAblestackN2KImport ? 1 : { xs: 1, sm: 1, md: 2 }">
                     <a-descriptions-item v-for="field in wizardReview" :key="field.label" :label="$t(field.label)">
                       {{ field.value || $t('label.vmware.import.unselected') }}
                     </a-descriptions-item>
@@ -820,7 +848,9 @@ export default {
       vmwareToKvmExtraParams: '',
       userModifiedVddkSetting: false,
       preflightLoading: false,
-      preflightResult: null
+      preflightResult: null,
+      n2kPreflightRequest: null,
+      n2kGuestTransport: ''
     }
   },
   beforeCreate () {
@@ -845,6 +875,9 @@ export default {
     }
     this.fetchData()
   },
+  beforeUnmount () {
+    this.n2kPreflightRequest = null
+  },
   computed: {
     staged () { return this.wizardStage !== undefined },
     wizardReview () {
@@ -852,14 +885,18 @@ export default {
       const labelFor = (options, value) => options.find(item => item.value === value)?.label
       const networkLabel = Object.entries(this.nicsNetworksMapping).map(([nic, mapping]) => {
         const name = labelFor(this.networkSelectOptions, mapping.network) || mapping.network
-        return [nic, name, mapping.ipAddress].filter(Boolean).join(' / ')
+        const address = mapping.ipAddress || (this.isAblestackN2KImport ? this.$t('label.vmware.import.automatic') : '')
+        return [nic, name, address].filter(Boolean).join(' / ')
       }).join(', ')
+      const migrationMethod = this.isAblestackN2KImport
+        ? 'label.ablestack.n2k.use'
+        : form.useablestackv2k ? 'label.ablestack.v2k.use' : 'label.vmware.import.method.legacy'
       return [
         ['label.virtualmachine', this.resource.name],
         ['label.displayname', form.displayname],
-        ['label.vmware.import.source.name', this.wizardContext?.source],
+        [(this.isAblestackN2KImport ? 'label.source.credential.select' : 'label.vmware.import.source.name'), this.wizardContext?.source],
         ['label.vmware.import.target', this.wizardContext?.target],
-        ['label.vmware.import.method', this.$t(form.useablestackv2k ? 'label.ablestack.v2k.use' : 'label.vmware.import.method.legacy')],
+        ['label.vmware.import.method', this.$t(migrationMethod)],
         ['label.guest.os', this.resource.guestOsMappings?.find(mapping => mapping.ostypeid === form.osid)?.osdisplayname || this.resource.osdisplayname],
         ['label.domainid', labelFor(this.domainSelectOptions, form.domainid)],
         ['label.account', form.account],
@@ -869,6 +906,13 @@ export default {
         ['label.rootdisk', this.resourceDisks[this.selectedRootDiskIndex]?.label || this.resourceDisks[this.selectedRootDiskIndex]?.id],
         ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => disk.label || disk.id).join(', ')]] : []),
         ['label.network', networkLabel || this.$t('label.none')],
+        ...(this.isAblestackN2KImport ? [
+          ['label.migration.source.guest.credentials', [this.n2kGuestTransport, this.$t('label.vmware.import.guest.saved')].filter(Boolean).join(' · ')],
+          ['label.hostname', this.kvmHostsForConversion.find(host => host.id === this.selectedKvmHostForConversion)?.name || this.$t('label.vmware.import.automatic')],
+          ['label.n2k.start.target.vm', this.$t(form.starttargetvm ? 'label.enabled' : 'label.disabled')],
+          ['label.n2k.snapshot.retention.days', form.n2kretentiondays],
+          ['label.vmware.import.target.check', this.$t(this.preflightResult?.success ? 'label.nutanix.import.preflight.passed' : this.preflightResult ? 'label.nutanix.import.preflight.failed' : 'label.nutanix.import.preflight.unchecked')]
+        ] : []),
         ...(form.useablestackv2k ? [[
           'label.vmware.import.guest.mode',
           this.$t(this.registrationOnly ? 'label.vmware.import.guest.registeronly' : 'label.vmware.import.guest.preserve')
@@ -895,14 +939,22 @@ export default {
       return this.showAblestackCloudMigrationOptions && !this.isAblestackN2KImport &&
         this.form?.guestconfigurationmode === 'registeronly'
     },
-    vmwareStorageStage () {
-      return this.staged && this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter
+    migrationStorageStage () {
+      return this.staged && (this.isAblestackN2KImport || this.showAblestackV2KModeSelector)
     },
     keepSourcePower () {
       return this.registrationOnly && this.form?.keepsourcevmrunning === true
     },
     showSourceAddresses () {
-      return this.vmwareStorageStage && this.form?.useablestackv2k && this.form.guestconfigurationmode === 'preserve'
+      if (!this.migrationStorageStage) return false
+      if (this.isAblestackN2KImport) {
+        return this.nics.some(nic => Array.isArray(nic.ipaddresses) && nic.ipaddresses.some(address => typeof address === 'string' && address.trim()))
+      }
+      return this.form?.useablestackv2k && this.form.guestconfigurationmode === 'preserve'
+    },
+    sourceAddressNotice () {
+      if (!this.showSourceAddresses) return 'message.vmware.import.source.power.network'
+      return this.isAblestackN2KImport ? 'message.nutanix.import.source.ip.observed' : 'message.vmware.import.source.ip.observed'
     },
     showVmwareConversionOptions () {
       return this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter && !this.form?.useablestackv2k
@@ -1085,9 +1137,13 @@ export default {
       }
       return nics
     },
-    vmwareTargetKey () {
-      if (!this.staged || !this.form.useablestackv2k) return ''
-      return JSON.stringify([this.cluster.id, this.selectedKvmHostForConversion, this.form.convertstoragepoolid || this.selectedStoragePoolForConversion])
+    preflightKey () {
+      const target = [this.cluster.id, this.selectedKvmHostForConversion, this.form.convertstoragepoolid || this.selectedStoragePoolForConversion]
+      if (this.isAblestackN2KImport) {
+        const source = this.savedSource ? [this.savedSource.id, this.savedSource.revision] : [this.exthost, this.sourceapi, this.insecure]
+        return JSON.stringify([this.zoneid, source, this.resource.name, this.computeOffering?.id, target])
+      }
+      return this.staged && this.form.useablestackv2k ? JSON.stringify(target) : ''
     },
     selectedTargetStoragePool () {
       const selectedPoolId = this.form.convertstoragepoolid || this.selectedStoragePoolForConversion
@@ -1140,7 +1196,13 @@ export default {
     }
   },
   watch: {
-    vmwareTargetKey () { this.preflightResult = null },
+    preflightKey () {
+      this.preflightResult = null
+      if (this.isAblestackN2KImport) {
+        this.n2kPreflightRequest = null
+        this.preflightLoading = false
+      }
+    },
     isOpen (newValue) {
       if (newValue) {
         this.resetForm()
@@ -1188,7 +1250,14 @@ export default {
         if (this.computeOffering.iscustomized && [this.cpuNumberKey, this.cpuSpeedKey, this.memoryKey].some(key => !(form[key] || this.computeOffering[key]))) return 'message.vmware.import.compute.required'
         if (this.computeOffering.iscustomizediops && (!(form[this.minIopsKey] > 0) || !(form[this.maxIopsKey] > 0) || form[this.minIopsKey] > form[this.maxIopsKey])) return 'message.vmware.import.compute.required'
         if (this.dataDisks.some(disk => !this.dataDisksOfferingsMapping[disk.id])) return 'message.select.disk.offering'
-        if (form.useablestackv2k && !this.registrationOnly && !this.$refs.guestCredentials?.parameters()) return 'message.migration.source.guest.invalid'
+        if (this.showAblestackCloudMigrationOptions && !this.registrationOnly) {
+          const guest = this.$refs.guestCredentials?.parameters()
+          if (!guest) return 'message.migration.source.guest.invalid'
+          if (this.isAblestackN2KImport) this.n2kGuestTransport = guest.sourceguestos === 'linux' ? 'Linux (SSH)' : 'Windows (WinRM)'
+        }
+        if (this.isAblestackN2KImport && (!Number.isInteger(form.n2kretentiondays) || form.n2kretentiondays < 1 || form.n2kretentiondays > 365)) {
+          return 'message.nutanix.import.retention.invalid'
+        }
       } else if (stage === 5) {
         const mappings = Object.values(this.nicsNetworksMapping)
         const networks = new Set(mappings.map(mapping => mapping.network))
@@ -1199,6 +1268,7 @@ export default {
       return ''
     },
     resetGuestCredentials () {
+      this.n2kGuestTransport = ''
       if (this.form) this.form.keepsourcevmrunning = false
       if (this.$refs.guestCredentials) this.$refs.guestCredentials.reset()
     },
@@ -1696,7 +1766,7 @@ export default {
       params.sourcecredentialrevision = this.savedSource.revision
     },
     async checkVmwareTarget () {
-      const key = this.vmwareTargetKey
+      const key = this.preflightKey
       if (!key || this.preflightLoading) return
       const hostId = this.selectedKvmHostForConversion
       const poolId = this.form.convertstoragepoolid || this.selectedStoragePoolForConversion
@@ -1707,7 +1777,7 @@ export default {
           getAPI('listHosts', { type: 'Routing', hypervisor: 'KVM', state: 'Up', ...(hostId ? { id: hostId } : { clusterid: this.cluster.id }) }),
           getAPI('listStoragePools', { status: 'Up', ...(poolId ? { id: poolId } : { zoneid: this.zoneid }) })
         ])
-        if (key !== this.vmwareTargetKey) return
+        if (key !== this.preflightKey) return
         const hosts = hostResponse.listhostsresponse?.host || []
         const pools = poolResponse.liststoragepoolsresponse?.storagepool || []
         const supportedTypes = ['rbd', 'sharedmountpoint', 'filesystem', 'networkfilesystem', 'nfs']
@@ -1716,13 +1786,13 @@ export default {
         const success = hosts.some(host => host.state === 'Up') && hasPool
         this.preflightResult = { success, message: this.$t(success ? 'message.vmware.import.target.ready' : 'message.vmware.import.target.unavailable') }
       } catch (_) {
-        if (key === this.vmwareTargetKey) this.preflightResult = { success: false, message: this.$t('error.fetching.data') }
+        if (key === this.preflightKey) this.preflightResult = { success: false, message: this.$t('error.fetching.data') }
       } finally {
         this.preflightLoading = false
       }
     },
     runAblestackN2KPreflight () {
-      if (!this.isAblestackN2KImport) {
+      if (!this.isAblestackN2KImport || this.preflightLoading) {
         return
       }
       if (!this.savedSource && (!this.exthost || !this.username || !this.password)) {
@@ -1754,15 +1824,26 @@ export default {
       if (selectedPoolForConversion) {
         params.convertinstancepoolid = selectedPoolForConversion
       }
+      const request = Symbol('n2k-preflight')
+      const key = this.preflightKey
+      const isCurrent = () => request === this.n2kPreflightRequest && key === this.preflightKey
+      this.n2kPreflightRequest = request
       this.preflightLoading = true
+      this.preflightResult = null
       this.applySavedSource(params)
       const preflight = this.savedSource ? postAPI : getAPI
       preflight('preflightAblestackVmImport', params).then(json => {
-        this.preflightResult = json.preflightablestackvmimportresponse || json.ablestackvmimportpreflightresponse || {}
-      }).catch(error => {
-        this.$notifyError(error)
+        if (!isCurrent()) return
+        const result = json.preflightablestackvmimportresponse || json.ablestackvmimportpreflightresponse
+        this.preflightResult = result?.ablestackvmimportpreflight || result ||
+          { success: false, message: this.$t('message.nutanix.import.preflight.error') }
+      }).catch(() => {
+        if (isCurrent()) this.preflightResult = { success: false, message: this.$t('message.nutanix.import.preflight.error') }
       }).finally(() => {
-        this.preflightLoading = false
+        if (isCurrent()) {
+          this.n2kPreflightRequest = null
+          this.preflightLoading = false
+        }
       })
     },
     getDiskSizeGiB (capacity) {
@@ -2147,6 +2228,24 @@ export default {
 </script>
 
 <style lang="less">
+.n2k-import-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+
+  .ant-input-number { width: 100%; }
+
+  @media (max-width: 765px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.vmware-import-configuration .n2k-import-guest > .ant-form-item:nth-of-type(5) {
+  grid-column: 1 / -1;
+}
+
+.n2k-review-note { margin-block-end: 16px; }
+
 .vmware-source-power-note,
 .vmware-root-disk-policy {
   margin-block-start: 8px;

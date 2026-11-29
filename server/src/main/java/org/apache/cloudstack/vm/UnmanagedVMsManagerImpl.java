@@ -3613,7 +3613,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             throw new InvalidParameterValueException("preflightAblestackVmImport currently supports sourceprovider=nutanix");
         }
 
-        if (cmd.getSourceCredentialId() != null) sourceProfiles.bind(cmd, null);
+        if (cmd.getSourceCredentialId() != null) {
+            sourceProfiles.bind(cmd, null);
+        } else if (StringUtils.isBlank(cmd.getHost()) || StringUtils.isBlank(cmd.getUsername()) || StringUtils.isEmpty(cmd.getPassword())) {
+            throw new InvalidParameterValueException("Specify a saved Nutanix credential or the source host, username and password.");
+        }
 
         AblestackVmImportPreflightResponse response = new AblestackVmImportPreflightResponse();
         response.setObjectName("ablestackvmimportpreflight");

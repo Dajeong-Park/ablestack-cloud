@@ -56,8 +56,9 @@
             {{ action.label }}
           </a-button>
         </div>
-        <VmwareImportWizard
-          v-if="wizardOpen && vmwareGuided"
+        <MigrationImportWizard
+          v-if="wizardOpen && guidedMigration"
+          :provider="credentialProvider"
           :zone-id="zoneId"
           :pod-id="podId"
           :cluster-id="clusterId"
@@ -66,7 +67,7 @@
           :clusters="clusterSelectOptions"
           :option-loading="optionLoading"
           :cluster="selectedCluster"
-          :registered-vcenter-allowed="canUseRegisteredVcenter"
+          :registered-vcenter-allowed="credentialProvider === 'vmware' && canUseRegisteredVcenter"
           :workspace-operation="workspaceOperation"
           @zone-change="onSelectZoneId"
           @pod-change="onSelectPodId"
@@ -733,7 +734,7 @@ import { Modal } from 'ant-design-vue'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import SelectVmwareVcenter from '@/views/tools/SelectVmwareVcenter'
 import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
-import VmwareImportWizard from './VmwareImportWizard.vue'
+import MigrationImportWizard from './MigrationImportWizard.vue'
 import TooltipLabel from '@/components/widgets/TooltipLabel.vue'
 import ImportVmTasks from '@/views/tools/ImportVmTasks.vue'
 
@@ -741,7 +742,7 @@ export default {
   mixins: [listRefreshMixin(['fetchImportVmTasks'], { active: vm => String(vm.activeTabKey) === '2' && !!vm.zoneId && (vm.mode === 'tasks' || vm.isAblestackCloudMigration) })],
   components: {
     MigrationSourceCredentialPicker,
-    VmwareImportWizard,
+    MigrationImportWizard,
     TooltipLabel,
     Breadcrumb,
     Status,
@@ -1017,7 +1018,7 @@ export default {
       if (this.isExternal) return 'kvm'
       return ''
     },
-    vmwareGuided () { return this.credentialProvider === 'vmware' },
+    guidedMigration () { return ['vmware', 'nutanix'].includes(this.credentialProvider) },
     canUseRegisteredVcenter () { return 'listVmwareDcs' in this.$store.getters.apis && 'listVmwareDcVms' in this.$store.getters.apis },
     useSavedSource () { return !!this.credentialProvider && !this.showRegisteredVcenter },
     canAdvanceImportWizard () {
