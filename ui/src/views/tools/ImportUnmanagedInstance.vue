@@ -952,9 +952,7 @@ export default {
     },
     showSourceAddresses () {
       if (!this.migrationStorageStage) return false
-      if (this.isAblestackN2KImport) {
-        return this.nics.some(nic => Array.isArray(nic.ipaddresses) && nic.ipaddresses.some(address => typeof address === 'string' && address.trim()))
-      }
+      if (this.isAblestackN2KImport) return true
       return this.form?.useablestackv2k && this.form.guestconfigurationmode === 'preserve'
     },
     sourceAddressNotice () {
