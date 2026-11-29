@@ -287,7 +287,8 @@ export default {
       } else {
         this.setIpAddressEnabled(nic, _.find(this.validNetworks[nic.id], (option) => option.id === networkId))
       }
-      this.sendValuesTimed()
+      clearTimeout(this.sendValuesTimer)
+      this.sendValues()
     },
     getDefaultNetwork (record) {
       return this.values[record.id] || this.validNetworks[record.id]?.[0]?.id

@@ -161,6 +161,10 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             Map<String, String> environment = guestCredentials == null ? new HashMap<>() : guestCredentials.toEnvironment("V2K");
             if (CLOUD_TARGET_PROVIDER.equals(targetProvider)) {
                 environment.put(LibvirtAblestackV2KStatusCommandWrapper.CLOUD_TASK_WORKDIR_ENV, workdir);
+                // RBD guest preparation also resolves Cloud credentials from the worker environment.
+                environment.put("V2K_CLOUD_ENDPOINT", cmd.getCloudEndpoint());
+                environment.put("V2K_CLOUD_API_KEY", cmd.getCloudApiKey());
+                environment.put("V2K_CLOUD_SECRET_KEY", cmd.getCloudSecretKey());
             }
             String result = environment.isEmpty() ? script.execute(outputLogger) : script.execute(outputLogger, environment);
             int exitValue = script.getExitValue();
