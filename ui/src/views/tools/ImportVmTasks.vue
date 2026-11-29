@@ -282,7 +282,10 @@
         <a-descriptions-item :label="$t('label.phase')">{{ actionTask.phase || actionTask.currentphase || '-' }}</a-descriptions-item>
       </a-descriptions>
       <a-form v-if="actionConfirmVisible && ['resume', 'retryfromstart'].includes(selectedAction?.key)" layout="vertical">
-        <a-alert v-if="isRegistrationOnly(actionTask)" type="info" show-icon
+        <a-alert
+          v-if="isRegistrationOnly(actionTask)"
+          type="info"
+          show-icon
           :message="$t(sourcePowerPolicyLabel(actionTask))"
           :description="$t(registrationNotice(actionTask))" />
         <migration-guest-credentials v-else ref="reentryGuest" :nutanix="isN2KTask(actionTask)" :optional="selectedAction.key === 'resume'" />
@@ -311,7 +314,10 @@
         :message="$t('message.phase2.credential.reuse')"
         style="margin-bottom: 12px" />
       <a-form layout="vertical">
-        <a-alert v-if="isRegistrationOnly(phase2Task)" type="info" show-icon
+        <a-alert
+          v-if="isRegistrationOnly(phase2Task)"
+          type="info"
+          show-icon
           :message="$t(sourcePowerPolicyLabel(phase2Task))"
           :description="$t(registrationNotice(phase2Task))" />
         <migration-guest-credentials v-else ref="phase2Guest" :nutanix="isN2KTask(phase2Task)" />
