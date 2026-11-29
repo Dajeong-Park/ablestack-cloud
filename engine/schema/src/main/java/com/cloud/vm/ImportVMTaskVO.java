@@ -175,7 +175,7 @@ public class ImportVMTaskVO implements ImportVmTask {
     private Long sourceCredentialId;
 
     @Lob
-    @Column(name = "target_context_json")
+    @Column(name = "target_context_json", length = 16777215)
     private String targetContextJson;
 
     @Column(name = "workdir")
