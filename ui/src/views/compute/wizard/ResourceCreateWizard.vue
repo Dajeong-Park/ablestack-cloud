@@ -69,7 +69,7 @@
       <a-button :disabled="busy" @click="close">{{ $t('label.cancel') }}</a-button>
       <a-button v-if="activeIndex > 0" :disabled="busy || validating" @click="moveTo(stages[activeIndex - 1].id)">{{ $t('label.previous') }}</a-button>
       <a-button v-if="!isLastStep" type="primary" :loading="validating" :disabled="busy || blocked" @click="next">
-        {{ $t('label.next') }}
+        {{ $t(nextLabel) }}
       </a-button>
       <slot v-else name="submit" />
     </template>
@@ -84,7 +84,8 @@ export default {
   components: { MoldDialog },
   props: {
     title: { type: String, required: true },
-    returnRoute: { type: String, required: true },
+    returnRoute: String,
+    nextLabel: { type: String, default: 'label.next' },
     step: { type: Number, required: true },
     stages: { type: Array, required: true },
     validateStep: { type: Function, required: true },
@@ -93,7 +94,7 @@ export default {
     busy: Boolean,
     blocked: Boolean
   },
-  emits: ['update:step'],
+  emits: ['update:step', 'close'],
   data () {
     return { validating: false, stepError: '' }
   },
@@ -120,6 +121,7 @@ export default {
       return this.closeAfterSubmit()
     },
     closeAfterSubmit () {
+      if (!this.returnRoute) return this.$emit('close')
       if (this.$router.options.history.state?.back) return this.$router.back()
       return this.$router.replace(this.returnRoute)
     },

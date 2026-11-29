@@ -16,17 +16,17 @@
 // under the License.
 
 <template>
-  <div>
+  <div :class="{ 'vmware-import-configuration': staged }">
     <a-spin :spinning="loading" v-ctrl-enter="handleSubmit">
       <a-row :gutter="12">
-        <a-col :md="24" :lg="7" v-if="!isDiskImport">
+        <a-col :md="24" :lg="7" v-if="!isDiskImport && !staged">
           <info-card
             class="vm-info-card"
             :isStatic="true"
             :resource="resource"
             :title="$t('label.unmanaged.instance')" />
         </a-col>
-        <a-col :md="24" :lg="17">
+        <a-col :md="24" :lg="staged ? 24 : 17">
           <a-card class="import-form-card" :bordered="true">
             <a-form
               :ref="formRef"
@@ -35,12 +35,12 @@
               @finish="handleSubmit"
               layout="vertical">
               <div class="import-form-scroll">
-                <section class="import-form-section">
+                <section v-show="showWizardStage(3)" class="import-form-section">
                   <div class="import-form-section-header">
                     <profile-outlined class="import-form-section-icon" />
-                    <span>{{ $t('label.details') }}</span>
+                    <span>{{ $t(staged ? 'label.vmware.import.basic' : 'label.details') }}</span>
                   </div>
-                  <div class="import-form-section-body">
+                  <div class="import-form-section-body import-basic-fields">
               <a-alert
                 v-if="selectedVmwareVcenter && isVmRunning"
                 class="import-form-alert"
@@ -66,14 +66,37 @@
                   v-model:value="form.hostname"
                   :placeholder="apiParams.hostname.description" />
               </a-form-item>
+              <a-form-item name="osid" ref="osid" v-if="selectedVmwareVcenter">
+                <template #label>
+                  <tooltip-label :title="$t('label.guest.os')" :tooltip="$t('label.select.guest.os.type')"/>
+                </template>
+                <a-spin v-if="loadingGuestOsMappings" />
+                <template v-else>
+                  <a-select
+                    v-if="resource.guestOsMappings && resource.guestOsMappings.length > 0"
+                    v-model:value="form.osid"
+                    showSearch
+                    optionFilterProp="label"
+                    :filterOption="(input, option) => {
+                      return option.label.toLowerCase().indexOf(input.toLowerCase()) >= 0
+                    }">
+                    <a-select-option v-for="mapping in resource.guestOsMappings" :key="mapping.ostypeid" :label="mapping.osdisplayname">
+                      <span>
+                        {{ mapping.osdisplayname }}
+                      </span>
+                    </a-select-option>
+                  </a-select>
+                  <a-span v-else>{{ $t('label.no.matching.guest.os.vmware.import') }}</a-span>
+                </template>
+              </a-form-item>
                   </div>
                 </section>
-                <section class="import-form-section">
+                <section v-show="showWizardStage(3)" class="import-form-section">
                   <div class="import-form-section-header">
                     <team-outlined class="import-form-section-icon" />
-                    <span>{{ $t('label.project') }}</span>
+                    <span>{{ $t(staged ? 'label.vmware.import.ownership' : 'label.project') }}</span>
                   </div>
-                  <div class="import-form-section-body">
+                  <div class="import-form-section-body import-ownership-fields">
               <a-form-item name="domainid" ref="domainid">
                 <template #label>
                   <tooltip-label :title="$t('label.domainid')" :tooltip="apiParams.domainid.description"/>
@@ -129,10 +152,10 @@
               </a-form-item>
                   </div>
                 </section>
-                <section class="import-form-section import-options-section">
+                <section v-show="showWizardStage(4)" class="import-form-section import-options-section">
                   <div class="import-form-section-header">
                     <cloud-server-outlined class="import-form-section-icon" />
-                    <span>{{ $t('label.import.instance') }}</span>
+                    <span>{{ $t(staged ? 'label.vmware.import.method.storage' : 'label.import.instance') }}</span>
                   </div>
                   <div class="import-form-section-body import-options-section-body">
               <a-form-item name="templateid" ref="templateid" v-if="cluster.hypervisortype === 'VMware' || (cluster.hypervisortype === 'KVM' && !selectedVmwareVcenter && !isDiskImport && !isExternalImport)">
@@ -176,7 +199,16 @@
                   </a-row>
                 </a-radio-group>
               </a-form-item>
-              <a-form-item v-if="showAblestackV2KModeSelector" name="useablestackv2k" ref="useablestackv2k">
+              <a-form-item
+                v-if="staged && showAblestackV2KModeSelector"
+                name="useablestackv2k"
+                :label="$t('label.vmware.import.method')">
+                <a-radio-group v-model:value="form.useablestackv2k" @change="onAblestackV2KModeChange">
+                  <a-radio-button :value="true">ABLESTACK V2K</a-radio-button>
+                  <a-radio-button :value="false">{{ $t('label.vmware.import.method.legacy') }}</a-radio-button>
+                </a-radio-group>
+              </a-form-item>
+              <a-form-item v-else-if="showAblestackV2KModeSelector" name="useablestackv2k" ref="useablestackv2k">
                 <template #label>
                   <tooltip-label
                     :title="$t('label.ablestack.v2k.use')"
@@ -311,11 +343,11 @@
                 <a-space direction="vertical" style="width: 100%">
                   <a-space>
                     <a-button
-                      v-if="isAblestackN2KImport"
+                      v-if="isAblestackN2KImport || staged"
                       size="small"
                       :loading="preflightLoading"
-                      @click="runAblestackN2KPreflight">
-                      {{ $t('label.preflight') }}
+                      @click="isAblestackN2KImport ? runAblestackN2KPreflight() : checkVmwareTarget()">
+                      {{ $t(staged ? 'label.vmware.import.target.check' : 'label.preflight') }}
                     </a-button>
                     <a-tag v-if="storagePlanPreview.targetStorage" color="blue">
                       {{ storagePlanPreview.targetStorage }} / {{ storagePlanPreview.targetFormat }}
@@ -350,32 +382,9 @@
                 </template>
                 <a-switch v-model:checked="form.forcemstoimportvmfiles" @change="val => { switches.forceMsToImportVmFiles = val }" />
               </a-form-item>
-              <a-form-item name="osid" ref="osid" v-if="selectedVmwareVcenter">
-                <template #label>
-                  <tooltip-label :title="$t('label.guest.os')" :tooltip="$t('label.select.guest.os.type')"/>
-                </template>
-                <a-spin v-if="loadingGuestOsMappings" />
-                <template v-else>
-                  <a-select
-                    v-if="resource.guestOsMappings && resource.guestOsMappings.length > 0"
-                    v-model:value="form.osid"
-                    showSearch
-                    optionFilterProp="label"
-                    :filterOption="(input, option) => {
-                      return option.label.toLowerCase().indexOf(input.toLowerCase()) >= 0
-                    }">
-                    <a-select-option v-for="mapping in resource.guestOsMappings" :key="mapping.ostypeid" :label="mapping.osdisplayname">
-                      <span>
-                        {{ mapping.osdisplayname }}
-                      </span>
-                    </a-select-option>
-                  </a-select>
-                  <a-span v-else>{{ $t('label.no.matching.guest.os.vmware.import') }}</a-span>
-                </template>
-              </a-form-item>
                   </div>
                 </section>
-                <section class="import-form-section">
+                <section v-show="showWizardStage(4)" class="import-form-section">
                   <div class="import-form-section-header">
                     <control-outlined class="import-form-section-icon" />
                     <span>{{ $t('label.compute') }}</span>
@@ -420,7 +429,7 @@
               </a-form-item>
                   </div>
                 </section>
-                <section class="import-form-section" v-if="resourceDisks.length > 1">
+                <section v-if="resourceDisks.length > 1" v-show="showWizardStage(4)" class="import-form-section">
                   <div class="import-form-section-header">
                     <hdd-outlined class="import-form-section-icon" />
                     <span>{{ $t('label.disk.selection') }}</span>
@@ -474,7 +483,7 @@
               </div>
                   </div>
                 </section>
-                <section class="import-form-section" v-if="(resource.nic && resource.nic.length > 0) || isDiskImport || (!isExternalImport && !isDiskImport) || (!selectedVmwareVcenter && !isDiskImport)">
+                <section v-if="(resource.nic && resource.nic.length > 0) || isDiskImport || (!isExternalImport && !isDiskImport) || (!selectedVmwareVcenter && !isDiskImport)" v-show="showWizardStage(5)" class="import-form-section">
                   <div class="import-form-section-header">
                     <deployment-unit-outlined class="import-form-section-icon" />
                     <span>{{ $t('label.network.selection') }}</span>
@@ -568,8 +577,16 @@
               </a-row>
                   </div>
                 </section>
+                <section v-if="staged && wizardStage === 6" class="vmware-import-review">
+                  <h2 class="resource-create-section-title">{{ $t('label.vmware.import.review.details') }}</h2>
+                  <a-descriptions bordered size="small" :column="{ xs: 1, sm: 1, md: 2 }">
+                    <a-descriptions-item v-for="field in wizardReview" :key="field.label" :label="$t(field.label)">
+                      {{ field.value || $t('label.vmware.import.unselected') }}
+                    </a-descriptions-item>
+                  </a-descriptions>
+                </section>
               </div>
-              <div :span="24" class="action-button import-form-actions">
+              <div v-if="!staged" :span="24" class="action-button import-form-actions">
                 <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
                 <a-button :loading="loading" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
               </div>
@@ -614,6 +631,8 @@ export default {
   props: {
     savedSource: Object,
     wizard: { type: Boolean, default: false },
+    wizardStage: Number,
+    wizardContext: Object,
     workspaceOperation: { type: String, default: '' },
     sourceidentity: { type: String, default: undefined },
     cluster: {
@@ -780,9 +799,40 @@ export default {
   },
   created () {
     this.initForm()
+    if (this.staged) {
+      this.applyDefaultDisplayName(true)
+      this.applyDefaultHostname(true)
+      this.form.osid = this.resource.guestOsMappings?.[0]?.ostypeid
+    }
     this.fetchData()
   },
   computed: {
+    staged () { return this.wizardStage !== undefined },
+    wizardReview () {
+      const form = this.form
+      const labelFor = (options, value) => options.find(item => item.value === value)?.label
+      const networkLabel = Object.entries(this.nicsNetworksMapping).map(([nic, mapping]) => {
+        const name = labelFor(this.networkSelectOptions, mapping.network) || mapping.network
+        return [nic, name, mapping.ipAddress].filter(Boolean).join(' / ')
+      }).join(', ')
+      return [
+        ['label.virtualmachine', this.resource.name],
+        ['label.displayname', form.displayname],
+        ['label.vmware.import.source.name', this.wizardContext?.source],
+        ['label.vmware.import.target', this.wizardContext?.target],
+        ['label.vmware.import.method', this.$t(form.useablestackv2k ? 'label.ablestack.v2k.use' : 'label.vmware.import.method.legacy')],
+        ['label.guest.os', this.resource.guestOsMappings?.find(mapping => mapping.ostypeid === form.osid)?.osdisplayname || this.resource.osdisplayname],
+        ['label.domainid', labelFor(this.domainSelectOptions, form.domainid)],
+        ['label.account', form.account],
+        ['label.project', labelFor(this.projectSelectOptions, form.projectid)],
+        ['label.compute.offering', this.computeOffering.name],
+        ['label.target.storage.plan', this.storagePoolsForConversion.find(pool => pool.id === (form.convertstoragepoolid || this.selectedStoragePoolForConversion))?.name || this.$t('label.vmware.import.automatic')],
+        ['label.rootdisk', this.resourceDisks[this.selectedRootDiskIndex]?.label || this.resourceDisks[this.selectedRootDiskIndex]?.id],
+        ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => disk.label || disk.id).join(', ')]] : []),
+        ['label.network', networkLabel || this.$t('label.none')],
+        ...(form.useablestackv2k ? [['label.migration.source.guest.credentials', this.$t('label.vmware.import.guest.saved')]] : [])
+      ].map(([label, value]) => ({ label, value }))
+    },
     showAblestackV2KModeSelector () {
       return this.cluster.hypervisortype === 'KVM' && this.selectedVmwareVcenter
     },
@@ -973,6 +1023,10 @@ export default {
       }
       return nics
     },
+    vmwareTargetKey () {
+      if (!this.staged || !this.form.useablestackv2k) return ''
+      return JSON.stringify([this.cluster.id, this.selectedKvmHostForConversion, this.form.convertstoragepoolid || this.selectedStoragePoolForConversion])
+    },
     selectedTargetStoragePool () {
       const selectedPoolId = this.form.convertstoragepoolid || this.selectedStoragePoolForConversion
       if (!selectedPoolId || !Array.isArray(this.storagePoolsForConversion)) {
@@ -1024,6 +1078,7 @@ export default {
     }
   },
   watch: {
+    vmwareTargetKey () { this.preflightResult = null },
     isOpen (newValue) {
       if (newValue) {
         this.resetForm()
@@ -1054,6 +1109,30 @@ export default {
     }
   },
   methods: {
+    showWizardStage (stage) { return !this.staged || this.wizardStage === stage },
+    async validateWizardStage (stage) {
+      if (stage === 3) {
+        try {
+          await this.formRef.value.validateFields(['displayname'])
+        } catch (_) {
+          return 'message.vmware.import.basic.required'
+        }
+      } else if (stage === 4) {
+        if (!this.computeOffering?.id) return 'message.vmware.import.compute.required'
+        const form = this.form
+        if (this.computeOffering.iscustomized && [this.cpuNumberKey, this.cpuSpeedKey, this.memoryKey].some(key => !(form[key] || this.computeOffering[key]))) return 'message.vmware.import.compute.required'
+        if (this.computeOffering.iscustomizediops && (!(form[this.minIopsKey] > 0) || !(form[this.maxIopsKey] > 0) || form[this.minIopsKey] > form[this.maxIopsKey])) return 'message.vmware.import.compute.required'
+        if (this.dataDisks.some(disk => !this.dataDisksOfferingsMapping[disk.id])) return 'message.select.disk.offering'
+        if (form.useablestackv2k && !this.$refs.guestCredentials?.parameters()) return 'message.migration.source.guest.invalid'
+      } else if (stage === 5) {
+        const mappings = Object.values(this.nicsNetworksMapping)
+        const networks = new Set(mappings.map(mapping => mapping.network))
+        if (mappings.length !== this.nics.length || networks.size !== mappings.length || mappings.some(mapping => !mapping.network || ('ipAddress' in mapping && !mapping.ipAddress))) {
+          return 'message.vmware.import.network.required'
+        }
+      }
+      return ''
+    },
     initForm () {
       this.formRef = ref()
       this.form = reactive({
@@ -1543,6 +1622,32 @@ export default {
       params.sourcecredentialid = this.savedSource.id
       params.sourcecredentialrevision = this.savedSource.revision
     },
+    async checkVmwareTarget () {
+      const key = this.vmwareTargetKey
+      if (!key || this.preflightLoading) return
+      const hostId = this.selectedKvmHostForConversion
+      const poolId = this.form.convertstoragepoolid || this.selectedStoragePoolForConversion
+      this.preflightLoading = true
+      this.preflightResult = null
+      try {
+        const [hostResponse, poolResponse] = await Promise.all([
+          getAPI('listHosts', { type: 'Routing', hypervisor: 'KVM', state: 'Up', ...(hostId ? { id: hostId } : { clusterid: this.cluster.id }) }),
+          getAPI('listStoragePools', { status: 'Up', ...(poolId ? { id: poolId } : { zoneid: this.zoneid }) })
+        ])
+        if (key !== this.vmwareTargetKey) return
+        const hosts = hostResponse.listhostsresponse?.host || []
+        const pools = poolResponse.liststoragepoolsresponse?.storagepool || []
+        const supportedTypes = ['rbd', 'sharedmountpoint', 'filesystem', 'networkfilesystem', 'nfs']
+        const hasPool = pools.some(pool => supportedTypes.includes(String(pool.type).toLowerCase()) &&
+          (poolId || pool.clusterid === this.cluster.id || pool.scope === 'ZONE'))
+        const success = hosts.some(host => host.state === 'Up') && hasPool
+        this.preflightResult = { success, message: this.$t(success ? 'message.vmware.import.target.ready' : 'message.vmware.import.target.unavailable') }
+      } catch (_) {
+        if (key === this.vmwareTargetKey) this.preflightResult = { success: false, message: this.$t('error.fetching.data') }
+      } finally {
+        this.preflightLoading = false
+      }
+    },
     runAblestackN2KPreflight () {
       if (!this.isAblestackN2KImport) {
         return
@@ -1610,7 +1715,7 @@ export default {
     },
     handleSubmit (e) {
       if (e?.preventDefault) e.preventDefault()
-      if (this.loading) return
+      if (this.loading || !this.showWizardStage(6)) return
       this.formRef.value.validate().then(() => {
         if (this.loading) return
         const values = toRaw(this.form)
@@ -2300,6 +2405,46 @@ body.dark-mode {
 
   .import-form-actions {
     border-top-color: #36506a;
+  }
+}
+
+.vmware-import-configuration {
+  .import-form-card, .import-form-card > .ant-card-body,
+  .import-form-card form, .import-form-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+  .import-form-card.ant-card { background: transparent; border: 0; }
+  .import-form-scroll { padding: 0; gap: 16px; }
+  .import-form-section {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+  }
+  .import-form-section + .import-form-section {
+    border-top: 1px solid var(--ui-border);
+    padding-top: 12px;
+  }
+  .import-form-section-header {
+    background: transparent;
+    border: 0;
+    color: var(--ui-text-primary);
+    min-height: 0;
+    padding: 0 0 12px;
+  }
+  .import-form-section-body { padding: 0; }
+  .import-basic-fields, .import-ownership-fields, .migration-guest-credentials {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
+  }
+  .import-ownership-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .import-basic-fields > .ant-alert,
+  .migration-guest-credentials > :is(h4, p, .ant-alert) { grid-column-start: 1; grid-column-end: -1; }
+  .migration-guest-credentials > :is(h4, p) { margin: 0; }
+  .import-form-section-icon { display: none; }
+  @media (max-width: 765px) {
+    .import-basic-fields, .import-ownership-fields, .migration-guest-credentials { grid-template-columns: minmax(0, 1fr); }
   }
 }
 </style>

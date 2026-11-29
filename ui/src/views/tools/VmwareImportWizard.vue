@@ -1,0 +1,517 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+<template>
+  <ResourceCreateWizard
+    ref="frame"
+    v-model:step="step"
+    :title="$t('label.import.workspace.vmware')"
+    :stages="stages"
+    :validate-step="validateStep"
+    :blocked="blocked"
+    :busy="submitting"
+    :next-label="step === 1 ? 'label.source.credential.wizard.inventory' : 'label.next'"
+    summary-title-key="label.vmware.import.summary"
+    split-scroll
+    @close="$emit('close')">
+    <div class="vmware-import-stage" :class="{ 'vmware-import-stage--inventory': step === 2 }" :data-wizard-step="step">
+      <a-form v-if="step === 1" layout="vertical">
+        <section class="vmware-import-section">
+          <h2 class="resource-create-section-title">{{ $t('label.vmware.import.source') }}</h2>
+          <a-form-item v-if="registeredVcenterAllowed" :label="$t('label.migration.source.provider')">
+            <a-radio-group :value="sourceMode" class="vmware-import-source-mode" @change="changeSourceMode($event.target.value)">
+              <a-radio-button value="saved">{{ $t('label.vmware.import.source.saved') }}</a-radio-button>
+              <a-radio-button value="registered">{{ $t('label.vmware.import.source.registered') }}</a-radio-button>
+            </a-radio-group>
+          </a-form-item>
+          <MigrationSourceCredentialPicker
+            v-if="sourceMode === 'saved'"
+            provider="vmware"
+            :value="credential"
+            :zone-id="zoneId"
+            compact
+            @update:value="selectCredential" />
+          <template v-else>
+            <div class="vmware-import-grid vmware-import-grid--two">
+              <a-form-item :label="$t('label.vmware.import.source.zone')" html-for="vmware-import-source-zone" required>
+                <a-select
+                  id="vmware-import-source-zone"
+                  :value="registeredZone"
+                  :options="zones"
+                  :loading="optionLoading.zones"
+                  :placeholder="$t('label.zoneid')"
+                  show-search
+                  option-filter-prop="label"
+                  @change="changeRegisteredZone" />
+              </a-form-item>
+              <a-form-item :label="$t('label.vcenter.datacenter')" html-for="vmware-import-source-dc" required>
+                <a-select
+                  id="vmware-import-source-dc"
+                  :value="registeredCenter?.id"
+                  :options="registeredCenterOptions"
+                  :loading="registeredLoading"
+                  :disabled="!registeredZone"
+                  :placeholder="$t('label.vcenter.datacenter')"
+                  show-search
+                  option-filter-prop="label"
+                  @change="selectRegisteredCenter" />
+              </a-form-item>
+            </div>
+            <a-alert v-if="registeredError" type="error" show-icon :message="$t('error.fetching.data')">
+              <template #action><a-button size="small" @click="changeRegisteredZone(registeredZone)">{{ $t('label.retry') }}</a-button></template>
+            </a-alert>
+            <a-alert v-else-if="registeredZone && !registeredLoading && !registeredCenters.length" type="info" show-icon :message="$t('message.list.zone.vmware.datacenter.empty')" />
+          </template>
+        </section>
+        <section class="vmware-import-section vmware-import-section--divided">
+          <h2 class="resource-create-section-title">{{ $t('label.vmware.import.target') }}</h2>
+          <div class="vmware-import-grid vmware-import-grid--three">
+            <a-form-item v-for="field in infrastructure" :key="field.key" :label="$t(field.label)" :html-for="'vmware-import-' + field.key" required>
+              <a-select
+                :id="'vmware-import-' + field.key"
+                :value="field.value || undefined"
+                :options="field.options"
+                :loading="field.loading"
+                :disabled="field.disabled"
+                :placeholder="$t(field.label)"
+                show-search
+                option-filter-prop="label"
+                @change="$emit(field.key + '-change', $event)" />
+            </a-form-item>
+          </div>
+        </section>
+      </a-form>
+      <section v-else-if="step === 2" class="vmware-import-inventory workspace-list" :aria-label="$t('label.vmware.import.source.vms')">
+        <div class="vmware-import-toolbar">
+          <h2 class="resource-create-section-title">{{ $t('label.vmware.import.source.vms') }}</h2>
+          <a-tooltip :title="$t('label.refresh')">
+            <a-button size="small" :loading="inventoryLoading" :aria-label="$t('label.refresh')" @click="loadInventory(true)">
+              <template #icon><ReloadOutlined /></template>
+            </a-button>
+          </a-tooltip>
+          <a-input-search
+            v-model:value="searchInput"
+            :placeholder="$t('label.vmware.import.search')"
+            :aria-label="$t('label.vmware.import.search')"
+            allow-clear
+            @search="search"
+            @change="event => { if (!event.target.value && keyword) search('') }" />
+        </div>
+        <a-alert v-if="inventoryError || detailError" show-icon type="error" :message="$t(inventoryError ? 'error.fetching.data' : 'message.vmware.import.detail.failed')">
+          <template #action>
+            <a-button size="small" :loading="detailLoading" @click="inventoryError ? loadInventory(true) : $refs.frame.next()">{{ $t('label.retry') }}</a-button>
+          </template>
+        </a-alert>
+        <MoldListTable
+          class="vmware-import-table"
+          :columns="columns"
+          :data-source="records"
+          :row-key="vmKey"
+          :row-selection="{ selectedRowKeys: selectedRecord ? [vmKey(selectedRecord)] : [] }"
+          :multiple="false"
+          :pagination="false"
+          :loading="inventoryLoading"
+          viewport-scroll
+          @selection-change="selectVm">
+          <template #bodyCell="{ column, text, record }">
+            <status v-if="column.key === 'powerstate'" :text="record.powerstate || record.state" display-text />
+            <TableOverflowText v-else :text="columnText(column.key, record, text)" />
+          </template>
+          <template #emptyText><Empty :description="$t(keyword ? 'message.vmware.import.search.empty' : 'message.vmware.import.inventory.empty')" /></template>
+        </MoldListTable>
+        <MoldListPagination :page="page" :page-size="pageSize" :total="total" :loading="inventoryLoading" @change="changePage" />
+      </section>
+      <ImportUnmanagedInstance
+        v-if="detail"
+        v-show="step >= 3"
+        ref="configuration"
+        wizard
+        :wizard-stage="step"
+        :wizard-context="{ source: sourceName, target: targetPath }"
+        :workspace-operation="workspaceOperation"
+        :resource="detail"
+        :cluster="cluster"
+        :host="emptyTarget"
+        :pool="emptyTarget"
+        importsource="vmware"
+        :zoneid="zoneId"
+        hypervisor="kvm"
+        sourceprovider="vmware"
+        :selected-vmware-vcenter="vmwareSource"
+        :saved-source="credential"
+        :is-open="true"
+        @submitted="$emit('submitted', $event)"
+        @workspace-changed="$emit('workspace-changed')"
+        @loading-changed="updateSubmitting" />
+    </div>
+    <template #summary>
+      <aside class="kubernetes-create-summary vmware-import-summary" :aria-label="$t('label.vmware.import.summary')" tabindex="0">
+        <h2 class="resource-create-section-title">{{ $t('label.vmware.import.summary') }}</h2>
+        <dl v-for="group in summary" :key="group.title">
+          <dt>{{ $t(group.title) }}</dt>
+          <dd v-for="field in group.fields" :key="field.label">
+            <span>{{ $t(field.label) }}</span>
+            <strong>{{ field.value || $t('label.vmware.import.unselected') }}</strong>
+          </dd>
+        </dl>
+      </aside>
+    </template>
+    <template #submit>
+      <a-button type="primary" :loading="submitting" @click="$refs.configuration?.handleSubmit()">
+        {{ $t('label.vmware.import.start') }}
+      </a-button>
+    </template>
+  </ResourceCreateWizard>
+</template>
+
+<script>
+import { markRaw } from 'vue'
+import { ReloadOutlined } from '@ant-design/icons-vue'
+import { Empty } from 'ant-design-vue'
+import { getAPI, postAPI } from '@/api'
+import MoldListTable from '@/components/view/MoldListTable.vue'
+import MoldListPagination from '@/components/view/MoldListPagination.vue'
+import TableOverflowText from '@/components/view/TableOverflowText.vue'
+import Status from '@/components/widgets/Status.vue'
+import ResourceCreateWizard from '@/views/compute/wizard/ResourceCreateWizard.vue'
+import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
+import ImportUnmanagedInstance from './ImportUnmanagedInstance.vue'
+
+const emptyTarget = Object.freeze({})
+const stages = [
+  'label.source.credential.wizard.step', 'label.vmware.import.select.vm', 'label.vmware.import.basic',
+  'label.vmware.import.compute.storage', 'label.network', 'label.vmware.import.review'
+].map((label, index) => ({ id: index + 1, label }))
+
+export default {
+  name: 'VmwareImportWizard',
+  components: { Empty, ImportUnmanagedInstance, MigrationSourceCredentialPicker, MoldListTable, MoldListPagination, ReloadOutlined, ResourceCreateWizard, Status, TableOverflowText },
+  props: {
+    zoneId: String,
+    podId: String,
+    clusterId: String,
+    zones: { type: Array, required: true },
+    pods: { type: Array, required: true },
+    clusters: { type: Array, required: true },
+    optionLoading: { type: Object, required: true },
+    cluster: { type: Object, required: true },
+    registeredVcenterAllowed: Boolean,
+    workspaceOperation: String
+  },
+  emits: ['close', 'zone-change', 'pod-change', 'cluster-change', 'submitted', 'workspace-changed', 'loading-changed'],
+  data () {
+    return {
+      step: 1,
+      sourceMode: 'saved',
+      credential: undefined,
+      registeredZone: undefined,
+      registeredCenter: undefined,
+      registeredCenters: [],
+      registeredLoading: false,
+      registeredError: false,
+      registeredRequest: null,
+      page: 1,
+      pageSize: this.$store.getters.defaultListViewPageSize || 20,
+      total: 0,
+      records: [],
+      keyword: '',
+      searchInput: '',
+      inventoryRequest: null,
+      inventoryLoadedKey: '',
+      inventoryError: false,
+      selectedRecord: null,
+      detail: null,
+      detailRequest: null,
+      detailError: false,
+      emptyTarget,
+      stages,
+      submitting: false
+    }
+  },
+  computed: {
+    infrastructure () {
+      return [
+        { key: 'zone', label: 'label.zoneid', value: this.zoneId, options: this.zones, loading: this.optionLoading.zones },
+        { key: 'pod', label: 'label.podid', value: this.podId, options: this.pods, loading: this.optionLoading.pods, disabled: !this.zoneId },
+        { key: 'cluster', label: 'label.clusterid', value: this.clusterId, options: this.clusters, loading: this.optionLoading.clusters, disabled: !this.podId }
+      ]
+    },
+    registeredCenterOptions () {
+      return this.registeredCenters.map(center => ({ value: center.id, label: [center.vcenter, center.name].filter(Boolean).join(' / ') }))
+    },
+    vmwareSource () {
+      if (this.credential) return { sourcecredentialid: this.credential.id }
+      if (this.registeredCenter) return { existingvcenterid: this.registeredCenter.id }
+      return null
+    },
+    sourceParams () {
+      if (!this.vmwareSource || !this.zoneId || !this.podId || !this.clusterId) return null
+      return {
+        ...this.vmwareSource,
+        ...(this.credential ? { sourcecredentialrevision: this.credential.revision } : {}),
+        sourceprovider: 'vmware',
+        hypervisor: 'VMware',
+        zoneid: this.zoneId,
+        clusterid: this.clusterId
+      }
+    },
+    inventoryKey () {
+      return this.sourceParams ? JSON.stringify([this.sourceParams, this.page, this.pageSize, this.keyword]) : ''
+    },
+    inventoryLoading () { return !!this.inventoryRequest },
+    detailLoading () { return !!this.detailRequest },
+    blocked () {
+      if (this.step === 1) return !this.sourceParams
+      if (this.step === 2) return !this.selectedRecord || this.inventoryLoading
+      return false
+    },
+    columns () {
+      return [
+        ['label.name', 'name', 190], ['label.state', 'powerstate', 112],
+        ['label.hostname', 'hostname', 118], ['label.os', 'osdisplayname', 160],
+        ['label.cluster', 'clustername', 130]
+      ].map(([label, key, width]) => ({ title: this.$t(label), key, dataIndex: key, width }))
+    },
+    sourceName () { return (this.credential || this.registeredCenter)?.name },
+    targetPath () {
+      return this.infrastructure.map(field => field.options.find(option => option.value === field.value)?.label).filter(Boolean).join(' / ')
+    },
+    summary () {
+      const source = this.credential || this.registeredCenter
+      const fields = [{ label: 'label.vmware.import.source.name', value: source?.name }]
+      if (source) {
+        fields.push(
+          { label: 'label.source.credential.address', value: this.credential?.endpoint || this.registeredCenter?.vcenter },
+          { label: 'label.vcenter.datacenter', value: this.credential?.datacenter || this.registeredCenter?.name }
+        )
+      }
+      if (this.credential) {
+        fields.push(
+          { label: 'label.source.credential.trust', value: this.$t('label.source.credential.' + this.credential.trustmode) },
+          { label: 'label.source.credential.last.check', value: this.$t('label.source.credential.check.' + (this.credential.checkstatus || 'Unchecked')) }
+        )
+      }
+      const groups = [
+        { title: 'label.vmware.import.source.group', fields },
+        { title: 'label.vmware.import.target', fields: [{ label: 'label.vmware.import.target.path', value: this.targetPath }] }
+      ]
+      if (this.selectedRecord) {
+        const record = this.detail || this.selectedRecord
+        groups.push({
+          title: 'label.virtualmachine',
+          fields: [
+            { label: 'label.name', value: record.name },
+            { label: 'label.guest.os', value: this.columnText('osdisplayname', record, record.osdisplayname) },
+            { label: 'label.hostname', value: this.columnText('hostname', record, record.hostname) }
+          ]
+        })
+      }
+      return groups
+    }
+  },
+  watch: {
+    zoneId: 'resetInventory',
+    podId: 'resetInventory',
+    clusterId: 'resetInventory'
+  },
+  beforeUnmount () {
+    this.inventoryRequest = null
+    this.detailRequest = null
+    this.registeredRequest = null
+  },
+  methods: {
+    vmKey (record) { return record.path || JSON.stringify([record.name, record.hostname, record.clustername]) },
+    columnText (key, record, text) {
+      if (text) return String(text)
+      if (key === 'hostname') return record.host || '-'
+      if (key === 'clustername') return record.cluster || '-'
+      if (key === 'osdisplayname') return record.operatingsystem || record.ostypename || record.guestosname || '-'
+      return '-'
+    },
+    updateSubmitting (busy) {
+      this.submitting = busy
+      this.$emit('loading-changed', busy)
+    },
+    resetInventory () {
+      this.inventoryRequest = null
+      this.inventoryLoadedKey = ''
+      this.inventoryError = false
+      this.records = []
+      this.total = 0
+      this.page = 1
+      this.keyword = ''
+      this.searchInput = ''
+      this.selectVm([])
+    },
+    changeSourceMode (mode) {
+      this.sourceMode = mode
+      this.credential = undefined
+      this.registeredCenter = undefined
+      this.registeredRequest = null
+      this.registeredLoading = false
+      this.registeredError = false
+      this.resetInventory()
+      if (mode === 'registered' && this.zoneId) this.changeRegisteredZone(this.zoneId)
+    },
+    selectCredential (credential) {
+      this.credential = credential
+      this.resetInventory()
+    },
+    async changeRegisteredZone (zoneId) {
+      const request = Symbol('registered-vcenter')
+      this.registeredRequest = request
+      this.registeredZone = zoneId
+      this.registeredCenter = undefined
+      this.registeredCenters = []
+      this.registeredLoading = true
+      this.registeredError = false
+      this.resetInventory()
+      try {
+        const response = await getAPI('listVmwareDcs', { zoneid: zoneId })
+        if (this.registeredRequest === request) this.registeredCenters = response.listvmwaredcsresponse?.VMwareDC || []
+      } catch (_) {
+        if (this.registeredRequest === request) this.registeredError = true
+      } finally {
+        if (this.registeredRequest === request) this.registeredLoading = false
+      }
+    },
+    selectRegisteredCenter (id) {
+      this.registeredCenter = this.registeredCenters.find(center => center.id === id)
+      this.resetInventory()
+    },
+    search (value) {
+      const keyword = value.trim()
+      if (this.keyword === keyword) return
+      this.keyword = keyword
+      this.page = 1
+      this.loadInventory()
+    },
+    changePage (page, size) {
+      this.page = this.pageSize === size ? page : 1
+      this.pageSize = size
+      this.loadInventory()
+    },
+    listVmware (params) {
+      return (this.credential ? postAPI : getAPI)('listVmsForImport', { ...this.sourceParams, ...params })
+    },
+    loadInventory (force = false) {
+      const key = this.inventoryKey
+      if (!key) return
+      if (this.inventoryRequest?.key === key) return this.inventoryRequest.promise
+      if (!force && this.inventoryLoadedKey === key && !this.inventoryError) return
+      const params = { page: this.page, pagesize: this.pageSize, ...(this.keyword ? { keyword: this.keyword } : {}) }
+      const request = markRaw({ key })
+      this.inventoryRequest = request
+      this.inventoryError = false
+      request.promise = this.listVmware(params).then(response => {
+        if (this.inventoryRequest !== request || this.inventoryKey !== key) return
+        const result = response.listvmsforimportresponse || {}
+        this.records = result.unmanagedinstance || []
+        this.total = result.count || 0
+        this.inventoryLoadedKey = key
+        if (this.selectedRecord && !this.records.some(record => this.vmKey(record) === this.vmKey(this.selectedRecord))) this.selectVm([])
+      }).catch(() => {
+        if (this.inventoryRequest === request) this.inventoryError = true
+      }).finally(() => {
+        if (this.inventoryRequest === request) this.inventoryRequest = null
+      })
+      return request.promise
+    },
+    selectVm (keys) {
+      if (keys.length && this.selectedRecord && this.vmKey(this.selectedRecord) === keys[0]) return
+      this.selectedRecord = this.records.find(record => this.vmKey(record) === keys[0]) || null
+      this.detail = null
+      this.detailError = false
+      this.detailRequest = null
+    },
+    loadDetail () {
+      if (this.detail || !this.selectedRecord || !this.sourceParams) return
+      if (this.detailRequest) return this.detailRequest.promise
+      const selected = this.selectedRecord
+      const request = markRaw({})
+      this.detailRequest = request
+      this.detailError = false
+      request.promise = (async () => {
+        try {
+          const response = await this.listVmware({ instancename: selected.name })
+          if (this.detailRequest !== request) return
+          const records = response.listvmsforimportresponse?.unmanagedinstance || []
+          const record = records.find(candidate => this.vmKey(candidate) === this.vmKey(selected)) ||
+            (records.length === 1 && records[0].name === selected.name ? records[0] : null)
+          if (!record) throw new Error('Selected VMware instance was not returned')
+          let mappings = []
+          if (record.osid && record.hypervisorversion && 'listGuestOsMapping' in this.$store.getters.apis) {
+            const result = await getAPI('listGuestOsMapping', { hypervisor: 'VMware', hypervisorversion: record.hypervisorversion, osnameforhypervisor: record.osid }).catch(() => null)
+            mappings = result?.listguestosmappingresponse?.guestosmapping || []
+          }
+          if (this.detailRequest === request) this.detail = { ...record, ostypename: record.osdisplayname, state: record.powerstate, guestOsMappings: mappings }
+        } catch (_) {
+          if (this.detailRequest === request) this.detailError = true
+        } finally {
+          if (this.detailRequest === request) this.detailRequest = null
+        }
+      })()
+      return request.promise
+    },
+    async validateStep (stage) {
+      if (stage === 1) {
+        if (!this.sourceParams) return 'message.vmware.import.source.required'
+        if (this.step === 1 || !this.inventoryLoadedKey) await this.loadInventory()
+        return this.inventoryError && this.step === 1 ? 'error.fetching.data' : ''
+      }
+      if (stage === 2) {
+        if (!this.selectedRecord || this.inventoryLoading) return 'message.vmware.import.vm.required'
+        await this.loadDetail()
+        return this.detail ? '' : 'message.vmware.import.detail.failed'
+      }
+      return await this.$refs.configuration?.validateWizardStage(stage) || ''
+    }
+  }
+}
+</script>
+
+<style scoped>
+.vmware-import-section h2 { margin-bottom: 16px; }
+.vmware-import-section--divided { border-top: 1px solid var(--ui-border); margin-top: 18px; padding-top: 20px; }
+.vmware-import-section .ant-form-item { margin-bottom: 16px; }
+.vmware-import-grid { display: grid; column-gap: 14px; }
+.vmware-import-grid--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.vmware-import-grid--three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.vmware-import-stage--inventory { height: 100%; }
+.vmware-import-inventory { height: 100%; min-height: 0; }
+.vmware-import-toolbar { display: flex; align-items: center; gap: 8px; flex: none; margin-bottom: 12px; }
+.vmware-import-toolbar h2 { margin: 0; white-space: nowrap; }
+.vmware-import-toolbar .ant-input-search { width: min(235px, 52%); margin-inline-start: auto; }
+.vmware-import-inventory > .ant-alert { margin-block-end: 8px; flex: none; }
+.vmware-import-table { border: 1px solid var(--ui-border); border-radius: 4px; }
+.vmware-import-summary dl { margin: 0 0 15px; }
+.vmware-import-summary dl + dl { padding-top: 14px; border-top: 1px solid var(--ui-border); }
+.vmware-import-summary dt { margin-bottom: 10px; color: var(--ui-text-primary); font-weight: 600; }
+.vmware-import-summary dd { margin: 0 0 10px; line-height: 1.45; }
+.vmware-import-summary dd span { display: block; color: var(--ui-text-secondary); font-size: 12px; }
+.vmware-import-summary dd strong { font-weight: 550; color: var(--ui-text-primary); overflow-wrap: anywhere; }
+@media (max-width: 765px) {
+  .vmware-import-grid { grid-template-columns: 1fr; }
+  .vmware-import-summary h2 { display: none; }
+  .vmware-import-toolbar { flex-wrap: wrap; }
+}
+@media (max-width: 480px) {
+  .vmware-import-source-mode { display: flex; flex-wrap: wrap; gap: 6px; }
+  .vmware-import-source-mode :deep(.ant-radio-button-wrapper) { border: 1px solid var(--ui-border-strong); border-radius: 4px; }
+  .vmware-import-source-mode :deep(.ant-radio-button-wrapper)::before { display: none; }
+}
+</style>

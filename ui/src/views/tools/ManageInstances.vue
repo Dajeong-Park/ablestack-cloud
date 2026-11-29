@@ -56,9 +56,28 @@
             {{ action.label }}
           </a-button>
         </div>
+        <VmwareImportWizard
+          v-if="wizardOpen && vmwareGuided"
+          :zone-id="zoneId"
+          :pod-id="podId"
+          :cluster-id="clusterId"
+          :zones="zoneSelectOptions"
+          :pods="podSelectOptions"
+          :clusters="clusterSelectOptions"
+          :option-loading="optionLoading"
+          :cluster="selectedCluster"
+          :registered-vcenter-allowed="canUseRegisteredVcenter"
+          :workspace-operation="workspaceOperation"
+          @zone-change="onSelectZoneId"
+          @pod-change="onSelectPodId"
+          @cluster-change="onSelectClusterId"
+          @close="closeImportWizard"
+          @submitted="onImportSubmitted"
+          @loading-changed="updateManageInstanceActionLoading"
+          @workspace-changed="$emit('workspace-changed')" />
         <component
           :is="mode === 'instances' ? 'MoldDialog' : 'a-card'"
-          v-if="mode !== 'instances' || wizardOpen"
+          v-else-if="mode !== 'instances' || wizardOpen"
           v-bind="mode === 'instances' ? { title: wizardTitle, size: 'xl', closable: !importUnmanagedInstanceLoading } : {}"
           @cancel="closeImportWizard">
           <a-steps v-if="mode === 'instances'" :current="wizardStep" size="small" class="import-wizard-steps">
@@ -714,6 +733,7 @@ import { Modal } from 'ant-design-vue'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import SelectVmwareVcenter from '@/views/tools/SelectVmwareVcenter'
 import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
+import VmwareImportWizard from './VmwareImportWizard.vue'
 import TooltipLabel from '@/components/widgets/TooltipLabel.vue'
 import ImportVmTasks from '@/views/tools/ImportVmTasks.vue'
 
@@ -721,6 +741,7 @@ export default {
   mixins: [listRefreshMixin(['fetchImportVmTasks'], { active: vm => String(vm.activeTabKey) === '2' && !!vm.zoneId && (vm.mode === 'tasks' || vm.isAblestackCloudMigration) })],
   components: {
     MigrationSourceCredentialPicker,
+    VmwareImportWizard,
     TooltipLabel,
     Breadcrumb,
     Status,
@@ -996,6 +1017,7 @@ export default {
       if (this.isExternal) return 'kvm'
       return ''
     },
+    vmwareGuided () { return this.credentialProvider === 'vmware' },
     canUseRegisteredVcenter () { return 'listVmwareDcs' in this.$store.getters.apis && 'listVmwareDcVms' in this.$store.getters.apis },
     useSavedSource () { return !!this.credentialProvider && !this.showRegisteredVcenter },
     canAdvanceImportWizard () {
