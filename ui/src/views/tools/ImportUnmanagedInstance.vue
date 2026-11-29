@@ -2258,6 +2258,28 @@ export default {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+
+  @media (max-width: 765px) {
+    > .ant-form-item {
+      flex-direction: column;
+      flex-wrap: nowrap;
+
+      > .ant-form-item-label,
+      > .ant-form-item-control {
+        flex: 0 0 auto;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+      }
+
+      > .ant-form-item-label {
+        padding-block-end: 4px;
+        text-align: start;
+
+        > label { height: auto; }
+      }
+    }
+  }
 }
 
 .n2k-review-note { margin-block-end: 16px; }
