@@ -859,8 +859,10 @@ public class DrResponseGenerator extends ManagerBase {
     private void populateSourceSnapshotStatus(DrPlanResponse response, JsonObject runtime) {
         JsonObject status = firstObject(runtime, "source_snapshot");
         response.setRuntimeSourceSnapshotReady(firstBoolean(status, "ready"));
-        response.setRuntimeSourceSnapshotErrorCode(firstString(status, "error_code"));
-        response.setRuntimeSourceSnapshotMessage(summarizeError(firstString(status, "error_code"), firstString(status, "message")));
+        String errorCode = sourceSnapshotErrorCode(status);
+        response.setRuntimeSourceSnapshotErrorCode(errorCode);
+        response.setRuntimeSourceSnapshotMessage(sourceSnapshotMessage(status, errorCode));
+        response.setRuntimeSourceSnapshotCleanupRetryable(firstBoolean(status, "cleanupRetryable"));
         response.setRuntimeSourceSnapshotName(firstString(status, "snapshotName"));
         response.setRuntimeSourceSnapshotRefPresent(firstBoolean(status, "snapshotRefPresent"));
         response.setRuntimeSourceSnapshotLifecycleState(firstString(status, "lifecycleState"));
@@ -872,14 +874,30 @@ public class DrResponseGenerator extends ManagerBase {
     private void populateSourceSnapshotStatus(DrRunResponse response, JsonObject runtime) {
         JsonObject status = firstObject(runtime, "source_snapshot");
         response.setRuntimeSourceSnapshotReady(firstBoolean(status, "ready"));
-        response.setRuntimeSourceSnapshotErrorCode(firstString(status, "error_code"));
-        response.setRuntimeSourceSnapshotMessage(summarizeError(firstString(status, "error_code"), firstString(status, "message")));
+        String errorCode = sourceSnapshotErrorCode(status);
+        response.setRuntimeSourceSnapshotErrorCode(errorCode);
+        response.setRuntimeSourceSnapshotMessage(sourceSnapshotMessage(status, errorCode));
+        response.setRuntimeSourceSnapshotCleanupRetryable(firstBoolean(status, "cleanupRetryable"));
         response.setRuntimeSourceSnapshotName(firstString(status, "snapshotName"));
         response.setRuntimeSourceSnapshotRefPresent(firstBoolean(status, "snapshotRefPresent"));
         response.setRuntimeSourceSnapshotLifecycleState(firstString(status, "lifecycleState"));
         response.setRuntimeSourceSnapshotCleanupRequired(firstBoolean(status, "cleanupRequired"));
         response.setRuntimeSourceSnapshotLastRef(firstString(status, "lastSnapshotRef"));
         response.setRuntimeSourceSnapshotCleanedAtEpochMs(firstLong(status, "cleanedAtEpochMs"));
+    }
+
+    private String sourceSnapshotErrorCode(JsonObject status) {
+        String errorCode = firstString(status, "error_code");
+        return Boolean.TRUE.equals(firstBoolean(status, "cleanupRequired"))
+                ? StringUtils.defaultIfBlank(firstString(status, "cleanupErrorCode"), errorCode) : errorCode;
+    }
+
+    private String sourceSnapshotMessage(JsonObject status, String errorCode) {
+        String message = firstString(status, "message");
+        if (Boolean.TRUE.equals(firstBoolean(status, "cleanupRequired"))) {
+            message = StringUtils.defaultIfBlank(firstString(status, "cleanupMessage"), message);
+        }
+        return summarizeError(errorCode, message);
     }
 
     private JsonObject parseObject(String json) {
