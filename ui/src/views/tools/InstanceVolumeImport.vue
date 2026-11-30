@@ -114,7 +114,7 @@
       :modes="imageSources"
       :initial-zone="$route.query.zoneid"
       @close="closePanel"
-      @submitted="onImageSubmitted"
+      @submitted="onImportSubmitted"
       @workspace-changed="taskChanged" />
 
     <MoldDialog v-if="panel === 'kvm'" size="sm" :title="$t('label.import.workspace.kvm')" @cancel="closePanel">
@@ -127,9 +127,14 @@
       </template>
     </MoldDialog>
 
-    <MoldDialog v-if="panel === 'volume'" size="xl" :title="$t('label.import.workspace.volume')" @cancel="closePanel">
-      <ManageVolumes embedded workspace @workspace-changed="taskChanged" />
-    </MoldDialog>
+    <DataVolumeImportWizard
+      v-if="panel === 'volume'"
+      :initial-location="$route.query"
+      :can-import="canImportVolume"
+      :can-manage="canListManagedVolumes"
+      @close="closePanel"
+      @submitted="onImportSubmitted"
+      @workspace-changed="taskChanged" />
 
     <MigrationSourceCredentialManager
       v-if="panel === 'credentials'"
@@ -157,7 +162,7 @@ import MoldDialog from '@/components/view/MoldDialog'
 import { FileImageOutlined, SafetyCertificateOutlined } from '@ant-design/icons-vue'
 import MigrationSourceCredentialManager from './MigrationSourceCredentialManager.vue'
 import ManageInstances from './ManageInstances.vue'
-import ManageVolumes from './ManageVolumes.vue'
+import DataVolumeImportWizard from './DataVolumeImportWizard.vue'
 import StorageImageImportWizard from './StorageImageImportWizard.vue'
 import ImportVmTasks from './ImportVmTasks.vue'
 
@@ -174,7 +179,7 @@ const statuses = ['Queued', 'Running', 'Waiting', 'Completed', 'Failed', 'Cancel
 
 export default {
   name: 'InstanceVolumeImport',
-  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, ManageVolumes, ImportVmTasks, StorageImageImportWizard },
+  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, DataVolumeImportWizard, ImportVmTasks, StorageImageImportWizard },
   data () {
     return {
       tasks: [],
@@ -205,12 +210,14 @@ export default {
     hasWizard () { return Object.values(this.sources).some(Boolean) },
     canList () { return 'listImportWorkspaceTasks' in this.apis && this.$route.name !== 'managevolumes' },
     canUnmanage () { return 'unmanageVirtualMachine' in this.apis && 'listVirtualMachines' in this.apis },
+    canImportVolume () { return 'listVolumesForImport' in this.apis && 'importVolume' in this.apis },
+    canListManagedVolumes () { return 'listVolumes' in this.apis },
     actions () {
       return [
         ['nutanix', 'apartment-outlined', this.sources.nutanix],
         ['kvm', 'desktop-outlined', this.sources.unmanaged || this.sources.external],
         ['image', 'file-image-outlined', this.sources.local || this.sources.shared],
-        ['volume', 'database-outlined', 'listVolumesForImport' in this.apis],
+        ['volume', 'database-outlined', this.canImportVolume || ('listVolumesForImport' in this.apis && this.canListManagedVolumes)],
         ['manage', 'interaction-outlined', this.canUnmanage || this.sources.unmanaged],
         ['credentials', 'SafetyCertificateOutlined', 'listMigrationSourceCredentials' in this.apis]
       ].filter(([, , allowed]) => allowed).map(([key, icon]) => ({ key, icon, label: 'label.import.workspace.' + key }))
@@ -342,7 +349,7 @@ export default {
       if (key === 'kvm') this.sourceChoice = this.kvmSources[0]
       this.manageTab = this.canUnmanage ? 'release' : 'adopt'
     },
-    onImageSubmitted () {
+    onImportSubmitted () {
       this.closePanel()
       this.taskChanged()
     },

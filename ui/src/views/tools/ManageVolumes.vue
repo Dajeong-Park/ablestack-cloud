@@ -41,6 +41,7 @@
       <div>
         <a-card>
           <a-alert
+            v-if="!fixedManagedPool"
             type="info"
             :showIcon="true"
             :message="$t('label.desc.import.unmanage.volume')"
@@ -49,8 +50,8 @@
               <span v-html="$t('message.desc.import.unmanage.volume')" />
             </template>
           </a-alert>
-          <br />
-          <a-row :gutter="12">
+          <br v-if="!fixedManagedPool" />
+          <a-row v-if="!fixedManagedPool" :gutter="12">
             <a-col :span="24">
               <a-card class="volume-storage-pool">
                 <template #title>
@@ -176,7 +177,7 @@
             </a-col>
           </a-row>
 
-          <a-radio-group v-model:value="volumeList" class="volume-list-panels" button-style="solid" @change="fetchVolumes">
+          <a-radio-group v-if="!fixedManagedPool" v-model:value="volumeList" class="volume-list-panels" button-style="solid" @change="fetchVolumes">
             <a-radio-button v-if="canListUnmanaged" value="unmanaged">{{ $t('label.unmanaged.volumes') }}</a-radio-button>
             <a-radio-button v-if="canListManaged" value="managed">{{ $t('label.managed.volumes') }}</a-radio-button>
           </a-radio-group>
@@ -497,7 +498,8 @@ export default {
   name: 'ManageVolumes',
   props: {
     embedded: { type: Boolean, default: false },
-    workspace: Boolean
+    workspace: Boolean,
+    fixedManagedPool: Object
   },
   emits: ['workspace-changed'],
   directives: { scrollActivity },
@@ -631,7 +633,12 @@ export default {
     this.page.managed = parseInt(this.$route.query.managedpage || 1)
     if (!this.canListUnmanaged) this.volumeList = 'managed'
     this.initForm()
-    this.fetchData()
+    if (this.fixedManagedPool) {
+      this.poolId = this.fixedManagedPool.id
+      this.fetchManagedVolumes()
+    } else {
+      this.fetchData()
+    }
   },
   computed: {
     tableScrollSelector () { return tableScrollSelector },
@@ -685,7 +692,7 @@ export default {
       }
     },
     canListUnmanaged () {
-      return 'listVolumesForImport' in this.$store.getters.apis
+      return !this.fixedManagedPool && 'listVolumesForImport' in this.$store.getters.apis
     },
     canListManaged () {
       return 'listVolumes' in this.$store.getters.apis
