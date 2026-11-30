@@ -127,9 +127,9 @@
         class="cross-dr-form-alert"
         type="warning"
         show-icon
-        :message="$t('message.dr.site.check.failed')"
-        :description="activeManualCheckError.reason">
-        <template #action>
+        :message="$t('message.dr.site.check.failed')">
+        <template #description>
+          <div v-if="activeManualCheckError.reason">{{ activeManualCheckError.reason }}</div>
           <a-button size="small" :loading="checking" @click="checkSite(activeManualCheckError)">{{ $t('label.retry') }}</a-button>
         </template>
       </a-alert>
@@ -142,7 +142,7 @@
         type="error"
         show-icon
         :message="$t('message.dr.site.detail.load.failed')">
-        <template #action>
+        <template #description>
           <a-button size="small" :loading="loading" @click="fetchData">{{ $t('label.retry') }}</a-button>
         </template>
       </a-alert>
@@ -205,7 +205,7 @@
                   type="error"
                   show-icon
                   :message="$t('message.dr.site.health.history.failed')">
-                  <template #action>
+                  <template #description>
                     <a-button size="small" :loading="healthCheckLoading" @click="fetchHealthChecks()">{{ $t('label.retry') }}</a-button>
                   </template>
                 </a-alert>
@@ -255,7 +255,7 @@
         type="error"
         show-icon
         :message="$t('message.dr.site.list.load.failed')">
-        <template #action>
+        <template #description>
           <a-button size="small" :loading="loading" @click="fetchList">{{ $t('label.retry') }}</a-button>
         </template>
       </a-alert>
