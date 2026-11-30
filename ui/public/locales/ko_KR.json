@@ -8446,6 +8446,7 @@
   "label.configured": "설정됨",
   "label.not.configured": "설정 안 됨",
   "label.dr.current.step": "현재 단계",
+  "label.dr.runtime.step": "엔진 단계",
   "label.dr.runtime.state": "런타임 상태",
   "label.dr.test.session.state": "테스트 세션 상태",
   "label.dr.test.checkpoint.validation": "테스트 체크포인트 검증",

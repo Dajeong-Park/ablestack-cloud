@@ -39,6 +39,12 @@
         <template v-if="column.key === 'state'">
           <dr-status-pill :status="text" />
         </template>
+        <template v-else-if="column.key === 'currentstep'">
+          {{ stepText(record) || '-' }}
+        </template>
+        <template v-else-if="column.key === 'errorcode'">
+          {{ errorCode(record) || '-' }}
+        </template>
         <template v-else-if="column.key === 'progresspercent'">
           <span v-if="progressValue(record) !== null">{{ progressValue(record) }}%</span>
           <span v-else>-</span>
@@ -56,7 +62,7 @@ import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrRunProgress from '@/components/dr/DrRunProgress.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import { listDrRuns } from '@/api/dr'
-import { drOperationProgress } from '@/utils/drProgress'
+import { drOperationErrorCode, drOperationProgress, drOperationStepText } from '@/utils/drProgress'
 
 export default {
   mixins: [listRefreshMixin(['fetchData'], { interval: 5000, active: vm => !!vm.planId })],
@@ -100,6 +106,10 @@ export default {
     this.fetchData()
   },
   methods: {
+    stepText (run) {
+      return drOperationStepText(run, this.$t)
+    },
+    errorCode: drOperationErrorCode,
     fetchData () {
       if (!this.planId || !('listDrRuns' in this.$store.getters.apis)) {
         this.runs = []
