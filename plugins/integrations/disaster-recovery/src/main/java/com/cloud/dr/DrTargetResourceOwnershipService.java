@@ -51,8 +51,10 @@ public class DrTargetResourceOwnershipService {
     private VMInstanceDetailsDao vmInstanceDetailsDao;
 
     public DrTargetResourceClaimVO claimVm(DrPlanVO plan, DrReplicaVO replica, DrRunVO run, UserVmVO vm) {
-        assertVmOwnedBy(plan, replica, vm);
-        return claim(plan, replica, null, run, "VM", vm.getId(), vm.getUuid(), null, "TARGET_VM");
+        try (var guard = DrVmOperationLocks.lockResource(vm.getId())) {
+            assertVmOwnedBy(plan, replica, vm);
+            return claim(plan, replica, null, run, "VM", vm.getId(), vm.getUuid(), null, "TARGET_VM");
+        }
     }
 
     public DrTargetResourceClaimVO claimVolume(DrPlanVO plan, DrReplicaVO replica, DrReplicaDiskVO disk,

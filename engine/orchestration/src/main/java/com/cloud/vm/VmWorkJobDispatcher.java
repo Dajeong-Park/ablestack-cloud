@@ -27,12 +27,31 @@ import org.apache.cloudstack.framework.jobs.AsyncJobDispatcher;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.jobs.JobInfo;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.Pair;
 import com.cloud.utils.component.AdapterBase;
 import com.cloud.vm.dao.VMInstanceDao;
 
 public class VmWorkJobDispatcher extends AdapterBase implements AsyncJobDispatcher {
+
+    private static final Map<Class<?>, Operation> DR_VM_OPERATIONS = Map.ofEntries(
+            Map.entry(VmWorkStart.class, Operation.START),
+            Map.entry(VmWorkStop.class, Operation.STOP),
+            Map.entry(VmWorkReboot.class, Operation.REBOOT),
+            Map.entry(VmWorkRestore.class, Operation.RESTORE),
+            Map.entry(VmWorkReconfigure.class, Operation.CHANGE_OFFERING),
+            Map.entry(VmWorkMigrateForScale.class, Operation.CHANGE_OFFERING),
+            Map.entry(VmWorkMigrate.class, Operation.MIGRATE),
+            Map.entry(VmWorkMigrateAway.class, Operation.MIGRATE),
+            Map.entry(VmWorkMigrateWithStorage.class, Operation.MIGRATE),
+            Map.entry(VmWorkStorageMigration.class, Operation.MIGRATE),
+            Map.entry(VmWorkAddVmToNetwork.class, Operation.CHANGE_NIC),
+            Map.entry(VmWorkRemoveVmFromNetwork.class, Operation.CHANGE_NIC),
+            Map.entry(VmWorkRemoveNicFromVm.class, Operation.CHANGE_NIC),
+            Map.entry(VmWorkUpdateDefaultNic.class, Operation.CHANGE_NIC),
+            Map.entry(VmWorkUpdateNic.class, Operation.CHANGE_NIC));
 
     @Inject private VirtualMachineManagerImpl _vmMgr;
     @Inject
@@ -95,7 +114,11 @@ public class VmWorkJobDispatcher extends AdapterBase implements AsyncJobDispatch
 
                 CallContext.register(work.getUserId(), work.getAccountId());
 
-                try {
+                Operation operation = DR_VM_OPERATIONS.get(workClz);
+                VMInstanceVO vm = operation != null ? _instanceDao.findById(work.getVmId()) : null;
+                boolean userVm = vm != null && vm.getType() == VirtualMachine.Type.User;
+                try (DrVmOperationGuard.RunnableScope scope = DrVmOperationGuard.bind(work.getDrVmGrant());
+                        DrVmOperationGuard.RunnableScope guard = userVm ? DrVmOperationGuard.enter(work.getVmId(), operation) : null) {
                     Pair<JobInfo.Status, String> result = handler.handleVmWorkJob(work);
                     _asyncJobMgr.completeAsyncJob(job.getId(), result.first(), 0, result.second());
                 } finally {

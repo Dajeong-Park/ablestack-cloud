@@ -219,7 +219,7 @@ public class DrTargetMaterializationServiceImplTest {
         Mockito.when(targetVm.getUuid()).thenReturn("target-uuid");
         Mockito.when(targetVm.getState()).thenReturn(VirtualMachine.State.Running);
 
-        DrTargetPowerOnResult result = service.ensureTargetPoweredOn(planId);
+        DrTargetPowerOnResult result = service.ensureTargetPoweredOn(planId, 1L);
 
         Assert.assertTrue(result.isReady());
         Assert.assertTrue(result.isAlreadyRunning());
@@ -245,7 +245,7 @@ public class DrTargetMaterializationServiceImplTest {
         Mockito.when(targetVm.getState()).thenReturn(VirtualMachine.State.Running,
                 VirtualMachine.State.Running, VirtualMachine.State.Stopped);
 
-        service.ensureTargetPoweredOff(planId);
+        service.ensureTargetPoweredOff(planId, 1L);
 
         Mockito.verify(userVmManager).stopVirtualMachine(92L, true);
     }

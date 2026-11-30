@@ -2027,7 +2027,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Mockito.when(drSiteCredentialService.resolveCredential(sourceSite)).thenReturn(sourceCredential);
         Mockito.when(drVmwareInventoryClient.ensureVirtualMachinePowerState(
                 sourceCredential, plan.getSourceExternalRef(), false)).thenReturn("POWERED_OFF");
-        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(plan.getId()))
+        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong()))
                 .thenReturn(new DrTargetPowerOnResult(91L, "target-uuid", "POWERED_ON",
                         "POWER_STATE_VALIDATED", now, now, false));
 
@@ -2073,7 +2073,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                 drTargetMaterializationService, agentManager);
         cutoverOrder.verify(drVmwareInventoryClient).ensureVirtualMachinePowerState(
                 sourceCredential, plan.getSourceExternalRef(), false);
-        cutoverOrder.verify(drTargetMaterializationService).ensureTargetPoweredOn(plan.getId());
+        cutoverOrder.verify(drTargetMaterializationService).ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong());
         cutoverOrder.verify(agentManager).easySend(Mockito.eq(103L), Mockito.any(FtctlDrActionCommand.class));
     }
 
@@ -2127,7 +2127,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                 .thenAnswer(invocation -> new FtctlDrActionAnswer(invocation.getArgument(2), true, "acknowledged"));
         Mockito.when(drRunDao.findActiveByPlanId(plan.getId())).thenReturn(run);
         Mockito.when(drCutoverSessionDao.findActiveByRunId(run.getId())).thenReturn(session);
-        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(plan.getId()))
+        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong()))
                 .thenReturn(new DrTargetPowerOnResult(283L, "target-vm-uuid", "POWERED_ON",
                         "POWER_STATE_VALIDATED", new Date(), new Date(), false));
 
@@ -2150,7 +2150,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         cutoverOrder.verify(drRemoteAgentClient).ensureSourceVmPowerState(plan, false);
         cutoverOrder.verify(drPlanOwnedTransportService).stopForwardTargetExport(
                 plan, run, null, 12L);
-        cutoverOrder.verify(drTargetMaterializationService).ensureTargetPoweredOn(plan.getId());
+        cutoverOrder.verify(drTargetMaterializationService).ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong());
         ArgumentCaptor<FtctlDrActionCommand> sourceCommandCaptor = ArgumentCaptor.forClass(FtctlDrActionCommand.class);
         cutoverOrder.verify(drRemoteAgentClient).execute(Mockito.eq(plan), Mockito.eq("ACTION"),
                 sourceCommandCaptor.capture(),
@@ -2236,7 +2236,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                         "DR_CUTOVER_POWER_STATE_INVALID"));
         Mockito.when(drRunDao.findActiveByPlanId(plan.getId())).thenReturn(run);
         Mockito.when(drCutoverSessionDao.findActiveByRunId(run.getId())).thenReturn(session);
-        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(plan.getId()))
+        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong()))
                 .thenReturn(new DrTargetPowerOnResult(92L, "target-uuid", "POWERED_ON",
                         "POWER_STATE_VALIDATED", new Date(), new Date(), false));
 
@@ -2569,7 +2569,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         ArgumentCaptor<FtctlDrActionCommand> action = ArgumentCaptor.forClass(FtctlDrActionCommand.class);
         Mockito.verify(agentManager).easySend(Mockito.eq(103L), action.capture());
         Assert.assertEquals(FtctlDrActionCommand.Action.FAILOVER_ABORT, action.getValue().getAction());
-        Mockito.verify(drTargetMaterializationService, Mockito.never()).ensureTargetPoweredOn(plan.getId());
+        Mockito.verify(drTargetMaterializationService, Mockito.never()).ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong());
     }
 
     @Test
@@ -2670,7 +2670,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertEquals("ABORTED", session.getState());
         Assert.assertEquals(DrConstants.PLAN_STATE_READY, plan.getState());
         Assert.assertEquals("SOURCE", plan.getActiveSide());
-        Mockito.verify(drTargetMaterializationService, Mockito.never()).ensureTargetPoweredOn(plan.getId());
+        Mockito.verify(drTargetMaterializationService, Mockito.never()).ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong());
     }
 
     @Test
@@ -2738,11 +2738,11 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertFalse(session.isCleanupRequired());
         Assert.assertEquals(DrConstants.PLAN_STATE_READY, plan.getState());
         Assert.assertEquals(DrConstants.AUTHORITY_SIDE_SOURCE, plan.getActiveSide());
-        Mockito.verify(drTargetMaterializationService, Mockito.never()).ensureTargetPoweredOn(plan.getId());
+        Mockito.verify(drTargetMaterializationService, Mockito.never()).ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong());
 
         org.mockito.InOrder compensationOrder = Mockito.inOrder(drTargetMaterializationService,
                 drRemoteAgentClient, drPlanOwnedTransportService);
-        compensationOrder.verify(drTargetMaterializationService).ensureTargetPoweredOff(plan.getId());
+        compensationOrder.verify(drTargetMaterializationService).ensureTargetPoweredOff(Mockito.eq(plan.getId()), Mockito.anyLong());
         compensationOrder.verify(drRemoteAgentClient).execute(Mockito.eq(plan), Mockito.eq("ACTION"),
                 Mockito.argThat(command -> command instanceof FtctlDrActionCommand
                         && ((FtctlDrActionCommand) command).getAction() == FtctlDrActionCommand.Action.FAILOVER_ABORT),
@@ -2795,7 +2795,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Mockito.when(drReplicaDao.listActiveByPlanId(plan.getId()))
                 .thenReturn(Collections.singletonList(replica));
         Mockito.doThrow(new com.cloud.utils.exception.CloudRuntimeException("target stop failed"))
-                .when(drTargetMaterializationService).ensureTargetPoweredOff(plan.getId());
+                .when(drTargetMaterializationService).ensureTargetPoweredOff(Mockito.eq(plan.getId()), Mockito.anyLong());
 
         DrAdapterResult result = adapter.refreshPlanProjection(plan);
 
@@ -3247,7 +3247,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Mockito.when(drPlanRuntimeDao.findByPlanId(plan.getId())).thenReturn(runtime);
         Mockito.when(drSyncCycleDao.findLatestCompletedByPlanId(plan.getId())).thenReturn(latestCompleted);
         Mockito.when(drReplicaDao.listActiveByPlanId(plan.getId())).thenReturn(Collections.singletonList(replica));
-        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(plan.getId()))
+        Mockito.when(drTargetMaterializationService.ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong()))
                 .thenReturn(new DrTargetPowerOnResult(283L, "target-vm-uuid", "POWERED_ON",
                         "POWER_STATE_VALIDATED", new Date(), new Date(), false));
         Mockito.when(agentManager.easySend(Mockito.eq(103L), Mockito.any(FtctlDrActionCommand.class)))

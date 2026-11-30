@@ -106,6 +106,7 @@ import { postAPI } from '@/api'
 import ResourceActionMenu from '@/components/view/ResourceActionMenu'
 import { isDangerAction, resolveActionMenuGroup } from '@/utils/actionMenu'
 
+import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 import { vmWallUrl } from '@/utils/vnfVmActions'
 import { vnfNoticeScope } from '@/utils/vnfAccess'
@@ -443,8 +444,15 @@ export default {
     },
     isActionDisabled (action) {
       if ((this.dataView || action.groupAction) && this.resourceActionReady?.() === false) return true
-      if (this.vmDeleteTooltip(action)) return true
+      if (this.vmDrTooltip(action) || this.vmDeleteTooltip(action)) return true
       return 'disabled' in action ? action.disabled(this.actionResource(action), this.$store.getters, this.selectedItems) : false
+    },
+    vmDrTooltip (action) {
+      const rows = action.groupAction && this.selectedItems?.length > 1 ? this.selectedItems : [this.actionResource(action)]
+      return rows.map(row => {
+        const reason = drVmOperationReason(row, action.api)
+        return reason ? this.$t(reason) : ''
+      }).filter(Boolean).join(' · ')
     },
     vmDeleteTooltip (action) {
       if (!isVmDeletion(action)) return ''
@@ -457,7 +465,7 @@ export default {
     },
     getActionTooltip (action) {
       if (isVmDeletion(action) && this.resourceActionReady?.() === false) return this.$t('message.vm.delete.read.failed')
-      const reason = this.vmDeleteTooltip(action)
+      const reason = this.vmDrTooltip(action) || this.vmDeleteTooltip(action)
       if (reason) return reason
       if (!('tooltip' in action)) {
         return ''

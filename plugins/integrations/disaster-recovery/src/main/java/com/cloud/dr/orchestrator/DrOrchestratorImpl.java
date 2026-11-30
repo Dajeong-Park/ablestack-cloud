@@ -17,8 +17,11 @@
 package com.cloud.dr.orchestrator;
 
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import javax.inject.Inject;
 
@@ -38,6 +41,10 @@ import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.dao.DrFailbackSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.DrReplicaVO;
+import com.cloud.dr.DrVmOperationLocks;
+import com.cloud.dr.dao.DrReplicaDao;
+import com.cloud.dr.dao.DrTargetResourceClaimDao;
 import com.cloud.dr.dao.DrRunStepDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -58,6 +65,10 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
     @Inject
     private DrRunDao drRunDao;
     @Inject
+    private DrReplicaDao drReplicaDao;
+    @Inject
+    private DrTargetResourceClaimDao drTargetResourceClaimDao;
+    @Inject
     private DrRunStepDao drRunStepDao;
     @Inject
     private DrEventDao drEventDao;
@@ -77,6 +88,18 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
     public DrRunVO createRun(final long planId, final String runType, final String idempotencyKey, final Long requestedByUserId, final Long asyncJobId,
             final String requestJson) {
         validateRequestContainsNoSecrets(runType, requestJson);
+        Set<Long> targets = new HashSet<>();
+        drReplicaDao.listActiveByPlanId(planId).stream().map(DrReplicaVO::getTargetVmId)
+                .filter(Objects::nonNull).forEach(targets::add);
+        drTargetResourceClaimDao.listActiveByPlanId(planId).stream()
+                .filter(claim -> "VM".equals(claim.getResourceType()) && claim.getResourceId() != null)
+                .forEach(claim -> targets.add(claim.getResourceId()));
+        try (var guard = DrVmOperationLocks.lockResources(targets)) {
+            return persistRun(planId, runType, idempotencyKey, requestedByUserId, asyncJobId, requestJson);
+        }
+    }
+
+    private DrRunVO persistRun(long planId, String runType, String idempotencyKey, Long requestedByUserId, Long asyncJobId, String requestJson) {
         return Transaction.execute(new TransactionCallback<DrRunVO>() {
             @Override
             public DrRunVO doInTransaction(TransactionStatus status) {
