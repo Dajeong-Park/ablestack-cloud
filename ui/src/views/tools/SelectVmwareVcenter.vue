@@ -23,7 +23,7 @@
         @finish="handleSubmit"
         layout="vertical">
     <a-col :md="24" :lg="24">
-      <div>
+      <div v-if="!existingOnly">
         <a-form-item :label="$t('label.select.source.vcenter.datacenter')" name="vmwareopt" ref="vmwareopt">
           <a-radio-group
             style="text-align: center; width: 100%"
@@ -155,6 +155,7 @@ export default {
     Status
   },
   props: {
+    existingOnly: Boolean,
     zoneid: {
       type: String,
       required: false
@@ -227,7 +228,7 @@ export default {
   created () {
     this.apiParams = this.$getApiParams('listVmwareDcVms') || {}
     this.initForm()
-    if (this.useAblestackV2KInventory && !this.supportsVmwareDatacenterImport) {
+    if (!this.existingOnly && this.useAblestackV2KInventory && !this.supportsVmwareDatacenterImport) {
       this.vcenterSelectedOption = 'new'
       this.$emit('onVcenterTypeChanged', this.vcenterSelectedOption)
     }

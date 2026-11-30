@@ -93,15 +93,17 @@ public class LibvirtAblestackV2KListVmwareVmsCommandWrapper extends CommandWrapp
             "        return None, path",
             "    datastore, rest = path[1:].split(']', 1)",
             "    return datastore, rest.strip()",
-            "def controller_prefix(controller_type, controller_key):",
+            "def controller_prefix(controller_type):",
             "    ctype = str(controller_type or '').upper()",
-            "    if 'SCSI' in ctype or 'LSILOGIC' in ctype or 'BUSLOGIC' in ctype or 'PARAVIRTUAL' in ctype:",
+            "    if any(name in ctype for name in ('SCSI', 'LSILOGIC', 'BUSLOGIC', 'PARAVIRTUAL')):",
             "        return 'scsi'",
-            "    if 'SATA' in ctype:",
+            "    if 'SATA' in ctype or 'AHCI' in ctype:",
             "        return 'sata'",
+            "    if 'IDE' in ctype:",
+            "        return 'ide'",
             "    if 'NVME' in ctype:",
             "        return 'nvme'",
-            "    return str(controller_key or 'disk')",
+            "    return None",
             "def ref_parts(ref, default_type=None):",
             "    if isinstance(ref, dict):",
             "        return first(get_value(ref, 'type', 'Type', '_typeName'), default_type), get_value(ref, 'value', 'Value', 'val', 'Val')",
@@ -188,8 +190,8 @@ public class LibvirtAblestackV2KListVmwareVmsCommandWrapper extends CommandWrapp
             "            controller_type = controller.get('type') or ''",
             "            bus = controller.get('busNumber')",
             "            unit = device.get('unitNumber')",
-            "            prefix = controller_prefix(controller_type, device.get('controllerKey'))",
-            "            disk_id = f'{prefix}{bus}:{unit}' if bus is not None and unit is not None else str(device.get('key'))",
+            "            prefix = controller_prefix(controller_type)",
+            "            disk_id = f'{prefix}{bus or 0}:{unit}' if prefix and unit is not None else 'devkey:' + str(device.get('key'))",
             "            backing = device.get('backing') or {}",
             "            datastore, datastore_path = parse_datastore_path(backing.get('fileName'))",
             "            disks.append({",
@@ -241,7 +243,7 @@ public class LibvirtAblestackV2KListVmwareVmsCommandWrapper extends CommandWrapp
 
     @Override
     public Answer execute(AblestackV2KListVmwareVmsCommand command, LibvirtComputingResource serverResource) {
-        if (StringUtils.isAnyBlank(command.getVcenter(), command.getDatacenterName(), command.getUsername(), command.getPassword())) {
+        if (StringUtils.isAnyBlank(command.getVcenter(), command.getUsername(), command.getPassword())) {
             return new Answer(command, false, "Missing required parameter(s) for ablestack_v2k VMware inventory: vcenter, datacenterName, username, password");
         }
 
@@ -254,8 +256,8 @@ public class LibvirtAblestackV2KListVmwareVmsCommandWrapper extends CommandWrapp
         environment.put("GOVC_URL", command.getVcenter());
         environment.put("GOVC_USERNAME", command.getUsername());
         environment.put("GOVC_PASSWORD", command.getPassword());
-        environment.put("GOVC_INSECURE", "1");
-        environment.put("V2K_DATACENTER", command.getDatacenterName());
+        environment.put("GOVC_INSECURE", command.isVerifySourceTls() ? "0" : "1");
+        environment.put("V2K_DATACENTER", StringUtils.defaultString(command.getDatacenterName()));
         environment.put("V2K_INSTANCE_NAME", StringUtils.defaultString(command.getInstanceName()));
         environment.put("V2K_KEYWORD", StringUtils.defaultString(command.getKeyword()));
         if (command.getStartIndex() != null) {
@@ -266,7 +268,25 @@ public class LibvirtAblestackV2KListVmwareVmsCommandWrapper extends CommandWrapp
         }
 
         OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
-        script.execute(parser, environment);
+        java.nio.file.Path certificate = null;
+        try {
+            if (command.getSourceCertificate() != null) {
+                certificate = java.nio.file.Files.createTempFile("mold-source-trust-", ".pem");
+                java.nio.file.Files.writeString(certificate, command.getSourceCertificate());
+                environment.put("GOVC_TLS_CA_CERTS", certificate.toString());
+            }
+            script.execute(parser, environment);
+        } catch (java.io.IOException e) {
+            return new Answer(command, false, "Unable to prepare source certificate");
+        } finally {
+            if (certificate != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(certificate);
+                } catch (java.io.IOException e) {
+                    logger.warn("Unable to remove temporary source certificate file", e);
+                }
+            }
+        }
         String output = StringUtils.trimToEmpty(parser.getLines());
         if (script.getExitValue() != 0) {
             return new Answer(command, false, StringUtils.defaultIfBlank(output,

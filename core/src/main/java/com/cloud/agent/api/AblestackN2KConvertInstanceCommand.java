@@ -19,11 +19,25 @@ package com.cloud.agent.api;
 import com.cloud.agent.api.to.DataStoreTO;
 
 public class AblestackN2KConvertInstanceCommand extends Command {
+    private boolean verifySourceTls;
+    private String sourceCertificate;
+
+    public void setSourceTrust(boolean verifyTls, String certificate) {
+        this.verifySourceTls = verifyTls;
+        this.sourceCertificate = certificate;
+    }
+
+    public boolean isVerifySourceTls() { return verifySourceTls; }
+    public String getSourceCertificate() { return sourceCertificate; }
+
 
     private String vmName;
     private String prismEndpoint;
     private String username;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String password;
+    @LogLevel(LogLevel.Log4jLevel.Off)
+    private AblestackSourceGuestCredentials sourceGuestCredentials;
     private DataStoreTO targetStorageLocation;
     private String splitMode;
     private String sourceApi;
@@ -36,7 +50,9 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String targetDestinationPath;
     private String targetProvider;
     private String cloudEndpoint;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudApiKey;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudSecretKey;
     private String cloudZoneId;
     private String cloudServiceOfferingId;
@@ -51,6 +67,8 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String cloudDisplayName;
     private String cloudCpuSpeed;
     private Long retentionSeconds;
+    private boolean registrationOnly;
+    private boolean keepSourceVmRunning;
     private boolean startTargetVm = true;
     private boolean resume;
 
@@ -69,6 +87,14 @@ public class AblestackN2KConvertInstanceCommand extends Command {
         this.sourceApi = sourceApi;
         this.insecure = insecure;
         this.workdir = workdir;
+    }
+
+    public AblestackSourceGuestCredentials getSourceGuestCredentials() {
+        return sourceGuestCredentials;
+    }
+
+    public void setSourceGuestCredentials(AblestackSourceGuestCredentials sourceGuestCredentials) {
+        this.sourceGuestCredentials = sourceGuestCredentials;
     }
 
     public String getVmName() {
@@ -281,6 +307,22 @@ public class AblestackN2KConvertInstanceCommand extends Command {
 
     public void setRetentionSeconds(Long retentionSeconds) {
         this.retentionSeconds = retentionSeconds;
+    }
+
+    public boolean isRegistrationOnly() {
+        return registrationOnly;
+    }
+
+    public void setRegistrationOnly(boolean registrationOnly) {
+        this.registrationOnly = registrationOnly;
+    }
+
+    public boolean isKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
+
+    public void setKeepSourceVmRunning(boolean keepSourceVmRunning) {
+        this.keepSourceVmRunning = keepSourceVmRunning;
     }
 
     public boolean isStartTargetVm() {

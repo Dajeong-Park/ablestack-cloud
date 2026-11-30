@@ -16,8 +16,8 @@
 // under the License.
 
 <template>
-  <a-row :gutter="12" v-if="isPageAllowed">
-    <a-col :span="24" class="content-breadcrumb">
+  <a-row v-if="isPageAllowed" :gutter="12" :class="{ 'import-wizard-overlay': workspace && mode === 'instances' }">
+    <a-col v-if="mode === 'legacy'" :span="24" class="content-breadcrumb">
       <a-card class="breadcrumb-card breadcrumb-toolbar">
       <a-row class="breadcrumb-toolbar-row">
         <a-col class="breadcrumb-toolbar-path">
@@ -45,8 +45,53 @@
     </a-col>
     <a-col :md="24">
       <div>
-        <a-card>
+        <div v-if="mode === 'instances' && !workspace" class="import-source-cards">
+          <a-button
+            v-for="action in allowedSourceActions"
+            :key="action.name"
+            :data-import-source="action.name"
+            block
+            @click="openImportWizard(action)">
+            <template #icon><ImportOutlined /></template>
+            {{ action.label }}
+          </a-button>
+        </div>
+        <MigrationImportWizard
+          v-if="wizardOpen && guidedMigration"
+          :provider="guidedKvm ? 'kvm' : credentialProvider"
+          :kvm-sources="kvmSources"
+          :kvm-source="selectedSourceAction"
+          :zone-id="zoneId"
+          :pod-id="podId"
+          :cluster-id="clusterId"
+          :zones="zoneSelectOptions"
+          :pods="podSelectOptions"
+          :clusters="clusterSelectOptions"
+          :option-loading="optionLoading"
+          :cluster="selectedCluster"
+          :registered-vcenter-allowed="credentialProvider === 'vmware' && canUseRegisteredVcenter"
+          :workspace-operation="workspaceOperation"
+          @kvm-source-change="selectKvmSource"
+          @zone-change="onSelectZoneId"
+          @pod-change="onSelectPodId"
+          @cluster-change="onSelectClusterId"
+          @close="closeImportWizard"
+          @submitted="onImportSubmitted"
+          @loading-changed="updateManageInstanceActionLoading"
+          @workspace-changed="$emit('workspace-changed')" />
+        <component
+          :is="mode === 'instances' ? 'MoldDialog' : 'a-card'"
+          v-else-if="mode !== 'instances' || wizardOpen"
+          v-bind="mode === 'instances' ? { title: wizardTitle, size: 'xl', closable: !importUnmanagedInstanceLoading } : {}"
+          @cancel="closeImportWizard">
+          <a-steps v-if="mode === 'instances'" :current="wizardStep" size="small" class="import-wizard-steps">
+            <a-step :title="$t(useSavedSource ? 'label.source.credential.wizard.step' : 'label.destination')" />
+            <a-step :title="$t(isDiskImport ? 'label.disk' : 'label.instances.listing')" />
+            <a-step :title="$t('label.details')" />
+          </a-steps>
+          <div v-show="mode !== 'instances' || wizardStep === 0">
           <a-alert
+            v-if="showImportWorkspace"
             class="manage-instances-alert"
             type="info"
             :showIcon="true"
@@ -57,8 +102,23 @@
             </template>
           </a-alert>
           <br />
+          <div v-if="credentialProvider" class="source-credential-step">
+            <a-button
+              v-if="credentialProvider === 'vmware' && canUseRegisteredVcenter"
+              type="link"
+              @click="toggleRegisteredVcenter">
+              {{ $t(useSavedSource ? 'label.source.credential.wizard.existing' : 'label.source.credential.wizard.saved') }}
+            </a-button>
+            <MigrationSourceCredentialPicker
+              v-if="useSavedSource"
+              :key="credentialProvider"
+              :provider="credentialProvider"
+              :zone-id="zoneId"
+              :value="savedSource"
+              @update:value="setSavedSource" />
+          </div>
           <a-row :gutter="12">
-            <a-card class="source-dest-card">
+            <a-card v-if="mode !== 'instances' || isExternal && !useSavedSource" class="source-dest-card">
               <a-col :md="24" :lg="48">
                 <a-form
                   style="min-width: 170px"
@@ -67,7 +127,7 @@
                   :rules="rules"
                   layout="vertical"
                 >
-                  <a-col :md="24" :lg="24">
+                  <a-col v-if="mode === 'legacy'" :md="24" :lg="24">
                     <a-form-item name="sourcehypervisor" ref="sourcehypervisor" :label="$t('label.source')">
                       <a-radio-group
                         style="text-align: center; width: 100%"
@@ -220,7 +280,7 @@
                     </a-select>
                   </a-form-item>
                   <a-form-item
-                    v-if="showPod"
+                    v-if="showPod && mode !== 'tasks'"
                     name="podid"
                     ref="podid"
                     :label="isMigrateFromVmware ? $t('label.destination.pod') : $t('label.podid')">
@@ -235,7 +295,7 @@
                     ></a-select>
                   </a-form-item>
                   <a-form-item
-                    v-if="showCluster"
+                    v-if="showCluster && mode !== 'tasks'"
                     name="clusterid"
                     ref="clusterid"
                     :label="isMigrateFromVmware ? $t('label.destination.cluster') : $t('label.clusterid')">
@@ -249,8 +309,9 @@
                       @change="value => onSelectClusterId(value)"
                     ></a-select>
                   </a-form-item>
-                  <a-form-item v-if="isDestinationKVM && isMigrateFromVmware && clusterId != undefined">
+                  <a-form-item v-if="isDestinationKVM && isMigrateFromVmware && clusterId != undefined && !useSavedSource">
                     <SelectVmwareVcenter
+                      :existing-only="showRegisteredVcenter"
                       :zoneid="zoneId"
                       :clusterid="clusterId"
                       :zones="options.zones"
@@ -261,7 +322,7 @@
                       @listedVmwareUnmanagedInstances="($e) => onListUnmanagedInstancesFromVmware($e)"
                     />
                   </a-form-item>
-                  <template v-if="isDestinationKVM && isMigrateFromNutanix && clusterId != undefined">
+                  <template v-if="isDestinationKVM && isMigrateFromNutanix && clusterId != undefined && !useSavedSource">
                     <a-form-item
                       name="hostname"
                       ref="hostname">
@@ -362,32 +423,11 @@
                         @change="onSelectPoolId"
                       ></a-select>
                   </a-form-item>
-                  <a-form-item
-                    v-if="showDiskPath"
-                    name="diskpath"
-                    ref="diskpath">
-                    <template #label>
-                          <tooltip-label
-                            :title="$t('label.disk')"
-                            :tooltip="$t('label.disk.tooltip')"/>
-                    </template>
-                    <a-input
-                      v-model:value="form.diskpath"
-                    ></a-input>
-                  </a-form-item>
-                  <a-col v-if="showDiskPath" :md="24" :lg="8">
-                    <a-button
-                        type="primary"
-                        @click="onImportInstanceAction">
-                      <template #icon><import-outlined /></template>
-                      {{ $t('label.import.instance') }}
-                    </a-button>
-                  </a-col>
                 </a-form>
               </a-col>
             </a-card>
           </a-row>
-          <a-row v-if="isExternal">
+          <a-row v-if="isExternal && !useSavedSource">
             <a-col class="fetch-instances-column">
               <div>
                 <a-button
@@ -399,12 +439,36 @@
               </div>
             </a-col>
           </a-row>
-          <a-divider />
-
-          <a-tabs v-model:activeKey="activeTabKey" @change="onTabChange">
-            <a-tab-pane :key=1 :tab="$t('label.instances.listing')">
+          </div>
+          <div v-show="mode !== 'instances' || wizardStep === 1" class="import-wizard-candidates">
+            <a-form v-if="isDiskImport" :model="form" layout="vertical">
+                  <a-form-item
+                    v-if="showDiskPath"
+                    name="diskpath"
+                    ref="diskpath">
+                    <template #label>
+                          <tooltip-label
+                            :title="$t('label.disk')"
+                            :tooltip="$t('label.disk.tooltip')"/>
+                    </template>
+                    <a-input
+                      v-model:value="form.diskpath"
+                      @change="checkedDisk = null"
+                    ></a-input>
+                  </a-form-item>
+                  <a-col v-if="showDiskPath && mode === 'legacy'" :md="24" :lg="8">
+                    <a-button
+                        type="primary"
+                        @click="onImportInstanceAction">
+                      <template #icon><import-outlined /></template>
+                      {{ $t('label.import.instance') }}
+                    </a-button>
+                  </a-col>
+            </a-form>
+          <a-tabs v-model:activeKey="activeTabKey" :class="{ 'embedded-instance-tabs': mode !== 'legacy' }" @change="onTabChange">
+            <a-tab-pane v-if="mode !== 'tasks'" :key=1 :tab="$t('label.instances.listing')">
               <a-row :gutter="12">
-                <a-col v-if="!isDiskImport" :md="24" :lg="(!isMigrateFromVmware && showManagedInstances) ? 12 : 24">
+                <a-col v-if="showImportWorkspace && !isDiskImport" :md="24" :lg="mode === 'legacy' && !isMigrateFromVmware && showManagedInstances ? 12 : 24">
                   <a-card class="instances-card">
                     <template #title>
                       {{ (isMigrateFromVmware && vmwareVcenterType === 'existing') ? $t('label.instances') : $t('label.unmanaged.instances') }}
@@ -429,7 +493,8 @@
                       </span>
                     </template>
                     <a-table
-                      class="workspace-table workspace-import-table instances-card-table"
+                      class="workspace-import-table instances-card-table"
+                      :class="{ 'workspace-table': mode !== 'instances' }"
                       v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.instances'), scope: JSON.stringify([page, pageSize]) }"
                       v-if="!isExternal"
                       :loading="unmanagedInstancesLoading"
@@ -451,7 +516,8 @@
                       </template>
                     </a-table>
                     <a-table
-                      class="workspace-table workspace-import-table instances-card-table"
+                      class="workspace-import-table instances-card-table"
+                      :class="{ 'workspace-table': mode !== 'instances' }"
                       v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.instances'), scope: JSON.stringify([page, pageSize]) }"
                       v-if="isExternal"
                       :loading="unmanagedInstancesLoading"
@@ -486,7 +552,8 @@
                       <div :span="24" class="action-button-right">
                         <a-button
                           :loading="importUnmanagedInstanceLoading"
-                          :disabled="!(('importUnmanagedInstance' in $store.getters.apis) && unmanagedInstancesSelectedRowKeys.length > 0)"
+                          v-if="mode === 'legacy'"
+                          :disabled="!canAdvanceImportWizard"
                           type="primary"
                           @click="onManageInstanceAction">
                           <template #icon><import-outlined /></template>
@@ -496,7 +563,7 @@
                     </div>
                   </a-card>
                 </a-col>
-                <a-col :md="24" :lg="12" v-if="!isMigrateFromVmware && showManagedInstances">
+                <a-col v-if="mode === 'release' || (mode === 'legacy' && !isMigrateFromVmware && showManagedInstances)" :md="24" :lg="mode === 'release' ? 24 : 12">
                   <a-card class="instances-card">
                     <template #title>
                       {{ $t('label.managed.instances') }}
@@ -521,7 +588,8 @@
                       </span>
                     </template>
                     <a-table
-                      class="workspace-table workspace-import-table instances-card-table"
+                      class="workspace-import-table instances-card-table"
+                      :class="{ 'workspace-table': mode !== 'instances' }"
                       v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.instances'), scope: JSON.stringify([page, pageSize]) }"
                       :loading="managedInstancesLoading"
                       :custom-row="managedRow"
@@ -570,7 +638,7 @@
                 </a-col>
               </a-row>
             </a-tab-pane>
-            <a-tab-pane :key=2 :tab="$t('label.import.vm.tasks')" v-if="isAblestackCloudMigration">
+            <a-tab-pane v-if="mode === 'tasks' || (mode === 'legacy' && isAblestackCloudMigration)" :key=2 :tab="$t('label.import.vm.tasks')">
               <ImportVmTasks
                 :tasks="importVmTasks"
                 :loading="loadingImportVmTasks"
@@ -585,10 +653,15 @@
               />
             </a-tab-pane>
           </a-tabs>
-
-        </a-card>
-
-        <a-modal
+          </div>
+          <a-descriptions v-if="mode === 'instances' && wizardStep === 2 && checkedDisk" :column="2" bordered size="small">
+            <a-descriptions-item :label="$t('label.format')">{{ checkedDisk.format }}</a-descriptions-item>
+            <a-descriptions-item :label="$t('label.size')">{{ $bytesToHumanReadableSize(checkedDisk.virtualsize || checkedDisk.size) }}</a-descriptions-item>
+            <a-descriptions-item :label="$t('label.storagepool')">{{ selectedPool.name }}</a-descriptions-item>
+            <a-descriptions-item :label="$t('label.disk.path')">{{ checkedDisk.path }}</a-descriptions-item>
+          </a-descriptions>
+        <component
+          :is="mode === 'instances' ? 'div' : 'AModal'"
           v-if="showUnmanageForm"
           :visible="showUnmanageForm"
           :title="$t('label.import.instance')"
@@ -599,9 +672,12 @@
           @cancel="showUnmanageForm = false"
           centered
           ref="importModal"
-          width="auto">
+          :width="mode === 'instances' ? undefined : 'auto'">
           <import-unmanaged-instances
-            class="importform"
+            :class="{ importform: mode !== 'instances' }"
+            :sourceidentity="checkedDisk?.details?.SOURCE_IDENTITY"
+            :wizard="mode === 'instances'"
+            :workspace-operation="workspaceOperation"
             :resource="selectedUnmanagedInstance"
             :cluster="selectedCluster"
             :host="selectedHost"
@@ -617,15 +693,26 @@
             :isOpen="showUnmanageForm"
             :loadingGuestOsMappings="loadingGuestOsMappings"
             :selectedVmwareVcenter="selectedVmwareVcenter"
+            :saved-source="savedSource"
             :sourceprovider="selectedSourceProvider"
             :sourceapi="values?.sourceapi || form.sourceapi"
             :insecure="values?.insecure ?? form.insecure"
             @refresh-data="fetchInstances"
             @close-action="closeImportUnmanagedInstanceForm"
+            @submitted="onImportSubmitted"
+            @workspace-changed="$emit('workspace-changed')"
             @loading-changed="updateManageInstanceActionLoading"
             @track-import-jobid="trackImportJobId"
           />
-        </a-modal>
+        </component>
+          <template v-if="mode === 'instances'" #footer>
+            <a-button :disabled="importUnmanagedInstanceLoading" @click="closeImportWizard">{{ $t('label.cancel') }}</a-button>
+            <a-button v-if="wizardStep > 0" :disabled="importUnmanagedInstanceLoading" @click="previousImportStep">{{ $t('label.previous') }}</a-button>
+            <a-button v-if="wizardStep < 2" type="primary" :loading="checkingDisk" :disabled="!canAdvanceImportWizard" @click="nextImportStep">
+              {{ $t(wizardStep === 0 && useSavedSource ? 'label.source.credential.wizard.inventory' : 'label.next') }}
+            </a-button>
+          </template>
+        </component>
       </div>
     </a-col>
   </a-row>
@@ -639,29 +726,44 @@ import { listRefreshMixin } from '@/utils/listRefreshMixin'
 
 import { ref, reactive, toRaw } from 'vue'
 import { postAPI, getAPI } from '@/api'
+import { importWorkspaceRequest } from '@/utils/importWorkspaceRequest'
 import _ from 'lodash'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import Status from '@/components/widgets/Status'
 import SearchView from '@/components/view/SearchView'
 import ImportUnmanagedInstances from '@/views/tools/ImportUnmanagedInstance'
+import MoldDialog from '@/components/view/MoldDialog'
+import { Modal } from 'ant-design-vue'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import SelectVmwareVcenter from '@/views/tools/SelectVmwareVcenter'
+import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
+import MigrationImportWizard from './MigrationImportWizard.vue'
 import TooltipLabel from '@/components/widgets/TooltipLabel.vue'
 import ImportVmTasks from '@/views/tools/ImportVmTasks.vue'
 
 export default {
-  mixins: [listRefreshMixin(['fetchImportVmTasks'], { active: vm => String(vm.activeTabKey) === '2' && !!vm.zoneId && vm.isAblestackCloudMigration })],
+  mixins: [listRefreshMixin(['fetchImportVmTasks'], { active: vm => String(vm.activeTabKey) === '2' && !!vm.zoneId && (vm.mode === 'tasks' || vm.isAblestackCloudMigration) })],
   components: {
+    MigrationSourceCredentialPicker,
+    MigrationImportWizard,
     TooltipLabel,
     Breadcrumb,
     Status,
     SearchView,
     ImportUnmanagedInstances,
+    MoldDialog,
+    AModal: Modal,
     ResourceIcon,
     SelectVmwareVcenter,
     ImportVmTasks
   },
   name: 'ManageVms',
+  props: {
+    mode: { type: String, default: 'legacy' },
+    workspace: Boolean,
+    workspaceOperation: { type: String, default: '' }
+  },
+  emits: ['workspace-changed'],
   directives: { scrollActivity },
   data () {
     const AllSourceActions = [
@@ -669,7 +771,6 @@ export default {
         name: 'unmanaged',
         label: this.$t('label.manage.unmanage.instances'),
         sourceDestHypervisors: {
-          vmware: 'vmware',
           kvm: 'kvm'
         },
         wizardTitle: this.$t('label.desc.importexportinstancewizard'),
@@ -854,6 +955,14 @@ export default {
       unmanagedInstancesColumns,
       externalInstancesColumns,
       AllSourceActions,
+      wizardOpen: false,
+      wizardStep: 0,
+      savedSource: undefined,
+      showRegisteredVcenter: false,
+      sourceInventorySerial: 0,
+      checkedDisk: null,
+      checkingDisk: false,
+      optionRequestIds: {},
       unmanagedInstancesLoading: false,
       unmanagedInstances: [],
       unmanagedInstancesSelectedRowKeys: [],
@@ -862,13 +971,15 @@ export default {
       managedInstancesLoading: false,
       managedInstances: [],
       managedInstancesSelectedRowKeys: [],
+      unmanagePending: false,
       showUnmanageForm: false,
+      kvmSources: [],
       selectedUnmanagedInstance: {},
       initialOptionsPending: false,
       query: {},
       vmwareVcenterType: undefined,
       selectedVmwareVcenter: undefined,
-      activeTabKey: 1,
+      activeTabKey: this.mode === 'tasks' ? 2 : 1,
       loadingImportVmTasks: false,
       importVmTasks: [],
       selectedImportVmTask: null,
@@ -878,6 +989,7 @@ export default {
     }
   },
   created () {
+    if (this.workspace) this.query = { ...this.$route.query }
     this.page.unmanaged = parseInt(this.$route.query.unmanagedpage || 1)
     this.page.managed = parseInt(this.$route.query.managedpage || 1)
     this.page.tasks = parseInt(this.$route.query.tasks || 1)
@@ -888,6 +1000,48 @@ export default {
     this.stopImportVmTasksAutoRefresh()
   },
   computed: {
+    showImportWorkspace () {
+      return this.mode === 'legacy' || this.mode === 'instances'
+    },
+    allowedSourceActions () {
+      const apis = this.$store.getters.apis
+      const requirements = {
+        unmanaged: ['listUnmanagedInstances', 'importUnmanagedInstance'],
+        vmware: ['listVmsForImport', 'importUnmanagedInstanceForAblestackV2K'],
+        nutanix: ['listVmsForImport', 'importUnmanagedInstanceForAblestackN2K'],
+        external: ['listVmsForImport', 'importVm'],
+        local: ['listVolumesForImport', 'importVm'],
+        shared: ['listVolumesForImport', 'importVm']
+      }
+      return this.AllSourceActions.filter(action => requirements[action.name].every(api => api in apis))
+    },
+    credentialProvider () {
+      if (!this.workspace || this.mode !== 'instances' || !('listMigrationSourceCredentials' in this.$store.getters.apis)) return ''
+      if (this.isMigrateFromVmware) return 'vmware'
+      if (this.isMigrateFromNutanix) return 'nutanix'
+      if (this.isExternal) return 'kvm'
+      return ''
+    },
+    guidedKvm () { return this.kvmSources.length > 0 },
+    guidedMigration () { return this.guidedKvm || ['vmware', 'nutanix'].includes(this.credentialProvider) },
+    canUseRegisteredVcenter () { return 'listVmwareDcs' in this.$store.getters.apis && 'listVmwareDcVms' in this.$store.getters.apis },
+    useSavedSource () { return !!this.credentialProvider && !this.showRegisteredVcenter },
+    canAdvanceImportWizard () {
+      if (this.mode !== 'instances') return 'importUnmanagedInstance' in this.$store.getters.apis && this.unmanagedInstancesSelectedRowKeys.length > 0
+      if (this.wizardStep === 1) {
+        return this.isDiskImport
+          ? !!this.form.diskpath?.trim()
+          : !this.unmanagedInstancesLoading && this.unmanagedInstancesSelectedRowKeys.length === 1
+      }
+      if (!this.zoneId || !this.clusterId) return false
+      if (this.isDiskImport) return !!this.poolId
+      if (this.useSavedSource) return !!this.savedSource && !this.unmanagedInstancesLoading
+      if (this.isMigrateFromVmware) return !!this.selectedVmwareVcenter && !this.unmanagedInstancesLoading
+      if (this.isExternal || this.isMigrateFromNutanix) {
+        return !!(this.form.hostname?.trim() && this.form.username?.trim() && this.form.password)
+      }
+      return true
+    },
     tableScrollSelector () { return tableScrollSelector },
     isPageAllowed () {
       if (this.$route.meta.permission) {
@@ -936,12 +1090,14 @@ export default {
       return this.destinationHypervisor === 'kvm'
     },
     showPod () {
+      if (this.mode === 'instances' && this.isDiskImport) return true
       if (this.selectedSourceAction === 'shared') {
         return this.poolscope !== 'zone'
       }
       return (this.selectedSourceAction !== 'external')
     },
     showCluster () {
+      if (this.mode === 'instances' && this.isDiskImport) return true
       if (this.selectedSourceAction === 'shared') {
         return this.poolscope !== 'zone'
       }
@@ -1015,8 +1171,8 @@ export default {
           list: 'listStoragePools',
           options: {
             zoneid: _.get(this.zone, 'id'),
-            podid: this.podId,
-            clusterid: this.clusterId,
+            podid: this.getPoolScope === 'zone' ? undefined : this.podId,
+            clusterid: this.getPoolScope === 'zone' ? undefined : this.clusterId,
             hostid: this.hostId,
             scope: this.getPoolScope
           },
@@ -1142,10 +1298,103 @@ export default {
       this.unmanagedInstances = []
       this.managedInstances = []
       try {
-        await restoreImportOptions(this.$router, initial => this.onSelectHypervisor(this.sourceHypervisor, initial))
+        if (this.mode === 'instances' && !this.wizardOpen) return
+        const source = this.showImportWorkspace ? this.sourceHypervisor : 'kvm'
+        await restoreImportOptions(this.$router, initial => this.onSelectHypervisor(source, initial), this.workspace ? this.query : undefined)
       } finally {
         this.initialOptionsPending = false
       }
+    },
+    async openImportWizard (action, kvmSources = []) {
+      this.initForm()
+      // Template click handlers may supply a mouse event as the second argument.
+      this.kvmSources = Array.isArray(kvmSources) ? kvmSources : []
+      this.optionRequestIds = {}
+      Object.keys(this.optionLoading).forEach(key => { this.optionLoading[key] = false })
+      this.poolscope = 'cluster'
+      this.wizardStep = 0
+      this.showRegisteredVcenter = false
+      this.setSavedSource(undefined)
+      this.checkedDisk = null
+      this.checkingDisk = false
+      this.wizardOpen = true
+      this.sourceHypervisor = Object.keys(action.sourceDestHypervisors)[0]
+      this.form.sourceAction = action.name
+      this.selectedVmwareVcenter = undefined
+      this.options.pods = []
+      this.options.clusters = []
+      this.options.hosts = []
+      this.options.pools = []
+      await this.onSelectSourceAction(action.name)
+    },
+    selectKvmSource (source) {
+      if (!this.kvmSources.includes(source) || this.selectedSourceAction === source) return
+      this.optionRequestIds = {}
+      Object.keys(this.optionLoading).forEach(key => { this.optionLoading[key] = false })
+      this.form.sourceAction = source
+      this.selectedSourceAction = source
+      if (this.zoneId) this.onSelectZoneId(this.zoneId)
+      else this.onSelectSourceAction(source)
+    },
+    closeImportWizard () {
+      if (this.importUnmanagedInstanceLoading) return
+      this.optionRequestIds = {}
+      this.wizardOpen = false
+      this.kvmSources = []
+      this.setSavedSource(undefined)
+      this.showUnmanageForm = false
+      this.checkingDisk = false
+      this.checkedDisk = null
+      this.values = {}
+      this.selectedVmwareVcenter = undefined
+    },
+    previousImportStep () {
+      this.showUnmanageForm = false
+      this.wizardStep--
+    },
+    async nextImportStep () {
+      if (!this.canAdvanceImportWizard || this.checkingDisk) return
+      if (this.wizardStep === 0) {
+        this.wizardStep = 1
+        if (this.useSavedSource || this.isExternal || this.isMigrateFromNutanix) this.fetchUnmanagedInstances()
+        return
+      }
+      if (this.isDiskImport) {
+        const form = this.form
+        const storageid = this.poolId
+        const path = form.diskpath.trim()
+        this.checkingDisk = true
+        try {
+          const data = await getAPI('listVolumesForImport', { storageid, path })
+          if (this.form !== form || !this.wizardOpen || storageid !== this.poolId || path !== form.diskpath?.trim()) return
+          const disk = data.listvolumesforimportresponse?.volumeforimport?.[0]
+          if (!disk || !['QCOW2', 'RAW'].includes(disk.format?.toUpperCase()) || disk.storagetype?.toUpperCase() === 'RBD') {
+            this.$notification.error({ message: this.$t('message.please.enter.valid.value') + ' - ' + this.$t('label.disk.path') })
+            return
+          }
+          this.checkedDisk = disk
+          this.selectedUnmanagedInstance = {}
+          this.values = { ...toRaw(form), diskpath: disk.path }
+          this.showUnmanageForm = true
+        } catch (error) {
+          if (this.wizardOpen && this.form === form) this.$notifyError(error)
+        } finally {
+          if (this.form === form) this.checkingDisk = false
+        }
+      } else {
+        this.onManageInstanceAction()
+      }
+      if (this.showUnmanageForm) this.wizardStep = 2
+    },
+    onImportSubmitted () {
+      const taskZone = this.zoneId
+      const hasTaskList = this.isAblestackCloudMigration && 'listImportVmTasks' in this.$store.getters.apis
+      this.closeImportWizard()
+      if (this.workspace) {
+        this.$emit('workspace-changed')
+        return
+      }
+      if (hasTaskList) this.$router.push({ path: '/manageinstances', query: { tab: 'tasks', zoneid: taskZone } })
     },
     filterOption (input, option) {
       return (
@@ -1169,10 +1418,13 @@ export default {
     },
     fetchOptions (param, name, exclude, initial) {
       if (exclude?.includes(name)) return
+      if (!(param.list in this.$store.getters.apis)) return
+      const request = Symbol(name)
+      this.optionRequestIds[name] = request
       this.optionLoading[name] = true
       const params = { ...param.options }
       return getAPI(param.list, params).then(response => {
-        if (initial && this.$router.currentRoute.value !== initial.route) return
+        if (this.optionRequestIds[name] !== request || (initial && this.$router.currentRoute.value !== initial.route)) return
         const body = Object.entries(response).find(([key]) => key.includes('response'))?.[1]
         const options = Object.values(body || {}).find(Array.isArray) || []
         this.rowCount[name] = body?.count ?? options.length
@@ -1181,7 +1433,7 @@ export default {
       }).catch(error => {
         console.log(error.stack)
       }).finally(() => {
-        this.optionLoading[name] = false
+        if (this.optionRequestIds[name] === request) this.optionLoading[name] = false
       })
     },
     getRowClassName (record, index) {
@@ -1192,8 +1444,9 @@ export default {
     },
     handleFetchOptionsSuccess (name, param, initial) {
       if (['zones', 'pods', 'clusters', 'hosts', 'pools'].includes(name)) {
+        if (name === 'clusters' && this.guidedKvm && this.isExternal) return
         let paramid = ''
-        const query = initial?.query || { ...this.$route.query }
+        const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
         if (query[param.field] && _.find(this.options[name], (option) => option.id === query[param.field])) {
           paramid = query[param.field]
         }
@@ -1221,7 +1474,8 @@ export default {
       }
     },
     updateQuery (field, value, initial) {
-      const query = initial?.query || { ...this.$route.query }
+      if (this.mode === 'instances') return
+      const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
       if (query[field] === value + '') {
         return
       }
@@ -1230,7 +1484,7 @@ export default {
         query.managedpage = 1
         query.unmanagedpage = 1
       }
-      if (!initial) this.$router.push({ query })
+      if (!initial && !this.workspace) this.$router.push({ query })
     },
     resetLists () {
       this.page.unmanaged = 1
@@ -1240,7 +1494,7 @@ export default {
       this.managedInstances = []
       this.managedInstancesSelectedRowKeys = []
       this.page.tasks = 1
-      this.activeTabKey = 1
+      this.activeTabKey = this.mode === 'tasks' ? 2 : 1
       this.stopImportVmTasksAutoRefresh()
     },
     getSourceActionsForHypervisor (hypervisor) {
@@ -1282,6 +1536,12 @@ export default {
       this.destinationHypervisor = selectedAction.sourceDestHypervisors[this.sourceHypervisor]
       this.wizardTitle = selectedAction.wizardTitle
       this.wizardDescription = selectedAction.wizardDescription
+      this.zoneId = null
+      this.zone = null
+      this.podId = null
+      this.clusterId = null
+      this.hostId = null
+      this.poolId = null
       this.form.zoneid = undefined
       this.form.podid = undefined
       this.form.clusterid = undefined
@@ -1293,6 +1553,8 @@ export default {
       return this.fetchOptions(this.params.zones, 'zones', undefined, initial)
     },
     onSelectZoneId (value, initial) {
+      this.optionRequestIds.clusters = undefined
+      this.optionLoading.clusters = false
       this.zoneId = value
       this.podId = null
       this.clusterId = null
@@ -1303,7 +1565,18 @@ export default {
       this.form.clusterid = undefined
       this.form.podid = undefined
       this.form.poolid = undefined
+      this.form.hostid = undefined
+      this.options.pods = []
+      this.options.clusters = []
+      this.options.hosts = []
+      this.options.pools = []
       this.updateQuery('zoneid', value, initial)
+      if (this.mode === 'tasks') {
+        if (initial) initial.read = () => this.onTabChange(2)
+        else this.onTabChange(2)
+        return
+      }
+      if (this.guidedKvm && this.isExternal) return this.fetchOptions(this.params.clusters, 'clusters', undefined, initial)
       return this.fetchOptions(this.params.pods, 'pods', undefined, initial)
     },
     onSelectPodId (value, initial) {
@@ -1312,6 +1585,7 @@ export default {
       this.resetLists()
       this.clusterId = null
       this.form.clusterid = undefined
+      this.options.clusters = []
       this.updateQuery('podid', value, initial)
       return this.fetchOptions(this.params.clusters, 'clusters', value, initial)
     },
@@ -1320,7 +1594,7 @@ export default {
       this.cluster = _.find(this.options.clusters, (option) => option.id === value)
       this.resetLists()
       this.updateQuery('clusterid', value, initial)
-      if (this.isUnmanaged) {
+      if (this.isUnmanaged && !this.guidedKvm) {
         if (initial) initial.read = () => this.fetchInstances()
         else this.fetchInstances()
       } else if (this.showHost) {
@@ -1335,11 +1609,15 @@ export default {
       return this.fetchOptions(this.params.pools, 'pools', value, initial)
     },
     onSelectPoolId (value) {
+      this.checkedDisk = null
       this.poolId = value
     },
     onSelectPoolScope (value) {
       this.poolscope = value
       this.poolId = null
+      this.form.poolid = undefined
+      this.checkedDisk = null
+      this.options.pools = []
       this.updateQuery('scope', value)
       this.fetchOptions(this.params.pools, 'pools', value)
     },
@@ -1378,6 +1656,8 @@ export default {
       const responseKey = isN2KTask ? 'importunmanagedinstanceforablestackn2kresponse' : 'importunmanagedinstanceforablestackv2kresponse'
       const params = {
         importvmtaskid: taskRecord.id,
+        ...credential.guest,
+        ...(credential.selection ? { sourcecredentialid: credential.selection.id, sourcecredentialrevision: credential.selection.revision } : {}),
         split: 'phase2',
         zoneid: taskRecord.zoneid,
         clusterid: taskRecord.clusterid,
@@ -1407,7 +1687,7 @@ export default {
       if (credential.starttargetvm !== undefined) {
         params.starttargetvm = credential.starttargetvm
       }
-      if (!isN2KTask && this.selectedVmwareVcenter) {
+      if (!isN2KTask && this.selectedVmwareVcenter && !taskRecord.sourcecredentialid && !credential.selection) {
         if (this.selectedVmwareVcenter.existingvcenterid) {
           params.existingvcenterid = this.selectedVmwareVcenter.existingvcenterid
         } else {
@@ -1419,10 +1699,13 @@ export default {
       }
       postAPI(importApi, params).then(response => {
         const jobId = response[responseKey].jobid
+        if (this.workspace) this.$emit('workspace-changed')
         if (isN2KTask) {
           this.finishN2KImportTaskBackgroundJob(jobId, this.$t('label.phase2.execute'), taskRecord.displayname || taskRecord.sourcevmname)
-          this.fetchImportVmTasks()
-          window.setTimeout(() => this.fetchImportVmTasks(), 3000)
+          if (!this.workspace) {
+            this.fetchImportVmTasks()
+            window.setTimeout(() => this.fetchImportVmTasks(), 3000)
+          }
           return
         }
         this.$pollJob({
@@ -1433,7 +1716,8 @@ export default {
           catchMessage: this.$t('error.fetching.async.job.result'),
           successMessage: this.$t('label.phase2.execute'),
           successMethod: () => {
-            this.fetchImportVmTasks()
+            if (this.workspace) this.$emit('workspace-changed')
+            else this.fetchImportVmTasks()
           },
           errorMethod: (result) => {
             this.$notifyError(result?.jobresult?.errortext || result)
@@ -1468,10 +1752,10 @@ export default {
         tasksfilter: this.importVmTasksFilter,
         targetprovider: 'cloud'
       }
-      if (this.isMigrateFromVmware) {
+      if (this.mode !== 'tasks' && this.isMigrateFromVmware) {
         params.sourceprovider = 'vmware'
         params.migrationtool = 'ablestack_v2k'
-      } else if (this.isMigrateFromNutanix) {
+      } else if (this.mode !== 'tasks' && this.isMigrateFromNutanix) {
         params.sourceprovider = 'nutanix'
         params.migrationtool = 'ablestack_n2k'
       }
@@ -1497,14 +1781,66 @@ export default {
       })
     },
     fetchInstances () {
-      this.fetchUnmanagedInstances()
-      if (this.isUnmanaged) {
+      if (this.mode !== 'release') this.fetchUnmanagedInstances()
+      if (this.mode === 'release' || (this.mode === 'legacy' && this.isUnmanaged)) {
         this.fetchManagedInstances()
       } else if (this.kvmOption === 'external') {
         this.fetchExternalInstances()
       }
     },
+    toggleRegisteredVcenter () {
+      this.showRegisteredVcenter = !this.showRegisteredVcenter
+      this.setSavedSource(undefined)
+    },
+    setSavedSource (credential) {
+      this.savedSource = credential
+      this.sourceInventorySerial++
+      this.unmanagedInstancesLoading = false
+      this.unmanagedInstances = []
+      this.itemCount.unmanaged = 0
+      this.unmanagedInstancesSelectedRowKeys = []
+      this.page.unmanaged = 1
+      if (this.credentialProvider === 'vmware') {
+        this.selectedVmwareVcenter = credential ? { sourcecredentialid: credential.id } : undefined
+      }
+    },
+    async fetchSavedSourceInventory (page, pageSize) {
+      const credential = this.savedSource
+      if (!credential || !this.clusterId || !this.zoneId) return
+      const serial = ++this.sourceInventorySerial
+      this.page.unmanaged = page || this.page.unmanaged
+      this.pageSize.unmanaged = pageSize || this.pageSize.unmanaged
+      this.unmanagedInstances = []
+      this.unmanagedInstancesSelectedRowKeys = []
+      this.unmanagedInstancesLoading = true
+      const params = {
+        sourcecredentialid: credential.id,
+        sourcecredentialrevision: credential.revision,
+        sourceprovider: credential.provider,
+        hypervisor: credential.provider === 'vmware' ? 'VMware' : 'KVM',
+        zoneid: this.zoneId,
+        clusterid: this.clusterId,
+        page: this.page.unmanaged,
+        pagesize: this.pageSize.unmanaged
+      }
+      if (this.searchParams.unmanaged.keyword) params.keyword = this.searchParams.unmanaged.keyword
+      try {
+        const data = await postAPI('listVmsForImport', params)
+        if (this.sourceInventorySerial !== serial || !this.wizardOpen) return
+        const body = data.listvmsforimportresponse || {}
+        this.unmanagedInstances = body.unmanagedinstance || []
+        this.itemCount.unmanaged = body.count || 0
+      } catch (error) {
+        if (this.sourceInventorySerial === serial) this.$notifyError(error)
+      } finally {
+        if (this.sourceInventorySerial === serial) this.unmanagedInstancesLoading = false
+      }
+    },
     fetchUnmanagedInstances (page, pageSize) {
+      if (this.useSavedSource) {
+        this.fetchSavedSourceInventory(page, pageSize)
+        return
+      }
       if (this.isExternal) {
         this.fetchExtKVMInstances(page, pageSize)
         return
@@ -1516,7 +1852,7 @@ export default {
       const params = {
         clusterid: this.clusterId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1568,7 +1904,7 @@ export default {
       const params = {
         zoneid: this.zoneid
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1620,7 +1956,7 @@ export default {
         sourceapi: this.form.sourceapi || 'v3',
         insecure: this.form.insecure !== false
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1666,7 +2002,7 @@ export default {
         listall: true,
         clusterid: this.clusterId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.managed = page || parseInt(query.managedpage) || this.page.managed
       this.updateQuery('managedpage', this.page.managed)
       params.page = this.page.managed
@@ -1802,6 +2138,7 @@ export default {
     closeImportUnmanagedInstanceForm () {
       this.selectedUnmanagedInstance = {}
       this.showUnmanageForm = false
+      if (this.mode === 'instances') this.wizardStep = 1
     },
     onUnmanageInstanceAction () {
       const self = this
@@ -1839,30 +2176,34 @@ export default {
         }
       })
     },
-    unmanageInstances () {
-      for (var index of this.managedInstancesSelectedRowKeys) {
-        const vm = this.managedInstances[index]
-        var params = { id: vm.id }
-        postAPI('unmanageVirtualMachine', params).then(json => {
-          const jobId = json.unmanagevirtualmachineresponse.jobid
-          this.$pollJob({
-            jobId,
-            title: this.$t('label.unmanage.instance'),
-            description: vm.name,
-            loadingMessage: `${this.$t('label.unmanage.instance')} ${vm.name} ${this.$t('label.in.progress')}`,
-            catchMessage: this.$t('error.fetching.async.job.result'),
-            successMessage: this.$t('message.success.unmanage.instance') + ' ' + vm.name,
-            successMethod: result => {
-              if (index === this.managedInstancesSelectedRowKeys[this.managedInstancesSelectedRowKeys.length - 1]) {
-                this.fetchInstances()
-              }
-            }
+    async unmanageInstances () {
+      if (this.unmanagePending) return
+      const selected = this.managedInstancesSelectedRowKeys.map(index => this.managedInstances[index])
+      this.unmanagePending = true
+      try {
+        const results = await Promise.allSettled(selected.map(async vm => {
+          const request = importWorkspaceRequest(this.workspace ? 'unmanage-vm' : '')
+          const response = await postAPI('unmanageVirtualMachine', { id: vm.id, ...request })
+          if (this.workspace) this.$emit('workspace-changed')
+          return new Promise(resolve => {
+            this.$pollJob({
+              jobId: response.unmanagevirtualmachineresponse.jobid,
+              title: this.$t('label.unmanage.instance'),
+              description: vm.name,
+              loadingMessage: this.$t('label.in.progress'),
+              catchMessage: this.$t('error.fetching.async.job.result'),
+              successMessage: this.$t('message.success.unmanage.instance') + ' ' + vm.name,
+              successMethod: resolve,
+              errorMethod: resolve,
+              catchMethod: resolve
+            })
           })
-        }).catch(error => {
-          this.$notifyError(error)
-        }).finally(() => {
-          this.loading = false
-        })
+        }))
+        results.filter(result => result.status === 'rejected').forEach(result => this.$notifyError(result.reason))
+        await this.fetchInstances()
+        if (this.workspace) this.$emit('workspace-changed')
+      } finally {
+        this.unmanagePending = false
       }
     },
     onListUnmanagedInstancesFromVmware (obj) {
@@ -1881,6 +2222,55 @@ export default {
 </script>
 
 <style scoped lang="less">
+.import-wizard-overlay,
+.import-wizard-overlay > :deep(.ant-col) {
+  display: contents;
+}
+
+.import-source-cards {
+  display: grid;
+  grid-template-columns: ~"repeat(auto-fit, minmax(min(100%, 238px), 1fr))";
+  gap: 12px;
+  padding: 0 4px 12px;
+}
+
+.import-source-cards > .ant-btn {
+  height: auto;
+  min-height: 54px;
+  white-space: normal;
+}
+
+.import-wizard-steps {
+  margin-bottom: 16px;
+}
+
+.import-wizard-candidates .instances-card-table {
+  margin-bottom: 0;
+
+  :deep(.ant-table-content) {
+    max-block-size: ~"min(45vh, 30rem)";
+    overflow: auto;
+  }
+
+  :deep(.ant-table-thead) {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 5;
+  }
+}
+
+.import-wizard-candidates .instances-card-footer {
+  position: static;
+  height: auto;
+  margin: 0;
+}
+
+@media (max-width: 767px) {
+  .source-dest-card {
+    width: 100%;
+  }
+}
+
 :deep(.ant-table-small) > .ant-table-content > .ant-table-body {
   margin: 0;
 }
@@ -1985,5 +2375,8 @@ export default {
 :deep(.ant-table-tbody > tr:focus-visible) {
   outline: 2px solid var(--ui-focus);
   outline-offset: -2px;
+}
+.embedded-instance-tabs > .ant-tabs-nav {
+  display: none;
 }
 </style>

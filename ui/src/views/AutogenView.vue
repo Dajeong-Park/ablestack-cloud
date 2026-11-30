@@ -937,27 +937,14 @@
           @refresh="fetchData"
           @table-change="handleTableChange"
         />
-        <a-pagination
+        <MoldListPagination
           v-if="(!(isVpnUser || isLdapUi || isOauthUi) || !listRefreshError) && ((!isSnapshotList && !['vmgroup', 'vnfapp'].includes($route.meta?.name)) || listLoadedScope)"
-          class="row-element"
-          style="margin-top: 10px"
-          size="small"
-          :current="itemCount === 0 && !loading ? 1 : page"
-          :pageSize="pageSize"
+          :page="page"
+          :page-size="pageSize"
           :total="itemCount"
-          :showTotal="total => this.$localStorage.get('LOCALE') == 'ko_KR' ?
-            `${$t('label.total')} ${total} ${$t('label.items')} ${$t('label.of')} ${Math.min(total, 1+((page-1)*pageSize))}-${Math.min(page*pageSize, total)} ${$t('label.showing')}` :
-            `${$t('label.showing')} ${Math.min(total, 1+((page-1)*pageSize))}-${Math.min(page*pageSize, total)} ${$t('label.of')} ${total} ${$t('label.items')}`"
-          :pageSizeOptions="pageSizeOptions"
+          :loading="loading"
           @change="changePage"
-          @showSizeChange="onListPageSizeChange"
-          showSizeChanger
-          :showQuickJumper="itemCount > 0"
-        >
-          <template #buildOptionText="props">
-            <span>{{ props.value }} / {{ $t('label.page') }}</span>
-          </template>
-        </a-pagination>
+          @show-size-change="onListPageSizeChange" />
       </div>
     </div>
     <bulk-action-progress
@@ -1026,6 +1013,7 @@ import eventBus from '@/config/eventBus'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import { documentationUrl } from '@/utils/cniFileImport'
 import ListView from '@/components/view/ListView'
+import MoldListPagination from '@/components/view/MoldListPagination.vue'
 import ResourceView from '@/components/view/ResourceView'
 import VpcDialog from '@/components/network/VpcDialog'
 import VpcActionContext from '@/components/network/VpcActionContext'
@@ -1124,6 +1112,7 @@ export default {
     VpcDialog,
     ResourceView,
     ListView,
+    MoldListPagination,
     ActionButton,
     VmSnapshotSummary,
     InstanceGroupDeleteSummary,
@@ -2068,15 +2057,6 @@ export default {
     },
     hasSelected () {
       return this.selectedRowKeys.length > 0
-    },
-    pageSizeOptions () {
-      var sizes = [20, 50, 100, 200, this.$store.getters.defaultListViewPageSize]
-      if (this.device !== 'desktop') {
-        sizes.unshift(10)
-      }
-      return [...new Set(sizes)].sort(function (a, b) {
-        return a - b
-      }).map(String)
     },
     s2sDisplayFilterId () {
       if (s2sGatewayListRoute(this.$route)) return 's2s-gateway-display-filter'

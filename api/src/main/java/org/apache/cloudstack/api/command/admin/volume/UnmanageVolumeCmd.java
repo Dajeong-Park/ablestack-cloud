@@ -33,7 +33,7 @@ import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
-import org.apache.cloudstack.api.BaseAsyncCmd;
+import org.apache.cloudstack.api.ImportWorkspaceCommand;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.response.SuccessResponse;
@@ -49,7 +49,7 @@ import javax.inject.Inject;
         requestHasSensitiveInfo = false,
         authorized = {RoleType.Admin},
         since = "4.19.1")
-public class UnmanageVolumeCmd extends BaseAsyncCmd {
+public class UnmanageVolumeCmd extends ImportWorkspaceCommand {
 
     @Inject
     public VolumeImportUnmanageService volumeImportService;

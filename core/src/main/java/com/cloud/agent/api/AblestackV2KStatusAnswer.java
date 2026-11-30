@@ -85,6 +85,16 @@ public class AblestackV2KStatusAnswer extends Answer {
         return cloudVmId;
     }
 
+    private boolean registrationOnlyComplete;
+
+    public boolean isRegistrationOnlyComplete() {
+        return registrationOnlyComplete;
+    }
+
+    public void setRegistrationOnlyComplete(boolean registrationOnlyComplete) {
+        this.registrationOnlyComplete = registrationOnlyComplete;
+    }
+
     public String getDisplayStep() {
         return displayStep;
     }

@@ -66,6 +66,7 @@ import io.opentelemetry.instrumentation.annotations.WithSpan;
 
 import com.cloud.cluster.ManagementServerHostVO;
 import com.cloud.cluster.dao.ManagementServerHostDao;
+import com.cloud.utils.crypt.EncryptionSecretKeyChecker;
 import com.cloud.utils.Ternary;
 import com.cloud.projects.Project;
 import com.cloud.user.Account;
@@ -83,6 +84,10 @@ import org.apache.cloudstack.acl.apikeypair.ApiKeyPairPermission;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.api.ImportWorkspaceCommand;
+import org.apache.cloudstack.api.MigrationSourceCredentialRequest;
+import org.apache.cloudstack.vm.MigrationSourceProfiles;
+import org.apache.cloudstack.vm.ImportWorkspaceOperations;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.ApiServerService;
 import org.apache.cloudstack.api.BaseAsyncCmd;
@@ -94,6 +99,7 @@ import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ResponseObject.ResponseView;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.auth.APIAuthenticationManager;
+import org.apache.cloudstack.api.command.admin.vm.AblestackMigrationImportCmd;
 import org.apache.cloudstack.api.command.admin.host.ListHostsCmd;
 import org.apache.cloudstack.api.command.admin.router.ListRoutersCmd;
 import org.apache.cloudstack.api.command.admin.storage.ListStoragePoolsCmd;
@@ -241,6 +247,10 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
     private org.apache.cloudstack.framework.jobs.dao.AsyncJobDao storageSnapshotJobDao;
     @Inject
     private AsyncJobManager asyncMgr;
+    @Inject
+    private ImportWorkspaceOperations importWorkspace;
+    @Inject
+    private MigrationSourceProfiles sourceProfiles;
     @Inject
     private DispatchChainFactory dispatchChainFactory;
     @Inject
@@ -423,6 +433,13 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             return;
         }
 
+        if (importWorkspace != null && "complete".equalsIgnoreCase(jobEvent)) {
+            try {
+                importWorkspace.complete(job);
+            } catch (RuntimeException failure) {
+                logger.warn("Unable to finalize import workspace job {}", job.getUuid(), failure);
+            }
+        }
         User userJobOwner = accountMgr.getUserIncludingRemoved(job.getUserId());
         Account jobOwner = accountMgr.getAccount(userJobOwner.getAccountId());
 
@@ -434,6 +451,14 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             Type type = new TypeToken<Map<String, String>>(){}.getType();
             Map<String, String> cmdInfo = ApiGsonHelper.getBuilder().create().fromJson(info, type);
             cmdInfoObj.putAll(ApiSensitiveParamUtils.redactValues(cmdInfo));
+            if (sourceProfiles != null && "complete".equalsIgnoreCase(jobEvent)
+                    && job.getStatus().done() && cmdInfo.containsKey("sourcecredentialid")) {
+                try {
+                    sourceProfiles.release(job.getUuid());
+                } catch (RuntimeException failure) {
+                    logger.warn("Unable to release migration source credential for job {}", job.getUuid(), failure);
+                }
+            }
             String eventTypeObj = cmdInfo.get("cmdEventType");
             if (eventTypeObj != null) {
                 cmdEventType = eventTypeObj;
@@ -862,6 +887,10 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
 
     @Override
     public AsyncCmdResult processAsyncCmd(BaseAsyncCmd asyncCmd, Map<String, String> params, CallContext ctx, Long callerUserId, Account caller) throws Exception {
+        if (ImportWorkspaceOperations.tracks(asyncCmd, params)) {
+            return importWorkspace.submit(asyncCmd, params, callerUserId, caller,
+                    () -> processAsyncCmdInternal(asyncCmd, params, ctx, callerUserId, caller));
+        }
         if (asyncCmd instanceof org.apache.cloudstack.api.command.user.vm.CloneVMCmd) {
             return vmCloneBatches.submit(asyncCmd, params, () -> processAsyncCmdInternal(asyncCmd, params, ctx, callerUserId, caller));
         }
@@ -907,6 +936,14 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             dispatchChainFactory.getStandardDispatchChain().dispatch(new DispatchTask(asyncCmd, params));
         }
 
+        if (asyncCmd instanceof AblestackMigrationImportCmd) {
+            AblestackMigrationImportCmd migration = (AblestackMigrationImportCmd) asyncCmd;
+            migration.validateSourceGuestCredentials();
+            if (migration.getSourceGuestPassword() != null && !EncryptionSecretKeyChecker.useEncryption()) {
+                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, "Source guest credentials require encrypted asynchronous jobs");
+            }
+        }
+
         if (callerUserId != null) {
             params.put("ctxUserId", callerUserId.toString());
         }
@@ -948,7 +985,32 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
                         injectedJobId);
         job.setDispatcher(asyncDispatcher.getName());
 
-        final long jobId = asyncMgr.submitAsyncJob(job);
+        final boolean trackImport = ImportWorkspaceOperations.tracks(asyncCmd, params);
+        boolean sourceReserved = false;
+        boolean historyReserved = false;
+        final long jobId;
+        try {
+            if (asyncCmd instanceof MigrationSourceCredentialRequest) {
+                MigrationSourceCredentialRequest source = (MigrationSourceCredentialRequest) asyncCmd;
+                if (source.getSourceCredentialId() != null) {
+                    sourceProfiles.reserve(source, job.getUuid());
+                    sourceReserved = true;
+                }
+            }
+            if (trackImport) {
+                importWorkspace.reserve((ImportWorkspaceCommand) asyncCmd, params.get("ctxImportWorkspaceRequestHash"), callerUserId, caller.getId());
+                historyReserved = true;
+            }
+            jobId = asyncMgr.submitAsyncJob(job);
+        } catch (RuntimeException failure) {
+            if (historyReserved) importWorkspace.rejected(injectedJobId);
+            if (sourceReserved) sourceProfiles.release(job.getUuid());
+            throw failure;
+        }
+        if (jobId == 0L && sourceReserved) sourceProfiles.release(job.getUuid());
+        if (trackImport && jobId != 0L) {
+            importWorkspace.accepted(injectedJobId);
+        }
 
         if (jobId == 0L) {
             final String errorMsg = "Unable to schedule async job for command " + job.getCmd();

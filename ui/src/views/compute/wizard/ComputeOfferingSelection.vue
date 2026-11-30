@@ -55,7 +55,7 @@
       </template>
       <template #displayText="{ record }">
         <span :class="{ 'offering-name-only': nameOnly }" :title="nameOnly ? record.name : undefined">{{ record.name }}</span>
-        <AllocationSummary v-if="!nameOnly" :resource="record.allocationResource" compact inheritance />
+        <AllocationSummary v-if="!nameOnly" :resource="record.allocationResource" compact :inheritance="!hideInheritanceNote" />
         <span
             v-if="!nameOnly && record.leaseduration !== undefined"
             :style="{
@@ -105,6 +105,7 @@ export default {
   name: 'ComputeOfferingSelection',
   props: {
     nameOnly: Boolean,
+    hideInheritanceNote: Boolean,
     computeItems: {
       type: Array,
       default: () => []

@@ -27,7 +27,7 @@ import com.cloud.exception.ResourceUnavailableException;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
-import org.apache.cloudstack.api.BaseAsyncCmd;
+import org.apache.cloudstack.api.ImportWorkspaceCommand;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ResponseObject;
@@ -50,7 +50,7 @@ import javax.inject.Inject;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.19.1")
-public class ImportVolumeCmd extends BaseAsyncCmd {
+public class ImportVolumeCmd extends ImportWorkspaceCommand {
 
     @Parameter(name = "allocationpolicy", type = BaseCmd.CommandType.STRING, description = "Expected imported allocation policy; requires format, version and request UUID")
     private String allocationPolicy;
@@ -68,6 +68,14 @@ public class ImportVolumeCmd extends BaseAsyncCmd {
     public Integer getAllocationContractVersion() { return allocationContractVersion; }
     public String getAllocationRequestId() { return allocationRequestId; }
     public boolean isAllocationAllowCopy() { return Boolean.TRUE.equals(allocationAllowCopy); }
+
+    @Parameter(name = "sourceidentity", type = BaseCmd.CommandType.STRING,
+            description = "Optional source identity from listVolumesForImport. The import fails if the inspected source has changed.")
+    private String sourceIdentity;
+
+    public String getSourceIdentity() {
+        return sourceIdentity;
+    }
 
     @Inject
     public VolumeImportUnmanageService volumeImportService;

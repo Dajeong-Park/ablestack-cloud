@@ -20,6 +20,18 @@
 package com.cloud.agent.api;
 
 public class GetRemoteVmsCommand extends Command {
+    private Integer sourceSshPort;
+    private String sourceHostKey;
+
+    public void setSourceTrust(int port, String hostKey) {
+        sourceSshPort = port;
+        sourceHostKey = hostKey;
+    }
+
+    public boolean hasSavedSource() { return sourceSshPort != null; }
+    public int getSourceSshPort() { return sourceSshPort == null ? 22 : sourceSshPort; }
+    public String getSourceHostKey() { return sourceHostKey; }
+
 
     String remoteIp;
     String username;

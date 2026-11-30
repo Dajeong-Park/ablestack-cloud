@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -43,7 +44,13 @@ import java.util.stream.Stream;
 @ResourceWrapper(handles = AblestackV2KStatusCommand.class)
 public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<AblestackV2KStatusCommand, Answer, LibvirtComputingResource> {
 
-    private static final Path V2K_FLEET_ROOT = Path.of("/var/lib/ablestack-v2k/fleet");
+    static final String CLOUD_TASK_WORKDIR_ENV = "V2K_CLOUD_TASK_WORKDIR";
+    private static final Path V2K_WORK_ROOT = Path.of("/var/lib/ablestack-v2k");
+    private static final Path V2K_FLEET_ROOT = V2K_WORK_ROOT.resolve("fleet");
+
+    static String resolveCloudTaskWorkdir(String requested) {
+        return V2K_WORK_ROOT.resolve(requested).normalize().toString();
+    }
     private static final Pattern JSON_STRING_FIELD_PATTERN = Pattern.compile("\"%s\"\\s*:\\s*\"([^\"]*)\"");
     private static final Pattern CLOUD_CUTOVER_COMPLETED_PATTERN = Pattern.compile("Cloud cutover completed:\\s*([0-9a-fA-F-]{36})");
     private static final String CLOUD_TARGET_PROVIDER = "ablestack-cloud";
@@ -56,12 +63,17 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
 
         final long timeout = (long) cmd.getWait() * 1000;
         Script script = new Script("ablestack_v2k", timeout, logger);
+        String workdirFilter = StringUtils.isBlank(cmd.getWorkdir()) ? null : resolveCloudTaskWorkdir(cmd.getWorkdir());
+        if (workdirFilter != null) {
+            script.add("--workdir", workdirFilter);
+        }
         script.add("status");
         script.add("--vm", cmd.getVmName());
         script.add("--json");
 
         OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
-        String result = script.execute(parser);
+        String result = workdirFilter == null ? script.execute(parser)
+                : script.execute(parser, Map.of(CLOUD_TASK_WORKDIR_ENV, workdirFilter));
         int exitValue = script.getExitValue();
         if (exitValue != 0) {
             return new AblestackV2KStatusAnswer(cmd, false,
@@ -70,8 +82,11 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
 
         String output = StringUtils.defaultIfBlank(parser.getLines(), StringUtils.defaultString(result));
         AblestackV2KStatusAnswer jsonAnswer = parseJsonStatus(cmd, output);
-        if (jsonAnswer != null) {
+        if (jsonAnswer != null && (workdirFilter == null || StringUtils.equals(workdirFilter, jsonAnswer.getWorkdir()))) {
             return jsonAnswer;
+        }
+        if (workdirFilter != null) {
+            return new AblestackV2KStatusAnswer(cmd, false, "No v2k status for the requested task workdir");
         }
 
         String[] lines = output.split("\\r?\\n");
@@ -196,13 +211,36 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
                                                        String migrationStep, String syncPhysical, String workdir) {
         String targetProvider = null;
         String cloudVmId = null;
+        boolean registrationOnlyComplete = false;
         Path manifestPath = resolveManifestPath(workdir);
         if (manifestPath != null) {
             try {
                 String manifestJson = Files.readString(manifestPath, StandardCharsets.UTF_8);
                 targetProvider = getJsonStringField(manifestJson, "provider");
                 cloudVmId = getJsonStringField(manifestJson, "vm_id");
-            } catch (IOException e) {
+                JsonObject manifest = new JsonParser().parse(manifestJson).getAsJsonObject();
+                JsonObject target = getObject(manifest, "target");
+                if (target != null && "registration_only".equals(getString(target, "guest_config_completion"))) {
+                    targetProvider = getString(target, "provider");
+                    cloudVmId = null;
+                    JsonObject runtime = getObject(manifest, "runtime");
+                    JsonObject cloud = runtime == null ? null : getObject(runtime, "cloud");
+                    JsonObject checkpoint = cloud == null ? null : getObject(cloud, "checkpoint");
+                    if (checkpoint != null && CLOUD_TARGET_PROVIDER.equals(targetProvider)
+                            && "off".equals(getString(target, "guest_config_policy"))
+                            && "true".equals(getString(cloud, "complete"))
+                            && "true".equals(getString(cloud, "validated"))
+                            && "true".equals(getString(cloud, "registration_only"))
+                            && "Stopped".equals(getString(cloud, "registered_vm_state"))
+                            && "SKIPPED".equals(getString(cloud, "guest_configuration_status"))
+                            && "false".equals(getString(cloud, "guest_configuration_verified"))
+                            && "true".equals(getString(checkpoint, "complete"))
+                            && "false".equals(getString(checkpoint, "started"))) {
+                        cloudVmId = getString(checkpoint, "vm_id");
+                        registrationOnlyComplete = StringUtils.isNotBlank(cloudVmId) && cloudVmId.equals(getString(cloud, "vm_id"));
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
                 logger.debug("Unable to read ablestack-v2k manifest from {}", manifestPath, e);
             }
         }
@@ -212,8 +250,10 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
                 targetProvider = CLOUD_TARGET_PROVIDER;
             }
         }
-        return new AblestackV2KStatusAnswer(cmd, true, details, phase, migrationState, migrationStep,
+        AblestackV2KStatusAnswer answer = new AblestackV2KStatusAnswer(cmd, true, details, phase, migrationState, migrationStep,
                 syncPhysical, workdir, targetProvider, cloudVmId);
+        answer.setRegistrationOnlyComplete(registrationOnlyComplete);
+        return answer;
     }
 
     private Path resolveManifestPath(String workdir) {

@@ -330,6 +330,7 @@ import com.cloud.storage.StoragePoolTagVO;
 import com.cloud.storage.VMTemplateStoragePoolVO;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.BucketDao;
@@ -551,6 +552,8 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
     @Inject
     PrimaryDataStoreDao storagePoolDao;
+    @Inject
+    VolumeApiService volumeApiService;
 
     @Inject
     StoragePoolDetailsDao _storagePoolDetailsDao;
@@ -4403,6 +4406,29 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         return new Pair<>(srvOfferings, count);
     }
 
+    private List<Long> findRbdCompatibleRootDiskOfferings(Account caller, Long poolId, Long zoneId) {
+        if (!accountMgr.isRootAdmin(caller.getId())) {
+            throw new PermissionDeniedException("Only root admins can list compute offerings by Ceph RBD pool");
+        }
+        StoragePoolVO pool = storagePoolDao.findById(poolId);
+        if (pool == null || pool.getPoolType() != Storage.StoragePoolType.RBD || pool.getStatus() != StoragePoolStatus.Up
+                || (zoneId != null && pool.getDataCenterId() != zoneId)
+                || (!ScopeType.CLUSTER.equals(pool.getScope()) && !ScopeType.ZONE.equals(pool.getScope()))) {
+            throw new InvalidParameterValueException("Select an available Ceph RBD pool in the selected zone.");
+        }
+        SearchBuilder<DiskOfferingVO> diskOfferings = _diskOfferingDao.createSearchBuilder();
+        diskOfferings.and("state", diskOfferings.entity().getState(), Op.EQ);
+        diskOfferings.and("local", diskOfferings.entity().isUseLocalStorage(), Op.EQ);
+        SearchCriteria<DiskOfferingVO> criteria = diskOfferings.create();
+        criteria.setParameters("state", DiskOffering.State.Active);
+        criteria.setParameters("local", false);
+        return _diskOfferingDao.search(criteria, null).stream()
+                .filter(offering -> !Boolean.TRUE.equals(offering.getEncrypt()))
+                .filter(offering -> volumeApiService.doesStoragePoolSupportDiskOffering(pool, offering))
+                .map(DiskOfferingVO::getId)
+                .collect(Collectors.toList());
+    }
+
     private Pair<List<Long>, Integer> searchForServiceOfferingIdsAndCount(ListServiceOfferingsCmd cmd) {
         // Note
         // The filteredOfferings method for offerings is being modified in accordance with
@@ -4439,6 +4465,11 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         Boolean kvdoEnable = cmd.getKvdoEnable();
         final Long vgpuProfileId = cmd.getVgpuProfileId();
         final Boolean gpuEnabled = cmd.getGpuEnabled();
+        List<Long> compatibleRootOfferings = cmd.getStoragePoolId() == null ? null
+                : findRbdCompatibleRootDiskOfferings(caller, cmd.getStoragePoolId(), zoneId);
+        if (compatibleRootOfferings != null && compatibleRootOfferings.isEmpty()) {
+            return new Pair<>(new ArrayList<>(), 0);
+        }
 
         final Account owner = accountMgr.finalizeOwner(caller, accountName, domainId, projectId);
 
@@ -4475,6 +4506,9 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
         SearchBuilder<ServiceOfferingVO> serviceOfferingSearch = _srvOfferingDao.createSearchBuilder();
         serviceOfferingSearch.select(null, Func.DISTINCT, serviceOfferingSearch.entity().getId()); // select distinct
+        if (compatibleRootOfferings != null) {
+            serviceOfferingSearch.and("compatibleRootOffering", serviceOfferingSearch.entity().getDiskOfferingId(), Op.IN);
+        }
 
         if (state != null) {
             serviceOfferingSearch.and("state", serviceOfferingSearch.entity().getState(), Op.EQ);
@@ -4781,6 +4815,9 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         }
 
         SearchCriteria<ServiceOfferingVO> sc = serviceOfferingSearch.create();
+        if (compatibleRootOfferings != null) {
+            sc.setParameters("compatibleRootOffering", compatibleRootOfferings.toArray());
+        }
         if (state != null) {
             sc.setParameters("state", state);
         }

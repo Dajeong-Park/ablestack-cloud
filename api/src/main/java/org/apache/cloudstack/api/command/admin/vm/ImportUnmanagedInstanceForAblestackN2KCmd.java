@@ -24,6 +24,7 @@ import com.cloud.exception.ResourceUnavailableException;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ServerApiException;
@@ -39,7 +40,10 @@ import org.apache.commons.lang3.StringUtils;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.22")
-public class ImportUnmanagedInstanceForAblestackN2KCmd extends ImportVmCmd {
+public class ImportUnmanagedInstanceForAblestackN2KCmd extends AblestackMigrationImportCmd {
+
+    @Override
+    public String getCredentialProvider() { return "nutanix"; }
 
     private static final String DEFAULT_SPLIT_MODE = "phase1";
     private static final String DEFAULT_SOURCE_API = "v3";
@@ -80,6 +84,63 @@ public class ImportUnmanagedInstanceForAblestackN2KCmd extends ImportVmCmd {
             description = "start the imported Cloud target VM after ablestack-n2k phase2 cutover. Default is true")
     private Boolean startTargetVm;
 
+    @Parameter(name = "guestconfigurationmode", type = CommandType.STRING,
+            description = "Preserve and verify guest configuration, or registeronly to register a stopped VM without guest verification")
+    private String guestConfigurationMode;
+
+    @Parameter(name = "keepsourcevmrunning", type = CommandType.BOOLEAN,
+            description = "Keep the Nutanix source power state unchanged during Mold registration only")
+    private Boolean keepSourceVmRunning;
+
+    public String getGuestConfigurationMode() {
+        return StringUtils.trimToNull(guestConfigurationMode);
+    }
+
+    public Boolean getKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
+
+    public boolean hasSourceGuestConfigurationInput() {
+        return getSourceGuestUsername() != null || getSourceGuestPassword() != null
+                || sourceGuestOs != null || sourceGuestHost != null || sourceGuestHostKeySha256 != null;
+    }
+
+    @Parameter(name = "sourceguestos", type = CommandType.STRING, description = "Source guest OS for configuration capture: linux or windows")
+    private String sourceGuestOs;
+
+    @Parameter(name = "sourceguesthost", type = CommandType.STRING, description = "Source guest IPv4 address or hostname for SSH or WinRM")
+    private String sourceGuestHost;
+
+    @Parameter(name = "sourceguesthostkeysha256", type = CommandType.STRING, description = "Trusted Linux source SSH host key SHA-256 in hexadecimal")
+    private String sourceGuestHostKeySha256;
+
+    public String getSourceGuestOs() {
+        return sourceGuestOs;
+    }
+
+    public String getSourceGuestHost() {
+        return sourceGuestHost;
+    }
+
+    public String getSourceGuestHostKeySha256() {
+        return sourceGuestHostKeySha256;
+    }
+
+    @Override
+    public void validateSourceGuestCredentials() {
+        super.validateSourceGuestCredentials();
+        if (getSourceGuestPassword() == null && sourceGuestOs == null && sourceGuestHost == null && sourceGuestHostKeySha256 == null) {
+            return;
+        }
+        if (getSourceGuestPassword() == null || !("linux".equals(sourceGuestOs) || "windows".equals(sourceGuestOs))
+                || sourceGuestHost == null || !sourceGuestHost.matches("[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}")) {
+            throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Supply the source guest OS, hostname or IPv4 address, username and password");
+        }
+        if ("linux".equals(sourceGuestOs) && (sourceGuestHostKeySha256 == null || !sourceGuestHostKeySha256.matches("[0-9a-f]{64}"))) {
+            throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Supply the trusted source SSH host key SHA-256 as 64 lowercase hexadecimal digits");
+        }
+    }
+
     public String getSplitMode() {
         return StringUtils.defaultIfBlank(splitMode, DEFAULT_SPLIT_MODE);
     }
@@ -93,10 +154,17 @@ public class ImportUnmanagedInstanceForAblestackN2KCmd extends ImportVmCmd {
     }
 
     public String getSourceApi() {
+        if (getBoundSourceCredential() != null) return "v3";
         return StringUtils.defaultIfBlank(sourceApi, DEFAULT_SOURCE_API);
     }
 
+    @Override
+    public boolean hasInlineSourceConnection() {
+        return super.hasInlineSourceConnection() || Boolean.TRUE.equals(insecure);
+    }
+
     public boolean isInsecure() {
+        if (getBoundSourceCredential() != null) return getBoundSourceCredential().isInsecure();
         return BooleanUtils.toBooleanDefaultIfNull(insecure, true);
     }
 
