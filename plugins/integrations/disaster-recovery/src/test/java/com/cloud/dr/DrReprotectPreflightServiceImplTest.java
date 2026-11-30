@@ -204,6 +204,46 @@ public class DrReprotectPreflightServiceImplTest {
         Assert.assertEquals(DrConstants.ERROR_REPROTECT_CHECKPOINT_MISMATCH, result.getErrorCode());
     }
 
+    @Test
+    public void acceptsTheDurableFinalRestorePointFromTheCommittedCutover() {
+        Fixture fixture = fixture(DrConstants.DIRECTION_KVM_TO_KVM);
+        setPlannedFinalRestorePoint(fixture).setTargetReadyAt(new java.util.Date());
+        allowReprotect(fixture);
+
+        DrReprotectPreflightResult result = service.validate(fixture.plan, fixture.run);
+
+        Assert.assertTrue(result.isReady());
+        Assert.assertEquals(32L, result.getAuthoritySpec().getCheckpointSequence());
+    }
+
+    @Test
+    public void rejectsPlannedFinalRestorePointWithoutDurabilityEvenWhenPriorCycleIsReady() {
+        Fixture fixture = fixture(DrConstants.DIRECTION_KVM_TO_KVM);
+        setPlannedFinalRestorePoint(fixture);
+        durableCutoverCycle(fixture, 31L);
+
+        DrReprotectPreflightResult result = service.validate(fixture.plan, fixture.run);
+
+        Assert.assertFalse(result.isReady());
+        Assert.assertEquals(DrConstants.ERROR_REPROTECT_CHECKPOINT_MISMATCH, result.getErrorCode());
+    }
+
+    private DrRestorePointVO setPlannedFinalRestorePoint(Fixture fixture) {
+        String engineSessionId = fixture.plan.getUuid() + ":cutover-run";
+        String ref = "ftctl:" + engineSessionId + ":32";
+        fixture.cutover.setEngineSessionId(engineSessionId);
+        fixture.cutover.setCommitState("ACKNOWLEDGED");
+        fixture.cutover.setCheckpointSequence(32L);
+        fixture.cutover.setDetailsJson("{\"plan_cycle_sequence\":31,\"failover_restore_point_ref\":\"" + ref + "\"}");
+        DrRestorePointVO finalPoint = new DrRestorePointVO(fixture.plan.getId(), "FTCTL_DR_CHECKPOINT");
+        finalPoint.setCheckpointSequence(32L);
+        finalPoint.setCheckpointCycleType("failover-final");
+        finalPoint.setState("READY");
+        Mockito.when(drRestorePointDao.findByPlanIdAndSourceSnapshotRef(fixture.plan.getId(), ref))
+                .thenReturn(finalPoint);
+        return finalPoint;
+    }
+
     private DrSyncCycleVO durableCutoverCycle(Fixture fixture, long sequence) {
         DrSyncCycleVO cycle = new DrSyncCycleVO(fixture.plan.getId(), "cutover-run", sequence);
         cycle.setCycleToken(fixture.plan.getUuid() + ":" + sequence);

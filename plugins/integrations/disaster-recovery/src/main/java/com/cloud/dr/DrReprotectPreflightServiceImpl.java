@@ -24,6 +24,7 @@ import javax.inject.Inject;
 
 import org.apache.commons.lang3.StringUtils;
 
+import com.cloud.dr.adapter.ftctl.DrFailoverExecutionPolicy;
 import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrPlanRuntimeDao;
 import com.cloud.dr.dao.DrReplicaDao;
@@ -160,6 +161,23 @@ public class DrReprotectPreflightServiceImpl extends ManagerBase implements DrRe
                     && checkpoint.getCheckpointSequence().equals(cutover.getCheckpointSequence());
         }
 
+        // A planned final sync is published as a restore point by the cutover worker.
+        // Its checkpoint belongs to that cutover, outside the scheduler cycle history.
+        String finalPointRef = plannedFinalPointRef(plan, cutover);
+        if (finalPointRef != null) {
+            String expectedRef = "ftctl:" + cutover.getEngineSessionId() + ":" + cutover.getCheckpointSequence();
+            if (!StringUtils.equals(finalPointRef, expectedRef)
+                    || !StringUtils.equalsIgnoreCase(cutover.getCommitState(), "ACKNOWLEDGED")) {
+                return false;
+            }
+            DrRestorePointVO finalPoint = drRestorePointDao.findByPlanIdAndSourceSnapshotRef(plan.getId(), expectedRef);
+            return finalPoint != null
+                    && cutover.getCheckpointSequence().equals(finalPoint.getCheckpointSequence())
+                    && StringUtils.equalsIgnoreCase(finalPoint.getCheckpointCycleType(), "failover-final")
+                    && StringUtils.equalsIgnoreCase(finalPoint.getState(), "READY")
+                    && finalPoint.getTargetReadyAt() != null;
+        }
+
         Long planCycleSequence = canonicalCutoverSequence(cutover);
         String cloudCycleToken = planCycleSequence != null && planCycleSequence > 0L
                 ? plan.getUuid() + ":" + planCycleSequence : null;
@@ -176,6 +194,23 @@ public class DrReprotectPreflightServiceImpl extends ManagerBase implements DrRe
         String engineCycleToken = plan.getUuid() + ":" + cutover.getCheckpointSequence();
         cutoverCycle = drSyncCycleDao.findByPlanCycleToken(plan.getId(), engineCycleToken);
         return isDurableCycle(cutoverCycle, engineCycleToken);
+    }
+
+    private String plannedFinalPointRef(DrPlanVO plan, DrCutoverSessionVO cutover) {
+        String engineSessionId = cutover.getEngineSessionId();
+        if (!StringUtils.equalsIgnoreCase(cutover.getMode(), DrFailoverExecutionPolicy.MODE_PLANNED)
+                || !StringUtils.startsWith(engineSessionId, plan.getUuid() + ":")
+                || StringUtils.isBlank(cutover.getDetailsJson())) {
+            return null;
+        }
+        try {
+            JsonObject details = GSON.fromJson(cutover.getDetailsJson(), JsonObject.class);
+            JsonElement point = details != null ? details.get("failover_restore_point_ref") : null;
+            String ref = point != null && point.isJsonPrimitive() ? point.getAsString() : null;
+            return StringUtils.startsWith(ref, "ftctl:" + engineSessionId + ":") ? ref : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private boolean isDurableCycle(DrSyncCycleVO cycle, String expectedCycleToken) {
