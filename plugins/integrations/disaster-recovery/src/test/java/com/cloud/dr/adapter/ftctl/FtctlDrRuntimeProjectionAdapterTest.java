@@ -398,6 +398,29 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void plannedCutoverRequiresQmpEvidenceOnlyForTheFileSource() {
+        DrPlanVO plan = new DrPlanVO("mixed-storage-cutover", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        Mockito.when(drRemoteAgentClient.isRemoteKvmSource(plan)).thenReturn(true);
+        FtctlDrStatusAnswer status = Mockito.mock(FtctlDrStatusAnswer.class);
+        Mockito.when(status.getState()).thenReturn("CUTOVER_READY");
+        JsonObject runtime = new JsonObject();
+        runtime.addProperty("failover_mode", "planned");
+        runtime.addProperty("failover_restore_point_sequence", 8);
+        runtime.addProperty("manifest_sha256", String.join("", Collections.nCopies(64, "a")));
+        runtime.addProperty("target_external_ref", "target-vm-uuid");
+
+        plan.setMappingJson("{\"disks\":[{\"sourcePath\":\"rbd:rbd/volume\","
+                + "\"target\":{\"storagePoolType\":\"SharedMountPoint\"}}]}");
+        Assert.assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(adapter,
+                "isCutoverReadyRuntime", plan, status, runtime));
+
+        plan.setMappingJson("{\"disks\":[{\"sourcePath\":\"/mnt/glue-gfs/volume\","
+                + "\"target\":{\"storagePoolType\":\"RBD\"}}]}");
+        Assert.assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(adapter,
+                "isCutoverReadyRuntime", plan, status, runtime));
+    }
+
+    @Test
     public void remoteKvmCutoverUsesOperationCheckpointInsteadOfStaleSchedulerCheckpoint() {
         DrPlanVO plan = new DrPlanVO("remote-kvm-cutover-sequence", 1L, 2L,
                 DrConstants.DIRECTION_KVM_TO_KVM);

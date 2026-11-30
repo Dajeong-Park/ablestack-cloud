@@ -99,7 +99,6 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.UserVmDao;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -1977,36 +1976,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private boolean requiresPlannedFileRuntimeQuiesce(DrPlanVO plan, JsonObject runtime) {
-        return isSharedMountPointFilePlan(plan)
-                && StringUtils.equalsIgnoreCase(stringValue(runtime, "failover_mode"), "planned");
-    }
-
-    private boolean isSharedMountPointFilePlan(DrPlanVO plan) {
-        if (!isRemoteKvmToKvmPlan(plan)) {
-            return false;
-        }
-        JsonObject mapping = parseObject(plan.getMappingJson());
-        JsonObject target = objectValue(mapping, "target");
-        if (StringUtils.equalsIgnoreCase(stringValue(target, "storagePoolType"), "SharedMountPoint")
-                || StringUtils.equalsIgnoreCase(stringValue(target, "poolType"), "SharedMountPoint")) {
-            return true;
-        }
-        JsonElement disksElement = mapping.get("disks");
-        if (disksElement == null || !disksElement.isJsonArray()) {
-            return false;
-        }
-        JsonArray disks = disksElement.getAsJsonArray();
-        for (JsonElement element : disks) {
-            if (element == null || !element.isJsonObject()) {
-                continue;
-            }
-            JsonObject diskTarget = objectValue(element.getAsJsonObject(), "target");
-            if (StringUtils.equalsIgnoreCase(stringValue(diskTarget, "storagePoolType"), "SharedMountPoint")
-                    || StringUtils.equalsIgnoreCase(stringValue(diskTarget, "poolType"), "SharedMountPoint")) {
-                return true;
-            }
-        }
-        return false;
+        return isRemoteKvmToKvmPlan(plan)
+                && DrFailoverExecutionPolicy.usesFileSource(plan)
+                && StringUtils.equalsIgnoreCase(stringValue(runtime, "failover_mode"),
+                        DrFailoverExecutionPolicy.MODE_PLANNED);
     }
 
     private boolean isRemoteKvmToKvmPlan(DrPlanVO plan) {
