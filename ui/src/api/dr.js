@@ -184,7 +184,14 @@ export function discoverDrSiteInventory (params = {}) {
 }
 
 export function discoverDrPlanInventory (params = {}) {
-  return postAndWaitForDrObject('discoverDrPlanInventory', params)
+  return postAndWaitForDrObject('discoverDrPlanInventory', params).then(inventory => {
+    if (!inventory?.sourcesiteid || !inventory?.targetsiteid) {
+      const error = new Error('DR plan inventory response is missing')
+      error.code = 'DR_PLAN_INVENTORY_RESULT_MISSING'
+      throw error
+    }
+    return inventory
+  })
 }
 
 export function previewDrPlanSpec (params = {}) {

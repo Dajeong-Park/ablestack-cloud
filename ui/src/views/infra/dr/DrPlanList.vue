@@ -481,6 +481,13 @@
               </a-select-option>
             </a-select>
             <div v-if="sourceWorkloadHelpText" class="cross-dr-form-help">{{ sourceWorkloadHelpText }}</div>
+            <a-button
+              v-if="sourceWorkloadMessage && canDiscoverSourceWorkloads && !sourceWorkloadLoading"
+              type="link"
+              size="small"
+              @click="fetchSourceWorkloads(true)">
+              {{ $t('label.retry') }}
+            </a-button>
           </a-form-item>
           </a-collapse-panel>
           <a-collapse-panel key="objectives" :header="$t('label.dr.recovery.objective')">
@@ -1306,6 +1313,7 @@ export default {
       sourceWorkloadOptions: [],
       sourceWorkloadMessage: '',
       sourceWorkloadSearchTimer: null,
+      sourceWorkloadRequest: 0,
       sourceWorkloadKeyword: '',
       sourceWorkloadLoadedKey: '',
       sourceWorkerHostOptions: [],
@@ -1995,6 +2003,13 @@ export default {
       return String(site?.hypervisortype || '').toUpperCase() === 'VMWARE'
     },
     resetSourceWorkloads (clearSelection = false) {
+      clearTimeout(this.sourceWorkloadSearchTimer)
+      this.sourceWorkloadSearchTimer = null
+      this.sourceWorkloadRequest++
+      this.sourceWorkloadLoading = false
+      if (clearSelection) {
+        this.sourceWorkloadKeyword = ''
+      }
       this.sourceWorkloadOptions = []
       this.sourceWorkloadMessage = ''
       this.sourceWorkloadLoadedKey = ''
@@ -2066,6 +2081,8 @@ export default {
       if (!force && this.sourceWorkloadLoadedKey === inventoryKey) {
         return Promise.resolve()
       }
+      const request = ++this.sourceWorkloadRequest
+      const isCurrent = () => request === this.sourceWorkloadRequest && inventoryKey === this.sourceWorkloadInventoryKey()
       this.sourceWorkloadLoading = true
       this.sourceWorkloadMessage = ''
       return discoverDrPlanInventory({
@@ -2078,6 +2095,7 @@ export default {
         includedisks: !!(this.createForm.sourcevmid || this.createForm.sourceexternalref),
         includenetworks: true
       }).then(result => {
+        if (!isCurrent()) return
         this.createForm.direction = result.direction || this.createForm.direction
         this.sourceWorkloadOptions = this.normalizeSourceWorkloads(result.sourceworkloads || [])
         this.sourceWorkerHostOptions = this.normalizeInventoryOptions(result.sourceworkerhosts || [])
@@ -2103,11 +2121,12 @@ export default {
           this.rebuildDiskMappingRows()
         }
         this.applyDefaultGuidedSelections()
-        this.sourceWorkloadLoadedKey = inventoryKey
+        this.sourceWorkloadLoadedKey = this.sourceWorkloadInventoryKey()
         if (result.healthstate && result.healthstate !== 'CONNECTED') {
           this.sourceWorkloadMessage = result.message || this.$t('message.dr.plan.source.vm.discovery.failed')
         }
       }).catch(error => {
+        if (!isCurrent()) return
         this.sourceWorkloadOptions = []
         this.sourceWorkerHostOptions = []
         this.targetWorkerHostOptions = []
@@ -2124,9 +2143,12 @@ export default {
         this.inventoryBlockingReasons = []
         this.inventoryWarnings = []
         this.sourceWorkloadLoadedKey = ''
-        this.sourceWorkloadMessage = error?.response?.data?.errorresponse?.errortext || error?.message || this.$t('message.dr.plan.source.vm.discovery.failed')
+        const discoveryFailed = this.$t('message.dr.plan.source.vm.discovery.failed')
+        this.sourceWorkloadMessage = error.code === 'DR_PLAN_INVENTORY_RESULT_MISSING'
+          ? discoveryFailed
+          : error?.response?.data?.errorresponse?.errortext || error?.message || discoveryFailed
       }).finally(() => {
-        this.sourceWorkloadLoading = false
+        if (request === this.sourceWorkloadRequest) this.sourceWorkloadLoading = false
       })
     },
     normalizeSourceWorkloads (workloads) {

@@ -37,6 +37,7 @@ import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.response.ExceptionResponse;
 import org.apache.cloudstack.command.ReconcileCommandService;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
@@ -363,10 +364,6 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
             return;
         }
 
-        if (resultObject != null) {
-            job.updateResultWithEncryptionIfNeeded(resultObject);
-        }
-
         if (logger.isDebugEnabled()) {
             logger.debug("Publish async job-" + jobId + " complete on message bus");
         }
@@ -381,14 +378,7 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                     logger.debug("Update db status for job-" + jobId);
                 }
                 job.setCompleteMsid(getMsid());
-                job.setStatus(jobStatus);
-                job.setResultCode(resultCode);
-
-                if (resultObject != null) {
-                    job.updateResultWithEncryptionIfNeeded(resultObject);
-                } else {
-                    job.updateResultWithEncryptionIfNeeded(null);
-                }
+                prepareJobResult(job, jobStatus, resultCode, resultObject);
 
                 final Date currentGMTTime = DateUtil.currentGMTTime();
                 job.setLastUpdated(currentGMTTime);
@@ -423,6 +413,21 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
                 }
         */
         _messageBus.publish(null, AsyncJob.Topics.JOB_STATE, PublishScope.GLOBAL, jobId);
+    }
+
+    void prepareJobResult(AsyncJobVO job, Status status, int resultCode, String result) {
+        job.updateResultWithEncryptionIfNeeded(result);
+        if (job.isResultTooLarge()) {
+            logger.warn("Async job {} result exceeds the storage limit of {} bytes", job.getId(), AsyncJobVO.MAX_RESULT_BYTES);
+            ExceptionResponse error = new ExceptionResponse();
+            resultCode = ApiErrorCode.INTERNAL_ERROR.getHttpCode();
+            error.setErrorCode(resultCode);
+            error.setErrorText("Async job result exceeds the maximum stored size");
+            job.updateResultWithEncryptionIfNeeded(JobSerializerHelper.toSerializedString(error));
+            status = Status.FAILED;
+        }
+        job.setStatus(status);
+        job.setResultCode(resultCode);
     }
 
     private String convertHumanReadableJson(String resultObj) {
