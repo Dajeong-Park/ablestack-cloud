@@ -213,7 +213,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (!runtime.has("scheduler_state")) {
             runtime.addProperty("scheduler_state", "STOPPED");
         }
-        cleanupReleasedProjection(plan, null, runtime);
+        cleanupReleasedProjection(plan, run, null, runtime);
         return DrAdapterResult.success("FTCTL_DR release terminal projection committed", GSON.toJson(runtime));
     }
 
@@ -308,6 +308,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     @Override
     public DrAdapterResult refreshPlanProjection(DrPlanVO plan) {
         DrRunVO projectionRun = resolveRefreshProjectionRun(plan);
+        if (projectionRun == null && DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
+                && DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())
+                && drRemoteAgentClient != null && drRemoteAgentClient.isRemoteKvmSource(plan)) {
+            DrRunVO release = drRunDao.findLatestByPlanId(plan.getId());
+            if (release != null && DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType())
+                    && DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState()) && release.getCompleted() != null) {
+                DrPlanRuntimeVO current = drPlanRuntimeDao.findByPlanId(plan.getId());
+                if (current != null && release.getUuid().equals(
+                        stringValue(parseObject(current.getStatusJson()), "source_volume_release_run_uuid"))) {
+                    return DrAdapterResult.success("Remote source volumes are already released", current.getStatusJson());
+                }
+                DrAdapterResult retry = projectTerminalActionResult(plan, release, release.getLastStatusJson());
+                if (retry.isSuccess()) {
+                    return retry;
+                }
+            }
+        }
         if (isInitialRuntimePending(plan, projectionRun)) {
             JsonObject details = buildDetails(plan, null, null);
             details.addProperty("runtimeState", "INITIAL_SYNC_PENDING");
@@ -352,7 +369,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         // A completed release supersedes an earlier committed cutover.
         if (authorityStatus.getResult() && isReleasedRuntime(authorityStatus, authorityRuntime)) {
-            cleanupReleasedProjection(plan, authorityStatus, authorityRuntime);
+            cleanupReleasedProjection(plan, projectionRun, authorityStatus, authorityRuntime);
             reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
             authorityDetails.addProperty("releaseTerminalCommitted", true);
             return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
@@ -1718,7 +1735,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         if (isReleasedRuntime(status, runtime)) {
             applyReleasedResourceDisposition(plan, projectionRun);
-            cleanupReleasedProjection(plan, status, runtime);
+            cleanupReleasedProjection(plan, projectionRun, status, runtime);
             reconcileAcceptedRunFromStatus(plan, status, runtime);
             return;
         }
@@ -2688,7 +2705,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 || StringUtils.equalsIgnoreCase(step, "release-completed");
     }
 
-    private void cleanupReleasedProjection(DrPlanVO plan, FtctlDrStatusAnswer status, JsonObject runtime) {
+    private void cleanupReleasedProjection(DrPlanVO plan, DrRunVO projectionRun, FtctlDrStatusAnswer status, JsonObject runtime) {
         if (plan == null) {
             return;
         }
@@ -2697,10 +2714,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (StringUtils.isNotBlank(statusJson)) {
             releasedRuntime = normalizeReleasedRuntime(plan, parseObject(statusJson));
         }
-        DrRunVO release = drRunDao.findActiveByPlanId(plan.getId());
-        if (release != null && DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType()) && drRemoteAgentClient != null) {
-            drRemoteAgentClient.releaseSourceVolumes(plan, release.getUuid());
-        }
+        synchronizeRemoteSourceVolumeRelease(plan, projectionRun, releasedRuntime);
         String runtimeJson = compactRuntimeStatusJson(GSON.toJson(releasedRuntime));
         JsonObject terminalRuntime = releasedRuntime;
         Transaction.execute(new TransactionCallback<Void>() {
@@ -2710,6 +2724,32 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 return null;
             }
         });
+    }
+
+    private void synchronizeRemoteSourceVolumeRelease(DrPlanVO plan, DrRunVO projectionRun, JsonObject releasedRuntime) {
+        if (drRemoteAgentClient == null || !drRemoteAgentClient.isRemoteKvmSource(plan)) {
+            return;
+        }
+        DrRunVO release = projectionRun;
+        if (release == null) {
+            release = drRunDao.findLatestByPlanId(plan.getId());
+        }
+        if (release == null || release.getPlanId() != plan.getId()
+                || !DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType())
+                || release.getCompleted() != null && !DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState())) {
+            return;
+        }
+        String evidenceRun = stringValue(releasedRuntime, "run_uuid");
+        if (StringUtils.isNotBlank(evidenceRun) && !release.getUuid().equals(evidenceRun)) {
+            throw new CloudRuntimeException("DR_SOURCE_VOLUME_RELEASE_PENDING: release evidence belongs to a different run");
+        }
+        DrPlanRuntimeVO previous = drPlanRuntimeDao.findByPlanId(plan.getId());
+        String previousAck = previous == null ? null
+                : stringValue(parseObject(previous.getStatusJson()), "source_volume_release_run_uuid");
+        if (!release.getUuid().equals(previousAck)) {
+            drRemoteAgentClient.releaseSourceVolumes(plan, release.getUuid());
+        }
+        releasedRuntime.addProperty("source_volume_release_run_uuid", release.getUuid());
     }
 
     private void applyReleasedResourceDisposition(DrPlanVO plan, DrRunVO run) {
@@ -5140,6 +5180,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         copyJsonProperty(runtime, compact, "reverse_origin_checkpoint_ref");
         copyJsonProperty(runtime, compact, "plan_uuid");
         copyJsonProperty(runtime, compact, "run_uuid");
+        copyJsonProperty(runtime, compact, "source_volume_release_run_uuid");
         copyJsonProperty(runtime, compact, "action");
         copyJsonProperty(runtime, compact, "state");
         copyJsonProperty(runtime, compact, "step");
