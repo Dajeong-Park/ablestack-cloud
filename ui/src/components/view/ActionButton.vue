@@ -275,6 +275,7 @@ export default {
           danger: isDangerAction(action),
           disabled: this.isActionDisabled(action),
           tooltip: this.getActionTooltip(action),
+          showDisabledReason: !!this.vmDrTooltip(action),
           badge: action.showBadge && this.actionBadge[action.api] ? this.actionBadge[action.api].badgeNum : 0,
           action
         })
