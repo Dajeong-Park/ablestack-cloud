@@ -308,6 +308,11 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         String sourceVmUuid = sourceVmUuid(command);
         UserVmVO vm = StringUtils.isNotBlank(sourceVmUuid) ? userVmDao.findByUuid(sourceVmUuid) : null;
         Long hostId = vm != null ? vm.getHostId() : null;
+        if (hostId == null && vm != null && command instanceof FtctlDrActionCommand
+                && ((FtctlDrActionCommand) command).getAction() == FtctlDrActionCommand.Action.FAILOVER) {
+            // Planned remote failover can stop the source before its final-delta operation.
+            hostId = vm.getLastHostId();
+        }
         if (hostId == null) {
             return;
         }

@@ -23,6 +23,8 @@ import org.apache.commons.lang3.StringUtils;
 import com.cloud.dr.DrConstants;
 import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrRunVO;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -58,6 +60,82 @@ public final class DrFailoverExecutionPolicy {
 
     public static boolean isDisaster(DrRunVO run) {
         return StringUtils.equals(mode(run), MODE_DISASTER);
+    }
+
+    static boolean usesFileSource(DrPlanVO plan) {
+        JsonObject mapping = mapping(plan);
+        JsonArray disks = disks(mapping);
+        int fileDisks = 0;
+        for (JsonElement element : disks) {
+            if (element == null || !element.isJsonObject()) {
+                return false;
+            }
+            JsonObject disk = element.getAsJsonObject();
+            JsonObject source = object(disk.get("source"));
+            String type = StringUtils.defaultIfBlank(text(disk, "sourceType"), text(source, "type", "sourceType"));
+            String path = StringUtils.defaultIfBlank(text(disk, "sourcePath"), text(source, "path"));
+            if (StringUtils.isAllBlank(type, path)) {
+                continue;
+            }
+            if (StringUtils.isNotBlank(type) ? !StringUtils.equalsIgnoreCase(type, "file")
+                    : !StringUtils.startsWith(path, "/") || StringUtils.startsWith(path, "/dev/")) {
+                return false;
+            }
+            fileDisks++;
+        }
+        // Legacy file plans can describe the storage only on the target side.
+        return fileDisks == 0 ? hasSharedMountPointTarget(mapping, disks) : fileDisks == disks.size();
+    }
+
+    static boolean hasSharedMountPointTarget(DrPlanVO plan) {
+        JsonObject mapping = mapping(plan);
+        return hasSharedMountPointTarget(mapping, disks(mapping));
+    }
+
+    private static boolean hasSharedMountPointTarget(JsonObject mapping, JsonArray disks) {
+        if (StringUtils.equalsIgnoreCase(text(object(mapping.get("target")), "storagePoolType", "poolType"),
+                "SharedMountPoint")) {
+            return true;
+        }
+        for (JsonElement disk : disks) {
+            JsonObject target = object(object(disk).get("target"));
+            if (StringUtils.equalsIgnoreCase(text(target, "storagePoolType", "poolType"), "SharedMountPoint")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static JsonObject mapping(DrPlanVO plan) {
+        try {
+            return object(JsonParser.parseString(StringUtils.defaultIfBlank(plan.getMappingJson(), "{}")));
+        } catch (RuntimeException ignored) {
+            return new JsonObject();
+        }
+    }
+
+    private static JsonArray disks(JsonObject mapping) {
+        for (String key : new String[] {"disks", "diskMappings", "volumes", "volumeMappings"}) {
+            JsonElement value = mapping.get(key);
+            if (value != null && value.isJsonArray()) {
+                return value.getAsJsonArray();
+            }
+        }
+        return new JsonArray();
+    }
+
+    private static JsonObject object(JsonElement value) {
+        return value != null && value.isJsonObject() ? value.getAsJsonObject() : new JsonObject();
+    }
+
+    private static String text(JsonObject object, String... keys) {
+        for (String key : keys) {
+            JsonElement value = object.get(key);
+            if (value != null && value.isJsonPrimitive() && StringUtils.isNotBlank(value.getAsString())) {
+                return value.getAsString();
+            }
+        }
+        return "";
     }
 
     public static boolean usesRemoteSource(DrPlanVO plan, DrRunVO run, String actionName,

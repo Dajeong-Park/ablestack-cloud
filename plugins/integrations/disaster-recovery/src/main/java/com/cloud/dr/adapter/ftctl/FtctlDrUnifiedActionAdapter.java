@@ -385,7 +385,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                         pause != null ? pause.getDetails() : null,
                         "Remote KVM source scheduler did not acknowledge the final-delta barrier"));
             }
-            if (isSharedMountPointFilePlan(plan)) {
+            if (DrFailoverExecutionPolicy.usesFileSource(plan)) {
                 return null;
             }
             String powerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, false);
@@ -398,7 +398,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             JsonObject details = buildExecutionDetails(context, FtctlDrActionCommand.Action.FAILOVER,
                     resolveCoordinatorHostId(plan));
             details.addProperty("plannedSourceIsolation", "ROLLED_BACK");
-            details.addProperty("sourcePowerRequired", isSharedMountPointFilePlan(plan)
+            details.addProperty("sourcePowerRequired", DrFailoverExecutionPolicy.usesFileSource(plan)
                     ? "QMP_PAUSED_THEN_POWERED_OFF" : "POWERED_OFF");
             return DrAdapterResult.failure(DrConstants.ERROR_SOURCE_ISOLATION_NOT_READY,
                     "Unable to establish an immutable planned failover checkpoint: " + e.getMessage(),
@@ -409,7 +409,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private void applyPlannedFileSourceQuiesceContract(DrExecutionContext context,
             FtctlDrActionCommand.Action action, FtctlDrActionCommand command) {
         if (!requiresPlannedRemoteKvmIsolation(context, action)
-                || !isSharedMountPointFilePlan(context.getPlan())) {
+                || !DrFailoverExecutionPolicy.usesFileSource(context.getPlan())) {
             return;
         }
         String observedPowerState = drRemoteAgentClient.getSourceVmPowerState(context.getPlan());
@@ -614,7 +614,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private void prepareTestCheckpointBarrier(DrExecutionContext context,
             FtctlDrActionCommand command) {
         DrPlanVO plan = context.getPlan();
-        boolean immutableFileCheckpoint = isSharedMountPointFilePlan(plan);
+        boolean immutableFileCheckpoint = DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan);
         boolean independent = sourceIndependentTest(context.getRun());
         if (!independent) {
             FtctlDrActionAnswer pause = transitionTestCheckpointScheduler(context,
@@ -774,26 +774,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     }
 
     private boolean requiresTestCheckpointBarrier(DrPlanVO plan) {
-        return isSharedMountPointFilePlan(plan) || isRemoteKvmToKvmPlan(plan);
-    }
-
-    private boolean isSharedMountPointFilePlan(DrPlanVO plan) {
-        JsonObject mapping = parseObject(plan.getMappingJson());
-        JsonObject target = objectAt(mapping, "target");
-        if (StringUtils.equalsIgnoreCase(firstString(target, "storagePoolType", "poolType"), "SharedMountPoint")) {
-            return true;
-        }
-        JsonArray disks = firstArray(mapping, "disks", "diskMappings", "volumes", "volumeMappings");
-        for (JsonElement element : disks) {
-            if (element != null && element.isJsonObject()) {
-                JsonObject diskTarget = objectAt(element.getAsJsonObject(), "target");
-                if (StringUtils.equalsIgnoreCase(firstString(diskTarget, "storagePoolType", "poolType"),
-                        "SharedMountPoint")) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan) || isRemoteKvmToKvmPlan(plan);
     }
 
     private void prepareReversePlanOwnedTransport(DrExecutionContext context,
@@ -1034,7 +1015,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         spec.addProperty("contractVersion", TEST_ARTIFACT_CONTRACT_VERSION);
         spec.addProperty("planUuid", plan.getUuid());
         spec.addProperty("runUuid", run != null ? run.getUuid() : "");
-        spec.addProperty("checkpointImmutableRequired", isSharedMountPointFilePlan(plan));
+        spec.addProperty("checkpointImmutableRequired", DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan));
         if (checkpoint != null) {
             addControllerCheckpointEvidence(spec, plan, checkpoint);
         }
@@ -1213,11 +1194,11 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             requiredFeatures.add("dr-release-tombstone-v1");
         }
         if (action == FtctlDrActionCommand.Action.TEST_PREPARE
-                && isSharedMountPointFilePlan(context.getPlan())) {
+                && DrFailoverExecutionPolicy.hasSharedMountPointTarget(context.getPlan())) {
             requiredFeatures.add("file-checkpoint-invariance-v1");
         }
         if (action == FtctlDrActionCommand.Action.FAILOVER
-                && isSharedMountPointFilePlan(context.getPlan())
+                && DrFailoverExecutionPolicy.usesFileSource(context.getPlan())
                 && StringUtils.equalsIgnoreCase(requestString(requestJson(context.getRun()), "mode"), "planned")) {
             requiredFeatures.add("dr-file-planned-failover-runtime-quiesce-v2");
         }

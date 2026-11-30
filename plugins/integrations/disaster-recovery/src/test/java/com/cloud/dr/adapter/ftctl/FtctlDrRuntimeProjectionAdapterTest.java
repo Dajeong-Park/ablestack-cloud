@@ -398,6 +398,29 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void plannedCutoverRequiresQmpEvidenceOnlyForTheFileSource() {
+        DrPlanVO plan = new DrPlanVO("mixed-storage-cutover", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        Mockito.when(drRemoteAgentClient.isRemoteKvmSource(plan)).thenReturn(true);
+        FtctlDrStatusAnswer status = Mockito.mock(FtctlDrStatusAnswer.class);
+        Mockito.when(status.getState()).thenReturn("CUTOVER_READY");
+        JsonObject runtime = new JsonObject();
+        runtime.addProperty("failover_mode", "planned");
+        runtime.addProperty("failover_restore_point_sequence", 8);
+        runtime.addProperty("manifest_sha256", String.join("", Collections.nCopies(64, "a")));
+        runtime.addProperty("target_external_ref", "target-vm-uuid");
+
+        plan.setMappingJson("{\"disks\":[{\"sourcePath\":\"rbd:rbd/volume\","
+                + "\"target\":{\"storagePoolType\":\"SharedMountPoint\"}}]}");
+        Assert.assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(adapter,
+                "isCutoverReadyRuntime", plan, status, runtime));
+
+        plan.setMappingJson("{\"disks\":[{\"sourcePath\":\"/mnt/glue-gfs/volume\","
+                + "\"target\":{\"storagePoolType\":\"RBD\"}}]}");
+        Assert.assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(adapter,
+                "isCutoverReadyRuntime", plan, status, runtime));
+    }
+
+    @Test
     public void remoteKvmCutoverUsesOperationCheckpointInsteadOfStaleSchedulerCheckpoint() {
         DrPlanVO plan = new DrPlanVO("remote-kvm-cutover-sequence", 1L, 2L,
                 DrConstants.DIRECTION_KVM_TO_KVM);
@@ -919,13 +942,19 @@ public class FtctlDrRuntimeProjectionAdapterTest {
 
     @Test
     public void releaseTombstoneConvergesPlanToDisabledUnprotectedWithoutChangingAuthority() {
-        DrPlanVO plan = new DrPlanVO("release-plan", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        DrPlanVO plan = new DrPlanVO("release-plan", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
         plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
         plan.setEngineBindingType(DrConstants.ENGINE_BINDING_TYPE_FTCTL_DR);
         plan.setCoordinatorWorkerHostId(103L);
         plan.setState(DrConstants.PLAN_STATE_FAILED_OVER);
         plan.setAdminState(DrConstants.ADMIN_STATE_ENABLED);
         plan.setActiveSide(DrConstants.AUTHORITY_SIDE_TARGET);
+        Mockito.when(drRemoteAgentClient.isRemoteKvmSource(plan)).thenReturn(true);
+        DrCutoverSessionVO historicalCutover = new DrCutoverSessionVO(plan.getId(), 11L, "disaster", "FAILED_OVER");
+        historicalCutover.setCloudPromotionState("PROMOTED");
+        historicalCutover.setEngineAckState("ACKNOWLEDGED");
+        Mockito.lenient().when(drCutoverSessionDao.findCurrentAuthorityByPlanId(plan.getId()))
+                .thenReturn(historicalCutover);
         DrPlanRuntimeVO planRuntime = new DrPlanRuntimeVO(plan.getId());
         planRuntime.setSchedulerState("RUNNING");
         planRuntime.setSchedulerDesiredState("RUNNING");
@@ -940,7 +969,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                 "\"scheduler_pid_alive\":true,\"active_worker_pid\":1234}");
         String statusJson = "{\"command\":\"dr-status\",\"result\":\"ok\","
                 + "\"plan_uuid\":\"release-plan\",\"state\":\"RELEASED\","
-                + "\"step\":\"release-completed\",\"active_side\":\"TARGET\","
+                + "\"step\":\"release-completed\",\"active_side\":\"SOURCE\","
                 + "\"protection_state\":\"UNPROTECTED\",\"scheduler_state\":\"STOPPED\"}";
         Mockito.when(agentManager.easySend(Mockito.eq(103L), Mockito.any(FtctlDrStatusCommand.class)))
                 .thenAnswer(invocation -> {
@@ -975,6 +1004,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertNull(planRuntime.getTransferPercent());
         JsonObject releasedRuntime = JsonParser.parseString(planRuntime.getStatusJson()).getAsJsonObject();
         Assert.assertEquals("RELEASED", releasedRuntime.get("state").getAsString());
+        Assert.assertEquals("TARGET", releasedRuntime.get("active_side").getAsString());
         Assert.assertEquals("STOPPED", releasedRuntime.get("control_state").getAsString());
         Assert.assertFalse(releasedRuntime.get("scheduler_pid_alive").getAsBoolean());
         Assert.assertFalse(releasedRuntime.has("active_worker_pid"));
@@ -1525,6 +1555,38 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Mockito.verify(drPlanRuntimeDao).persist(runtime.capture());
         Assert.assertEquals("INCONSISTENT", runtime.getValue().getProjectionIntegrityState());
         Assert.assertEquals(Long.valueOf(7L), runtime.getValue().getProjectionIntegritySequence());
+        Mockito.verify(drSyncCycleDao, Mockito.never()).persist(Mockito.any());
+        Mockito.verify(drRestorePointDao, Mockito.never()).persist(Mockito.any());
+    }
+
+    @Test
+    public void refreshPlanProjectionUsesScopedFailbackStatusWhileRetainingLastGoodCycle() {
+        DrPlanVO plan = new DrPlanVO("failback-with-incomplete-history", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        plan.setActiveSide("TARGET");
+        plan.setCoordinatorWorkerHostId(103L);
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_FAILBACK);
+        run.setState(DrConstants.RUN_STATE_ACCEPTED);
+        Mockito.when(drRunDao.findActiveByPlanId(plan.getId())).thenReturn(run);
+        Mockito.when(agentManager.easySend(Mockito.eq(103L), Mockito.any(FtctlDrStatusCommand.class))).thenAnswer(invocation -> {
+            FtctlDrStatusCommand command = invocation.getArgument(1);
+            if (command.getStatusScope() == FtctlDrStatusCommand.StatusScope.OPERATION) {
+                return new FtctlDrStatusAnswer(command, true, "ok", plan.getUuid(), run.getUuid(),
+                        "ok", "FAILBACK_DATA_READY", "cloud-lifecycle-pending", 90, null, null, null,
+                        1L, null, 0, "", "{\"failback_phase\":\"DATA_READY\"}");
+            }
+            FtctlDrStatusAnswer answer = new FtctlDrStatusAnswer(command, true, "ok", plan.getUuid(), null,
+                    "ok", "READY", "scheduler-completed", 100, null, null, null,
+                    1L, null, 0, "", "{}");
+            answer.setLatestCompletedCheckpointSequence(9L);
+            answer.setLatestCompletedBaselineGeneration(10L);
+            return answer;
+        });
+
+        Assert.assertTrue(adapter.refreshPlanProjection(plan).isSuccess());
+        Mockito.verify(drFailbackLifecycleService).reconcile(Mockito.eq(plan), Mockito.eq(run),
+                Mockito.argThat(runtime -> "DATA_READY".equals(runtime.get("failback_phase").getAsString())));
+        Mockito.verify(drPlanRuntimeDao).persist(Mockito.argThat(runtime ->
+                "INCONSISTENT".equals(runtime.getProjectionIntegrityState())));
         Mockito.verify(drSyncCycleDao, Mockito.never()).persist(Mockito.any());
         Mockito.verify(drRestorePointDao, Mockito.never()).persist(Mockito.any());
     }

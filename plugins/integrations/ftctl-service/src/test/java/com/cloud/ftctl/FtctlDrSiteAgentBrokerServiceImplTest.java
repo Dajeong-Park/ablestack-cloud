@@ -231,6 +231,28 @@ public class FtctlDrSiteAgentBrokerServiceImplTest {
     }
 
     @Test
+    public void failoverPrefersLastVmHostAfterPlannedSourceShutdown() throws Exception {
+        HostVO first = host(41L, "first-host");
+        HostVO last = host(42L, "last-host");
+        eligible(first, last);
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getHostId()).thenReturn(null);
+        Mockito.when(vm.getLastHostId()).thenReturn(42L);
+        Mockito.when(userVmDao.findByUuid("source-vm-uuid")).thenReturn(vm);
+        FtctlDrActionCommand command = new FtctlDrActionCommand(
+                FtctlDrActionCommand.Action.FAILOVER, "plan-uuid", "run-uuid");
+        command.setContext(Collections.singletonMap("sourceVmUuid", "source-vm-uuid"));
+        Mockito.when(agentManager.send(Mockito.eq(42L), Mockito.any(Command.class)))
+                .thenAnswer(invocation -> new Answer(invocation.getArgument(1), true, "accepted"));
+
+        FtctlDrSiteAgentCommandResponse response = brokerService.execute(
+                "ACTION", new Gson().toJson(command), null);
+
+        Assert.assertEquals("last-host", response.getWorkerHostUuid());
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(41L), Mockito.any(Command.class));
+    }
+
+    @Test
     public void continuationActionDiscoversStoppedVmRuntimeOwnerBeforeSingleDispatch() throws Exception {
         HostVO first = host(41L, "first-host");
         HostVO runtimeOwner = host(42L, "runtime-owner");
