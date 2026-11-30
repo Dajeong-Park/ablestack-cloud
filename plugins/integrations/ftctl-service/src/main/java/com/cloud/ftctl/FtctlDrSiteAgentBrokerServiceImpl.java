@@ -20,10 +20,12 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 import javax.inject.Inject;
 
 import org.apache.cloudstack.api.response.ftctl.FtctlDrSiteAgentCommandResponse;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.agent.AgentManager;
@@ -37,12 +39,14 @@ import com.cloud.agent.api.FtctlDrStatusAnswer;
 import com.cloud.agent.api.FtctlDrStatusCommand;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.user.Account;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmVO;
@@ -68,6 +72,9 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
     @Override
     public FtctlDrSiteAgentCommandResponse execute(String commandType, String commandJson, String workerHostUuid) {
         String normalizedType = StringUtils.upperCase(StringUtils.trim(commandType), Locale.ROOT);
+        if (DrVolumeOperationGuard.RELEASE_REMOTE_SOURCE.equals(normalizedType)) {
+            return releaseSourceVolumeProtection(commandJson);
+        }
         Command command = deserialize(normalizedType, commandJson);
         if (command instanceof FtctlDrActionCommand) {
             FtctlDrActionCommand action = (FtctlDrActionCommand) command;
@@ -75,6 +82,11 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
                     || action.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP)
                     && "reverse-target".equals(action.getRole())) {
                 return reverseExportCoordinator.execute(action);
+            }
+            if (StringUtils.equalsIgnoreCase(action.getDirection(), "KVM_TO_KVM")
+                    && StringUtils.isNotBlank(sourceVmUuid(action))
+                    && isForwardSourceProtectionAction(action.getAction())) {
+                DrVolumeOperationGuard.recordRemoteSource(action.getPlanUuid(), sourceVmUuid(action), false, true);
             }
         }
         List<HostVO> candidates = eligibleWorkers();
@@ -89,6 +101,9 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         if (answer == null) {
             throw new CloudRuntimeException("FTCTL DR site Agent returned no answer for " + normalizedType);
         }
+        if (command instanceof FtctlDrStatusCommand && answer instanceof FtctlDrStatusAnswer) {
+            restoreSourceVolumeProtection((FtctlDrStatusCommand) command, (FtctlDrStatusAnswer) answer);
+        }
         FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
         response.setObjectName("ftctldrsiteagentcommand");
         response.setCommandType(normalizedType);
@@ -97,6 +112,49 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         response.setDetails(answer.getDetails());
         response.setAnswerClass(answer.getClass().getName());
         response.setAnswerJson(GSON.toJson(answer));
+        return response;
+    }
+
+    private boolean isForwardSourceProtectionAction(FtctlDrActionCommand.Action action) {
+        return action == FtctlDrActionCommand.Action.SYNC || action == FtctlDrActionCommand.Action.RECOVER_SYNC
+                || action == FtctlDrActionCommand.Action.PAUSE_SYNC || action == FtctlDrActionCommand.Action.RESUME_SYNC
+                || action == FtctlDrActionCommand.Action.FAILOVER;
+    }
+
+    private void restoreSourceVolumeProtection(FtctlDrStatusCommand request, FtctlDrStatusAnswer answer) {
+        // Existing plans acquire the same durable record from correlated, healthy source authority evidence.
+        if (request.getStatusScope() != FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY
+                || !answer.getResult() || !StringUtils.equals(request.getPlanUuid(), answer.getPlanUuid())
+                || StringUtils.isBlank(request.getSourceVmUuid())) {
+            return;
+        }
+        JsonObject status = parseObject(answer.getStatusJson());
+        if ("SOURCE".equalsIgnoreCase(firstString(status, "active_side", "activeSide"))
+                && StringUtils.equalsAnyIgnoreCase(firstString(status, "protection_state", "protectionState"), "PROTECTED", "PAUSED")) {
+            DrVolumeOperationGuard.recordRemoteSource(request.getPlanUuid(), request.getSourceVmUuid(), false, false);
+        }
+    }
+
+    private FtctlDrSiteAgentCommandResponse releaseSourceVolumeProtection(String commandJson) {
+        CallContext context = CallContext.current();
+        Account account = context == null ? null : context.getCallingAccount();
+        if (account == null || account.getType() != Account.Type.ADMIN) {
+            throw new CloudRuntimeException("Root administrator site credentials are required for DR source volume release");
+        }
+        JsonObject payload = parseObject(commandJson);
+        String planUuid = firstString(payload, "planUuid");
+        String sourceVmUuid = firstString(payload, "sourceVmUuid");
+        String releaseRunUuid = firstString(payload, "releaseRunUuid");
+        try {
+            UUID.fromString(releaseRunUuid);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new CloudRuntimeException("A terminal DR release run UUID is required");
+        }
+        DrVolumeOperationGuard.recordRemoteSource(planUuid, sourceVmUuid, true, true);
+        FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
+        response.setObjectName("ftctldrsiteagentcommand");
+        response.setCommandType(DrVolumeOperationGuard.RELEASE_REMOTE_SOURCE);
+        response.setResult(true);
         return response;
     }
 

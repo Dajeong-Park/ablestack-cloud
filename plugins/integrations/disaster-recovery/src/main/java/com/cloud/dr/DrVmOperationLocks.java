@@ -19,6 +19,7 @@ package com.cloud.dr;
 
 import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.TreeSet;
 
@@ -35,12 +36,16 @@ public final class DrVmOperationLocks implements DrVmOperationGuard.RunnableScop
     }
 
     public static DrVmOperationLocks lockResource(long vmId) {
-        GlobalLock lock = GlobalLock.getInternLock("DrVmOperation:" + vmId);
+        return lock("DrVmOperation:" + vmId, "DR_VM_OPERATION_BUSY: another operation is using this virtual machine");
+    }
+
+    private static DrVmOperationLocks lock(String name, String busyMessage) {
+        GlobalLock lock = GlobalLock.getInternLock(name);
         try {
             if (lock.lock(2)) {
                 return new DrVmOperationLocks(lock);
             }
-            throw new InvalidParameterValueException("DR_VM_OPERATION_BUSY: another operation is using this virtual machine");
+            throw new InvalidParameterValueException(busyMessage);
         } catch (RuntimeException | Error e) {
             lock.releaseRef();
             throw e;
@@ -48,6 +53,11 @@ public final class DrVmOperationLocks implements DrVmOperationGuard.RunnableScop
     }
 
     public static DrVmOperationGuard.RunnableScope lockResources(Collection<Long> vmIds) {
+        return lockResources(vmIds, Collections.emptySet());
+    }
+
+    // Keep this order when an operation involves both a VM and one or more disks.
+    public static DrVmOperationGuard.RunnableScope lockResources(Collection<Long> vmIds, Collection<Long> volumeIds) {
         Deque<DrVmOperationLocks> guards = new ArrayDeque<>();
         DrVmOperationGuard.RunnableScope release = () -> {
             while (!guards.isEmpty()) {
@@ -57,6 +67,9 @@ public final class DrVmOperationLocks implements DrVmOperationGuard.RunnableScop
         try {
             for (long vmId : new TreeSet<>(vmIds)) {
                 guards.push(lockResource(vmId));
+            }
+            for (long volumeId : new TreeSet<>(volumeIds)) {
+                guards.push(lock("DrVolumeOperation:" + volumeId, "DR_VOLUME_OPERATION_BUSY: another operation is using this volume"));
             }
             return release;
         } catch (RuntimeException | Error e) {

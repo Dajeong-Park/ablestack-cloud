@@ -49,6 +49,7 @@ import com.cloud.agent.api.FtctlDrCapabilitiesAnswer;
 import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
 import com.cloud.domain.Domain;
 import com.cloud.dr.dao.DrEventDao;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.dao.DrPlanDao;
@@ -379,7 +380,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 if (disk.getTargetVolumeId() != null) {
                     VolumeVO volume = volumeDao.findById(disk.getTargetVolumeId());
                     if (volume != null && volume.getRemoved() == null) {
-                        volumeApiService.destroyVolume(volume.getId(), owner, true, true);
+                        try (var guard = DrVolumeOperationGuard.cleanup(planId, cleanupRunId, volume.getId())) {
+                            volumeApiService.destroyVolume(volume.getId(), owner, true, true);
+                        }
                     }
                 }
                 disk.setState("CLOUD_VOLUME_REMOVED");
@@ -468,7 +471,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                         }
                         VolumeVO volume = volumeDao.findById(disk.getTargetVolumeId());
                         if (volume != null && volume.getRemoved() == null) {
-                            volumeApiService.destroyVolume(volume.getId(), owner, true, true);
+                            try (var guard = DrVolumeOperationGuard.cleanup(planId, releaseRunId, volume.getId())) {
+                                volumeApiService.destroyVolume(volume.getId(), owner, true, true);
+                            }
                         }
                         disk.setState("CLOUD_VOLUME_REMOVED");
                         disk.markUpdated();
