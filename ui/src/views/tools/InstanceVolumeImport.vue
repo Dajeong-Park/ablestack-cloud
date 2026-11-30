@@ -227,7 +227,7 @@ export default {
       return ['unmanaged', 'external'].filter(key => this.sources[key])
     },
     imageSources () {
-      return ['local', 'shared'].filter(key => this.sources[key])
+      return [...['local', 'shared'].filter(key => this.sources[key]), ...(this.sources.shared ? ['rbd'] : [])]
     },
     operationOptions () {
       return [{ value: '', label: this.$t('label.all') }, ...operationTypes.map(value =>

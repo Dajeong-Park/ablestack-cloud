@@ -36,9 +36,9 @@ public final class LibvirtCheckVolumeCommandWrapper extends CommandWrapper<Check
     @Override
     public Answer execute(CheckVolumeCommand command, LibvirtComputingResource resource) {
         StoragePoolType poolType = command.getStorageFilerTO().getType();
-        if (StringUtils.isBlank(command.getSrcFile()) || StoragePoolType.RBD.equals(poolType)
+        if (StringUtils.isBlank(command.getSrcFile())
                 || !LibvirtGetVolumesOnStorageCommandWrapper.STORAGE_POOL_TYPES_SUPPORTED_BY_QEMU_IMG.contains(poolType)) {
-            return new Answer(command, false, "A QCOW2 or RAW file in the selected pool is required");
+            return new Answer(command, false, "A QCOW2, RAW or Ceph RBD image in the selected pool is required");
         }
 
         Answer answer = new LibvirtGetVolumesOnStorageCommandWrapper().execute(
@@ -49,9 +49,13 @@ public final class LibvirtCheckVolumeCommandWrapper extends CommandWrapper<Check
 
         GetVolumesOnStorageAnswer inspection = (GetVolumesOnStorageAnswer) answer;
         if (inspection.getVolumes().size() != 1) {
-            return new Answer(command, false, "Source file not found in the selected pool");
+            return new Answer(command, false, "Source image not found in the selected pool");
         }
         VolumeOnStorageTO volume = inspection.getVolumes().get(0);
+        if (StoragePoolType.RBD.equals(poolType)
+                && StringUtils.isBlank(volume.getDetails().get(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY))) {
+            return new Answer(command, false, "Unable to verify the Ceph RBD source identity");
+        }
         return new CheckVolumeAnswer(command, volume.getPath(), volume.getVirtualSize(), volume.getDetails());
     }
 }

@@ -216,13 +216,18 @@ public class VolumeImportUnmanageManagerImpl implements VolumeImportUnmanageServ
             if (checkIfVolumeForTemplate(pool, selected.getPath())) {
                 throw new InvalidParameterValueException("Volume is a base image of a template: " + selected.getPath());
             }
-            VolumeOnStorageTO volume = getVolumeOnStorageAndCheck(pool, selected.getPath());
-            verifySourceIdentity(cmd.getSourceIdentity(), selected, volume);
-            if (checkIfVolumeForSnapshot(pool, volume.getFullPath())) {
-                throw new InvalidParameterValueException("Volume is a reference of snapshot on primary: " + volume.getFullPath());
+            String sourceKey = rbdSourceKey(selected);
+            try (VolumeImportSourceLock.RbdLock ignored = VolumeImportSourceLock.acquireRbd(sourceKey)) {
+                VolumeOnStorageTO volume = getVolumeOnStorageAndCheck(pool, selected.getPath());
+                verifySourceIdentity(cmd.getSourceIdentity(), selected, volume);
+                if (checkIfVolumeForSnapshot(pool, volume.getFullPath())) {
+                    throw new InvalidParameterValueException("Volume is a reference of snapshot on primary: " + volume.getFullPath());
+                }
+                if (StringUtils.isNotBlank(sourceKey)) {
+                    validateRbdImportSource(pool.getId(), volume.getPath(), sourceKey);
+                }
+                return registerVolume(cmd, owner, pool, volume);
             }
-
-            return registerVolume(cmd, owner, pool, volume);
         } finally {
             if (acquired) {
                 sourceLock.unlock();
@@ -240,6 +245,7 @@ public class VolumeImportUnmanageManagerImpl implements VolumeImportUnmanageServ
         String currentIdentity = sourceIdentity(current);
         if (!Objects.equals(selected.getPath(), current.getPath()) || !Objects.equals(selected.getFormat(), current.getFormat())
                 || selected.getVirtualSize() != current.getVirtualSize() || !Objects.equals(selectedIdentity, currentIdentity)
+                || !Objects.equals(rbdSourceKey(selected), rbdSourceKey(current))
                 || (StringUtils.isNotBlank(expectedIdentity) && !expectedIdentity.equals(currentIdentity))) {
             throw new InvalidParameterValueException("Volume source changed. Refresh the list and select the source again.");
         }
@@ -248,6 +254,54 @@ public class VolumeImportUnmanageManagerImpl implements VolumeImportUnmanageServ
     private String sourceIdentity(VolumeOnStorageTO volume) {
         Map<VolumeOnStorageTO.Detail, String> details = volume.getDetails();
         return details == null ? null : details.get(VolumeOnStorageTO.Detail.SOURCE_IDENTITY);
+    }
+
+    private static final String RBD_IMPORT_SOURCE = "rbd.import.source";
+
+    private static String rbdSourceKey(VolumeOnStorageTO volume) {
+        return volume.getDetails() == null ? null : volume.getDetails().get(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY);
+    }
+
+    @Override
+    public void validateRbdImportSource(long poolId, String path, String sourceKey) {
+        StoragePoolVO pool = checkIfPoolAvailable(poolId);
+        if (StringUtils.isBlank(sourceKey) || !Storage.StoragePoolType.RBD.equals(pool.getPoolType())) {
+            throw new InvalidParameterValueException("RBD import source identity is unavailable");
+        }
+        if (hasRbdSourceReference(pool, path)) {
+            throw new InvalidParameterValueException("RBD image is already managed or is a template or snapshot source");
+        }
+        for (Long id : volumeDetailsDao.findResourceIdsByNameAndValueIn(RBD_IMPORT_SOURCE, new Object[]{sourceKey})) {
+            VolumeVO volume = volumeDao.findById(id);
+            if (volume != null && volume.getRemoved() == null) {
+                throw new InvalidParameterValueException("RBD image is already managed by Mold");
+            }
+        }
+        // Older volumes have no canonical identity receipt. Inspect only aliases that refer to the same source name.
+        for (StoragePoolVO candidate : primaryDataStoreDao.findPoolsByStorageType(Storage.StoragePoolType.RBD)) {
+            if (candidate.getId() == poolId || !Objects.equals(candidate.getPath(), pool.getPath()) || !hasRbdSourceReference(candidate, path)) {
+                continue;
+            }
+            List<VolumeOnStorageTO> images = listVolumesForImportInternal(candidate, path, null);
+            if (images.size() != 1 || StringUtils.isBlank(rbdSourceKey(images.get(0)))) {
+                throw new InvalidParameterValueException("Unable to verify whether the RBD image is managed in another registered pool");
+            }
+            if (sourceKey.equals(rbdSourceKey(images.get(0)))) {
+                throw new InvalidParameterValueException("RBD image is already managed in another registered pool");
+            }
+        }
+    }
+
+    private boolean hasRbdSourceReference(StoragePoolVO pool, String path) {
+        return checkIfVolumeManaged(pool, path) || checkIfVolumeForTemplate(pool, path)
+                || checkIfVolumeForSnapshot(pool, pool.getPath() + "/" + path);
+    }
+
+    @Override
+    public void recordRbdImportSource(long volumeId, String sourceKey) {
+        if (StringUtils.isNotBlank(sourceKey)) {
+            volumeDetailsDao.addDetail(volumeId, RBD_IMPORT_SOURCE, sourceKey, false);
+        }
     }
 
     private VolumeResponse registerVolume(ImportVolumeCmd cmd, Account owner, StoragePoolVO pool, VolumeOnStorageTO volume) {
@@ -265,6 +319,7 @@ public class VolumeImportUnmanageManagerImpl implements VolumeImportUnmanageServ
             String volumeName = StringUtils.defaultIfBlank(StringUtils.trim(cmd.getName()), cmd.getPath());
             VolumeVO registered = Transaction.execute((TransactionCallback<VolumeVO>) status -> {
                 VolumeVO imported = importVolumeInternal(volume, diskOffering, owner, pool, volumeName);
+                recordRbdImportSource(imported.getId(), rbdSourceKey(volume));
                 updateResourceLimitForVolumeImport(imported);
                 return imported;
             });
@@ -601,7 +656,11 @@ public class VolumeImportUnmanageManagerImpl implements VolumeImportUnmanageServ
         response.setStoragePoolId(pool.getUuid());
         response.setStoragePoolName(pool.getName());
         response.setStoragePoolType(String.valueOf(pool.getPoolType()));
-        response.setDetails(volume.getDetails());
+        if (volume.getDetails() != null) {
+            Map<VolumeOnStorageTO.Detail, String> details = new java.util.HashMap<>(volume.getDetails());
+            details.remove(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY);
+            response.setDetails(details);
+        }
         response.setObjectName("volumeforimport");
         return response;
     }

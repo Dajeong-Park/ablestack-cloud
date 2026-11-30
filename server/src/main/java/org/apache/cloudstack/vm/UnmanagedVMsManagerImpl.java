@@ -215,6 +215,7 @@ import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.apache.cloudstack.storage.volume.VolumeImportSourceLock;
+import org.apache.cloudstack.storage.volume.VolumeImportUnmanageService;
 import org.apache.cloudstack.utils.volume.VirtualMachineDiskInfo;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
@@ -351,6 +352,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private VMTemplateDao templateDao;
     @Inject
     private VMTemplatePoolDao templatePoolDao;
+    @Inject
+    private VolumeImportUnmanageService volumeImportService;
     @Inject
     private ServiceOfferingDao serviceOfferingDao;
     @Inject
@@ -2908,10 +2911,16 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             if (storagePool == null || !StoragePoolStatus.Up.equals(storagePool.getStatus()) || storagePool.getDataCenterId() != zoneId) {
                 throw new InvalidParameterValueException("The selected storage pool must be available in the selected zone");
             }
+            boolean rbd = Storage.StoragePoolType.RBD.equals(storagePool.getPoolType());
+            boolean supportedFilePool = List.of(Storage.StoragePoolType.Filesystem, Storage.StoragePoolType.SharedMountPoint,
+                    Storage.StoragePoolType.NetworkFilesystem).contains(storagePool.getPoolType());
             if (storagePool.isLocal() != (ImportSource.LOCAL == importSource)
-                    || !List.of(Storage.StoragePoolType.Filesystem, Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.NetworkFilesystem)
-                            .contains(storagePool.getPoolType())) {
-                throw new InvalidParameterValueException("Select a file storage pool in the requested scope");
+                    || !(supportedFilePool || rbd && ImportSource.SHARED == importSource)) {
+                throw new InvalidParameterValueException("Select a file or Ceph RBD storage pool in the requested scope");
+            }
+            boolean sharedScope = ScopeType.CLUSTER.equals(storagePool.getScope()) || ScopeType.ZONE.equals(storagePool.getScope());
+            if (rbd && (!sharedScope || !StringUtils.startsWith(cmd.getSourceIdentity(), "rbd:"))) {
+                throw new InvalidParameterValueException("Select and verify a Ceph RBD image in a cluster or zone scoped pool");
             }
 
             if (ScopeType.CLUSTER.equals(storagePool.getScope()) && !Objects.equals(storagePool.getClusterId(), targetCluster.getId())) {
@@ -2924,6 +2933,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
             DiskOffering diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
 
+            if (rbd && (diskOffering == null || diskOffering.getState() != DiskOffering.State.Active
+                    || diskOffering.isUseLocalStorage() || Boolean.TRUE.equals(diskOffering.getEncrypt()))) {
+                throw new InvalidParameterValueException("Select a compute offering with an active shared, unencrypted root disk offering");
+            }
             if (diskOffering != null && !storagePoolSupportsDiskOffering(storagePool, diskOffering)) {
                 throw new InvalidParameterValueException(String.format("Service offering: %s storage tags are not compatible with selected storage pool: %s", serviceOffering.getUuid(), storagePool.getUuid()));
             }
@@ -3204,30 +3217,44 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 throw new CloudRuntimeException("The deployment planner did not select the requested pool");
             }
 
+            if (Storage.StoragePoolType.RBD.equals(storagePool.getPoolType())
+                    && storagePoolHostDao.findByPoolHost(poolId, dest.getHost().getId()) == null) {
+                throw new InvalidParameterValueException("The selected KVM cluster cannot access this Ceph RBD pool");
+            }
             CheckVolumeAnswer initial = inspectKvmImportDisk(dest.getHost().getId(), storagePool, diskPath);
             String sourcePath = StringUtils.defaultIfBlank(initial.getSourcePath(), diskPath);
+            String rbdSourceKey = initial.getVolumeDetails() == null ? null :
+                    initial.getVolumeDetails().get(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY);
             GlobalLock sourceLock = getKvmImageSourceLock(storagePool, sourcePath);
             boolean acquired = false;
             try {
                 if (!(acquired = sourceLock.lock(30))) {
                     throw new CloudRuntimeException("Image source is busy. Retry after the current operation completes.");
                 }
-                if (volumeDao.findByPoolIdAndPath(poolId, sourcePath) != null) {
-                    throw new InvalidParameterValueException("Disk image is already in use");
-                }
-                CheckVolumeAnswer checked = inspectKvmImportDisk(dest.getHost().getId(), storagePool, sourcePath);
-                Storage.ImageFormat format = verifyKvmImportDisk(initial, checked, expectedIdentity);
-                diskProfile.setSize(checked.getSize());
-                CheckedReservation primaryStorageReservation = new CheckedReservation(owner, Resource.ResourceType.primary_storage, resourceLimitStorageTags,
-                        CollectionUtils.isNotEmpty(resourceLimitStorageTags) ? diskProfile.getSize() : 0L, reservationDao, resourceLimitService);
-                reservations.add(primaryStorageReservation);
+                try (VolumeImportSourceLock.RbdLock ignored = VolumeImportSourceLock.acquireRbd(rbdSourceKey)) {
+                    if (volumeDao.findByPoolIdAndPath(poolId, sourcePath) != null) {
+                        throw new InvalidParameterValueException("Disk image is already in use");
+                    }
+                    CheckVolumeAnswer checked = inspectKvmImportDisk(dest.getHost().getId(), storagePool, sourcePath);
+                    Storage.ImageFormat format = verifyKvmImportDisk(initial, checked, expectedIdentity);
+                    if (Storage.StoragePoolType.RBD.equals(storagePool.getPoolType())) {
+                        volumeImportService.validateRbdImportSource(poolId, sourcePath, rbdSourceKey);
+                    }
+                    diskProfile.setSize(checked.getSize());
+                    CheckedReservation primaryStorageReservation = new CheckedReservation(owner, Resource.ResourceType.primary_storage, resourceLimitStorageTags,
+                            CollectionUtils.isNotEmpty(resourceLimitStorageTags) ? diskProfile.getSize() : 0L, reservationDao, resourceLimitService);
+                    reservations.add(primaryStorageReservation);
 
-                DiskProfile imported = volumeManager.updateImportedVolume(Volume.Type.ROOT, diskOffering, userVm, template, 0L,
-                        storagePool.getId(), storagePool.getPoolType(), sourcePath, null, diskProfile);
-                VolumeVO rootVolume = volumeDao.findById(imported.getVolumeId());
-                rootVolume.setFormat(format);
-                if (!volumeDao.update(rootVolume.getId(), rootVolume)) {
-                    throw new CloudRuntimeException("Failed to record the inspected root disk format");
+                    DiskProfile imported = volumeManager.updateImportedVolume(Volume.Type.ROOT, diskOffering, userVm, template, 0L,
+                            storagePool.getId(), storagePool.getPoolType(), sourcePath, null, diskProfile);
+                    VolumeVO rootVolume = volumeDao.findById(imported.getVolumeId());
+                    rootVolume.setFormat(format);
+                    if (!volumeDao.update(rootVolume.getId(), rootVolume)) {
+                        throw new CloudRuntimeException("Failed to record the inspected root disk format");
+                    }
+                    if (rbdSourceKey != null) {
+                        volumeImportService.recordRbdImportSource(rootVolume.getId(), rbdSourceKey);
+                    }
                 }
             } finally {
                 if (acquired) {
@@ -3263,7 +3290,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     ? "Disk not found or is invalid" : answer.getDetails());
         }
         CheckVolumeAnswer inspection = (CheckVolumeAnswer) answer;
-        checkVolume(inspection.getVolumeDetails());
+        Map<VolumeOnStorageTO.Detail, String> details = inspection.getVolumeDetails();
+        if (Storage.StoragePoolType.RBD.equals(pool.getPoolType())) {
+            if (details == null || !StringUtils.startsWith(details.get(VolumeOnStorageTO.Detail.SOURCE_IDENTITY), "rbd:")
+                    || StringUtils.isBlank(details.get(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY))) {
+                throw new InvalidParameterValueException("Unable to verify the Ceph RBD source identity");
+            }
+            if (StringUtils.isNotBlank(details.get(VolumeOnStorageTO.Detail.BACKING_FILE))) {
+                throw new InvalidParameterValueException("RBD images with a parent snapshot cannot be adopted as root disks");
+            }
+        }
+        checkVolume(details);
         return inspection;
     }
 
@@ -3279,6 +3316,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 || !java.util.Objects.equals(initial.getSourcePath(), current.getSourcePath())
                 || !StringUtils.equals(initialDetails.get(VolumeOnStorageTO.Detail.FILE_FORMAT), format)
                 || !StringUtils.equals(initialDetails.get(VolumeOnStorageTO.Detail.SOURCE_IDENTITY), identity)
+                || !StringUtils.equals(initialDetails.get(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY), details.get(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY))
                 || (StringUtils.isNotBlank(expectedIdentity) && !StringUtils.equals(expectedIdentity, identity))) {
             throw new InvalidParameterValueException("The image source changed after inspection. Refresh and retry.");
         }

@@ -106,6 +106,10 @@ public final class LibvirtGetVolumesOnStorageCommandWrapper extends CommandWrapp
                     throw new CloudRuntimeException("RBD size changed. Refresh the storage pool and retry");
                 }
                 volume.addDetail(VolumeOnStorageTO.Detail.SOURCE_IDENTITY, inspection.identity());
+                if (inspection.sourceKey() != null) {
+                    volume.addDetail(VolumeOnStorageTO.Detail.RBD_SOURCE_KEY, inspection.sourceKey());
+                }
+                volume.addDetail(VolumeOnStorageTO.Detail.FILE_FORMAT, PhysicalDiskFormat.RAW.toString());
                 volume.addDetail(VolumeOnStorageTO.Detail.IS_LOCKED, String.valueOf(inspection.hasWatchers()));
                 if (inspection.hasParent()) {
                     volume.addDetail(VolumeOnStorageTO.Detail.BACKING_FILE, "RBD parent");

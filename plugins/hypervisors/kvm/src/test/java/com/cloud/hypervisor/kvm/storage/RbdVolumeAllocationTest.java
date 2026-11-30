@@ -216,6 +216,7 @@ public class RbdVolumeAllocationTest {
         runner.watched = true;
         RbdVolumeAllocation.ImportImage image = adapter.inspectImportImage(pool, "data-image");
         assertEquals("rbd:import-id", image.identity());
+        assertEquals("rbd:2c77275b-d593-4c23-a198-8f97f5a406e1:rbd:default:import-id", image.sourceKey());
         assertEquals(SIZE, image.size());
         assertTrue(image.hasWatchers());
         assertFalse(command("map"));
@@ -230,7 +231,7 @@ public class RbdVolumeAllocationTest {
             adapter.inspectImportImage(pool, "data-image");
             fail("Expected changed image to fail inspection");
         } catch (CloudRuntimeException expected) {
-            assertTrue(expected.getMessage().contains("Unable to inspect"));
+            assertTrue(expected.getMessage().contains("changed during inspection"));
         }
         assertFalse(command("map"));
         assertFalse(command("rm"));
@@ -252,6 +253,7 @@ public class RbdVolumeAllocationTest {
             if (op.equals("ls")) return exists ? "[\"" + ID + "\"]" : (cleanupFail && stage != null ? "[\"" + stage + "\"]" : "[]");
             if (op.equals("rename")) exists = true;
             if (op.equals("image-meta")) { if (args.contains("get")) return receipt; receipt = args.get(args.size() - 1); }
+            if (op.equals("fsid")) return "2c77275b-d593-4c23-a198-8f97f5a406e1";
             if (op.equals("snap")) return "[{\"name\":\"snapshot\",\"protected\":true}]";
             if (op.equals("status")) {
                 statusRead = true;

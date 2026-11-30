@@ -544,12 +544,12 @@
                 <section v-if="guidedImage" v-show="showWizardStage(4)" class="import-form-section image-import-root">
                   <h2 class="resource-create-section-title">{{ $t('label.rootdisk') }}</h2>
                   <a-descriptions bordered size="small" :column="1">
-                    <a-descriptions-item :label="$t('label.image.import.file')">{{ wizardImage.path }}</a-descriptions-item>
-                    <a-descriptions-item :label="$t('label.format')">{{ wizardImage.format }}</a-descriptions-item>
+                    <a-descriptions-item :label="$t(guidedRbdImage ? 'label.image.import.rbd.image' : 'label.image.import.file')">{{ wizardImage.path }}</a-descriptions-item>
+                    <a-descriptions-item :label="$t('label.format')">{{ guidedRbdImage ? $t('label.image.import.rbd.raw') : wizardImage.format }}</a-descriptions-item>
                     <a-descriptions-item :label="$t('label.image.import.virtual.size')">{{ $bytesToHumanReadableSize(wizardImage.virtualsize) }}</a-descriptions-item>
                     <a-descriptions-item :label="$t('label.storagepool')">{{ pool.name }}</a-descriptions-item>
                   </a-descriptions>
-                  <a-alert class="image-import-note" :message="$t('message.image.import.root')" type="info" show-icon />
+                  <a-alert class="image-import-note" :message="$t(guidedRbdImage ? 'message.image.import.rbd.root' : 'message.image.import.root')" type="info" show-icon />
                 </section>
                 <section v-if="(resource.nic && resource.nic.length > 0) || isDiskImport || (!isExternalImport && !isDiskImport) || (!selectedVmwareVcenter && !isDiskImport)" v-show="showWizardStage(5)" class="import-form-section">
                   <div class="import-form-section-header">
@@ -675,9 +675,9 @@
                   <a-alert
                     v-if="guidedImage"
                     class="n2k-review-note"
-                    type="info"
+                    :type="guidedRbdImage ? 'warning' : 'info'"
                     show-icon
-                    :message="$t('message.image.import.review')" />
+                    :message="$t(guidedRbdImage ? 'message.image.import.rbd.review' : 'message.image.import.review')" />
                   <a-alert
                     v-if="guidedKvm"
                     class="ablestack-import-alert n2k-review-note"
@@ -937,6 +937,7 @@ export default {
     staged () { return this.wizardStage !== undefined },
     guidedKvm () { return this.staged && this.sourceprovider === 'kvm' },
     guidedImage () { return this.staged && Boolean(this.wizardImage) },
+    guidedRbdImage () { return this.guidedImage && this.wizardImage.storagetype?.toUpperCase() === 'RBD' },
     wizardReviewTitle () {
       if (this.managementRegistration) return 'label.instance.management.review.adopt'
       if (this.guidedImage) return 'label.image.import.review'
@@ -955,9 +956,10 @@ export default {
     },
     imageWizardReview () {
       return [
-        ['label.image.import.source', this.$t('label.image.import.' + this.importsource)],
+        ['label.image.import.source', this.$t('label.image.import.' + (this.guidedRbdImage ? 'rbd' : this.importsource))],
         ['label.storagepool', this.pool.name],
-        ['label.image.import.file', this.wizardImage.path],
+        [this.guidedRbdImage ? 'label.image.import.rbd.image' : 'label.image.import.file', this.wizardImage.path],
+        ...(this.guidedRbdImage ? [['label.state', this.$t('state.stopped')]] : []),
         ['label.format', this.wizardImage.format],
         ['label.image.import.virtual.size', this.$bytesToHumanReadableSize(this.wizardImage.virtualsize)],
         ['label.image.import.location', this.wizardContext?.target],
@@ -1562,15 +1564,16 @@ export default {
         pageSize: options.pageSize,
         details: 'min',
         ...(this.guidedImage ? { zoneid: this.zoneid, storagetype: this.importsource } : {}),
+        ...(this.guidedRbdImage ? { storageid: this.pool.id } : {}),
         response: 'json'
       }).then(response => {
-        this.totalComputeOfferings = response.listserviceofferingsresponse.count
+        this.totalComputeOfferings = response.listserviceofferingsresponse.count || 0
         if (this.totalComputeOfferings === 0) {
           return
         }
         this.computeOfferings = response.listserviceofferingsresponse.serviceoffering
         this.computeOfferings.map(i => { this.offeringsMap[i.id] = i })
-      }).finally(() => {
+      }).catch(error => this.$notifyError(error)).finally(() => {
         this.computeOfferingLoading = false
         this.selectMatchingComputeOffering()
       })
@@ -2232,6 +2235,7 @@ export default {
         this.applySavedSource(params)
         this.updateLoading(true)
         if (this.managementRegistration) return this.submitManagementRegistration(importapi, params)
+        if (this.guidedRbdImage) return this.submitTrackedRegistration(importapi, params)
         const name = params.name
         return new Promise((resolve, reject) => {
           const track = importWorkspaceRequest(this.workspaceOperation)
@@ -2322,10 +2326,14 @@ export default {
         this.updateLoading(false)
         return
       }
-      const request = importWorkspaceRequest('manage-vm')
+      return this.submitTrackedRegistration(command, params)
+    },
+    async submitTrackedRegistration (command, params) {
+      this.managementError = ''
+      const request = importWorkspaceRequest(this.workspaceOperation)
       try {
         const response = await postAPI(command, { ...params, ...request }, { preserveOnFailure: true })
-        const jobId = response.importunmanagedinstanceresponse?.jobid
+        const jobId = response[command.toLowerCase() + 'response']?.jobid
         this.setManagementJob(jobId || request.customjobid)
         await this.resolveManagementJob(!!jobId)
       } catch (error) {
@@ -2350,7 +2358,7 @@ export default {
         const result = poll
           ? await this.$pollJob({
             jobId,
-            title: this.$t('label.instance.management.adopt'),
+            title: this.$t(this.guidedRbdImage ? 'label.import.workspace.image' : 'label.instance.management.adopt'),
             description: this.resource.name,
             loadingMessage: this.$t('label.in.progress'),
             catchMessage: this.$t('error.fetching.async.job.result'),
@@ -2365,13 +2373,28 @@ export default {
         }
         if (result?.jobstatus === 2) {
           this.setManagementJob('')
-          this.managementError = result.jobresult?.errortext || this.$t('message.instance.management.adopt.failed')
+          const detail = result.jobresult?.errortext || ''
+          if (this.guidedRbdImage) {
+            const reason = this.rbdInspectionError(detail)
+            if (reason) {
+              this.updateLoading(false)
+              this.$emit('source-changed', reason)
+              return
+            }
+          }
+          this.managementError = detail || this.$t(this.guidedRbdImage ? 'message.image.import.rbd.failed' : 'message.instance.management.adopt.failed')
           return
         }
       } catch (_) {
         // Keep the request ID so a connection failure does not start another registration.
       }
-      this.managementError = this.$t('message.instance.management.adopt.unknown')
+      this.managementError = this.$t(this.guidedRbdImage ? 'message.image.import.rbd.unknown' : 'message.instance.management.adopt.unknown')
+    },
+    rbdInspectionError (detail) {
+      if (/rbd.+parent snapshot/i.test(detail)) return 'message.image.import.rbd.parent'
+      if (/locked volume|active clients/i.test(detail)) return 'message.image.import.rbd.busy'
+      if (/source changed|already in use|already managed/i.test(detail)) return 'message.image.import.rbd.changed'
+      if (/disk not found|image not found|can't find volume/i.test(detail)) return 'message.image.import.rbd.missing'
     },
     async checkManagementJob () {
       if (!this.managementJob || this.loading) return

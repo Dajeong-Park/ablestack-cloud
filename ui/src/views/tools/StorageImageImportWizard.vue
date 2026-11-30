@@ -26,7 +26,7 @@
     summary-title-key="label.vmware.import.summary"
     split-scroll
     @close="$emit('close')">
-    <div class="image-import-stage" :data-wizard-step="step">
+    <div class="image-import-stage" :class="{ 'image-import-stage--rbd': rbd && step === 2 }" :data-wizard-step="step">
       <a-form v-if="step === 1" layout="vertical">
         <h2 class="resource-create-section-title">{{ $t('label.image.import.source') }}</h2>
         <a-form-item :label="$t('label.migration.source.provider')" required>
@@ -37,10 +37,10 @@
         <a-alert :message="$t('message.image.import.source.' + mode)" show-icon />
         <section class="image-import-section">
           <h2 class="resource-create-section-title">{{ $t('label.image.import.location') }}</h2>
-          <a-form-item v-if="!local" :label="$t('label.image.import.shared.scope')" required>
+          <a-form-item v-if="!local" :label="$t(rbd ? 'label.image.import.rbd.scope' : 'label.image.import.shared.scope')" required>
             <a-radio-group :value="scope" @change="changeScope($event.target.value)">
               <a-radio value="cluster">{{ $t('label.clusterid') }}</a-radio>
-              <a-radio value="zone">{{ $t('label.zoneid') }}</a-radio>
+              <a-radio v-if="!rbd || zoneRbdPools.length" value="zone">{{ $t('label.zoneid') }}</a-radio>
             </a-radio-group>
           </a-form-item>
           <div v-for="(row, index) in fields" :key="index" class="image-import-grid" :class="{ 'image-import-grid--lower': index > 0 }">
@@ -48,9 +48,9 @@
               <a-select
                 :id="'image-import-' + field.key"
                 :value="selection[field.key]"
-                :options="options[field.key].map(resource => ({ label: resource.name, value: resource.id }))"
-                :loading="Boolean(optionRequests[field.key])"
-                :disabled="!lookups[field.key] || Boolean(optionRequests[field.key])"
+                :options="fieldOptions(field.key).map(resource => ({ label: resource.name, value: resource.id }))"
+                :loading="fieldLoading(field.key)"
+                :disabled="fieldDisabled(field.key)"
                 :placeholder="$t(field.label)"
                 show-search
                 option-filter-prop="label"
@@ -65,9 +65,21 @@
             </a-form-item>
           </div>
           <p v-if="zoneScope" class="image-import-choice-note">{{ $t('message.image.import.zone.cluster') }}</p>
+          <a-alert
+            v-if="rbd && rbdCatalogError"
+            show-icon
+            type="error"
+            :message="$t('message.image.import.rbd.unavailable')">
+            <template #action><a-button size="small" @click="loadRbdPools">{{ $t('label.retry') }}</a-button></template>
+          </a-alert>
+          <a-alert
+            v-else-if="rbd && rbdCatalogZone === selection.zone && (!rbdPools.length || (cluster && !eligibleRbdPools.length))"
+            show-icon
+            type="info"
+            :message="$t('message.image.import.rbd.no.pool')" />
         </section>
       </a-form>
-      <section v-else-if="step === 2">
+      <section v-else-if="step === 2 && !rbd">
         <h2 class="resource-create-section-title">{{ $t('label.image.import.check') }}</h2>
         <a-form layout="vertical">
           <a-form-item :label="$t('label.image.import.file')" html-for="image-import-path" required>
@@ -94,6 +106,16 @@
           </div>
         </a-form>
       </section>
+      <RbdRootImagePicker
+        v-if="rbd && pool"
+        v-show="step === 2"
+        :key="pool.id"
+        ref="rbd"
+        :pool-id="pool.id"
+        :active="step === 2"
+        :image="image"
+        @candidate="selectRbdCandidate"
+        @confirmed="image = $event" />
       <ImportUnmanagedInstance
         v-if="image && cluster && pool"
         v-show="step >= 3"
@@ -107,7 +129,7 @@
         :cluster="cluster"
         :host="host || emptyTarget"
         :pool="pool"
-        :importsource="mode"
+        :importsource="rbd ? 'shared' : mode"
         :zoneid="selection.zone"
         hypervisor="kvm"
         :sourceidentity="image.details.SOURCE_IDENTITY"
@@ -115,6 +137,8 @@
         :is-open="true"
         @review-changed="review = $event"
         @loading-changed="submitting = $event"
+        @management-pending="submissionPending = $event"
+        @source-changed="rbdSourceChanged"
         @workspace-changed="$emit('workspace-changed')"
         @submitted="$emit('submitted', $event)" />
     </div>
@@ -131,7 +155,7 @@
       </aside>
     </template>
     <template #submit>
-      <a-button type="primary" :loading="submitting" @click="$refs.configuration?.handleSubmit()">{{ $t('label.vmware.import.start') }}</a-button>
+      <a-button type="primary" :disabled="submissionPending" :loading="submitting" @click="$refs.configuration?.handleSubmit()">{{ $t('label.vmware.import.start') }}</a-button>
     </template>
   </ResourceCreateWizard>
 </template>
@@ -140,6 +164,7 @@
 import { getAPI } from '@/api'
 import ResourceCreateWizard from '@/views/compute/wizard/ResourceCreateWizard.vue'
 import ImportUnmanagedInstance from './ImportUnmanagedInstance.vue'
+import RbdRootImagePicker from './RbdRootImagePicker.vue'
 
 const stageLabels = [
   'label.image.import.source', 'label.image.import.check', 'label.vmware.import.basic',
@@ -161,7 +186,7 @@ const emptyTarget = Object.freeze({})
 
 export default {
   name: 'StorageImageImportWizard',
-  components: { ImportUnmanagedInstance, ResourceCreateWizard },
+  components: { ImportUnmanagedInstance, RbdRootImagePicker, ResourceCreateWizard },
   props: { modes: { type: Array, required: true }, initialZone: String },
   emits: ['close', 'submitted', 'workspace-changed'],
   data () {
@@ -180,11 +205,24 @@ export default {
       inspectionError: '',
       review: [],
       submitting: false,
+      submissionPending: false,
+      rbdCandidate: null,
+      rbdPools: [],
+      rbdCatalogZone: null,
+      rbdCatalogRequest: null,
+      rbdCatalogError: false,
       emptyTarget
     }
   },
   computed: {
     local () { return this.mode === 'local' },
+    rbd () { return this.mode === 'rbd' },
+    zoneRbdPools () { return this.rbdPools.filter(item => item.scope?.toUpperCase() === 'ZONE') },
+    eligibleRbdPools () {
+      return this.zoneScope
+        ? this.zoneRbdPools
+        : this.rbdPools.filter(item => item.scope?.toUpperCase() === 'CLUSTER' && item.clusterid === this.selection.cluster)
+    },
     zoneScope () { return !this.local && this.scope === 'zone' },
     lookups () {
       const { zone, pod, cluster, host } = this.selection
@@ -195,7 +233,7 @@ export default {
           ? { zoneid: zone, podid: this.zoneScope ? undefined : pod, hypervisor: 'KVM', allocationstate: 'Enabled' }
           : null,
         host: this.local && cluster ? { clusterid: cluster, type: 'Routing', state: 'Up' } : null,
-        pool: (this.local ? host : this.zoneScope ? zone : cluster)
+        pool: !this.rbd && (this.local ? host : this.zoneScope ? zone : cluster)
           ? {
             zoneid: zone,
             podid: this.zoneScope ? undefined : pod,
@@ -225,7 +263,7 @@ export default {
     imageSize () { return this.image ? this.$bytesToHumanReadableSize(this.image.virtualsize) : '' },
     resource () {
       if (!this.image) return emptyTarget
-      const name = this.image.path.split('/').pop().replace(/\.(qcow2|raw)$/i, '')
+      const name = this.rbd ? (this.image.name || this.image.path) : this.image.path.split('/').pop().replace(/\.(qcow2|raw)$/i, '')
       return { name }
     },
     targetPath () {
@@ -240,7 +278,7 @@ export default {
           fields: [
             ['label.migration.source.provider', this.$t('label.image.import.' + this.mode)],
             ['label.storagepool', this.pool?.name],
-            ['label.image.import.file', this.image?.path],
+            [this.rbd ? 'label.image.import.rbd.image' : 'label.image.import.file', this.image?.path || this.rbdCandidate?.name],
             ['label.format', this.image?.format],
             ['label.image.import.virtual.size', this.imageSize]
           ]
@@ -258,11 +296,43 @@ export default {
   created () { this.loadOptions('zone') },
   beforeUnmount () {
     this.optionRequests = {}
+    this.rbdCatalogRequest = null
     this.inspection = null
   },
   methods: {
+    fieldOptions (key) {
+      return this.rbd && key === 'pool' ? this.eligibleRbdPools : this.options[key]
+    },
+    fieldLoading (key) {
+      return this.rbd && key === 'pool' ? Boolean(this.rbdCatalogRequest) : Boolean(this.optionRequests[key])
+    },
+    fieldDisabled (key) {
+      if (this.rbd && key === 'pool') return this.fieldLoading(key) || !this.eligibleRbdPools.length
+      return !this.lookups[key] || this.fieldLoading(key)
+    },
     selectedResource (key) {
-      return this.options[key].find(item => item.id === this.selection[key])
+      return this.fieldOptions(key).find(item => item.id === this.selection[key])
+    },
+    async loadRbdPools () {
+      const zoneid = this.selection.zone
+      if (!zoneid || this.rbdCatalogZone === zoneid || this.rbdCatalogRequest) return
+      const token = Symbol('Ceph RBD pools')
+      this.rbdCatalogRequest = token
+      this.rbdCatalogError = false
+      try {
+        const { liststoragepoolsresponse: result } = await getAPI('listStoragePools', {
+          zoneid, listall: true, page: 1, pagesize: 500
+        }, { preserveOnFailure: true })
+        if (this.rbdCatalogRequest !== token) return
+        this.rbdPools = (result?.storagepool || []).filter(item =>
+          item.type?.toUpperCase() === 'RBD' && item.state === 'Up' &&
+          (!item.hypervisor || item.hypervisor.toUpperCase() === 'KVM'))
+        this.rbdCatalogZone = zoneid
+      } catch (_) {
+        if (this.rbdCatalogRequest === token) this.rbdCatalogError = true
+      } finally {
+        if (this.rbdCatalogRequest === token) this.rbdCatalogRequest = null
+      }
     },
     acceptOption (key, item) {
       if (key === 'host') return item.resourcestate === 'Enabled'
@@ -302,7 +372,16 @@ export default {
     select (key, value) {
       if (this.selection[key] === value) return
       this.selection[key] = value
-      if (key === 'cluster' && this.zoneScope) return
+      if (key === 'zone' && this.rbd) {
+        this.scope = 'cluster'
+        this.rbdCatalogZone = this.rbdCatalogRequest = null
+        this.rbdPools = []
+        this.loadRbdPools()
+      }
+      if (key === 'cluster' && this.zoneScope) {
+        if (this.rbd && this.$refs.rbd) this.$refs.rbd.invalidate('')
+        return
+      }
       this.clearAfter(key)
       this.loadAfter(key)
     },
@@ -318,6 +397,10 @@ export default {
     },
     changeMode (mode) {
       this.mode = mode
+      if (this.rbd) {
+        this.scope = 'cluster'
+        this.loadRbdPools()
+      }
       this.clearAfter('zone')
       this.loadAfter('zone')
     },
@@ -326,7 +409,20 @@ export default {
       this.clearAfter('zone')
       this.loadAfter('zone')
     },
+    selectRbdCandidate (candidate) {
+      this.rbdCandidate = candidate
+      this.image = null
+      this.submissionPending = false
+      this.review = []
+    },
+    rbdSourceChanged (message) {
+      if (!this.rbd) return
+      if (this.$refs.rbd) this.$refs.rbd.invalidate(message)
+      this.step = 2
+    },
     clearInspection () {
+      this.rbdCandidate = null
+      this.submissionPending = false
       this.inspection = null
       this.image = null
       this.inspectionError = ''
@@ -388,6 +484,7 @@ export default {
 
 <style scoped>
 .image-import-stage h2 { margin-bottom: 16px; }
+.image-import-stage--rbd { height: 100%; }
 .image-import-section { border-top: 1px solid var(--ui-border); margin-top: 18px; padding-top: 20px; }
 .image-import-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 14px; }
 .image-import-grid--lower { grid-template-columns: repeat(2, minmax(0, 1fr)); }

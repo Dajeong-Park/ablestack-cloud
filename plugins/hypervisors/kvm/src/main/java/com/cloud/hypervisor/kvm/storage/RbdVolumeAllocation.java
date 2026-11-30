@@ -116,9 +116,11 @@ public class RbdVolumeAllocation {
         private final long size;
         private final boolean hasWatchers;
         private final boolean hasParent;
+        private final String sourceKey;
 
-        ImportImage(String identity, long size, boolean hasWatchers, boolean hasParent) {
+        ImportImage(String identity, long size, boolean hasWatchers, boolean hasParent, String sourceKey) {
             this.identity = identity;
+            this.sourceKey = sourceKey;
             this.size = size;
             this.hasWatchers = hasWatchers;
             this.hasParent = hasParent;
@@ -134,6 +136,10 @@ public class RbdVolumeAllocation {
 
         public boolean hasWatchers() {
             return hasWatchers;
+        }
+
+        public String sourceKey() {
+            return sourceKey;
         }
 
         public boolean hasParent() {
@@ -160,8 +166,19 @@ public class RbdVolumeAllocation {
             if (!id.equals(current.get("id").getAsString()) || size != current.get("size").getAsLong()) {
                 throw new CloudRuntimeException("RBD image changed during inspection");
             }
-            return new ImportImage("rbd:" + id, size, active, info.has("parent") && !info.get("parent").isJsonNull());
+            String key = null;
+            try {
+                String fsid = java.util.UUID.fromString(
+                        context.run("ceph", "--conf", context.config.toString(), "--id", context.user, "fsid").trim()).toString();
+                key = "rbd:" + fsid + ":" + pool.getSourceDir() + ":default:" + id;
+            } catch (RuntimeException unavailable) {
+                // Legacy volume inspection remains usable when this client cannot query the FSID.
+            }
+            return new ImportImage("rbd:" + id, size, active, info.has("parent") && !info.get("parent").isJsonNull(), key);
         } catch (IOException | RuntimeException error) {
+            if ("RBD image changed during inspection".equals(error.getMessage())) {
+                throw new CloudRuntimeException(error.getMessage());
+            }
             throw new CloudRuntimeException("Unable to inspect the RBD source or its active clients");
         }
     }

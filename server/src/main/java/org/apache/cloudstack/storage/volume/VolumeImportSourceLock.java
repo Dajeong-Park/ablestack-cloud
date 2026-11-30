@@ -18,6 +18,8 @@
 package org.apache.cloudstack.storage.volume;
 
 import com.cloud.storage.StoragePool;
+import com.cloud.utils.exception.CloudRuntimeException;
+import org.apache.commons.lang3.StringUtils;
 import com.cloud.utils.db.GlobalLock;
 
 import java.nio.charset.StandardCharsets;
@@ -30,5 +32,34 @@ public final class VolumeImportSourceLock {
     public static GlobalLock get(StoragePool pool, String path) {
         UUID lockId = UUID.nameUUIDFromBytes((pool.getUuid() + "/" + path).getBytes(StandardCharsets.UTF_8));
         return GlobalLock.getInternLock("allocation-source-" + lockId);
+    }
+
+    public static RbdLock acquireRbd(String sourceKey) {
+        if (StringUtils.isBlank(sourceKey)) {
+            return new RbdLock(null);
+        }
+        UUID lockId = UUID.nameUUIDFromBytes(sourceKey.getBytes(StandardCharsets.UTF_8));
+        GlobalLock lock = GlobalLock.getInternLock("allocation-rbd-source-" + lockId);
+        if (!lock.lock(30)) {
+            lock.releaseRef();
+            throw new CloudRuntimeException("RBD image source is busy. Retry after the current operation completes.");
+        }
+        return new RbdLock(lock);
+    }
+
+    public static final class RbdLock implements AutoCloseable {
+        private final GlobalLock lock;
+
+        private RbdLock(GlobalLock lock) {
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() {
+            if (lock != null) {
+                lock.unlock();
+                lock.releaseRef();
+            }
+        }
     }
 }
