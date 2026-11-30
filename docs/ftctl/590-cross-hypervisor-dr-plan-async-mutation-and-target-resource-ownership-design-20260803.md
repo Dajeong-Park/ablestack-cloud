@@ -760,3 +760,19 @@ DrTargetMaterializationServiceImplTest
 | 상태 판정 | DB에 기록한 예상 전원 상태로 READY 가능 | Agent 관측 전원 상태와 manifest digest가 일치해야 READY |
 | FTCTL 수신 | 느슨한 target parameter 집합 | versioned manifest v2와 SHA-256/generation 검증 |
 | 정리 | 실패 계획 정리 중 운영 VM/볼륨 삭제 위험 | 실패 계획 참조와 runtime만 분리하고 운영 자원은 보존 |
+
+## 일반 VM 작업과 DR 호출의 경계
+
+Mold는 대기 복제본과 격리 테스트 VM의 일반 변경을 제한한다. 대상이 운영 권한을
+획득하면 평상시 전원 작업을 허용하며, 페일백에 필요한 구성은 보호 관계 종료까지
+유지한다. 일시 중지와 통신 단절은 소유권을 변경하지 않는다.
+
+DR 내부 VM 호출은 Cloud에서 기록한 계획 ID, 실행 ID, VM ID 및 필요한 작업의
+범위를 전달한다. 같은 범위를 VM 작업 큐에서 읽고 소유권, 계획, 실행 유형과 현재
+상태를 다시 확인한다. 일반 API 파라미터나 강제 옵션으로 내부 범위를 지정할 수
+없다. 일반 VM 워커와 DR 실행 접수는 동일한 DB VM 잠금을 사용하며, 여러 VM을
+잠가야 할 때는 ID 오름차순으로 처리한다.
+
+이 내부 범위는 Cloud 작업 큐에만 저장된다. FTCTL Agent는 기존 계획 UUID와 실행
+UUID, 유형 및 소유권 manifest를 사용한다. Cloud의 VM 작업 허용, 사용자 권한 또는
+내부 범위는 Agent의 디스크 쓰기 권한으로 전달되지 않는다.
