@@ -441,8 +441,9 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 return DrAdapterResult.success("FTCTL_DR operation runtime is pending creation",
                         GSON.toJson(details));
             }
+            boolean cloudCleanupPreparing = isPreparingCloudTestCleanup(projectionRun);
             failRunFromProjection(plan, projectionRun, status, runtimeStatus);
-            if (isPreparingCloudTestCleanup(projectionRun)) {
+            if (cloudCleanupPreparing) {
                 return DrAdapterResult.failure(ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT,
                         "Cloud did not finish removing the test VM and volumes before dispatch",
                         GSON.toJson(details));
