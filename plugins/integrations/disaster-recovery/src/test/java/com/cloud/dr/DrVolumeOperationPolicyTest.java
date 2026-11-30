@@ -28,6 +28,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
+import org.apache.cloudstack.context.CallContext;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -48,6 +50,8 @@ import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.storage.dao.VolumeDetailsDao;
+import com.cloud.user.Account;
+import com.cloud.user.User;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 
@@ -74,14 +78,30 @@ public class DrVolumeOperationPolicyTest {
     @InjectMocks private DrVolumeOperationPolicy policy;
     @Mock private VolumeVO volume;
     @Mock private DrPlanVO plan;
+    @Mock private Account account;
 
     @Before
     public void setup() {
+        when(account.getType()).thenReturn(Account.Type.NORMAL);
+        CallContext.register(mock(User.class), account);
         when(volumeDao.findById(VOLUME)).thenReturn(volume);
         when(planDao.findById(PLAN)).thenReturn(plan);
         when(plan.getId()).thenReturn(PLAN);
         when(plan.getUuid()).thenReturn(PLAN_UUID);
         when(plan.getActiveSide()).thenReturn(DrConstants.AUTHORITY_SIDE_SOURCE);
+    }
+
+    @After
+    public void unregisterContext() {
+        CallContext.unregister();
+    }
+
+    @Test
+    public void filtersPlanReferenceByCallerAuthority() {
+        protectDetachedReplica();
+        assertFalse(policy.restrictions(VOLUME).containsKey("plan"));
+        when(account.getType()).thenReturn(Account.Type.ADMIN);
+        assertEquals(PLAN_UUID, policy.restrictions(VOLUME).get("plan"));
     }
 
     @Test
