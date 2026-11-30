@@ -348,6 +348,14 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     "Ignored FTCTL_DR authority status for a different plan", GSON.toJson(authorityDetails));
             return DrAdapterResult.success("Ignored stale FTCTL_DR authority status", GSON.toJson(authorityDetails));
         }
+        // A completed release supersedes an earlier committed cutover.
+        if (authorityStatus.getResult() && isReleasedRuntime(authorityStatus, authorityRuntime)) {
+            cleanupReleasedProjection(plan, authorityStatus, authorityRuntime);
+            reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
+            authorityDetails.addProperty("releaseTerminalCommitted", true);
+            return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
+                    GSON.toJson(authorityDetails));
+        }
         DrCutoverSessionVO reconciledTargetAuthority = reconcileAcknowledgedTargetAuthority(
                 plan, authorityStatus, authorityRuntime);
         if (projectionRun == null && isRemoteKvmToKvmPlan(plan)
@@ -375,13 +383,6 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (reconcileCanceledFailoverPreparation(plan, canceledFailoverRun, authorityRuntime)) {
             authorityDetails.addProperty("canceledFailoverCompensated", true);
             return DrAdapterResult.success("Canceled failover preparation was compensated before status projection",
-                    GSON.toJson(authorityDetails));
-        }
-        if (isReleasedRuntime(authorityStatus, authorityRuntime)) {
-            cleanupReleasedProjection(plan, authorityStatus, authorityRuntime);
-            reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
-            authorityDetails.addProperty("releaseTerminalCommitted", true);
-            return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
                     GSON.toJson(authorityDetails));
         }
         reconcileCheckpointPublication(plan, projectionRun, authorityRuntime, hostId);
@@ -2698,7 +2699,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private JsonObject normalizeReleasedRuntime(DrPlanVO plan, JsonObject runtime) {
         JsonObject released = runtime != null ? runtime.deepCopy() : new JsonObject();
         String activeSide = StringUtils.upperCase(
-                StringUtils.defaultIfBlank(stringValue(released, "active_side"), plan.getActiveSide()),
+                StringUtils.defaultIfBlank(plan.getActiveSide(), stringValue(released, "active_side")),
                 Locale.ROOT);
         if (!StringUtils.equalsAny(activeSide,
                 DrConstants.AUTHORITY_SIDE_SOURCE, DrConstants.AUTHORITY_SIDE_TARGET)) {

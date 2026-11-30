@@ -942,13 +942,19 @@ public class FtctlDrRuntimeProjectionAdapterTest {
 
     @Test
     public void releaseTombstoneConvergesPlanToDisabledUnprotectedWithoutChangingAuthority() {
-        DrPlanVO plan = new DrPlanVO("release-plan", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        DrPlanVO plan = new DrPlanVO("release-plan", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
         plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
         plan.setEngineBindingType(DrConstants.ENGINE_BINDING_TYPE_FTCTL_DR);
         plan.setCoordinatorWorkerHostId(103L);
         plan.setState(DrConstants.PLAN_STATE_FAILED_OVER);
         plan.setAdminState(DrConstants.ADMIN_STATE_ENABLED);
         plan.setActiveSide(DrConstants.AUTHORITY_SIDE_TARGET);
+        Mockito.when(drRemoteAgentClient.isRemoteKvmSource(plan)).thenReturn(true);
+        DrCutoverSessionVO historicalCutover = new DrCutoverSessionVO(plan.getId(), 11L, "disaster", "FAILED_OVER");
+        historicalCutover.setCloudPromotionState("PROMOTED");
+        historicalCutover.setEngineAckState("ACKNOWLEDGED");
+        Mockito.lenient().when(drCutoverSessionDao.findCurrentAuthorityByPlanId(plan.getId()))
+                .thenReturn(historicalCutover);
         DrPlanRuntimeVO planRuntime = new DrPlanRuntimeVO(plan.getId());
         planRuntime.setSchedulerState("RUNNING");
         planRuntime.setSchedulerDesiredState("RUNNING");
@@ -963,7 +969,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                 "\"scheduler_pid_alive\":true,\"active_worker_pid\":1234}");
         String statusJson = "{\"command\":\"dr-status\",\"result\":\"ok\","
                 + "\"plan_uuid\":\"release-plan\",\"state\":\"RELEASED\","
-                + "\"step\":\"release-completed\",\"active_side\":\"TARGET\","
+                + "\"step\":\"release-completed\",\"active_side\":\"SOURCE\","
                 + "\"protection_state\":\"UNPROTECTED\",\"scheduler_state\":\"STOPPED\"}";
         Mockito.when(agentManager.easySend(Mockito.eq(103L), Mockito.any(FtctlDrStatusCommand.class)))
                 .thenAnswer(invocation -> {
@@ -998,6 +1004,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertNull(planRuntime.getTransferPercent());
         JsonObject releasedRuntime = JsonParser.parseString(planRuntime.getStatusJson()).getAsJsonObject();
         Assert.assertEquals("RELEASED", releasedRuntime.get("state").getAsString());
+        Assert.assertEquals("TARGET", releasedRuntime.get("active_side").getAsString());
         Assert.assertEquals("STOPPED", releasedRuntime.get("control_state").getAsString());
         Assert.assertFalse(releasedRuntime.get("scheduler_pid_alive").getAsBoolean());
         Assert.assertFalse(releasedRuntime.has("active_worker_pid"));
