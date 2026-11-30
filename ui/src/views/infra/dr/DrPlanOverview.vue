@@ -70,6 +70,14 @@
       </template>
     </a-alert>
 
+    <a-alert
+      v-if="showProtectionSummary && replicationPaused && !hasCurrentRisk"
+      type="info"
+      show-icon
+      class="cross-dr-risk"
+      :message="$t('message.dr.replication.paused.by.operator')"
+      :description="$t('message.dr.replication.paused.rpo')" />
+
     <dr-run-progress v-if="showProtectionSummary && isActiveRun(currentRun)" :run="currentRun" :runtime="runtime" />
   </div>
 </template>
@@ -81,6 +89,7 @@ import DrRunProgress from '@/components/dr/DrRunProgress.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import {
   isActiveDrRun,
+  isExpectedDrReplicationPause,
   resolveDrPlanState,
   resolveDrPlanSeverity,
   resolveDrReplicationResumeState,
@@ -169,9 +178,9 @@ export default {
         { key: 'currentCycle', label: this.$t('label.dr.current.cycle'), value: this.currentCycleLabel },
         { key: 'baselineState', label: this.$t('label.dr.baseline.state'), value: this.plan.baselinestate },
         { key: 'schedulerState', label: this.$t('label.dr.scheduler.state'), value: this.plan.schedulerstate },
-        { key: 'schedulerHealth', label: this.$t('label.dr.scheduler.health'), value: this.plan.schedulerhealth },
+        { key: 'schedulerHealth', label: this.$t('label.dr.scheduler.health'), value: this.replicationPaused ? this.$t('label.dr.state.paused') : this.plan.schedulerhealth },
         { key: 'replicationActivity', label: this.$t('label.dr.replication.activity'), value: this.plan.replicationactivity },
-        { key: 'replicationResumeState', label: this.$t('label.dr.replication.resume.state'), value: this.replicationResumeState },
+        { key: 'replicationResumeState', label: this.$t('label.dr.replication.resume.state'), value: this.replicationPaused ? this.$t('label.dr.state.paused') : this.replicationResumeState },
         { key: 'workerHeartbeatAt', label: this.$t('label.dr.scheduler.heartbeat'), value: this.plan.workerheartbeatat },
         { key: 'lastSourceCheckpoint', label: this.$t('label.dr.last.source.checkpoint'), value: this.plan.lastsourcecheckpointat },
         { key: 'lastTargetDurable', label: this.$t('label.dr.last.target.durable'), value: this.plan.lasttargetdurableat },
@@ -180,6 +189,9 @@ export default {
         { key: 'schedulerCycleWallDuration', label: this.$t('label.dr.scheduler.cycle.wall.duration'), value: this.formatSeconds(this.plan.schedulercyclewalldurationseconds) },
         { key: 'created', label: this.$t('label.created'), value: this.plan.created }
       ]
+    },
+    replicationPaused () {
+      return isExpectedDrReplicationPause(this.plan)
     },
     effectiveState () {
       return resolveDrPlanState(this.plan, this.currentRun)

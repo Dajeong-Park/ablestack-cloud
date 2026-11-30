@@ -3678,6 +3678,66 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void acknowledgedPauseWithDeadWorkerKeepsDurableCheckpointAndReportsPause() {
+        DrPlanRuntimeVO authority = projectPausedScheduler("PAUSED", "PAUSED", "DEAD", null);
+        Assert.assertEquals("PAUSED", authority.getSchedulerState());
+        Assert.assertEquals("PAUSED", authority.getSchedulerHealthState());
+        Assert.assertEquals(DrConstants.PLAN_STATE_PAUSED, authority.getProtectionState());
+        Assert.assertEquals("OVERDUE", authority.getFreshnessState());
+        Assert.assertTrue(authority.getRpoAgeSeconds() >= 600L);
+        Assert.assertNotNull(authority.getLastTargetDurableAt());
+        Assert.assertFalse(authority.isSchedulerPidAlive());
+    }
+
+    @Test
+    public void deadWorkerWhileReplicationIsRequestedRemainsAnError() {
+        DrPlanRuntimeVO authority = projectPausedScheduler("RUNNING", "RUNNING", "DEAD", null);
+        Assert.assertEquals("DEAD", authority.getSchedulerHealthState());
+        Assert.assertEquals(DrConstants.PLAN_STATE_ERROR, authority.getProtectionState());
+    }
+
+    @Test
+    public void acknowledgedPauseKeepsSeparateRuntimeError() {
+        DrPlanRuntimeVO authority = projectPausedScheduler("PAUSED", "PAUSED", "DEAD", "DR_EXAMPLE_FAILURE");
+        Assert.assertEquals("DEAD", authority.getSchedulerHealthState());
+        Assert.assertEquals(DrConstants.PLAN_STATE_ERROR, authority.getProtectionState());
+        Assert.assertEquals("DR_EXAMPLE_FAILURE", authority.getErrorCode());
+    }
+
+    @Test
+    public void resumePendingAcknowledgementDoesNotNormalizeDeadWorkerAsPaused() {
+        DrPlanRuntimeVO authority = projectPausedScheduler("RUNNING_PENDING_ACK", "PAUSED", "DEAD", null);
+        Assert.assertEquals("DEAD", authority.getSchedulerHealthState());
+        Assert.assertEquals(DrConstants.PLAN_STATE_ERROR, authority.getProtectionState());
+    }
+
+    private DrPlanRuntimeVO projectPausedScheduler(String controlState, String schedulerState,
+            String schedulerHealth, String errorCode) {
+        DrPlanVO plan = new DrPlanVO("pause-projection-plan", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        ReflectionTestUtils.setField(plan, "id", 53L);
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_SOURCE);
+        plan.setRpoSeconds(300);
+        DrPlanRuntimeVO authority = new DrPlanRuntimeVO(plan.getId());
+        ReflectionTestUtils.setField(authority, "id", 54L);
+        authority.setLastTargetDurableAt(Date.from(java.time.Instant.now().minusSeconds(601)));
+        JsonObject runtime = new JsonObject();
+        runtime.addProperty("scheduler_state", schedulerState);
+        runtime.addProperty("scheduler_desired_state", "RUNNING");
+        runtime.addProperty("scheduler_health", schedulerHealth);
+        runtime.addProperty("control_state", controlState);
+        runtime.addProperty("cycle_state", "IDLE");
+        runtime.addProperty("protection_state", "PAUSED".equals(schedulerState) ? "PAUSED" : "READY");
+        if (errorCode != null) {
+            runtime.addProperty("error_code", errorCode);
+        }
+        FtctlDrStatusAnswer status = new FtctlDrStatusAnswer(
+                new FtctlDrStatusCommand(plan.getUuid(), null, FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY), true, "ok");
+        Mockito.when(drPlanRuntimeDao.findByPlanId(plan.getId())).thenReturn(authority);
+        ReflectionTestUtils.invokeMethod(adapter, "projectProtectionAuthority", plan, null, status, runtime);
+        return authority;
+    }
+
+    @Test
     public void refreshPlanProjectionAcceptsLowerSequenceFromNewSchedulerLeaseEpoch() {
         DrPlanVO plan = new DrPlanVO("ftctl-dr-plan", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
         plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
