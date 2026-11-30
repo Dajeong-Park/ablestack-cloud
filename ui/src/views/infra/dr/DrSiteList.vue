@@ -220,7 +220,7 @@
                   :pagination="healthCheckPagination"
                   @change="changeHealthPage">
                   <template #emptyText>
-                    <a-empty v-if="healthHistoryLoaded && !healthCheckLoading && !healthHistoryError" :description="$t('message.dr.site.health.history.empty')" />
+                    <Empty :image="emptyTableImage" v-if="healthHistoryLoaded && !healthCheckLoading && !healthHistoryError" :description="$t('message.dr.site.health.history.empty')" />
                   </template>
                   <template #bodyCell="{ column, text }">
                     <template v-if="column.key === 'healthstate'">
@@ -275,7 +275,7 @@
           @row-context="openListContextMenu"
           :multiple="false">
           <template #emptyText>
-            <a-empty v-if="siteListLoaded && !loading && !listLoadError" :description="$t('message.dr.site.list.empty')" />
+            <Empty :image="emptyTableImage" v-if="siteListLoaded && !loading && !listLoadError" :description="$t('message.dr.site.list.empty')" />
           </template>
           <template #customFilterDropdown>
             <div style="padding: 8px" class="filter-dropdown">
@@ -516,7 +516,7 @@
 import scrollActivity, { tabScrollSelector } from '@/utils/scrollActivity'
 import MoldListTable from '@/components/view/MoldListTable'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
-import { notification } from 'ant-design-vue'
+import { Empty, notification } from 'ant-design-vue'
 import ActionButton from '@/components/view/ActionButton'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import DrFormModal from '@/components/dr/DrFormModal.vue'
@@ -559,6 +559,7 @@ export default {
     DrResourceInfoCard,
     DrResourceActionMenu,
     DrResourceContextMenu,
+    Empty,
     GlobalOutlined,
     ResourceLayout,
     SearchFilter,
@@ -651,6 +652,7 @@ export default {
       ]
     },
     tabScrollSelector () { return tabScrollSelector },
+    emptyTableImage () { return Empty.PRESENTED_IMAGE_SIMPLE },
     hasListApi () {
       return 'listDrSites' in this.$store.getters.apis
     },
@@ -1511,6 +1513,7 @@ export default {
             title: this.$t('label.dr.site.delete'),
             description: site.name || site.id || ''
           })).then(() => {
+            this.sites = this.sites.filter(record => record.id !== site.id)
             notification.success({
               message: this.$t('label.dr.site.delete'),
               description: site.name || site.id || this.$t('label.success')
