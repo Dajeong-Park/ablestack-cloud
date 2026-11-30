@@ -57,9 +57,14 @@ import DrRunProgress from '@/components/dr/DrRunProgress.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import { listDrRuns } from '@/api/dr'
 import { drOperationProgress } from '@/utils/drProgress'
+import { isActiveDrRun } from '@/utils/dr/planState'
 
 export default {
-  mixins: [listRefreshMixin(['fetchData'], { interval: 5000, active: vm => !!vm.planId })],
+  mixins: [listRefreshMixin(['fetchData'], {
+    interval: 5000,
+    active: vm => !!vm.planId && (vm.listRefreshFailed || vm.runs.some(isActiveDrRun)),
+    scopeKey: vm => [vm.planId, vm.refreshKey, vm.$store.getters.userInfo?.id]
+  })],
   name: 'DrRunsTab',
   components: {
     DrRunProgress,
@@ -69,16 +74,16 @@ export default {
     planId: {
       type: String,
       required: true
+    },
+    refreshKey: {
+      type: Number,
+      default: 0
     }
   },
   data () {
     return {
       loading: false,
       runs: [],
-      pollTimer: null,
-      pollDisposed: false,
-      pollInFlight: false,
-      pollIntervalMs: 5000,
       columns: [
         { key: 'id', title: this.$t('label.id'), dataIndex: 'id' },
         { key: 'runtype', title: this.$t('label.dr.run.type'), dataIndex: 'runtype' },
@@ -93,6 +98,10 @@ export default {
   },
   watch: {
     planId () {
+      this.runs = []
+      this.fetchData()
+    },
+    refreshKey () {
       this.fetchData()
     }
   },
@@ -106,7 +115,7 @@ export default {
         return Promise.resolve()
       }
       const request = this.listRequestToken('fetchData')
-      this.loading = !request.loaded
+      this.loading = !request.loaded && this.runs.length === 0
       return listDrRuns({ planid: this.planId }).then(result => {
         if (!this.isListRequestCurrent('fetchData', request)) return
         this.runs = result.items || []
@@ -119,15 +128,9 @@ export default {
         if (this.isListRequestCurrent('fetchData', request)) this.loading = false
       })
     },
-    isActiveRun (run) {
-      return ['QUEUED', 'DISPATCHING', 'ACCEPTED', 'RUNNING', 'CANCEL_REQUESTED'].includes(String(run?.state || '').toUpperCase())
-    },
     progressValue (run) {
       const progress = drOperationProgress(run)
       return progress > 0 ? progress : null
-    },
-    hasActiveRun () {
-      return this.runs.some(run => this.isActiveRun(run))
     }
   }
 }
