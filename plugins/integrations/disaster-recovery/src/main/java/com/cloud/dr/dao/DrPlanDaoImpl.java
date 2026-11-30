@@ -36,7 +36,14 @@ public class DrPlanDaoImpl extends GenericDaoBase<DrPlanVO, Long> implements DrP
     private final SearchBuilder<DrPlanVO> activeByStateSearch;
     private final SearchBuilder<DrPlanVO> activeFilteredSearch;
 
+    private final SearchBuilder<DrPlanVO> bySourceExternalRef;
+
     public DrPlanDaoImpl() {
+        bySourceExternalRef = createSearchBuilder();
+        bySourceExternalRef.and("sourceExternalRef", bySourceExternalRef.entity().getSourceExternalRef(), SearchCriteria.Op.EQ);
+        bySourceExternalRef.and("removed", bySourceExternalRef.entity().getRemoved(), SearchCriteria.Op.NULL);
+        bySourceExternalRef.done();
+
         activeSearch = createSearchBuilder();
         activeSearch.and("removed", activeSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
         activeSearch.done();
@@ -160,5 +167,12 @@ public class DrPlanDaoImpl extends GenericDaoBase<DrPlanVO, Long> implements DrP
             }
         }
         return count;
+    }
+
+    @Override
+    public List<DrPlanVO> listActiveBySourceExternalRef(String sourceExternalRef) {
+        SearchCriteria<DrPlanVO> criteria = bySourceExternalRef.create();
+        criteria.setParameters("sourceExternalRef", sourceExternalRef);
+        return listBy(criteria);
     }
 }

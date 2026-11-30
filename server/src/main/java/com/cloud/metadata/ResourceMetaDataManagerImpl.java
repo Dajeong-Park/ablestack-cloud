@@ -52,6 +52,7 @@ import org.springframework.stereotype.Component;
 import com.cloud.dc.dao.DataCenterDetailsDao;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.EventTypes;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.network.dao.NetworkDetailsDao;
 import com.cloud.server.ResourceMetaDataService;
@@ -179,6 +180,10 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
     @DB
     @ActionEvent(eventType = EventTypes.EVENT_RESOURCE_DETAILS_CREATE, eventDescription = "creating resource meta data")
     public boolean addResourceMetaData(final String resourceId, final ResourceObjectType resourceType, final Map<String, String> details, final boolean forDisplay) {
+        if ((resourceType == ResourceObjectType.Volume || resourceType == ResourceObjectType.UserVm)
+                && details.keySet().stream().anyMatch(DrVolumeOperationGuard::isSourceProtectionDetail)) {
+            throw new InvalidParameterValueException("DR source volume protection metadata is reserved");
+        }
         if (resourceType == ResourceObjectType.PublicIpAddress && details.keySet().stream()
                 .anyMatch(com.cloud.network.router.RouterPublicMacManager.DETAIL::equalsIgnoreCase)) {
             throw new InvalidParameterValueException("Router Public MAC receipts are managed by the network service");
@@ -233,6 +238,12 @@ public class ResourceMetaDataManagerImpl extends ManagerBase implements Resource
         }
 
         DetailDaoHelper newDetailDaoHelper = new DetailDaoHelper(resourceType);
+        if ((resourceType == ResourceObjectType.Volume || resourceType == ResourceObjectType.UserVm)
+                && (DrVolumeOperationGuard.isSourceProtectionDetail(key)
+                        || key == null && newDetailDaoHelper.getDetailsMap(id, null).keySet().stream()
+                                .anyMatch(DrVolumeOperationGuard::isSourceProtectionDetail))) {
+            throw new InvalidParameterValueException("DR source volume protection metadata cannot be removed through the metadata API");
+        }
         if ((key != null && (key.startsWith("migration.disk.controller.")||key.startsWith("migration.guest.config.")))
                 || (key == null
                         && newDetailDaoHelper.getDetailsMap(id, null).keySet().stream()

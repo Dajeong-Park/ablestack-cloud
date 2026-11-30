@@ -59,16 +59,19 @@ public class DrTargetResourceOwnershipService {
 
     public DrTargetResourceClaimVO claimVolume(DrPlanVO plan, DrReplicaVO replica, DrReplicaDiskVO disk,
             DrRunVO run, VolumeVO volume, String locator) {
-        assertVolumeOwnedBy(plan, replica, disk, volume);
-        String locatorHash = sha256(StringUtils.defaultString(locator));
-        DrTargetResourceClaimVO claim = claim(plan, replica, disk, run, "VOLUME", volume.getId(),
-                volume.getUuid(), locatorHash, "TARGET_DISK:" + disk.getId());
-        disk.setTargetClaimId(claim.getId());
-        disk.setArtifactUuid(StringUtils.defaultIfBlank(disk.getArtifactUuid(), volume.getUuid()));
-        disk.setLocatorHash(locatorHash);
-        disk.markUpdated();
-        replicaDiskDao.update(disk.getId(), disk);
-        return claim;
+        List<Long> vmIds = volume.getInstanceId() == null ? Collections.emptyList() : List.of(volume.getInstanceId());
+        try (var guard = DrVmOperationLocks.lockResources(vmIds, List.of(volume.getId()))) {
+            assertVolumeOwnedBy(plan, replica, disk, volume);
+            String locatorHash = sha256(StringUtils.defaultString(locator));
+            DrTargetResourceClaimVO claim = claim(plan, replica, disk, run, "VOLUME", volume.getId(),
+                    volume.getUuid(), locatorHash, "TARGET_DISK:" + disk.getId());
+            disk.setTargetClaimId(claim.getId());
+            disk.setArtifactUuid(StringUtils.defaultIfBlank(disk.getArtifactUuid(), volume.getUuid()));
+            disk.setLocatorHash(locatorHash);
+            disk.markUpdated();
+            replicaDiskDao.update(disk.getId(), disk);
+            return claim;
+        }
     }
 
     public void assertVmOwnedBy(DrPlanVO plan, DrReplicaVO replica, UserVmVO vm) {

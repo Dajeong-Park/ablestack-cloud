@@ -37,6 +37,7 @@ import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrSiteCredentialService;
 import com.cloud.dr.DrSiteVO;
 import com.cloud.dr.dao.DrSiteDao;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.inventory.DrMoldInventoryClient;
 import com.cloud.host.HostVO;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -196,6 +197,27 @@ public class DrRemoteAgentClient {
         command.setSourceVmUuid(plan.getSourceExternalRef());
         command.setWait(30);
         return execute(plan, "CANCEL", command, workerHostUuid, FtctlDrCancelAnswer.class);
+    }
+
+    public void releaseSourceVolumes(DrPlanVO plan, String releaseRunUuid) {
+        if (!isRemoteKvmSource(plan)) {
+            return;
+        }
+        DrSiteVO site = drSiteDao.findById(plan.getSourceSiteId());
+        try (DrResolvedSiteCredential credential = drSiteCredentialService.resolveCredential(site)) {
+            if (credential == null || !credential.hasSecrets()) {
+                throw new CloudRuntimeException("Remote source site credentials are unavailable for volume release");
+            }
+            JsonObject request = new JsonObject();
+            request.addProperty("planUuid", plan.getUuid());
+            request.addProperty("sourceVmUuid", plan.getSourceExternalRef());
+            request.addProperty("releaseRunUuid", releaseRunUuid);
+            JsonObject response = drMoldInventoryClient.executeSiteAgentCommand(credential,
+                    DrVolumeOperationGuard.RELEASE_REMOTE_SOURCE, GSON.toJson(request), null);
+            if (response == null || !"true".equalsIgnoreCase(firstString(response, "result"))) {
+                throw new CloudRuntimeException("Remote source volume release was not acknowledged");
+            }
+        }
     }
 
     public String ensureSourceVmPowerState(DrPlanVO plan, boolean poweredOn) {

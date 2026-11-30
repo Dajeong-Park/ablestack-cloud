@@ -116,6 +116,8 @@ import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventTypes;
 import com.cloud.event.EventVO;
 import com.cloud.event.UsageEventUtils;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard.Operation;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.exception.ResourceAllocationException;
@@ -405,6 +407,12 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         }
         Account caller = CallContext.current().getCallingAccount();
         _accountMgr.checkAccess(caller, null, true, snapshot);
+        try (var drGuard = DrVolumeOperationGuard.enter(snapshot.getVolumeId(), null, Operation.REVERT)) {
+            return revertSnapshotUnderDrGuard(snapshotId, snapshot, caller);
+        }
+    }
+
+    private Snapshot revertSnapshotUnderDrGuard(Long snapshotId, SnapshotVO snapshot, Account caller) {
         VolumeVO volume = _volsDao.findById(snapshot.getVolumeId());
         if (volume != null) { _accountMgr.checkAccess(caller, null, true, volume); }
         UserVmVO vm = volume == null || volume.getInstanceId() == null ? null : _vmDao.findById(volume.getInstanceId());
@@ -532,6 +540,12 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
 
         // does the caller have the authority to act on this volume
         _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, volume);
+        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.SNAPSHOT)) {
+            return createSnapshotUnderDrGuard(volumeId, policyId, snapshotId, snapshotOwner, volume);
+        }
+    }
+
+    private Snapshot createSnapshotUnderDrGuard(Long volumeId, Long policyId, Long snapshotId, Account snapshotOwner, VolumeInfo volume) {
 
         SnapshotInfo snapshot = snapshotFactory.getSnapshotOnPrimaryStore(snapshotId);
         if (snapshot == null) {
@@ -2828,6 +2842,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         if (volume == null) { throw new InvalidParameterValueException("SOURCE_VOLUME_UNAVAILABLE: Unable to find snapshot source volume"); }
         // Check ownership before exposing source constraints or allocating anything.
         _accountMgr.checkAccess(caller, null, true, volume);
+        DrVolumeOperationGuard.check(volumeId, null, Operation.SNAPSHOT);
         validateNoBackupActivityOrHistoryForVolumeSnapshot(volumeId, "create snapshot");
         supportedByHypervisor(volume, isFromVmSnapshot);
         SnapshotPolicyVO policy = resolveSnapshotPolicy(policyId, volume);

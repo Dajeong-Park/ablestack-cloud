@@ -17,6 +17,7 @@
 
 package com.cloud.dr.cluster;
 
+import java.util.Collection;
 import java.util.Map;
 
 import com.cloud.utils.component.Adapter;
@@ -35,6 +36,27 @@ public interface DisasterRecoveryHelper extends Adapter {
     default DrVmOperationGuard.RunnableScope enterVmOperation(long vmId, DrVmOperationGuard.Operation operation, DrVmOperationGuard.Grant grant) {
         checkVmOperation(vmId, operation, grant);
         return () -> { };
+    }
+
+    default void checkVolumeOperation(long volumeId, Long vmId, DrVolumeOperationGuard.Operation operation,
+            DrVolumeOperationGuard.CleanupGrant grant) {
+    }
+
+    default Map<String, String> getVolumeOperationRestrictions(long volumeId) {
+        return Map.of();
+    }
+
+    default DrVmOperationGuard.RunnableScope enterVolumeOperation(long volumeId, Long vmId,
+            DrVolumeOperationGuard.Operation operation, DrVolumeOperationGuard.CleanupGrant grant) {
+        checkVolumeOperation(volumeId, vmId, operation, grant);
+        return () -> { };
+    }
+
+    default DrVmOperationGuard.RunnableScope enterVmDiskOperation(long vmId, Collection<Long> volumeIds, DrVolumeOperationGuard.Operation operation) {
+        return () -> { };
+    }
+
+    default void recordRemoteSourceVolumeProtection(String planUuid, String sourceVmUuid, boolean release, boolean required) {
     }
 
 }

@@ -203,6 +203,7 @@ import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventTypes;
 import com.cloud.event.UsageEventUtils;
 import com.cloud.event.UsageEventVO;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.AffinityConflictException;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.ConcurrentOperationException;
@@ -725,6 +726,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     protected void advanceExpunge(VMInstanceVO vm) throws ResourceUnavailableException, OperationTimedoutException, ConcurrentOperationException {
         if (isVmDestroyed(vm)) {
             return;
+        }
+
+        if (vm.getType() == VirtualMachine.Type.User) {
+            try (var drGuard = DrVolumeOperationGuard.enterVm(vm.getId(), null, DrVolumeOperationGuard.Operation.EXPUNGE)) {
+                // Validation is performed by acquiring the scope.
+            }
         }
 
         if (HypervisorType.External.equals(vm.getHypervisorType())) {
@@ -2841,11 +2848,24 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         logger.debug("Destroying vm {}, expunge flag {}", vm, (expunge ? "on" : "off"));
 
+        // Stopping may wait on a VM worker on another thread. Validate before
+        // dispatch, then hold the disk scope through the destructive changes.
+        try (var drGuard = vm.getType() == VirtualMachine.Type.User
+                ? DrVolumeOperationGuard.enterVm(vm.getId(), null, DrVolumeOperationGuard.Operation.DESTROY) : null) {
+            // Validation is performed by acquiring the scope.
+        }
         advanceStop(vmUuid, VmDestroyForcestop.value());
+        try (var drGuard = vm.getType() == VirtualMachine.Type.User
+                ? DrVolumeOperationGuard.enterVm(vm.getId(), null, DrVolumeOperationGuard.Operation.DESTROY) : null) {
+            destroyStoppedVm(vm, expunge);
+        }
+    }
 
-        deleteVMSnapshots(vm, expunge);
+    private void destroyStoppedVm(VMInstanceVO vmToDestroy, boolean expunge) {
+        String vmUuid = vmToDestroy.getUuid();
+        deleteVMSnapshots(vmToDestroy, expunge);
 
-        gpuService.deallocateAllGpuDevicesForVm(vm.getId());
+        gpuService.deallocateAllGpuDevicesForVm(vmToDestroy.getId());
 
         Transaction.execute(new TransactionCallbackWithExceptionNoReturn<CloudRuntimeException>() {
             @Override

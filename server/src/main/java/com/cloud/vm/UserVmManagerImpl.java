@@ -278,6 +278,7 @@ import com.cloud.domain.dao.DomainDao;
 import com.cloud.dr.cluster.DisasterRecoveryHelper;
 import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventTypes;
@@ -10030,6 +10031,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     public UserVm restoreVMInternal(Account caller, UserVmVO vm, Long newTemplateId, Long rootDiskOfferingId, boolean expunge, Map<String, String> details) throws InsufficientCapacityException, ResourceUnavailableException, ResourceAllocationException {
         checkFastCloneOperationAllowed(vm.getId(), "restore");
+        for (VolumeVO root : _volsDao.findByInstanceAndType(vm.getId(), Volume.Type.ROOT)) {
+            DrVolumeOperationGuard.check(root.getId(), vm.getId(), DrVolumeOperationGuard.Operation.REPLACE_ROOT);
+        }
         return _itMgr.restoreVirtualMachine(vm.getId(), newTemplateId, rootDiskOfferingId, expunge, details);
     }
 

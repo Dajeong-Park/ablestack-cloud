@@ -2667,6 +2667,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (StringUtils.isNotBlank(statusJson)) {
             releasedRuntime = normalizeReleasedRuntime(plan, parseObject(statusJson));
         }
+        DrRunVO release = drRunDao.findActiveByPlanId(plan.getId());
+        if (release != null && DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType()) && drRemoteAgentClient != null) {
+            drRemoteAgentClient.releaseSourceVolumes(plan, release.getUuid());
+        }
         String runtimeJson = compactRuntimeStatusJson(GSON.toJson(releasedRuntime));
         JsonObject terminalRuntime = releasedRuntime;
         Transaction.execute(new TransactionCallback<Void>() {

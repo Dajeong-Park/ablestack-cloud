@@ -156,6 +156,8 @@ import com.cloud.domain.dao.DomainDao;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.EventTypes;
 import com.cloud.event.UsageEventUtils;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard.Operation;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InvalidParameterValueException;
@@ -1369,6 +1371,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         /* Does the caller have authority to act on this volume? */
         _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, volume);
+        DrVolumeOperationGuard.check(volume.getId(), null, Operation.RESIZE);
 
         ablestackBackupOperationGuard.checkVolumeOperation(volume, "resize the volume");
 
@@ -1740,6 +1743,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
     private VolumeVO orchestrateResizeVolume(long volumeId, long currentSize, long newSize, Long newMinIops, Long newMaxIops, Integer newHypervisorSnapshotReserve, Long newDiskOfferingId,
                                              boolean shrinkOk) {
+        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.RESIZE)) {
+            return orchestrateResizeVolumeUnderDrGuard(volumeId, currentSize, newSize, newMinIops, newMaxIops,
+                    newHypervisorSnapshotReserve, newDiskOfferingId, shrinkOk);
+        }
+    }
+
+    private VolumeVO orchestrateResizeVolumeUnderDrGuard(long volumeId, long currentSize, long newSize, Long newMinIops, Long newMaxIops, Integer newHypervisorSnapshotReserve, Long newDiskOfferingId,
+                                             boolean shrinkOk) {
         validateAllocationMutationSize(volumeId, newDiskOfferingId, currentSize, newSize);
         VolumeVO volume = _volsDao.findById(volumeId);
         UserVmVO userVm = _userVmDao.findById(volume.getInstanceId());
@@ -2074,7 +2085,18 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VOLUME_DESTROY, eventDescription = "destroying a volume")
     public Volume destroyVolume(long volumeId, Account caller, boolean expunge, boolean forceExpunge, Boolean enforceResourceLimitOnDisplayFalse) {
-        VolumeVO volume = retrieveAndValidateVolume(volumeId, caller);
+        VolumeVO volume = _volsDao.findById(volumeId);
+        if (volume != null) {
+            _accountMgr.checkAccess(caller, null, true, volume);
+        }
+        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, expunge ? Operation.EXPUNGE : Operation.DESTROY)) {
+            return destroyVolumeUnderDrGuard(retrieveAndValidateVolume(volumeId, caller), caller, expunge, forceExpunge,
+                    enforceResourceLimitOnDisplayFalse);
+        }
+    }
+
+    private Volume destroyVolumeUnderDrGuard(VolumeVO volume, Account caller, boolean expunge, boolean forceExpunge,
+            Boolean enforceResourceLimitOnDisplayFalse) {
 
         validateDestroyVolume(volume, caller, expunge, forceExpunge);
 
@@ -2115,7 +2137,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VOLUME_DESTROY, eventDescription = "destroying a volume")
     public void destroyVolume(long volumeId) {
-        volService.destroyVolume(volumeId);
+        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.DESTROY)) {
+            volService.destroyVolume(volumeId);
+        }
     }
 
     @Override
@@ -2356,6 +2380,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
     @Override
     public Volume changeDiskOfferingForVolumeInternal(Long volumeId, Long newDiskOfferingId, Long newSize, Long newMinIops, Long newMaxIops, boolean autoMigrateVolume, boolean shrinkOk) throws ResourceAllocationException {
+        DrVolumeOperationGuard.check(volumeId, null, Operation.RESIZE);
         validateAllocationMutation(volumeId, newDiskOfferingId, "change disk offering");
 
         VolumeVO volume = _volsDao.findById(volumeId);
@@ -2910,7 +2935,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Volume orchestrateAttachVolumeToVM(Long vmId, Long volumeId, Long deviceId) {
-        try (org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId)) {
+        try (org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId);
+             var drGuard = DrVolumeOperationGuard.enter(volumeId, vmId, Operation.ATTACH)) {
             backupVolumeGuard.checkWorker(vmId);
             VolumeInfo volumeToAttach = volFactory.getVolume(volumeId);
 
@@ -3167,6 +3193,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         VolumeInfo volumeToAttach = getAndCheckVolumeInfo(volumeId);
 
         UserVmVO vm = getAndCheckUserVmVO(vmId, volumeToAttach, allowAttachOnRestoring);
+        DrVolumeOperationGuard.check(volumeId, vmId, Operation.ATTACH);
 
         if (!allowAttachForSharedFS && UserVmManager.SHAREDFSVM.equals(vm.getUserVmType())) {
             throw new InvalidParameterValueException("Can't attach a volume to a Shared FileSystem Instance");
@@ -3661,6 +3688,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         // Permissions check
         _accountMgr.checkAccess(caller, null, true, volume);
+        DrVolumeOperationGuard.check(volume.getId(), vmId, Operation.DETACH);
 
         // Check that the volume is currently attached to a VM
         if (vmId == null) {
@@ -3803,7 +3831,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Volume orchestrateDetachVolumeFromVM(long vmId, long volumeId, boolean ablestackVmRemoval) {
-        try (org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId)) {
+        try (org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId);
+             var drGuard = DrVolumeOperationGuard.enter(volumeId, vmId, Operation.DETACH)) {
             if (ablestackVmRemoval) {
                 ablestackBackupVmRemovalGuard.checkVmRemoval(vmId);
             } else {
@@ -4079,6 +4108,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         _accountMgr.checkAccess(caller, null, true, vol);
+        DrVolumeOperationGuard.check(volumeId, null, Operation.MIGRATE);
         ablestackBackupOperationGuard.checkVolumeOperation(vol, "migrate the volume");
         com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(_volsDetailsDao.listDetailsKeyPairs(vol.getId()), "migrate");
 
@@ -4514,6 +4544,12 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Volume orchestrateMigrateVolume(VolumeVO volume, StoragePool destPool, boolean liveMigrateVolume, DiskOfferingVO newDiskOffering) {
+        try (var drGuard = DrVolumeOperationGuard.enter(volume.getId(), null, Operation.MIGRATE)) {
+            return orchestrateMigrateVolumeUnderDrGuard(volume, destPool, liveMigrateVolume, newDiskOffering);
+        }
+    }
+
+    private Volume orchestrateMigrateVolumeUnderDrGuard(VolumeVO volume, StoragePool destPool, boolean liveMigrateVolume, DiskOfferingVO newDiskOffering) {
         Volume newVol = null;
         try {
             if (liveMigrateVolume) {
@@ -4809,6 +4845,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     private Snapshot orchestrateTakeVolumeSnapshot(Long volumeId, Long policyId, Long snapshotId, Account account,
         boolean quiescevm, Snapshot.LocationType locationType, boolean asyncBackup, List<Long> zoneIds, List<Long> poolIds)
             throws ResourceAllocationException {
+        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.SNAPSHOT)) {
+            return takeVolumeSnapshotUnderDrGuard(volumeId, policyId, snapshotId, account, quiescevm, locationType, asyncBackup, zoneIds, poolIds);
+        }
+    }
+
+    private Snapshot takeVolumeSnapshotUnderDrGuard(Long volumeId, Long policyId, Long snapshotId, Account account,
+        boolean quiescevm, Snapshot.LocationType locationType, boolean asyncBackup, List<Long> zoneIds, List<Long> poolIds)
+            throws ResourceAllocationException {
 
         VolumeInfo volume = volFactory.getVolume(volumeId);
 
@@ -4847,6 +4891,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Snapshot orchestrateTakeVolumeSnapshot(Long volumeId, Long policyId, Long snapshotId, Account account,
+        boolean quiescevm, Snapshot.LocationType locationType, boolean asyncBackup, List<Long> zoneIds, List<Long> poolIds, boolean backup)
+            throws ResourceAllocationException {
+        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.SNAPSHOT)) {
+            return takeVolumeSnapshotUnderDrGuard(volumeId, policyId, snapshotId, account, quiescevm, locationType, asyncBackup, zoneIds, poolIds, backup);
+        }
+    }
+
+    private Snapshot takeVolumeSnapshotUnderDrGuard(Long volumeId, Long policyId, Long snapshotId, Account account,
         boolean quiescevm, Snapshot.LocationType locationType, boolean asyncBackup, List<Long> zoneIds, List<Long> poolIds, boolean backup)
             throws ResourceAllocationException {
         VolumeInfo volume = volFactory.getVolume(volumeId);
