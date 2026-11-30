@@ -248,7 +248,7 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     }
 
     public void setDrVmOperationRestrictions(Map<String, String> restrictions) {
-        this.drVmOperationRestrictions = restrictions.isEmpty() ? null : restrictions;
+        this.drVmOperationRestrictions = restrictions == null || restrictions.isEmpty() ? null : restrictions;
     }
 
     public String getVolumeMutationBlockedReason() { return volumeMutationBlockedReason; }
