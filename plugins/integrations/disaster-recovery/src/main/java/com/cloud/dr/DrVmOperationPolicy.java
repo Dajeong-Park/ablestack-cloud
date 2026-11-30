@@ -100,7 +100,7 @@ public class DrVmOperationPolicy {
             return Decision.restricted(plan, "OWNERSHIP_NEEDS_RECONCILIATION");
         }
         DrRunVO currentRun = runDao.findActiveByPlanId(plan.getId());
-        if (claim == null && currentRun == null && DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())) {
+        if (currentRun == null && protectionReleased(plan, claim, replica)) {
             return Decision.UNRESTRICTED;
         }
         if (currentRun != null) {
@@ -110,6 +110,23 @@ public class DrVmOperationPolicy {
             return new Decision(plan, null, true, true, "FAILBACK_RESOURCES_PROTECTED");
         }
         return new Decision(plan, null, true, false, "PROTECTED_STANDBY");
+    }
+
+    private boolean protectionReleased(DrPlanVO plan, DrTargetResourceClaimVO claim, DrReplicaVO replica) {
+        if (!DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
+                || !DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())) {
+            return false;
+        }
+        if (claim == null) {
+            return true;
+        }
+        if (replica != null) {
+            return false;
+        }
+        // Older releases could remove the replica but leave the claim unchanged.
+        DrRunVO latest = runDao.findLatestByPlanId(plan.getId());
+        return latest != null && DrConstants.RUN_TYPE_RELEASE.equals(latest.getRunType())
+                && DrConstants.RUN_STATE_SUCCEEDED.equals(latest.getState()) && latest.getCompleted() != null;
     }
 
     private Decision evaluateMaterializingVm(long vmId) {
