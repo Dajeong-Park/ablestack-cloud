@@ -23,7 +23,7 @@
       <a-radio-button value="operations">{{ $t('label.dr.operation.history') }}</a-radio-button>
     </a-radio-group>
     <dr-sync-checkpoints-tab v-if="mode === 'checkpoints'" :planId="planId" />
-    <dr-runs-tab v-else :planId="planId" />
+    <dr-runs-tab v-else :planId="planId" :refreshKey="refreshKey" />
   </div>
 </template>
 
@@ -35,7 +35,8 @@ export default {
   name: 'DrPlanHistoryTab',
   components: { DrRunsTab, DrSyncCheckpointsTab },
   props: {
-    planId: { type: String, required: true }
+    planId: { type: String, required: true },
+    refreshKey: { type: Number, default: 0 }
   },
   data () {
     return {

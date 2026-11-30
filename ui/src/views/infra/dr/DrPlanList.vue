@@ -186,7 +186,7 @@
                   :lastError="protectionView.lasterror || ''" />
               </a-tab-pane>
               <a-tab-pane key="history" :tab="$t('label.dr.history')">
-                <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" />
+                <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" :refreshKey="operationHistoryRefreshKey" />
               </a-tab-pane>
               <a-tab-pane key="events" :tab="$t('label.events')">
                 <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />
@@ -1281,6 +1281,7 @@ export default {
       protectionView: {},
       protectionSnapshot: {},
       protectionRefreshing: false,
+      operationHistoryRefreshKey: 0,
       activeTab: this.normalizeDetailTab(this.$route.query.tab),
       showCreateModal: false,
       showActionModal: false,
@@ -2922,12 +2923,15 @@ export default {
       this.$router.replace({ path: this.$route.path, query: Object.assign({}, this.$route.query, { tab: normalizedTab }) }).catch(() => {})
     },
     requestProtectionRefresh () {
-      if (!this.detailId || !('refreshDrProtectionView' in this.$store.getters.apis)) {
-        this.fetchDetail()
-        return
+      const planId = this.detailId
+      const refreshHistory = () => {
+        if (planId && this.detailId === planId) this.operationHistoryRefreshKey++
+      }
+      if (!planId || !('refreshDrProtectionView' in this.$store.getters.apis)) {
+        return Promise.resolve(this.fetchDetail()).finally(refreshHistory)
       }
       this.protectionRefreshing = true
-      refreshDrProtectionView(this.detailId).then(result => {
+      return refreshDrProtectionView(planId).then(result => {
         if (!result?.jobid) {
           return this.fetchProtectionView({ silent: true })
         }
@@ -2951,6 +2955,7 @@ export default {
         })
       }).finally(() => {
         this.protectionRefreshing = false
+        refreshHistory()
         this.scheduleRuntimePolling()
       })
     },
@@ -3618,6 +3623,7 @@ export default {
           description
         })
         this.applyAcceptedRun(run, plan)
+        if (this.detailId === plan.id) this.operationHistoryRefreshKey++
         this.fetchData()
         return run
       }).catch(error => {
