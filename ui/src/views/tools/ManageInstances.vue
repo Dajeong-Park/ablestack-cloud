@@ -1444,6 +1444,7 @@ export default {
     },
     handleFetchOptionsSuccess (name, param, initial) {
       if (['zones', 'pods', 'clusters', 'hosts', 'pools'].includes(name)) {
+        if (name === 'clusters' && this.guidedKvm && this.isExternal) return
         let paramid = ''
         const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
         if (query[param.field] && _.find(this.options[name], (option) => option.id === query[param.field])) {
@@ -1575,7 +1576,7 @@ export default {
         else this.onTabChange(2)
         return
       }
-      if (this.guidedKvm && this.isExternal) return
+      if (this.guidedKvm && this.isExternal) return this.fetchOptions(this.params.clusters, 'clusters', undefined, initial)
       return this.fetchOptions(this.params.pods, 'pods', undefined, initial)
     },
     onSelectPodId (value, initial) {

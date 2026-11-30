@@ -783,6 +783,7 @@ public class UnmanagedVMsManagerImplTest {
         String vmname = "TestInstance";
         ImportVmCmd cmd = Mockito.mock(ImportVmCmd.class);
         when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getClusterId()).thenReturn(2L);
         when(cmd.getEntityOwnerId()).thenReturn(1L);
         when(cmd.getServiceOfferingId()).thenReturn(1L);
         when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
@@ -795,7 +796,13 @@ public class UnmanagedVMsManagerImplTest {
         when(cmd.getDetails()).thenReturn(new HashMap<>());
         when(cmd.getNicNetworkList()).thenReturn(Map.of("NIC 1", 1L));
         when(cmd.getDataDiskToDiskOfferingList()).thenReturn(new HashMap<>());
+        ClusterVO targetCluster = new ClusterVO(1L, 3L, "Target Cluster");
+        targetCluster.setHypervisorType(Hypervisor.HypervisorType.KVM.toString());
+        when(clusterDao.findById(2L)).thenReturn(targetCluster);
+        // Use an explicit ID distinct from the fixture's default cluster.
+        ReflectionTestUtils.setField(targetCluster, "id", 2L);
         HostVO host = Mockito.mock(HostVO.class);
+        when(host.getClusterId()).thenReturn(2L);
         DeployDestination mockDest = Mockito.mock(DeployDestination.class);
         when(deploymentPlanningManager.planDeployment(any(), any(), any(), any())).thenReturn(mockDest);
         DiskProfile diskProfile = Mockito.mock(DiskProfile.class);
@@ -814,6 +821,23 @@ public class UnmanagedVMsManagerImplTest {
         try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
             unmanagedVMsManager.importVm(cmd);
         }
+        verify(deploymentPlanningManager).planDeployment(any(), Mockito.argThat(plan ->
+                plan.getDataCenterId() == 1L && Long.valueOf(3L).equals(plan.getPodId()) && Long.valueOf(2L).equals(plan.getClusterId())), any(), any());
+    }
+
+    @Test
+    public void testExternalKvmImportRejectsClusterInAnotherZone() {
+        ImportVmCmd cmd = Mockito.mock(ImportVmCmd.class);
+        when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getClusterId()).thenReturn(2L);
+        when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
+        when(cmd.getImportSource()).thenReturn("external");
+        ClusterVO targetCluster = new ClusterVO(2L, 3L, "Other Zone Cluster");
+        targetCluster.setHypervisorType(Hypervisor.HypervisorType.KVM.toString());
+        when(clusterDao.findById(2L)).thenReturn(targetCluster);
+
+        InvalidParameterValueException error = Assert.assertThrows(InvalidParameterValueException.class, () -> unmanagedVMsManager.importVm(cmd));
+        Assert.assertEquals("Select an enabled KVM cluster in the selected zone.", error.getMessage());
     }
 
     private void baseBasicParametersCheckForImportInstance(String name, Long domainId, String accountName) {

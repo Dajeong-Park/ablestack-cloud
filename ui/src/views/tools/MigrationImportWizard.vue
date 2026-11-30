@@ -106,6 +106,13 @@
             </a-form-item>
           </div>
           <p v-if="remoteKvm" class="kvm-import-endpoint">{{ $t('message.kvm.import.placement') }}</p>
+          <a-alert
+            v-if="remoteKvm && zoneId && !optionLoading.clusters && !clusterId"
+            show-icon
+            type="warning"
+            :message="$t('message.kvm.import.target.cluster.unavailable')">
+            <template #action><a-button size="small" @click="$emit('zone-change', zoneId)">{{ $t('label.retry') }}</a-button></template>
+          </a-alert>
         </section>
       </a-form>
       <section v-if="step === 2" class="vmware-import-inventory workspace-list" :aria-label="$t('label.vmware.import.source.vms')">
@@ -162,7 +169,7 @@
         :wizard-context="configurationContext"
         :workspace-operation="workspaceOperation"
         :resource="detail"
-        :cluster="configurationTarget"
+        :cluster="cluster"
         :host="emptyTarget"
         :pool="emptyTarget"
         :importsource="kvm ? kvmSource : provider"
@@ -282,16 +289,14 @@ export default {
       return sshport ? endpoint + ':' + sshport : endpoint
     },
     configurationContext () { return { source: this.sourceName, target: this.targetPath } },
-    configurationTarget () {
-      return this.remoteKvm ? { zoneid: this.zoneId, hypervisortype: 'KVM' } : this.cluster
-    },
     infrastructure () {
       const fields = [
         { key: 'zone', label: 'label.zoneid', value: this.zoneId, options: this.zones, loading: this.optionLoading.zones },
         { key: 'pod', label: 'label.podid', value: this.podId, options: this.pods, loading: this.optionLoading.pods, disabled: !this.zoneId },
         { key: 'cluster', label: 'label.clusterid', value: this.clusterId, options: this.clusters, loading: this.optionLoading.clusters, disabled: !this.podId }
       ]
-      return this.remoteKvm ? fields.slice(0, 1) : fields
+      if (!this.remoteKvm) return fields
+      return [fields[0], { ...fields[2], disabled: !this.zoneId }]
     },
     registeredCenterOptions () {
       return this.registeredCenters.map(center => ({ value: center.id, label: [center.vcenter, center.name].filter(Boolean).join(' / ') }))
@@ -304,7 +309,7 @@ export default {
     sourceParams () {
       if (this.localKvm) return this.zoneId && this.podId && this.clusterId ? { clusterid: this.clusterId } : null
       if (this.remoteKvm) {
-        if (!this.credential || !this.zoneId) return null
+        if (!this.credential || !this.zoneId || !this.clusterId) return null
         return {
           sourcecredentialid: this.credential.id,
           sourcecredentialrevision: this.credential.revision,
@@ -412,7 +417,7 @@ export default {
           {
             title: 'label.vmware.import.target',
             fields: [
-              { label: this.remoteKvm ? 'label.zoneid' : 'label.vmware.import.target.path', value: this.targetPath },
+              { label: this.remoteKvm ? 'label.kvm.import.zone.cluster' : 'label.vmware.import.target.path', value: this.targetPath },
               ...['label.displayname', 'label.compute.offerings', 'label.rootdisk', 'label.network'].map(label => ({ label, value: review(label) }))
             ]
           }

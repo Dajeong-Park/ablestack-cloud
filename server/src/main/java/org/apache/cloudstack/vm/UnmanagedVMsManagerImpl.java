@@ -239,6 +239,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.TimeZone;
@@ -2818,6 +2819,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             throw new InvalidParameterValueException(String.format("VM import is currently not supported for hypervisor: %s", hypervisorType));
         }
 
+        final ImportSource importSource = Enum.valueOf(ImportSource.class, cmd.getImportSource().toUpperCase());
+        final Cluster targetCluster = ImportSource.EXTERNAL == importSource ? validateExternalKvmTargetCluster(cmd.getClusterId(), zoneId) : null;
         final String instanceName = cmd.getName();
         if (StringUtils.isEmpty(instanceName)) {
             throw new InvalidParameterValueException(String.format("Instance name cannot be empty"));
@@ -2870,9 +2873,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
         MigrationSourceCredential savedSource = cmd.getSourceCredentialId() == null ? null : sourceProfiles.bind(cmd, null);
         String remoteUrl = cmd.getHost();
-        String source = cmd.getImportSource().toUpperCase();
         String diskPath = cmd.getDiskPath();
-        ImportSource importSource = Enum.valueOf(ImportSource.class, source);
         Long hostId = cmd.getHostId();
         Long poolId = cmd.getStoragePoolId();
         Long networkId = cmd.getNetworkId();
@@ -2948,7 +2949,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             String username = cmd.getUsername();
             String password = cmd.getPassword();
             String tmpPath = cmd.getTmpPath();
-            userVm = importExternalKvmVirtualMachine(unmanagedInstanceTO, instanceName, zone,
+            userVm = importExternalKvmVirtualMachine(unmanagedInstanceTO, instanceName, zone, targetCluster,
                     template, displayName, hostName, caller, owner, userId,
                     serviceOffering, dataDiskOfferingMap,
                     nicNetworkMap, nicIpAddressMap, remoteUrl, username, password, tmpPath, details, savedSource);
@@ -2976,8 +2977,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         return responseGenerator.createUserVmResponse(ResponseObject.ResponseView.Full, "virtualmachine", userVm).get(0);
     }
 
+    private Cluster validateExternalKvmTargetCluster(Long clusterId, long zoneId) {
+        Cluster cluster = basicAccessChecks(clusterId);
+        if (cluster.getDataCenterId() != zoneId || cluster.getHypervisorType() != Hypervisor.HypervisorType.KVM
+                || cluster.getAllocationState() != Cluster.AllocationState.Enabled) {
+            throw new InvalidParameterValueException("Select an enabled KVM cluster in the selected zone.");
+        }
+        return cluster;
+    }
+
     private UserVm importExternalKvmVirtualMachine(final UnmanagedInstanceTO unmanagedInstance, final String instanceName, final DataCenter zone,
-                                                   final VirtualMachineTemplate template, final String displayName, final String hostName, final Account caller, final Account owner, final Long userId,
+                                                   final Cluster targetCluster, final VirtualMachineTemplate template, final String displayName, final String hostName, final Account caller, final Account owner, final Long userId,
                                                    final ServiceOfferingVO serviceOffering, final Map<String, Long> dataDiskOfferingMap,
                                                    final Map<String, Long> nicNetworkMap, final Map<String, Network.IpAddresses> callerNicIpAddressMap,
                                                    final String remoteUrl, String username, String password, String tmpPath, final Map<String, String> details, MigrationSourceCredential savedSource) throws ResourceAllocationException {
@@ -3039,17 +3049,21 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             ServiceOfferingVO dummyOffering = serviceOfferingDao.findById(userVm.getId(), serviceOffering.getId());
             profile.setServiceOffering(dummyOffering);
             DeploymentPlanner.ExcludeList excludeList = new DeploymentPlanner.ExcludeList();
-            final DataCenterDeployment plan = new DataCenterDeployment(zone.getId(), null, null, null, null, null);
+            final DataCenterDeployment plan = new DataCenterDeployment(zone.getId(), targetCluster.getPodId(), targetCluster.getId(), null, null, null);
             DeployDestination dest = null;
             try {
                 dest = deploymentPlanningManager.planDeployment(profile, plan, excludeList, null);
             } catch (Exception e) {
                 logger.warn("Import failed for Vm: {} while finding deployment destination", userVm, e);
+                cleanupFailedImportVM(userVm);
                 throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s while finding deployment destination", userVm.getInstanceName()));
             }
-            if (dest == null) {
-                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s. Suitable deployment destination not found", userVm.getInstanceName()));
+            if (dest == null || dest.getHost() == null || !Objects.equals(dest.getHost().getClusterId(), targetCluster.getId())) {
+                cleanupFailedImportVM(userVm);
+                throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for VM %s: no suitable host in the selected cluster", userVm.getInstanceName()));
             }
+            logger.info("Copying disks for remote KVM import of VM {} into cluster {} on host {}",
+                    userVm.getDisplayName(), targetCluster.getName(), dest.getHost().getName());
 
             List<Pair<DiskProfile, StoragePool>> diskProfileStoragePoolList = new ArrayList<>();
             try {

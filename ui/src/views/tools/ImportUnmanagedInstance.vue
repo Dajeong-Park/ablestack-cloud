@@ -900,6 +900,10 @@ export default {
   computed: {
     staged () { return this.wizardStage !== undefined },
     guidedKvm () { return this.staged && this.sourceprovider === 'kvm' },
+    wizardSourceLabel () {
+      if (this.guidedKvm && !this.isExternalImport) return 'label.kvm.import.source.host'
+      return this.isAblestackN2KImport || this.guidedKvm ? 'label.source.credential.select' : 'label.vmware.import.source.name'
+    },
     kvmReview () { return this.guidedKvm ? this.wizardReview : null },
     wizardReview () {
       const form = this.form
@@ -917,7 +921,7 @@ export default {
         ['label.virtualmachine', this.resource.name],
         ['label.displayname', form.displayname],
         ...(this.guidedKvm ? [['label.hostnamelabel', form.hostname]] : []),
-        [(this.isAblestackN2KImport || (this.guidedKvm && this.isExternalImport) ? 'label.source.credential.select' : 'label.vmware.import.source.name'), this.wizardContext?.source],
+        [this.wizardSourceLabel, this.wizardContext?.source],
         ['label.vmware.import.target', this.wizardContext?.target],
         ['label.vmware.import.method', this.$t(this.guidedKvm ? 'label.import.workspace.source.' + this.importsource : migrationMethod)],
         ['label.guest.os', this.resource.guestOsMappings?.find(mapping => mapping.ostypeid === form.osid)?.osdisplayname || this.resource.osdisplayname || (this.guidedKvm ? this.$t('label.vmware.import.source.ip.unavailable') : '')],
