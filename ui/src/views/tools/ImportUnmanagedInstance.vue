@@ -667,6 +667,11 @@
                 </section>
                 <section v-if="staged && wizardStage === 6" class="vmware-import-review">
                   <h2 class="resource-create-section-title">{{ $t(wizardReviewTitle) }}</h2>
+                  <a-alert v-if="managementError" show-icon :type="managementJob ? 'warning' : 'error'" :message="managementError">
+                    <template v-if="managementJob" #action>
+                      <a-button size="small" :loading="loading" @click="checkManagementJob">{{ $t('label.instance.management.check') }}</a-button>
+                    </template>
+                  </a-alert>
                   <a-alert
                     v-if="guidedImage"
                     class="n2k-review-note"
@@ -678,7 +683,7 @@
                     class="ablestack-import-alert n2k-review-note"
                     type="info"
                     show-icon
-                    :message="$t('message.kvm.import.review.' + importsource)" />
+                    :message="$t(managementRegistration ? 'message.instance.management.adopt.review' : 'message.kvm.import.review.' + importsource)" />
                   <a-alert
                     v-if="isAblestackN2KImport"
                     class="ablestack-import-alert n2k-review-note"
@@ -722,7 +727,7 @@ import CheckBoxSelectPair from '@/components/CheckBoxSelectPair'
 
 export default {
   name: 'ImportUnmanagedInstances',
-  emits: ['close-action', 'loading-changed', 'refresh-data', 'review-changed', 'submitted', 'track-import-jobid', 'workspace-changed'],
+  emits: ['close-action', 'loading-changed', 'refresh-data', 'review-changed', 'submitted', 'track-import-jobid', 'workspace-changed', 'source-changed', 'management-pending'],
   components: {
     MigrationGuestCredentials,
     InfoCard,
@@ -740,6 +745,7 @@ export default {
     wizard: { type: Boolean, default: false },
     wizardStage: Number,
     wizardContext: Object,
+    managementRegistration: Boolean,
     wizardImage: Object,
     workspaceOperation: { type: String, default: '' },
     sourceidentity: { type: String, default: undefined },
@@ -849,6 +855,7 @@ export default {
       computeOffering: {},
       selectedRootDiskIndex: 0,
       dataDisksOfferingsMapping: {},
+      dataDiskOfferingNames: {},
       nicsNetworksMapping: {},
       cpuNumberKey: 'cpuNumber',
       cpuSpeedKey: 'cpuSpeed',
@@ -893,6 +900,8 @@ export default {
       vmwareToKvmExtraParams: '',
       userModifiedVddkSetting: false,
       preflightLoading: false,
+      managementJob: '',
+      managementError: '',
       preflightResult: null,
       n2kPreflightRequest: null,
       n2kGuestTransport: ''
@@ -929,6 +938,7 @@ export default {
     guidedKvm () { return this.staged && this.sourceprovider === 'kvm' },
     guidedImage () { return this.staged && Boolean(this.wizardImage) },
     wizardReviewTitle () {
+      if (this.managementRegistration) return 'label.instance.management.review.adopt'
       if (this.guidedImage) return 'label.image.import.review'
       return this.guidedKvm ? 'label.kvm.import.review.' + this.importsource : 'label.vmware.import.review.details'
     },
@@ -984,14 +994,21 @@ export default {
         ['label.vmware.import.method', this.$t(this.guidedKvm ? 'label.import.workspace.source.' + this.importsource : migrationMethod)],
         ['label.guest.os', this.resource.guestOsMappings?.find(mapping => mapping.ostypeid === form.osid)?.osdisplayname || this.resource.osdisplayname || (this.guidedKvm ? this.$t('label.vmware.import.source.ip.unavailable') : '')],
         ['label.domainid', labelFor(this.domainSelectOptions, form.domainid)],
-        ['label.account', form.account],
+        ['label.account', form.account || (this.managementRegistration && !form.projectid ? this.$store.getters.userInfo?.account : undefined)],
         ['label.project', labelFor(this.projectSelectOptions, form.projectid)],
+        ...(this.managementRegistration ? [[
+          'label.templatename', this.templateType === 'auto' ? this.$t('label.template.temporary.import') : labelFor(this.templateSelectOptions, form.templateid)
+        ]] : []),
         ['label.compute.offerings', this.computeOffering.name],
         ...(!this.guidedKvm || this.isExternalImport ? [[
           'label.target.storage.plan', this.storagePoolsForConversion.find(pool => pool.id === (form.convertstoragepoolid || this.selectedStoragePoolForConversion))?.name || this.$t('label.vmware.import.automatic')
         ]] : []),
         ['label.rootdisk', this.resourceDisks[this.selectedRootDiskIndex]?.label || this.resourceDisks[this.selectedRootDiskIndex]?.id],
-        ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => disk.label || disk.id).join(', ')]] : []),
+        ...(this.dataDisks.length ? [['label.disk.selection', this.dataDisks.map(disk => {
+          const name = disk.label || disk.id
+          const offering = this.managementRegistration && this.dataDiskOfferingNames[disk.id]
+          return offering ? name + ' → ' + offering : name
+        }).join(', ')]] : []),
         ['label.network', networkLabel || this.$t('label.none')],
         ...(this.isAblestackN2KImport ? [
           ...(!this.registrationOnly ? [['label.migration.source.guest.credentials', [this.n2kGuestTransport, this.$t('label.vmware.import.guest.saved')].filter(Boolean).join(' · ')]] : []),
@@ -1610,8 +1627,9 @@ export default {
         this.updateFieldValue(this.maxIopsKey, undefined)
       }
     },
-    updateMultiDiskOffering (data) {
+    updateMultiDiskOffering (data, names) {
       this.dataDisksOfferingsMapping = data
+      this.dataDiskOfferingNames = names || {}
     },
     updateMultiNetworkOffering (data) {
       this.nicsNetworksMapping = data
@@ -1989,7 +2007,7 @@ export default {
     },
     handleSubmit (e) {
       if (e?.preventDefault) e.preventDefault()
-      if (this.loading || !this.showWizardStage(6)) return
+      if (this.loading || this.managementJob || !this.showWizardStage(6)) return
       this.formRef.value.validate().then(() => {
         if (this.loading) return
         const values = toRaw(this.form)
@@ -2213,6 +2231,7 @@ export default {
         }
         this.applySavedSource(params)
         this.updateLoading(true)
+        if (this.managementRegistration) return this.submitManagementRegistration(importapi, params)
         const name = params.name
         return new Promise((resolve, reject) => {
           const track = importWorkspaceRequest(this.workspaceOperation)
@@ -2283,6 +2302,85 @@ export default {
       }).catch(() => {
         this.$emit('loading-changed', false)
       })
+    },
+    async submitManagementRegistration (command, params) {
+      this.managementError = ''
+      try {
+        const response = await getAPI('listUnmanagedInstances', {
+          clusterid: this.cluster.id, name: params.name
+        }, { preserveOnFailure: true })
+        const candidates = response.listunmanagedinstancesresponse?.unmanagedinstance || []
+        const [candidate] = candidates
+        const host = this.resource.hostid || this.resource.hostname
+        if (candidates.length !== 1 || (candidate.hostid || candidate.hostname) !== host || candidate.name !== params.name) {
+          this.updateLoading(false)
+          this.$emit('source-changed')
+          return
+        }
+      } catch (_) {
+        this.managementError = this.$t('error.fetching.data')
+        this.updateLoading(false)
+        return
+      }
+      const request = importWorkspaceRequest('manage-vm')
+      try {
+        const response = await postAPI(command, { ...params, ...request }, { preserveOnFailure: true })
+        const jobId = response.importunmanagedinstanceresponse?.jobid
+        this.setManagementJob(jobId || request.customjobid)
+        await this.resolveManagementJob(!!jobId)
+      } catch (error) {
+        const detail = Object.values(error.response?.data || {}).find(value => value?.errortext)?.errortext
+        if (detail && error.response.status < 500) this.managementError = detail
+        else {
+          this.setManagementJob(request.customjobid)
+          await this.resolveManagementJob(false)
+        }
+      } finally {
+        this.updateLoading(false)
+      }
+    },
+    setManagementJob (jobId) {
+      this.managementJob = jobId
+      this.$emit('management-pending', !!jobId)
+      this.$emit('workspace-changed')
+    },
+    async resolveManagementJob (poll) {
+      const jobId = this.managementJob
+      try {
+        const result = poll
+          ? await this.$pollJob({
+            jobId,
+            title: this.$t('label.instance.management.adopt'),
+            description: this.resource.name,
+            loadingMessage: this.$t('label.in.progress'),
+            catchMessage: this.$t('error.fetching.async.job.result'),
+            successMessage: this.$t('message.success.import.instance')
+          })
+          : (await getAPI('queryAsyncJobResult', { jobid: jobId }, { preserveOnFailure: true })).queryasyncjobresultresponse
+        if (result?.jobstatus === 0 && !poll) return this.resolveManagementJob(true)
+        if (result?.jobstatus === 1) {
+          this.setManagementJob('')
+          this.$emit('submitted', jobId)
+          return
+        }
+        if (result?.jobstatus === 2) {
+          this.setManagementJob('')
+          this.managementError = result.jobresult?.errortext || this.$t('message.instance.management.adopt.failed')
+          return
+        }
+      } catch (_) {
+        // Keep the request ID so a connection failure does not start another registration.
+      }
+      this.managementError = this.$t('message.instance.management.adopt.unknown')
+    },
+    async checkManagementJob () {
+      if (!this.managementJob || this.loading) return
+      this.updateLoading(true)
+      try {
+        await this.resolveManagementJob(false)
+      } finally {
+        this.updateLoading(false)
+      }
     },
     finishAblestackN2KBackgroundJob (jobId, title, description) {
       this.$message.success({

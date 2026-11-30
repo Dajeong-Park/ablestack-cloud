@@ -141,16 +141,14 @@
       :zone-id="$route.query.zoneid"
       @close="closePanel" />
 
-    <MoldDialog v-if="panel === 'manage'" size="xl" :title="$t('label.import.workspace.manage')" @cancel="closePanel">
-      <a-tabs v-model:activeKey="manageTab" destroy-inactive-tab-pane>
-        <a-tab-pane v-if="canUnmanage" key="release" :tab="$t('label.import.workspace.operation.unmanage-vm')">
-          <ManageInstances mode="release" workspace @workspace-changed="taskChanged" />
-        </a-tab-pane>
-        <a-tab-pane v-if="sources.unmanaged" key="adopt" :tab="$t('label.import.workspace.operation.manage-vm')">
-          <a-button type="primary" @click="openSource('unmanaged', 'manage-vm')">{{ $t('label.import.workspace.source.unmanaged') }}</a-button>
-        </a-tab-pane>
-      </a-tabs>
-    </MoldDialog>
+    <InstanceManagementWizard
+      v-if="panel === 'manage'"
+      :initial-location="$route.query"
+      :can-release="canUnmanage"
+      :can-adopt="sources.unmanaged"
+      @close="closePanel"
+      @submitted="onImportSubmitted"
+      @workspace-changed="taskChanged" />
   </div>
 </template>
 
@@ -162,6 +160,7 @@ import MoldDialog from '@/components/view/MoldDialog'
 import { FileImageOutlined, SafetyCertificateOutlined } from '@ant-design/icons-vue'
 import MigrationSourceCredentialManager from './MigrationSourceCredentialManager.vue'
 import ManageInstances from './ManageInstances.vue'
+import InstanceManagementWizard from './InstanceManagementWizard.vue'
 import DataVolumeImportWizard from './DataVolumeImportWizard.vue'
 import StorageImageImportWizard from './StorageImageImportWizard.vue'
 import ImportVmTasks from './ImportVmTasks.vue'
@@ -179,7 +178,7 @@ const statuses = ['Queued', 'Running', 'Waiting', 'Completed', 'Failed', 'Cancel
 
 export default {
   name: 'InstanceVolumeImport',
-  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, DataVolumeImportWizard, ImportVmTasks, StorageImageImportWizard },
+  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, InstanceManagementWizard, DataVolumeImportWizard, ImportVmTasks, StorageImageImportWizard },
   data () {
     return {
       tasks: [],
@@ -197,8 +196,7 @@ export default {
       draftStatus: '',
       panel: '',
       sourceChoice: '',
-      wizardOperation: '',
-      manageTab: 'release'
+      wizardOperation: ''
     }
   },
   computed: {
@@ -347,7 +345,6 @@ export default {
       }
       this.panel = key
       if (key === 'kvm') this.sourceChoice = this.kvmSources[0]
-      this.manageTab = this.canUnmanage ? 'release' : 'adopt'
     },
     onImportSubmitted () {
       this.closePanel()

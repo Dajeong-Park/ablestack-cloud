@@ -19,18 +19,29 @@
   <ResourceCreateWizard
     ref="frame"
     v-model:step="step"
-    :title="$t('label.import.workspace.' + provider)"
-    :stages="stages"
+    :title="$t(management ? 'label.import.workspace.manage' : 'label.import.workspace.' + provider)"
+    :stages="activeStages"
     :validate-step="validateStep"
     :blocked="blocked"
     :busy="submitting"
-    :next-label="step === 1 ? 'label.source.credential.wizard.inventory' : 'label.next'"
-    summary-title-key="label.vmware.import.summary"
+    :next-label="inventoryNextLabel"
+    :summary-title-key="summaryTitle"
     split-scroll
     @close="$emit('close')">
     <div class="vmware-import-stage" :class="{ 'vmware-import-stage--inventory': step === 2 }" :data-wizard-step="step">
       <a-form v-show="step === 1" layout="vertical">
-        <section class="vmware-import-section">
+        <section v-if="management" class="vmware-import-section">
+          <h2 class="resource-create-section-title">{{ $t('label.instance.management.work.scope') }}</h2>
+          <a-form-item :label="$t('label.action')" required>
+            <a-radio-group :value="managementMode" class="vmware-import-source-mode" @change="managementChoice = $event.target.value">
+              <a-radio-button v-for="mode in managementModes" :key="mode" :value="mode">
+                {{ $t('label.instance.management.' + mode) }}
+              </a-radio-button>
+            </a-radio-group>
+          </a-form-item>
+          <a-alert type="info" show-icon :message="$t('message.instance.management.mode.' + managementMode)" />
+        </section>
+        <section v-else class="vmware-import-section">
           <h2 class="resource-create-section-title">{{ $t(sourceTitle) }}</h2>
           <a-form-item v-if="kvm" :label="$t('label.migration.source.provider')" required>
             <a-radio-group :value="kvmSource" class="vmware-import-source-mode" @change="changeKvmSource($event.target.value)">
@@ -90,7 +101,7 @@
           </a-alert>
         </section>
         <section class="vmware-import-section vmware-import-section--divided">
-          <h2 class="resource-create-section-title">{{ $t(localKvm ? 'label.kvm.import.host.scope' : 'label.vmware.import.target') }}</h2>
+          <h2 class="resource-create-section-title">{{ $t(management ? 'label.instance.management.scope' : localKvm ? 'label.kvm.import.host.scope' : 'label.vmware.import.target') }}</h2>
           <div class="vmware-import-grid vmware-import-grid--three">
             <a-form-item v-for="field in infrastructure" :key="field.key" :label="$t(field.label)" :html-for="'vmware-import-' + field.key" required>
               <a-select
@@ -105,6 +116,14 @@
                 @change="$emit(field.key + '-change', $event)" />
             </a-form-item>
           </div>
+          <a-alert v-if="management && locationError" type="error" show-icon :message="$t('error.fetching.data')">
+            <template #action><a-button size="small" @click="$emit('retry-location')">{{ $t('label.retry') }}</a-button></template>
+          </a-alert>
+          <a-alert
+            v-else-if="management && podId && !optionLoading.clusters && !clusters.length"
+            type="info"
+            show-icon
+            :message="$t('message.instance.management.clusters.empty')" />
           <p v-if="remoteKvm" class="kvm-import-endpoint">{{ $t('message.kvm.import.placement') }}</p>
           <a-alert
             v-if="remoteKvm && zoneId && !optionLoading.clusters && !clusterId"
@@ -115,7 +134,19 @@
           </a-alert>
         </section>
       </a-form>
-      <section v-if="step === 2" class="vmware-import-inventory workspace-list" :aria-label="$t('label.vmware.import.source.vms')">
+      <InstanceReleaseSteps
+        v-if="releaseMode"
+        :key="clusterId || 'no-cluster'"
+        ref="release"
+        :step="step"
+        :cluster-id="clusterId"
+        :scope="targetPath"
+        @selection="releaseSelected = $event"
+        @can-submit="releaseCanSubmit = $event"
+        @loading="updateSubmitting"
+        @submitted="$emit('submitted')"
+        @workspace-changed="$emit('workspace-changed')" />
+      <section v-else-if="step === 2" class="vmware-import-inventory workspace-list" :aria-label="$t('label.vmware.import.source.vms')">
         <div class="vmware-import-toolbar">
           <h2 class="resource-create-section-title">{{ $t('label.vmware.import.source.vms') }}</h2>
           <a-tooltip :title="$t('label.refresh')">
@@ -161,12 +192,13 @@
         <MoldListPagination :page="page" :page-size="pageSize" :total="visibleTotal" :loading="inventoryLoading" @change="changePage" />
       </section>
       <ImportUnmanagedInstance
-        v-if="detail"
+        v-if="detail && !releaseMode"
         v-show="step >= 3"
         ref="configuration"
         wizard
         :wizard-stage="step"
         :wizard-context="configurationContext"
+        :management-registration="management"
         :workspace-operation="workspaceOperation"
         :resource="detail"
         :cluster="cluster"
@@ -182,14 +214,16 @@
         @submitted="$emit('submitted', $event)"
         @workspace-changed="$emit('workspace-changed')"
         @loading-changed="updateSubmitting"
-        @review-changed="configurationReview = $event" />
+        @review-changed="configurationReview = $event"
+        @source-changed="invalidateSource"
+        @management-pending="adoptionPending = $event" />
     </div>
     <template #summary>
-      <aside class="kubernetes-create-summary vmware-import-summary" :aria-label="$t('label.vmware.import.summary')" tabindex="0">
-        <h2 class="resource-create-section-title">{{ $t('label.vmware.import.summary') }}</h2>
+      <aside class="kubernetes-create-summary vmware-import-summary" :aria-label="$t(summaryTitle)" tabindex="0">
+        <h2 class="resource-create-section-title">{{ $t(summaryTitle) }}</h2>
         <dl v-for="group in summary" :key="group.title">
           <dt>{{ $t(group.title) }}</dt>
-          <dd v-for="field in group.fields" :key="field.label">
+          <dd v-for="field in group.fields" :key="field.id || field.label">
             <span>{{ $t(field.label) }}</span>
             <strong>{{ field.value || $t('label.vmware.import.unselected') }}</strong>
           </dd>
@@ -197,8 +231,11 @@
       </aside>
     </template>
     <template #submit>
-      <a-button type="primary" :loading="submitting" @click="$refs.configuration?.handleSubmit()">
-        {{ $t(localKvm ? 'label.kvm.import.start.registration' : 'label.vmware.import.start') }}
+      <a-button v-if="releaseMode" danger type="primary" :disabled="!releaseCanSubmit" :loading="submitting" @click="$refs.release?.submit()">
+        {{ $t('label.instance.management.release.start') }}
+      </a-button>
+      <a-button v-else type="primary" :disabled="adoptionPending" :loading="submitting" @click="$refs.configuration?.handleSubmit()">
+        {{ $t(importSubmitLabel) }}
       </a-button>
     </template>
   </ResourceCreateWizard>
@@ -216,6 +253,7 @@ import Status from '@/components/widgets/Status.vue'
 import ResourceCreateWizard from '@/views/compute/wizard/ResourceCreateWizard.vue'
 import MigrationSourceCredentialPicker from './MigrationSourceCredentialPicker.vue'
 import ImportUnmanagedInstance from './ImportUnmanagedInstance.vue'
+import InstanceReleaseSteps from './InstanceReleaseSteps.vue'
 
 const emptyTarget = Object.freeze({})
 const stages = [
@@ -223,9 +261,14 @@ const stages = [
   'label.vmware.import.compute.storage', 'label.network', 'label.vmware.import.review'
 ].map((label, index) => ({ id: index + 1, label }))
 
+const managementStages = [
+  { id: 1, label: 'label.instance.management.work.scope' }, ...stages.slice(1)
+]
+const releaseStages = [...managementStages.slice(0, 2), { id: 3, label: 'label.vmware.import.review' }]
+
 export default {
   name: 'MigrationImportWizard',
-  components: { Empty, ImportUnmanagedInstance, MigrationSourceCredentialPicker, MoldListTable, MoldListPagination, ReloadOutlined, ResourceCreateWizard, Status, TableOverflowText },
+  components: { Empty, ImportUnmanagedInstance, MigrationSourceCredentialPicker, MoldListTable, MoldListPagination, ReloadOutlined, ResourceCreateWizard, Status, TableOverflowText, InstanceReleaseSteps },
   props: {
     provider: { type: String, required: true },
     kvmSources: { type: Array, default: () => [] },
@@ -239,9 +282,11 @@ export default {
     optionLoading: { type: Object, required: true },
     cluster: { type: Object, required: true },
     registeredVcenterAllowed: Boolean,
-    workspaceOperation: String
+    workspaceOperation: String,
+    managementModes: { type: Array, default: () => [] },
+    locationError: String
   },
-  emits: ['close', 'kvm-source-change', 'zone-change', 'pod-change', 'cluster-change', 'submitted', 'workspace-changed', 'loading-changed'],
+  emits: ['close', 'kvm-source-change', 'zone-change', 'pod-change', 'cluster-change', 'submitted', 'workspace-changed', 'loading-changed', 'retry-location'],
   data () {
     return {
       step: 1,
@@ -269,11 +314,29 @@ export default {
       detailRequest: null,
       detailError: false,
       emptyTarget,
-      stages,
-      submitting: false
+      submitting: false,
+      managementChoice: '',
+      releaseSelected: [],
+      releaseCanSubmit: false,
+      adoptionPending: false
     }
   },
   computed: {
+    management () { return this.managementModes.length > 0 },
+    managementMode () {
+      return this.managementModes.includes(this.managementChoice) ? this.managementChoice : this.managementModes[0]
+    },
+    releaseMode () { return this.managementMode === 'release' },
+    activeStages () { return this.releaseMode ? releaseStages : this.management ? managementStages : stages },
+    summaryTitle () { return this.management ? 'label.instance.management.summary' : 'label.vmware.import.summary' },
+    inventoryNextLabel () {
+      if (this.step !== 1) return 'label.next'
+      return this.management ? 'label.instance.management.show.inventory' : 'label.source.credential.wizard.inventory'
+    },
+    importSubmitLabel () {
+      if (this.management) return 'label.instance.management.adopt.start'
+      return this.localKvm ? 'label.kvm.import.start.registration' : 'label.vmware.import.start'
+    },
     nutanix () { return this.provider === 'nutanix' },
     kvm () { return this.provider === 'kvm' },
     localKvm () { return this.kvm && this.kvmSource === 'unmanaged' },
@@ -364,6 +427,7 @@ export default {
     detailLoading () { return !!this.detailRequest },
     blocked () {
       if (this.step === 1) return !this.sourceParams
+      if (this.step === 2 && this.releaseMode) return !this.releaseSelected.length
       if (this.step === 2) return !this.selectedRecord || !this.canSelect(this.selectedRecord) || this.inventoryLoading
       return false
     },
@@ -398,6 +462,37 @@ export default {
       return this.infrastructure.map(field => field.options.find(option => option.value === field.value)?.label).filter(Boolean).join(' / ')
     },
     summary () {
+      if (this.management) {
+        const record = this.selectedRecord
+        const groups = [{
+          title: 'label.action',
+          fields: [
+            { label: 'label.type', value: this.$t('label.instance.management.' + this.managementMode) },
+            { label: 'label.instance.management.scope', value: this.targetPath },
+            { label: 'label.instance.management.selected', value: this.$t('label.items.selected.count', [this.releaseMode ? this.releaseSelected.length : Number(!!record)]) }
+          ]
+        }]
+        if (this.releaseMode && this.releaseSelected.length) {
+          groups.push({
+            title: 'label.instance.management.selected',
+            fields: this.releaseSelected.map(vm => ({ label: vm.name, value: this.$t('state.' + vm.state.toLowerCase()), id: vm.id }))
+          })
+        } else if (record) {
+          const labels = [
+            'label.displayname', 'label.hostnamelabel', 'label.account', 'label.project', 'label.templatename',
+            'label.compute.offerings', 'label.rootdisk', 'label.disk.selection', 'label.network'
+          ]
+          groups.push({
+            title: 'label.instance.management.adopt.details',
+            fields: [
+              { label: 'label.virtualmachine', value: record.name },
+              { label: 'label.kvm.import.source.host', value: this.sourceName },
+              ...this.configurationReview.filter(field => labels.includes(field.label))
+            ]
+          })
+        }
+        return groups
+      }
       if (this.kvm) {
         const record = this.selectedRecord
         const review = label => this.configurationReview.find(field => field.label === label)?.value
@@ -460,7 +555,15 @@ export default {
   watch: {
     zoneId: 'resetInventory',
     podId: 'resetInventory',
-    clusterId: 'resetInventory'
+    clusterId: 'resetInventory',
+    managementMode () {
+      this.resetInventory()
+      this.releaseSelected = []
+      this.releaseCanSubmit = false
+    },
+    step (stage) {
+      if (this.management && !this.releaseMode && stage === 2) this.loadInventory()
+    }
   },
   beforeUnmount () {
     this.inventoryRequest = null
@@ -618,9 +721,16 @@ export default {
       if (keys.length && this.selectedRecord && this.vmKey(this.selectedRecord) === keys[0]) return
       this.selectedRecord = this.visibleRecords.find(record => this.vmKey(record) === keys[0] && this.canSelect(record)) || null
       this.detail = null
+      this.adoptionPending = false
       this.configurationReview = []
       this.detailError = false
       this.detailRequest = null
+    },
+    async invalidateSource () {
+      this.selectVm([])
+      await this.$refs.frame.moveTo(2)
+      this.detailError = true
+      await this.loadInventory(true)
     },
     loadDetail () {
       if (this.detail || !this.selectedRecord || !this.sourceParams) return
@@ -658,12 +768,14 @@ export default {
     async validateStep (stage) {
       if (stage === 1) {
         if (!this.sourceParams) return 'message.vmware.import.source.required'
+        if (this.management) return ''
         if (this.step === 1 || !this.inventoryLoadedKey) await this.loadInventory()
         return this.inventoryError && this.step === 1
           ? (this.kvm ? this.inventoryErrorMessage : 'error.fetching.data')
           : ''
       }
       if (stage === 2) {
+        if (this.releaseMode) return this.releaseSelected.length ? '' : 'message.vmware.import.vm.required'
         if (!this.selectedRecord || !this.canSelect(this.selectedRecord) || this.inventoryLoading) return 'message.vmware.import.vm.required'
         await this.loadDetail()
         return this.detail ? '' : 'message.vmware.import.detail.failed'
