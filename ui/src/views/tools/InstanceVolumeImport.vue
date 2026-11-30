@@ -206,8 +206,11 @@ export default {
         ['credentials', 'SafetyCertificateOutlined', 'listMigrationSourceCredentials' in this.apis]
       ].filter(([, , allowed]) => allowed).map(([key, icon]) => ({ key, icon, label: 'label.import.workspace.' + key }))
     },
+    kvmSources () {
+      return ['unmanaged', 'external'].filter(key => this.sources[key])
+    },
     panelSources () {
-      return (this.panel === 'kvm' ? ['unmanaged', 'external'] : ['local', 'shared']).filter(key => this.sources[key])
+      return this.panel === 'kvm' ? this.kvmSources : ['local', 'shared'].filter(key => this.sources[key])
     },
     operationOptions () {
       return [{ value: '', label: this.$t('label.all') }, ...operationTypes.map(value =>
@@ -322,6 +325,10 @@ export default {
         this.openSource(key)
         return
       }
+      if (key === 'kvm' && (!this.sources.external || 'listMigrationSourceCredentials' in this.apis)) {
+        this.openSource(this.kvmSources[0], 'kvm', this.kvmSources)
+        return
+      }
       this.panel = key
       this.sourceChoice = this.panelSources[0]
       this.manageTab = this.canUnmanage ? 'release' : 'adopt'
@@ -333,13 +340,13 @@ export default {
         this.$router.replace({ query })
       }
     },
-    openSource (source, operation = '') {
+    openSource (source, operation = '', kvmSources = []) {
       const wizard = this.$refs.wizard
       const action = wizard?.allowedSourceActions.find(action => action.name === source)
       if (!action) return
       this.closePanel()
       this.wizardOperation = operation || ({ unmanaged: 'kvm', external: 'kvm', local: 'image', shared: 'image' }[source] || '')
-      wizard.openImportWizard(action)
+      wizard.openImportWizard(action, kvmSources)
     }
   }
 }

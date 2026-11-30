@@ -58,7 +58,9 @@
         </div>
         <MigrationImportWizard
           v-if="wizardOpen && guidedMigration"
-          :provider="credentialProvider"
+          :provider="guidedKvm ? 'kvm' : credentialProvider"
+          :kvm-sources="kvmSources"
+          :kvm-source="selectedSourceAction"
           :zone-id="zoneId"
           :pod-id="podId"
           :cluster-id="clusterId"
@@ -69,6 +71,7 @@
           :cluster="selectedCluster"
           :registered-vcenter-allowed="credentialProvider === 'vmware' && canUseRegisteredVcenter"
           :workspace-operation="workspaceOperation"
+          @kvm-source-change="selectKvmSource"
           @zone-change="onSelectZoneId"
           @pod-change="onSelectPodId"
           @cluster-change="onSelectClusterId"
@@ -970,6 +973,7 @@ export default {
       managedInstancesSelectedRowKeys: [],
       unmanagePending: false,
       showUnmanageForm: false,
+      kvmSources: [],
       selectedUnmanagedInstance: {},
       initialOptionsPending: false,
       query: {},
@@ -1018,7 +1022,8 @@ export default {
       if (this.isExternal) return 'kvm'
       return ''
     },
-    guidedMigration () { return ['vmware', 'nutanix'].includes(this.credentialProvider) },
+    guidedKvm () { return this.kvmSources.length > 0 },
+    guidedMigration () { return this.guidedKvm || ['vmware', 'nutanix'].includes(this.credentialProvider) },
     canUseRegisteredVcenter () { return 'listVmwareDcs' in this.$store.getters.apis && 'listVmwareDcVms' in this.$store.getters.apis },
     useSavedSource () { return !!this.credentialProvider && !this.showRegisteredVcenter },
     canAdvanceImportWizard () {
@@ -1300,8 +1305,10 @@ export default {
         this.initialOptionsPending = false
       }
     },
-    async openImportWizard (action) {
+    async openImportWizard (action, kvmSources = []) {
       this.initForm()
+      // Template click handlers may supply a mouse event as the second argument.
+      this.kvmSources = Array.isArray(kvmSources) ? kvmSources : []
       this.optionRequestIds = {}
       Object.keys(this.optionLoading).forEach(key => { this.optionLoading[key] = false })
       this.poolscope = 'cluster'
@@ -1320,10 +1327,20 @@ export default {
       this.options.pools = []
       await this.onSelectSourceAction(action.name)
     },
+    selectKvmSource (source) {
+      if (!this.kvmSources.includes(source) || this.selectedSourceAction === source) return
+      this.optionRequestIds = {}
+      Object.keys(this.optionLoading).forEach(key => { this.optionLoading[key] = false })
+      this.form.sourceAction = source
+      this.selectedSourceAction = source
+      if (this.zoneId) this.onSelectZoneId(this.zoneId)
+      else this.onSelectSourceAction(source)
+    },
     closeImportWizard () {
       if (this.importUnmanagedInstanceLoading) return
       this.optionRequestIds = {}
       this.wizardOpen = false
+      this.kvmSources = []
       this.setSavedSource(undefined)
       this.showUnmanageForm = false
       this.checkingDisk = false
@@ -1535,6 +1552,8 @@ export default {
       return this.fetchOptions(this.params.zones, 'zones', undefined, initial)
     },
     onSelectZoneId (value, initial) {
+      this.optionRequestIds.clusters = undefined
+      this.optionLoading.clusters = false
       this.zoneId = value
       this.podId = null
       this.clusterId = null
@@ -1546,6 +1565,7 @@ export default {
       this.form.podid = undefined
       this.form.poolid = undefined
       this.form.hostid = undefined
+      this.options.pods = []
       this.options.clusters = []
       this.options.hosts = []
       this.options.pools = []
@@ -1555,6 +1575,7 @@ export default {
         else this.onTabChange(2)
         return
       }
+      if (this.guidedKvm && this.isExternal) return
       return this.fetchOptions(this.params.pods, 'pods', undefined, initial)
     },
     onSelectPodId (value, initial) {
@@ -1563,6 +1584,7 @@ export default {
       this.resetLists()
       this.clusterId = null
       this.form.clusterid = undefined
+      this.options.clusters = []
       this.updateQuery('podid', value, initial)
       return this.fetchOptions(this.params.clusters, 'clusters', value, initial)
     },
@@ -1571,7 +1593,7 @@ export default {
       this.cluster = _.find(this.options.clusters, (option) => option.id === value)
       this.resetLists()
       this.updateQuery('clusterid', value, initial)
-      if (this.isUnmanaged) {
+      if (this.isUnmanaged && !this.guidedKvm) {
         if (initial) initial.read = () => this.fetchInstances()
         else this.fetchInstances()
       } else if (this.showHost) {
