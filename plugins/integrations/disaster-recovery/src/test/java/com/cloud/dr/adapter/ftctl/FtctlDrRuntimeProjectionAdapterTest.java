@@ -1553,6 +1553,38 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void refreshPlanProjectionUsesScopedFailbackStatusWhileRetainingLastGoodCycle() {
+        DrPlanVO plan = new DrPlanVO("failback-with-incomplete-history", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        plan.setActiveSide("TARGET");
+        plan.setCoordinatorWorkerHostId(103L);
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_FAILBACK);
+        run.setState(DrConstants.RUN_STATE_ACCEPTED);
+        Mockito.when(drRunDao.findActiveByPlanId(plan.getId())).thenReturn(run);
+        Mockito.when(agentManager.easySend(Mockito.eq(103L), Mockito.any(FtctlDrStatusCommand.class))).thenAnswer(invocation -> {
+            FtctlDrStatusCommand command = invocation.getArgument(1);
+            if (command.getStatusScope() == FtctlDrStatusCommand.StatusScope.OPERATION) {
+                return new FtctlDrStatusAnswer(command, true, "ok", plan.getUuid(), run.getUuid(),
+                        "ok", "FAILBACK_DATA_READY", "cloud-lifecycle-pending", 90, null, null, null,
+                        1L, null, 0, "", "{\"failback_phase\":\"DATA_READY\"}");
+            }
+            FtctlDrStatusAnswer answer = new FtctlDrStatusAnswer(command, true, "ok", plan.getUuid(), null,
+                    "ok", "READY", "scheduler-completed", 100, null, null, null,
+                    1L, null, 0, "", "{}");
+            answer.setLatestCompletedCheckpointSequence(9L);
+            answer.setLatestCompletedBaselineGeneration(10L);
+            return answer;
+        });
+
+        Assert.assertTrue(adapter.refreshPlanProjection(plan).isSuccess());
+        Mockito.verify(drFailbackLifecycleService).reconcile(Mockito.eq(plan), Mockito.eq(run),
+                Mockito.argThat(runtime -> "DATA_READY".equals(runtime.get("failback_phase").getAsString())));
+        Mockito.verify(drPlanRuntimeDao).persist(Mockito.argThat(runtime ->
+                "INCONSISTENT".equals(runtime.getProjectionIntegrityState())));
+        Mockito.verify(drSyncCycleDao, Mockito.never()).persist(Mockito.any());
+        Mockito.verify(drRestorePointDao, Mockito.never()).persist(Mockito.any());
+    }
+
+    @Test
     public void refreshPlanProjectionPersistsFtctlCheckpointRestorePoint() {
         DrPlanVO plan = new DrPlanVO("ftctl-dr-plan", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
         plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);

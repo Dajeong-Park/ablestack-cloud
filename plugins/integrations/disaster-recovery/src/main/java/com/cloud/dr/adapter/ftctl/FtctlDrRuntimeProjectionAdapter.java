@@ -386,18 +386,21 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         reconcileCheckpointPublication(plan, projectionRun, authorityRuntime, hostId);
         FtctlDrCycleSnapshot latestCompletedCycle = latestCompletedCycle(authorityStatus);
-        if (!isCoherentCycleSnapshot(plan, authorityStatus, latestCompletedCycle)) {
+        boolean authorityCycleCoherent = isCoherentCycleSnapshot(plan, authorityStatus, latestCompletedCycle);
+        DrRunVO protectionProducerRun = null;
+        if (authorityCycleCoherent) {
+            protectionProducerRun = resolveProtectionProducerRun(plan, authorityStatus, authorityRuntime);
+            if (!isTargetRecoveryRun(projectionRun) || DrFailoverExecutionPolicy.isDisaster(projectionRun)) {
+                projectProtectionAuthority(plan, protectionProducerRun, authorityStatus, authorityRuntime);
+                upsertRestorePointFromStatus(plan, protectionProducerRun, authorityStatus, authorityRuntime);
+                reconcileDurableTargetMaterialization(plan, protectionProducerRun, authorityStatus, authorityRuntime);
+            }
+        } else {
             markProjectionIntegrityFailure(plan, latestCompletedCycle, "DR_STATUS_CYCLE_SNAPSHOT_INCOHERENT");
-            return DrAdapterResult.retryable("DR_STATUS_CYCLE_SNAPSHOT_INCOHERENT",
-                    "FTCTL_DR completed cycle snapshot was not coherent; last-good projection was retained",
-                    GSON.toJson(authorityDetails), STATUS_REFRESH_WAIT_SECONDS);
-        }
-        DrRunVO protectionProducerRun = resolveProtectionProducerRun(plan, authorityStatus, authorityRuntime);
-        if (!isTargetRecoveryRun(projectionRun) || DrFailoverExecutionPolicy.isDisaster(projectionRun)) {
-        projectProtectionAuthority(plan, protectionProducerRun, authorityStatus, authorityRuntime);
-        upsertRestorePointFromStatus(plan, protectionProducerRun, authorityStatus, authorityRuntime);
-        reconcileDurableTargetMaterialization(plan, protectionProducerRun,
-                authorityStatus, authorityRuntime);
+            if (projectionRun == null || !StringUtils.equalsAnyIgnoreCase(projectionRun.getRunType(),
+                    DrConstants.RUN_TYPE_FAILOVER, DrConstants.RUN_TYPE_FAILBACK)) {
+                return incoherentAuthorityCycle(authorityDetails);
+            }
         }
 
         FtctlDrStatusAnswer status = authorityStatus;
@@ -475,9 +478,33 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     projectionFailureMessage(status.getErrorCode(), status, runtime), GSON.toJson(details));
         }
 
+        if (!authorityCycleCoherent) {
+            // Preserve the rejected cycle's last-good projection. The scoped
+            // transition still has its own identity and durability checks.
+            if (!StringUtils.equals(projectionRun.getUuid(), status.getRunUuid())) {
+                return incoherentAuthorityCycle(authorityDetails);
+            }
+            if (StringUtils.equalsIgnoreCase(projectionRun.getRunType(), DrConstants.RUN_TYPE_FAILBACK)) {
+                drFailbackLifecycleService.reconcile(plan, projectionRun, runtimeStatus);
+                reconcileAcceptedRunFromStatus(plan, status, runtimeStatus);
+            } else if (isCutoverReadyRuntime(plan, status, runtimeStatus)) {
+                updatePlanFromStatus(plan, projectionRun, null, status);
+            } else {
+                return incoherentAuthorityCycle(authorityDetails);
+            }
+            return DrAdapterResult.success("FTCTL_DR transition reconciled from scoped operation status",
+                    GSON.toJson(details));
+        }
+
         projectLiveTransferOverlay(plan, projectionRun, status);
         updatePlanFromStatus(plan, projectionRun, protectionProducerRun, status);
         return DrAdapterResult.success("FTCTL_DR runtime projection refreshed", GSON.toJson(details));
+    }
+
+    private DrAdapterResult incoherentAuthorityCycle(JsonObject details) {
+        return DrAdapterResult.retryable("DR_STATUS_CYCLE_SNAPSHOT_INCOHERENT",
+                "FTCTL_DR completed cycle snapshot was not coherent; last-good projection was retained",
+                GSON.toJson(details), STATUS_REFRESH_WAIT_SECONDS);
     }
 
     private Long resolveCoordinatorHostId(DrPlanVO plan) {
