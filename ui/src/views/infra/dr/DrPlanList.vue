@@ -18,7 +18,6 @@
 -->
 <template>
   <div class="cross-dr-page cross-dr-standard-page mold-workspace">
-    <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
     <div class="content-breadcrumb">
       <a-card class="breadcrumb-card breadcrumb-toolbar" style="z-index: 10">
         <a-row class="breadcrumb-toolbar-row">
@@ -26,7 +25,7 @@
             <breadcrumb :resource="breadcrumbResource">
               <template #end>
                 <a-button
-                  :loading="loading || protectionRefreshing"
+                  :loading="loading || detailRefreshing || protectionRefreshing || !!listRefreshing"
                   shape="round"
                   size="small"
                   @click="detailId ? requestProtectionRefresh() : fetchData()">
@@ -69,6 +68,7 @@
               v-if="detailId && detailPlan.id"
               :actions="planActions"
               :resource="detailPlan"
+              show-disabled-reasons
               :triggerStyle="{ float: device === 'mobile' ? 'left' : 'right' }"
               @exec-action="runPlanAction" />
             <action-button
@@ -114,14 +114,6 @@
       type="warning"
       show-icon
       :message="$t('message.dr.api.unavailable')" />
-    <a-alert
-      v-else-if="!detailId && listLoadWarning"
-      type="warning"
-      show-icon
-      class="cross-dr-detail-warning"
-      :message="$t('message.dr.plan.list.fallback')"
-      :description="listLoadWarning" />
-
     <template v-else-if="detailId">
       <resource-layout viewport-scroll>
         <template #left>
@@ -148,8 +140,13 @@
               type="warning"
               show-icon
               class="cross-dr-detail-warning"
-              :message="$t('message.dr.plan.detail.fallback')"
-              :description="detailLoadWarning" />
+              :message="$t('message.dr.plan.detail.fallback')">
+              <template #description>
+                <p>{{ detailLoadWarning }}</p>
+                <p v-if="detailLastLoaded">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(detailLastLoaded) }) }}</p>
+                <a-button size="small" :loading="detailRefreshing" @click="fetchDetail">{{ $t('label.retry') }}</a-button>
+              </template>
+            </a-alert>
             <a-tabs
               class="workspace-tabset"
               v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
@@ -159,6 +156,11 @@
               :animated="false"
               @change="changeTab">
               <a-tab-pane key="details" :tab="$t('label.details')">
+                <dr-plan-topology-tab
+                  v-if="detailPlan.id"
+                  :plan="detailPlan"
+                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                  :targetSite="siteById[detailPlan.targetsiteid] || {}" />
                 <dr-plan-overview
                   v-if="detailPlan.id"
                   :plan="detailPlan"
@@ -186,7 +188,7 @@
                   :lastError="protectionView.lasterror || ''" />
               </a-tab-pane>
               <a-tab-pane key="history" :tab="$t('label.dr.history')">
-                <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" />
+                <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" :refreshKey="operationHistoryRefreshKey" />
               </a-tab-pane>
               <a-tab-pane key="events" :tab="$t('label.events')">
                 <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />
@@ -261,7 +263,20 @@
             </a-table-column>
           </a-table>
         </section>
+        <a-alert
+          v-if="listLoadWarning"
+          type="warning"
+          show-icon
+          class="cross-dr-detail-warning"
+          :message="$t('message.dr.plan.list.fallback')">
+          <template #description>
+            <p>{{ listLoadWarning }}</p>
+            <p v-if="listLastLoaded">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(listLastLoaded) }) }}</p>
+            <a-button size="small" :loading="loading || !!listRefreshing" @click="fetchData">{{ $t('label.retry') }}</a-button>
+          </template>
+        </a-alert>
         <mold-list-table
+          v-if="!listLoadWarning || listLastLoaded"
           viewport-scroll
           :scope="normalizedPage + ':' + pageSize + ':' + $route.fullPath"
           class="cross-dr-standard-table"
@@ -292,7 +307,7 @@
             <template v-if="column.key === 'name'">
               <span class="cross-dr-resource-name">
                 <BranchesOutlined />
-                <router-link :to="{ path: '/drplan/' + record.id }">{{ text || record.id }}</router-link>
+                <router-link :to="{ path: '/drplan/' + record.id, query: listLocationQuery }">{{ text || record.id }}</router-link>
               </span>
             </template>
             <template v-else-if="column.key === 'state'">
@@ -318,6 +333,7 @@
           </template>
         </mold-list-table>
         <a-pagination
+          v-if="!listLoadWarning || listLastLoaded"
           class="row-element"
           style="margin-top: 10px"
           size="small"
@@ -869,7 +885,7 @@
       :title="actionModalTitle"
       :loading="actionPreflightLoading"
       :confirm-loading="actionSubmitting"
-      :ok-disabled="isFailbackAction && (!canSubmitFailback || actionPreflightLoading)"
+      :ok-disabled="actionRestorePointLoading || (isFailbackAction && (!canSubmitFailback || actionPreflightLoading))"
       :danger="selectedAction.danger"
       @cancel="closeActionModal"
       @ok="submitActionModal">
@@ -964,8 +980,28 @@
               :placeholder="$t('message.dr.failover.source.isolation.reason.placeholder')" />
           </a-form-item>
         </template>
+        <a-form-item
+          v-if="canPickActionRestorePoint"
+          :label="$t('label.dr.restore.points')"
+          class="cross-dr-action-restore-point">
+          <a-select
+            v-model:value="actionForm.restorepointid"
+            allowClear
+            :loading="actionRestorePointLoading"
+            :placeholder="$t('label.dr.restore.point.automatic')">
+            <a-select-option v-if="actionRestorePoint.id" :value="actionRestorePoint.id">
+              {{ [actionRestorePoint.checkpointsequence, actionRestorePoint.targetreadyat].filter(Boolean).join(' · ') }}
+            </a-select-option>
+          </a-select>
+          <p>{{ $t('message.dr.restore.point.latest.only') }}</p>
+          <a-alert v-if="actionRestorePointError" type="warning" show-icon :message="actionRestorePointError">
+            <template #description>
+              <a-button size="small" :loading="actionRestorePointLoading" @click="loadActionRestorePoint">{{ $t('label.retry') }}</a-button>
+            </template>
+          </a-alert>
+        </a-form-item>
         <a-alert
-          v-if="isTestFailoverAction || isFailoverAction"
+          v-else-if="isTestFailoverAction || isFailoverAction"
           type="info"
           show-icon
           :message="$t('message.dr.latest.checkpoint.automatic')" />
@@ -1191,6 +1227,7 @@ import DrEventsTab from '@/views/infra/dr/DrEventsTab.vue'
 import DrFormModal from '@/components/dr/DrFormModal.vue'
 import DrPlanHistoryTab from '@/views/infra/dr/DrPlanHistoryTab.vue'
 import DrPlanOverview from '@/views/infra/dr/DrPlanOverview.vue'
+import DrPlanTopologyTab from '@/views/infra/dr/DrPlanTopologyTab.vue'
 import DrProtectionInfoTab from '@/views/infra/dr/DrProtectionInfoTab.vue'
 import DrResourceActionMenu from '@/components/dr/DrResourceActionMenu.vue'
 import DrResourceContextMenu from '@/components/dr/DrResourceContextMenu.vue'
@@ -1201,7 +1238,8 @@ import SearchFilter from '@/components/view/SearchFilter'
 import SearchView from '@/components/view/SearchView'
 import Status from '@/components/widgets/Status'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
-import { configureDrProtectionGroup, createDrPlan, deleteDrPlan, discoverDrPlanInventory, getDrFailbackPreflight, getDrPlan, getDrProtectionView, listDrPlans, listDrProtectionGroupRuns, listDrReplicas, listDrRuns, listDrSites, previewDrPlanSpec, previewDrProtectionGroupAction, refreshDrProtectionView, startDrAction, startDrProtectionGroupAction, updateDrPlan, waitForDrMutation } from '@/api/dr'
+import { configureDrProtectionGroup, createDrPlan, deleteDrPlan, discoverDrPlanInventory, getDrFailbackPreflight, getDrPlan, getDrProtectionView, listDrPlans, listDrProtectionGroupRuns, listDrReplicas, listDrRestorePoints, listDrRuns, listDrSites, previewDrPlanSpec, previewDrProtectionGroupAction, refreshDrProtectionView, startDrAction, startDrProtectionGroupAction, updateDrPlan, waitForDrMutation } from '@/api/dr'
+import { DR_PLAN_FILTER_KEYS, drPlanListQuery, latestSelectableDrRestorePoint } from '@/utils/dr/planListNavigation'
 import { drActionReasonMessageKey, requiresDisasterFailover } from '@/utils/dr/actionAvailability'
 import { DEFAULT_DR_PLAN_ACTIVE_SECTIONS, DR_PLAN_DIALOG_SECTIONS, drPlanSectionForValidation } from '@/utils/dr/planDialogSections'
 import { buildActiveDrRunQuery, buildChangedPlanPayload, findActiveDrRun, requiresSourceHardwareRefresh, resolveDrSourceDiskFormat, resolveDrSourceDiskType, resolveTargetComputeSizingValue, targetComputeFields, invalidTargetComputeField, updateAutoGeneratedDiskNames } from '@/utils/dr/planForm'
@@ -1222,6 +1260,7 @@ export default {
     DrFormModal,
     DrPlanHistoryTab,
     DrPlanOverview,
+    DrPlanTopologyTab,
     DrProtectionInfoTab,
     DrResourceActionMenu,
     DrResourceContextMenu,
@@ -1249,10 +1288,15 @@ export default {
       detailPlan: {},
       listLoadWarning: '',
       detailLoadWarning: '',
+      listLastLoaded: '',
+      detailLastLoaded: '',
+      detailRequest: 0,
+      detailRefreshing: false,
       detailRuns: [],
       protectionView: {},
       protectionSnapshot: {},
       protectionRefreshing: false,
+      operationHistoryRefreshKey: 0,
       activeTab: this.normalizeDetailTab(this.$route.query.tab),
       showCreateModal: false,
       showActionModal: false,
@@ -1270,6 +1314,9 @@ export default {
       actionRequestKey: '',
       failbackPreflight: {},
       actionReplicas: [],
+      actionRestorePoint: {},
+      actionRestorePointError: '',
+      actionRestorePointLoading: false,
       actionForm: this.defaultActionForm(),
       runtimePollTimer: null,
       runtimePollInFlight: false,
@@ -1298,8 +1345,7 @@ export default {
       page: 1,
       pageSize: this.$store.getters.defaultListViewPageSize || 20,
       filters: {
-        state: undefined,
-        direction: undefined
+        state: undefined
       },
       createForm: this.defaultCreateForm(),
       sourceWorkloadLoading: false,
@@ -1742,13 +1788,19 @@ export default {
     filterValue () {
       return this.filters.state || 'all'
     },
+    listLocationQuery () {
+      return drPlanListQuery({
+        ...this.searchParams,
+        page: this.page,
+        pagesize: this.pageSize,
+        q: this.searchQuery,
+        state: this.filters.state
+      })
+    },
     activeFiltersList () {
       const activeFilters = []
       if (this.filters.state) {
         activeFilters.push({ key: 'state', value: this.filters.state, isTag: false })
-      }
-      if (this.filters.direction) {
-        activeFilters.push({ key: 'direction', value: this.filters.direction, isTag: false })
       }
       for (const key in this.searchParams) {
         const value = this.searchParams[key]
@@ -1814,6 +1866,10 @@ export default {
     canSubmitFailback () {
       return this.failbackPreflight.ready === true
     },
+    canPickActionRestorePoint () {
+      return this.showActionModal && (this.isTestFailoverAction || (this.isFailoverAction && this.actionForm.disaster)) &&
+        'listDrRestorePoints' in this.$store.getters.apis
+    },
     isAdoptAction () {
       return this.selectedAction.command === 'adoptDrReplica'
     },
@@ -1841,14 +1897,36 @@ export default {
     }
   },
   watch: {
-    '$route.path': function () {
-      this.selectedRowKeys = []
-      this.closeContextMenu()
-      this.stopGroupRunPolling()
-      this.fetchData()
+    $route (route, previous) {
+      if (route.path !== previous.path) {
+        this.detailRequest++
+        this.detailPlan = {}
+        this.detailRuns = []
+        this.protectionView = {}
+        this.protectionSnapshot = {}
+        this.detailLastLoaded = ''
+        this.detailRefreshing = false
+        this.detailLoadWarning = ''
+        this.operationHistoryRefreshKey = 0
+        this.protectionRefreshing = false
+        this.stopRuntimePolling()
+        this.stopGroupRunPolling()
+        this.closeContextMenu()
+        this.closeActionModal()
+      }
+      if (!this.detailId) {
+        const query = drPlanListQuery(route.query)
+        if (route.path === previous.path &&
+          JSON.stringify(query) === JSON.stringify(drPlanListQuery(previous.query))) return
+        this.applyListLocation(query)
+        this.fetchData()
+      } else {
+        this.activeTab = this.normalizeDetailTab(route.query.tab)
+        if (route.path !== previous.path) this.fetchData()
+      }
     },
-    '$route.query.tab': function () {
-      this.activeTab = this.normalizeDetailTab(this.$route.query.tab)
+    canPickActionRestorePoint (enabled) {
+      if (enabled) this.loadActionRestorePoint()
     },
     'createForm.targetvmname': function (value, previousValue) {
       if (this.planFormMode !== 'create' || !Array.isArray(this.diskMappingRows) || !this.diskMappingRows.length) {
@@ -1858,12 +1936,14 @@ export default {
     }
   },
   created () {
+    if (!this.detailId) this.applyListLocation(drPlanListQuery(this.$route.query))
     this.fetchData()
   },
   mounted () {
     document.addEventListener('visibilitychange', this.onVisibilityChange)
   },
   beforeUnmount () {
+    this.detailRequest++
     this.stopRuntimePolling()
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     if (this.sourceWorkloadSearchTimer) {
@@ -1941,6 +2021,7 @@ export default {
         remotemoldapikey: '',
         remotemoldsecretkey: '',
         replicaid: undefined,
+        restorepointid: undefined,
         cleanuptransport: true,
         resourcedisposition: 'RETAIN_OPERATIONAL_VM',
         networkmode: 'ISOLATED_NETWORK',
@@ -1951,19 +2032,23 @@ export default {
     },
     fetchData () {
       if (this.detailId) {
+        if (!this.hasListApi) return
         return this.fetchDetail()
       } else {
         this.stopRuntimePolling()
+        if (!this.hasListApi) return
+        this.fetchSites().catch(() => {})
         return this.fetchList()
       }
     },
     fetchSites () {
+      const path = this.$route.path
       if (!('listDrSites' in this.$store.getters.apis)) {
         this.sites = []
         return Promise.resolve()
       }
       return listDrSites().then(result => {
-        this.sites = result.items || []
+        if (this.$route.path === path) this.sites = result.items || []
       })
     },
     changeSourceSite () {
@@ -2529,16 +2614,16 @@ export default {
     fetchList (options = {}) {
       const listRequest = this.listRequestToken('fetchList')
       this.loading = !listRequest.loaded
-      if (!listRequest.loaded) {
-        this.fetchSites().catch(error => {
-          this.listLoadWarning = this.errorMessage(error)
-        })
-      }
       return listDrPlans(this.listQueryParams()).then(result => {
         if (!this.isListRequestCurrent('fetchList', listRequest)) return
         this.plans = this.reconcilePlanList(result.items || [], options.retain || [])
         this.listTotal = Math.max(Number(result.count) || 0, this.plans.length)
         this.listLoadWarning = ''
+        if (this.page !== this.normalizedPage) {
+          this.updateListLocation({ page: this.normalizedPage })
+          return
+        }
+        this.listLastLoaded = new Date().toISOString()
         return this.plans
       }).catch(error => {
         if (!this.isListRequestCurrent('fetchList', listRequest)) return
@@ -2558,7 +2643,6 @@ export default {
       }
       if (this.searchQuery) params.keyword = this.searchQuery
       if (this.filters.state) params.state = this.filters.state
-      if (this.filters.direction) params.direction = this.filters.direction
       if (this.searchParams.direction) params.direction = this.searchParams.direction
       if (this.searchParams.enginetype) params.enginetype = this.searchParams.enginetype
       if (this.searchParams.sourcesiteid) params.sourcesiteid = this.searchParams.sourcesiteid
@@ -2589,64 +2673,53 @@ export default {
         this.plans.unshift(plan)
       }
     },
-    fetchDetail (options = {}) {
-      if (!this.detailId) {
-        return
-      }
-      const silent = options.silent === true
-      if (!silent) {
-        this.loading = true
-      }
-      this.detailLoadWarning = ''
-      let currentPlan = {}
-      const planTask = getDrPlan(this.detailId).then(plan => {
-        currentPlan = plan || {}
-        this.detailPlan = currentPlan
-      }).catch(error => {
-        this.detailLoadWarning = this.errorMessage(error)
-      })
-      const tasks = [planTask, this.fetchProtectionView()]
-      if (options.skipSites !== true && !('getDrProtectionView' in this.$store.getters.apis)) {
-        tasks.unshift(this.fetchSites())
-      }
-      return Promise.all(tasks).then(() => {
-        // The database plan is newer than a previously generated protection snapshot.
-        this.detailPlan = reconcileDrPlanProjection(this.detailPlan, currentPlan)
-      }).finally(() => {
-        if (!silent) {
-          this.loading = false
-        }
+    fetchDetail () {
+      if (!this.detailId) return
+      const planId = this.detailId
+      this.loading = !this.detailPlan.id
+      this.detailRefreshing = true
+      return this.fetchProtectionView().finally(() => {
+        if (this.detailId !== planId) return
+        this.detailRefreshing = false
         this.scheduleRuntimePolling()
       })
     },
-    fetchProtectionView (options = {}) {
-      if (!('getDrProtectionView' in this.$store.getters.apis)) {
-        this.protectionView = {}
-        this.protectionSnapshot = {}
-        return this.fetchRuns()
-      }
-      return Promise.all([getDrProtectionView(this.detailId), getDrPlan(this.detailId)]).then(([view, livePlan]) => {
-        this.protectionView = view || {}
-        let snapshot = view?.snapshot || {}
-        if (typeof snapshot === 'string') {
-          try {
-            snapshot = JSON.parse(snapshot)
-          } catch (e) {
-            this.detailLoadWarning = this.$t('message.dr.protection.view.invalid')
-            return
-          }
+    async fetchProtectionView () {
+      const planId = this.detailId
+      if (!planId) return
+      const request = ++this.detailRequest
+      const current = () => this.detailId === planId && this.detailRequest === request
+      const errors = []
+      const apis = this.$store.getters.apis
+      const read = task => task.catch(error => {
+        errors.push(this.errorMessage(error))
+        return null
+      })
+      const [livePlan, view, runs] = await Promise.all([
+        read(getDrPlan(planId)),
+        'getDrProtectionView' in apis ? read(getDrProtectionView(planId)) : null,
+        'listDrRuns' in apis ? read(listDrRuns({ planid: planId })) : null
+      ])
+      if (!current()) return
+      const snapshotValue = view?.snapshot
+      let snapshot = snapshotValue
+      if (typeof snapshotValue === 'string') {
+        try {
+          snapshot = JSON.parse(snapshotValue)
+        } catch {
+          snapshot = null
         }
+      }
+      if (view && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
+        errors.push(this.$t('message.dr.protection.view.invalid'))
+      }
+      if (view && snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+        this.protectionView = view
         const snapshotVersion = Number(snapshot.version || view?.snapshotversion || 0)
         const authoritativeProjection = snapshotVersion >= 4
-        if (authoritativeProjection) {
-          // A successful authoritative snapshot supersedes transient detail-load warnings.
-          this.detailLoadWarning = ''
-        }
         const cachedPlan = this.normalizeCachedRecord(
           authoritativeProjection ? snapshot.planProjection : snapshot.plan)
         this.applyCachedPlan(cachedPlan, { authoritative: authoritativeProjection })
-        // A source outage can leave the projection snapshot older than completed target actions.
-        this.detailPlan = reconcileDrPlanProjection(this.detailPlan, livePlan)
         const sourceSite = this.normalizeCachedRecord(snapshot.sourceSite)
         const targetSite = this.normalizeCachedRecord(snapshot.targetSite)
         if (sourceSite.uuid) sourceSite.id = sourceSite.uuid
@@ -2699,23 +2772,23 @@ export default {
         this.detailRuns = [normalizedActiveRun, normalizedLatestOperationRun]
           .filter(run => run && run.id)
           .filter((run, index, runs) => runs.findIndex(item => String(item.id) === String(run.id)) === index)
-        if ('listDrRuns' in this.$store.getters.apis) {
-          return listDrRuns({ planid: this.detailId }).then(result => {
-            const liveRuns = (result.items || []).map(item => this.normalizeCachedRecord(item))
-            this.detailRuns = liveRuns
-            this.protectionSnapshot = reconcileDrRunProjection(this.protectionSnapshot, liveRuns, {
-              authoritativeActiveRun: authoritativeProjection
-            })
-          }).catch(error => {
-            if (!options.silent) {
-              this.detailLoadWarning = this.errorMessage(error)
-            }
-          })
-        }
-      }).catch(error => {
-        this.detailLoadWarning = this.errorMessage(error)
-        return options.silent ? undefined : this.fetchRuns()
-      })
+      }
+      // A source outage can leave the projection snapshot older than completed target actions.
+      if (livePlan?.id) this.detailPlan = reconcileDrPlanProjection(this.detailPlan, livePlan)
+      if (runs) {
+        const liveRuns = (runs.items || []).map(item => this.normalizeCachedRecord(item))
+        this.detailRuns = liveRuns
+        this.protectionSnapshot = reconcileDrRunProjection(this.protectionSnapshot, liveRuns, {
+          authoritativeActiveRun: Number(this.protectionSnapshot.version || 0) >= 4
+        })
+      }
+      if (!('getDrProtectionView' in apis) && !this.sites.length) {
+        await read(this.fetchSites())
+        if (!current()) return
+      }
+      this.detailLoadWarning = [...new Set(errors)].join(' · ')
+      if (errors.length === 0 && this.detailPlan.id) this.detailLastLoaded = new Date().toISOString()
+      this.loading = false
     },
     applyCachedPlan (cachedPlan, options = {}) {
       if (!cachedPlan || (!cachedPlan.uuid && !cachedPlan.id)) {
@@ -2786,15 +2859,6 @@ export default {
         return result
       }, {})
     },
-    fetchRuns () {
-      if (!('listDrRuns' in this.$store.getters.apis)) {
-        this.detailRuns = []
-        return Promise.resolve()
-      }
-      return listDrRuns({ planid: this.detailId }).then(result => {
-        this.detailRuns = result.items || []
-      })
-    },
     siteName (siteId) {
       return this.siteById[siteId]?.name || siteId || '-'
     },
@@ -2818,7 +2882,7 @@ export default {
       if (tab === 'overview') return 'details'
       if (tab === 'restorepoints' || tab === 'runs') return 'history'
       if (tab === 'topology' || tab === 'replica') return 'protection'
-      return tab || 'details'
+      return ['details', 'protection', 'history', 'events'].includes(tab) ? tab : 'details'
     },
     resetPlanDialogSections (extraSections = []) {
       const keys = new Set(DEFAULT_DR_PLAN_ACTIVE_SECTIONS)
@@ -2848,14 +2912,18 @@ export default {
       this.$router.replace({ path: this.$route.path, query: Object.assign({}, this.$route.query, { tab: normalizedTab }) }).catch(() => {})
     },
     requestProtectionRefresh () {
-      if (!this.detailId || !('refreshDrProtectionView' in this.$store.getters.apis)) {
-        this.fetchDetail()
-        return
+      const planId = this.detailId
+      const refreshHistory = () => {
+        if (planId && this.detailId === planId) this.operationHistoryRefreshKey++
+      }
+      if (!planId || !('refreshDrProtectionView' in this.$store.getters.apis)) {
+        return Promise.resolve(this.fetchDetail()).finally(refreshHistory)
       }
       this.protectionRefreshing = true
-      refreshDrProtectionView(this.detailId).then(result => {
+      return refreshDrProtectionView(planId).then(result => {
+        if (this.detailId !== planId) return
         if (!result?.jobid) {
-          return this.fetchProtectionView({ silent: true })
+          return this.fetchProtectionView()
         }
         return new Promise((resolve, reject) => {
           this.$pollJob({
@@ -2869,14 +2937,16 @@ export default {
             catchMethod: reject,
             action: { isFetchData: false }
           })
-        }).then(() => this.fetchProtectionView({ silent: true }))
+        }).then(() => this.detailId === planId ? this.fetchProtectionView() : undefined)
       }).catch(error => {
         notification.error({
           message: this.$t('label.refresh'),
           description: this.errorMessage(error)
         })
       }).finally(() => {
+        if (this.detailId !== planId) return
         this.protectionRefreshing = false
+        refreshHistory()
         this.scheduleRuntimePolling()
       })
     },
@@ -3373,12 +3443,17 @@ export default {
       this.selectedActionPlan = {}
       this.actionRequestKey = ''
       this.actionReplicas = []
+      this.actionRestorePoint = {}
+      this.actionRestorePointError = ''
+      this.actionRestorePointLoading = false
       this.actionNetworkOptions = []
-      this.failbackPreflight = {}
       this.actionPreflightLoading = false
+      this.failbackPreflight = {}
       this.actionForm = this.defaultActionForm()
     },
     submitActionModal () {
+      if (this.actionSubmitting || this.actionRestorePointLoading ||
+        (this.isFailbackAction && (!this.canSubmitFailback || this.actionPreflightLoading))) return
       if (this.isTestFailoverAction && !this.actionForm.networkid) {
         notification.error({
           message: this.$t('label.dr.test.network'),
@@ -3396,8 +3471,12 @@ export default {
       }
       this.actionSubmitting = true
       this.executePlanAction(this.selectedAction, this.selectedActionPlan, this.buildActionPayload())
-        .then(() => {
-          this.closeActionModal()
+        .then(run => {
+          if (run || !this.actionForm.restorepointid) {
+            this.closeActionModal()
+          } else {
+            this.loadActionRestorePoint()
+          }
         })
         .finally(() => {
           this.actionSubmitting = false
@@ -3407,6 +3486,9 @@ export default {
       const payload = {
         reason: this.actionForm.reason || undefined,
         acknowledgement: this.actionForm.acknowledgement || undefined
+      }
+      if (this.canPickActionRestorePoint && this.actionForm.restorepointid === this.actionRestorePoint.id) {
+        payload.restorepointid = this.actionForm.restorepointid
       }
       if (this.isFailoverAction) {
         payload.force = this.actionForm.force
@@ -3440,7 +3522,28 @@ export default {
       }
       return payload
     },
+    loadActionRestorePoint () {
+      if (!this.canPickActionRestorePoint || this.actionRestorePointLoading) return
+      const key = this.actionRequestKey
+      this.actionRestorePointLoading = true
+      return listDrRestorePoints({ planid: this.selectedActionPlan.id }).then(result => {
+        if (key !== this.actionRequestKey) return
+        const point = latestSelectableDrRestorePoint(result.items)
+        if (this.actionForm.restorepointid && this.actionForm.restorepointid !== point?.id) {
+          this.actionForm.restorepointid = undefined
+          this.actionRestorePointError = this.$t('message.dr.restore.point.changed')
+        } else {
+          this.actionRestorePointError = ''
+        }
+        this.actionRestorePoint = point || {}
+      }).catch(error => {
+        if (key === this.actionRequestKey) this.actionRestorePointError = this.errorMessage(error)
+      }).finally(() => {
+        if (key === this.actionRequestKey) this.actionRestorePointLoading = false
+      })
+    },
     loadFailbackPreflight (plan) {
+      if (this.actionPreflightLoading) return
       if (!plan?.id || !('getDrFailbackPreflight' in this.$store.getters.apis)) {
         this.failbackPreflight = {
           ready: false,
@@ -3538,6 +3641,7 @@ export default {
           description
         })
         this.applyAcceptedRun(run, plan)
+        if (this.detailId === plan.id) this.operationHistoryRefreshKey++
         this.fetchData()
         return run
       }).catch(error => {
@@ -3592,7 +3696,7 @@ export default {
               description: plan.name || plan.id || this.$t('label.success')
             })
             if (this.detailId) {
-              this.$router.push({ path: '/drplan' }).catch(() => {})
+              this.$router.push({ path: '/drplan', query: drPlanListQuery(this.$route.query) }).catch(() => {})
             } else {
               this.fetchList()
             }
@@ -3709,11 +3813,11 @@ export default {
       }
     },
     pollRuntime () {
-      if (this.runtimePollInFlight || !this.detailId) {
+      if (this.runtimePollInFlight || this.detailRefreshing || this.protectionRefreshing || !this.detailId) {
         return
       }
       this.runtimePollInFlight = true
-      this.fetchProtectionView({ silent: true }).finally(() => {
+      this.fetchProtectionView().finally(() => {
         this.runtimePollInFlight = false
         this.scheduleRuntimePolling()
       })
@@ -3727,46 +3831,40 @@ export default {
         this.pollRuntime()
       }
     },
-    onSearch (opts) {
-      if (opts && Object.prototype.hasOwnProperty.call(opts, 'searchQuery')) {
-        this.searchQuery = opts.searchQuery || ''
-        this.searchParams = {}
-      } else {
-        this.searchParams = opts || {}
+    applyListLocation (query) {
+      this.page = Number(query.page || 1)
+      this.pageSize = Number(query.pagesize || this.$store.getters.defaultListViewPageSize || 20)
+      this.searchQuery = query.q || ''
+      this.filters.state = this.planStates.includes(query.state) ? query.state : undefined
+      this.searchParams = Object.fromEntries(DR_PLAN_FILTER_KEYS.filter(key => query[key]).map(key => [key, query[key]]))
+      this.selectedRowKeys = []
+      this.plans = []
+      this.listTotal = 0
+      this.listLoadWarning = ''
+      this.listLastLoaded = ''
+    },
+    updateListLocation (changes) {
+      const query = drPlanListQuery({ ...this.listLocationQuery, ...changes })
+      return this.$router.replace({ path: '/drplan', query }).catch(() => {})
+    },
+    onSearch (opts = {}) {
+      if (Object.prototype.hasOwnProperty.call(opts, 'searchQuery')) {
+        return this.updateListLocation({ q: opts.searchQuery, page: 1 })
       }
-      this.resetPagination()
-      this.fetchList()
+      return this.updateListLocation({ direction: opts.direction, enginetype: opts.enginetype, page: 1 })
     },
     changeFilter (filter) {
-      this.filters.state = filter === 'all' ? undefined : filter
-      this.resetPagination()
-      this.fetchList()
-    },
-    resetPagination () {
-      this.page = 1
+      return this.updateListLocation({ state: filter === 'all' ? undefined : filter, page: 1 })
     },
     removeFilter (filter) {
-      if (filter.key === 'state') {
-        this.filters.state = undefined
-      } else if (filter.key === 'direction' && this.filters.direction) {
-        this.filters.direction = undefined
-      } else {
-        const searchParams = Object.assign({}, this.searchParams)
-        delete searchParams[filter.key]
-        this.searchParams = searchParams
-      }
-      this.resetPagination()
-      this.fetchList()
+      return this.updateListLocation({ [filter.key]: undefined, page: 1 })
     },
     changePage (page, pageSize) {
-      this.page = page
-      this.pageSize = pageSize || this.pageSize
-      this.fetchList()
+      if (pageSize && pageSize !== this.pageSize) return this.changePageSize(page, pageSize)
+      return this.updateListLocation({ page })
     },
     changePageSize (current, size) {
-      this.page = 1
-      this.pageSize = size
-      this.fetchList()
+      return this.updateListLocation({ page: 1, pagesize: size })
     },
     updateSelectedColumns (name) {
       if (!name) {

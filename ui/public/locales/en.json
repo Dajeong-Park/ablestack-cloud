@@ -1,4 +1,7 @@
 {
+  "message.dr.last.successful.read": "Last successful result fetched at {time}.",
+  "label.dr.restore.point.automatic": "Use latest target checkpoint when starting",
+  "message.dr.restore.point.changed": "A newer checkpoint is available or the selected checkpoint was removed. Review the list before retrying.",
   "label.service": "Service",
   "label.not.added": "Not registered",
   "label.lb": "Load balancing",
@@ -8797,6 +8800,7 @@
   "message.dr.current.condition.requires.attention": "The current DR condition requires attention.",
   "message.dr.no.completed.checkpoint": "No completed replication is available yet.",
   "message.dr.sync.checkpoint.help": "Synchronization checkpoints show when target data became durable. They are not point-in-time restore selections.",
+  "message.dr.restore.point.latest.only": "Only the latest synchronized target checkpoint is eligible. Older points are available in history for review.",
   "message.dr.latest.checkpoint.automatic": "The latest durable synchronization checkpoint will be selected automatically.",
   "message.dr.failover.source.isolation.notice": "Disaster failover does not delete the source VM. Continue only after confirming that it is isolated, stopped, or unreachable.",
   "message.dr.failover.source.isolation.acknowledgement": "I confirm that the source VM cannot serve production traffic.",
