@@ -8409,6 +8409,7 @@
   "label.configured": "Configured",
   "label.not.configured": "Not configured",
   "label.dr.current.step": "Current step",
+  "label.dr.runtime.step": "Engine step",
   "label.dr.runtime.state": "Runtime state",
   "label.dr.test.session.state": "Test session state",
   "label.dr.test.checkpoint.validation": "Test checkpoint validation",
