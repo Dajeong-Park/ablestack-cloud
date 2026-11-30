@@ -2848,13 +2848,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         logger.debug("Destroying vm {}, expunge flag {}", vm, (expunge ? "on" : "off"));
 
-        // Stopping may wait on a VM worker on another thread. Validate before
-        // dispatch, then hold the disk scope through the destructive changes.
+        // Stop and snapshot cleanup can wait on other VM workers. Keep the
+        // disk locks around the final state transition, which does not queue work.
         try (var drGuard = vm.getType() == VirtualMachine.Type.User
                 ? DrVolumeOperationGuard.enterVm(vm.getId(), null, DrVolumeOperationGuard.Operation.DESTROY) : null) {
             // Validation is performed by acquiring the scope.
         }
         advanceStop(vmUuid, VmDestroyForcestop.value());
+        deleteVMSnapshots(vm, expunge);
         try (var drGuard = vm.getType() == VirtualMachine.Type.User
                 ? DrVolumeOperationGuard.enterVm(vm.getId(), null, DrVolumeOperationGuard.Operation.DESTROY) : null) {
             destroyStoppedVm(vm, expunge);
@@ -2863,10 +2864,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private void destroyStoppedVm(VMInstanceVO vmToDestroy, boolean expunge) {
         String vmUuid = vmToDestroy.getUuid();
-        deleteVMSnapshots(vmToDestroy, expunge);
-
         gpuService.deallocateAllGpuDevicesForVm(vmToDestroy.getId());
-
         Transaction.execute(new TransactionCallbackWithExceptionNoReturn<CloudRuntimeException>() {
             @Override
             public void doInTransactionWithoutResult(final TransactionStatus status) throws CloudRuntimeException {

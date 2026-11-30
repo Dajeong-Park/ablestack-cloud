@@ -1059,6 +1059,35 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void completedReleaseReconcilesTheRemoteSourceBeforeProjectingItsPlan() {
+        DrPlanVO plan = new DrPlanVO("remote-release-answer", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        plan.setState(DrConstants.PLAN_STATE_FAILED_OVER);
+        plan.setAdminState(DrConstants.ADMIN_STATE_ENABLED);
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_TARGET);
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_RELEASE);
+        run.setState(DrConstants.RUN_STATE_SUCCEEDED);
+        run.setCompleted(new Date());
+        DrPlanRuntimeVO runtime = new DrPlanRuntimeVO(plan.getId());
+        Mockito.when(drRemoteAgentClient.isRemoteKvmSource(plan)).thenReturn(true);
+        Mockito.when(drPlanRuntimeDao.findByPlanId(plan.getId())).thenReturn(runtime);
+        JsonObject answer = new JsonObject();
+        answer.addProperty("state", "RELEASED");
+        answer.addProperty("runUuid", run.getUuid());
+        JsonObject details = new JsonObject();
+        details.add("agentAnswer", answer);
+        String proof = details.toString();
+
+        Assert.assertTrue(adapter.projectTerminalActionResult(plan, run, proof).isSuccess());
+        Mockito.verify(drRemoteAgentClient).releaseSourceVolumes(plan, run.getUuid());
+        Assert.assertEquals(DrConstants.PLAN_STATE_UNPROTECTED, plan.getState());
+        Assert.assertEquals(run.getUuid(), JsonParser.parseString(runtime.getStatusJson()).getAsJsonObject()
+                .get("source_volume_release_run_uuid").getAsString());
+
+        Assert.assertTrue(adapter.projectTerminalActionResult(plan, run, proof).isSuccess());
+        Mockito.verify(drRemoteAgentClient, Mockito.times(1)).releaseSourceVolumes(plan, run.getUuid());
+    }
+
+    @Test
     public void releaseActionAnswerWithoutTerminalEvidenceIsRejected() {
         DrPlanVO plan = new DrPlanVO("release-answer-invalid", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
         DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_RELEASE);
