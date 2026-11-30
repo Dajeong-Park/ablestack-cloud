@@ -369,7 +369,21 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         // A completed release supersedes an earlier committed cutover.
         if (authorityStatus.getResult() && isReleasedRuntime(authorityStatus, authorityRuntime)) {
-            cleanupReleasedProjection(plan, projectionRun, authorityStatus, authorityRuntime);
+            DrRunVO release = projectionRun != null ? projectionRun : drRunDao.findLatestByPlanId(plan.getId());
+            if (release != null && DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType())) {
+                // Synchronous release still owns the Cloud cleanup while dispatching.
+                if (release.getCompleted() == null && DrConstants.RUN_STATE_DISPATCHING.equals(release.getState())) {
+                    return DrAdapterResult.success("Cloud release resource disposition is still pending", GSON.toJson(authorityDetails));
+                }
+                if (release.getCompleted() != null && !DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState())) {
+                    return DrAdapterResult.failure(DrConstants.ERROR_RELEASE_TARGET_NOT_DELETABLE,
+                            "Cloud release resource disposition requires another attempt", GSON.toJson(authorityDetails));
+                }
+                if (release.getCompleted() == null) {
+                    applyReleasedResourceDisposition(plan, release);
+                }
+            }
+            cleanupReleasedProjection(plan, release, authorityStatus, authorityRuntime);
             reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
             authorityDetails.addProperty("releaseTerminalCommitted", true);
             return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
@@ -1734,6 +1748,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return;
         }
         if (isReleasedRuntime(status, runtime)) {
+            if (projectionRun != null && DrConstants.RUN_TYPE_RELEASE.equals(projectionRun.getRunType())
+                    && DrConstants.RUN_STATE_DISPATCHING.equals(projectionRun.getState())) {
+                return;
+            }
             applyReleasedResourceDisposition(plan, projectionRun);
             cleanupReleasedProjection(plan, projectionRun, status, runtime);
             reconcileAcceptedRunFromStatus(plan, status, runtime);
