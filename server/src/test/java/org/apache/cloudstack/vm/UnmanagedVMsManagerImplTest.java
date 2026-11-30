@@ -1127,6 +1127,11 @@ public class UnmanagedVMsManagerImplTest {
         String vmname = "testVm";
         ImportVmCmd cmd = Mockito.mock(ImportVmCmd.class);
         when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getClusterId()).thenReturn(2L);
+        ClusterVO targetCluster = new ClusterVO(1L, 3L, "Target Cluster");
+        targetCluster.setHypervisorType(Hypervisor.HypervisorType.KVM.toString());
+        ReflectionTestUtils.setField(targetCluster, "id", 2L);
+        when(clusterDao.findById(2L)).thenReturn(targetCluster);
         when(cmd.getEntityOwnerId()).thenReturn(1L);
         when(cmd.getServiceOfferingId()).thenReturn(1L);
         when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
@@ -1140,6 +1145,7 @@ public class UnmanagedVMsManagerImplTest {
         when(cmd.getHostId()).thenReturn("local".equals(source) ? 1L : null);
         HostVO host = Mockito.mock(HostVO.class);
         when(host.getId()).thenReturn(1L);
+        when(host.getClusterId()).thenReturn(2L);
         when(host.getDataCenterId()).thenReturn(1L);
         when(host.getType()).thenReturn(Host.Type.Routing);
         when(host.getStatus()).thenReturn(Status.Up);
@@ -1187,6 +1193,8 @@ public class UnmanagedVMsManagerImplTest {
         try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
                 unmanagedVMsManager.importVm(cmd);
         }
+        verify(deploymentPlanningManager).planDeployment(any(), Mockito.argThat(plan ->
+                plan.getDataCenterId() == 1L && Long.valueOf(3L).equals(plan.getPodId()) && Long.valueOf(2L).equals(plan.getClusterId())), any(), any());
         verify(volume).setFormat(Storage.ImageFormat.valueOf(format.toUpperCase(java.util.Locale.ROOT)));
         verify(sourceLock).unlock();
         verify(sourceLock).releaseRef();

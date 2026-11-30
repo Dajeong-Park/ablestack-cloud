@@ -109,9 +109,17 @@
       :workspace-operation="wizardOperation"
       @workspace-changed="taskChanged" />
 
-    <MoldDialog v-if="panel === 'kvm' || panel === 'image'" size="sm" :title="$t(panel === 'kvm' ? 'label.import.workspace.kvm' : 'label.import.workspace.image')" @cancel="closePanel">
+    <StorageImageImportWizard
+      v-if="panel === 'image'"
+      :modes="imageSources"
+      :initial-zone="$route.query.zoneid"
+      @close="closePanel"
+      @submitted="onImageSubmitted"
+      @workspace-changed="taskChanged" />
+
+    <MoldDialog v-if="panel === 'kvm'" size="sm" :title="$t('label.import.workspace.kvm')" @cancel="closePanel">
       <a-radio-group v-model:value="sourceChoice" class="import-source-choice">
-        <a-radio v-for="candidate in panelSources" :key="candidate" :value="candidate">{{ $t('label.import.workspace.source.' + candidate) }}</a-radio>
+        <a-radio v-for="candidate in kvmSources" :key="candidate" :value="candidate">{{ $t('label.import.workspace.source.' + candidate) }}</a-radio>
       </a-radio-group>
       <template #footer>
         <a-button @click="closePanel">{{ $t('label.cancel') }}</a-button>
@@ -150,6 +158,7 @@ import { FileImageOutlined, SafetyCertificateOutlined } from '@ant-design/icons-
 import MigrationSourceCredentialManager from './MigrationSourceCredentialManager.vue'
 import ManageInstances from './ManageInstances.vue'
 import ManageVolumes from './ManageVolumes.vue'
+import StorageImageImportWizard from './StorageImageImportWizard.vue'
 import ImportVmTasks from './ImportVmTasks.vue'
 
 const sourcePermissions = {
@@ -165,7 +174,7 @@ const statuses = ['Queued', 'Running', 'Waiting', 'Completed', 'Failed', 'Cancel
 
 export default {
   name: 'InstanceVolumeImport',
-  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, ManageVolumes, ImportVmTasks },
+  components: { Breadcrumb, FileImageOutlined, SafetyCertificateOutlined, MigrationSourceCredentialManager, MoldDialog, ManageInstances, ManageVolumes, ImportVmTasks, StorageImageImportWizard },
   data () {
     return {
       tasks: [],
@@ -209,8 +218,8 @@ export default {
     kvmSources () {
       return ['unmanaged', 'external'].filter(key => this.sources[key])
     },
-    panelSources () {
-      return this.panel === 'kvm' ? this.kvmSources : ['local', 'shared'].filter(key => this.sources[key])
+    imageSources () {
+      return ['local', 'shared'].filter(key => this.sources[key])
     },
     operationOptions () {
       return [{ value: '', label: this.$t('label.all') }, ...operationTypes.map(value =>
@@ -330,8 +339,12 @@ export default {
         return
       }
       this.panel = key
-      this.sourceChoice = this.panelSources[0]
+      if (key === 'kvm') this.sourceChoice = this.kvmSources[0]
       this.manageTab = this.canUnmanage ? 'release' : 'adopt'
+    },
+    onImageSubmitted () {
+      this.closePanel()
+      this.taskChanged()
     },
     closePanel () {
       this.panel = ''

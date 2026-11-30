@@ -2820,7 +2820,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         final ImportSource importSource = Enum.valueOf(ImportSource.class, cmd.getImportSource().toUpperCase());
-        final Cluster targetCluster = ImportSource.EXTERNAL == importSource ? validateExternalKvmTargetCluster(cmd.getClusterId(), zoneId) : null;
+        final Cluster targetCluster = validateKvmImportTargetCluster(cmd.getClusterId(), zoneId);
         final String instanceName = cmd.getName();
         if (StringUtils.isEmpty(instanceName)) {
             throw new InvalidParameterValueException(String.format("Instance name cannot be empty"));
@@ -2904,7 +2904,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 throw new InvalidParameterValueException("Storage Pool is required for Import from shared/local storage");
             }
 
-            StoragePool storagePool = primaryDataStoreDao.findById(poolId);
+            StoragePoolVO storagePool = primaryDataStoreDao.findById(poolId);
             if (storagePool == null || !StoragePoolStatus.Up.equals(storagePool.getStatus()) || storagePool.getDataCenterId() != zoneId) {
                 throw new InvalidParameterValueException("The selected storage pool must be available in the selected zone");
             }
@@ -2912,6 +2912,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     || !List.of(Storage.StoragePoolType.Filesystem, Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.NetworkFilesystem)
                             .contains(storagePool.getPoolType())) {
                 throw new InvalidParameterValueException("Select a file storage pool in the requested scope");
+            }
+
+            if (ScopeType.CLUSTER.equals(storagePool.getScope()) && !Objects.equals(storagePool.getClusterId(), targetCluster.getId())) {
+                throw new InvalidParameterValueException("Select a storage pool accessible to the selected KVM cluster");
             }
 
             if (volumeDao.findByPoolIdAndPath(poolId, diskPath) != null) {
@@ -2933,8 +2937,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             HostVO host = hostDao.findById(hostId);
             if (host == null || host.getType() != Host.Type.Routing || host.getStatus() != Status.Up
                     || host.getResourceState() != ResourceState.Enabled || host.getDataCenterId() != zoneId
+                    || !Objects.equals(host.getClusterId(), targetCluster.getId())
                     || host.getHypervisorType() != Hypervisor.HypervisorType.KVM) {
-                throw new InvalidParameterValueException("Select an available KVM host in the selected zone");
+                throw new InvalidParameterValueException("Select an available KVM host in the selected cluster");
             }
 
             if(storagePoolHostDao.findByPoolHost(poolId, hostId) == null) {
@@ -2955,7 +2960,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     nicNetworkMap, nicIpAddressMap, remoteUrl, username, password, tmpPath, details, savedSource);
         } else if (ImportSource.SHARED == importSource || ImportSource.LOCAL == importSource) {
             try {
-                userVm = importKvmVirtualMachineFromDisk(instanceName, zone, template, displayName, hostName, caller, owner, userId,
+                userVm = importKvmVirtualMachineFromDisk(instanceName, zone, targetCluster, template, displayName, hostName, caller, owner, userId,
                         serviceOffering, networkId, hostId, poolId, diskPath, cmd.getSourceIdentity(), details);
             } catch (InsufficientCapacityException e) {
                 throw new RuntimeException(e);
@@ -2977,7 +2982,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         return responseGenerator.createUserVmResponse(ResponseObject.ResponseView.Full, "virtualmachine", userVm).get(0);
     }
 
-    private Cluster validateExternalKvmTargetCluster(Long clusterId, long zoneId) {
+    private Cluster validateKvmImportTargetCluster(Long clusterId, long zoneId) {
         Cluster cluster = basicAccessChecks(clusterId);
         if (cluster.getDataCenterId() != zoneId || cluster.getHypervisorType() != Hypervisor.HypervisorType.KVM
                 || cluster.getAllocationState() != Cluster.AllocationState.Enabled) {
@@ -3104,7 +3109,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
     }
 
-    private UserVm importKvmVirtualMachineFromDisk(final String instanceName, final DataCenter zone,
+    private UserVm importKvmVirtualMachineFromDisk(final String instanceName, final DataCenter zone, final Cluster targetCluster,
                                                    final VirtualMachineTemplate template, final String displayName, final String hostName, final Account caller, final Account owner, final Long userId,
                                                    final ServiceOfferingVO serviceOffering, final Long networkId, final Long hostId, final Long poolId, final String diskPath,
                                                    final String expectedIdentity, final Map<String, String> details) throws InsufficientCapacityException, ResourceAllocationException {
@@ -3181,7 +3186,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             ServiceOfferingVO dummyOffering = serviceOfferingDao.findById(userVm.getId(), serviceOffering.getId());
             profile.setServiceOffering(dummyOffering);
             DeploymentPlanner.ExcludeList excludeList = new DeploymentPlanner.ExcludeList();
-            final DataCenterDeployment plan = new DataCenterDeployment(zone.getId(), null, null, hostId, poolId, null);
+            final DataCenterDeployment plan = new DataCenterDeployment(zone.getId(), targetCluster.getPodId(), targetCluster.getId(), hostId, poolId, null);
             DeployDestination dest = null;
             try {
                 dest = deploymentPlanningManager.planDeployment(profile, plan, excludeList, null);
@@ -3189,8 +3194,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 logger.warn("Import failed for Vm: {} while finding deployment destination", userVm, e);
                 throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Import failed for Vm: %s while finding deployment destination", userVm.getInstanceName()));
             }
-            if (dest == null || dest.getHost() == null || (hostId != null && dest.getHost().getId() != hostId)) {
-                throw new CloudRuntimeException("No eligible host for the selected image source");
+            if (dest == null || dest.getHost() == null || !Objects.equals(dest.getHost().getClusterId(), targetCluster.getId())
+                    || (hostId != null && dest.getHost().getId() != hostId)) {
+                throw new CloudRuntimeException("No eligible host in the selected KVM cluster for the image source");
             }
 
             StoragePool storagePool = dest.getStorageForDisks().get(volumeDao.findById(diskProfile.getVolumeId()));

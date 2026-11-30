@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <div :class="{ 'vmware-import-configuration': staged, 'kvm-import-configuration': guidedKvm }">
+  <div :class="{ 'vmware-import-configuration': staged, 'kvm-import-configuration': guidedKvm || guidedImage }">
     <a-spin :spinning="loading" v-ctrl-enter="handleSubmit">
       <a-row :gutter="12">
         <a-col :md="24" :lg="7" v-if="!isDiskImport && !staged">
@@ -155,7 +155,7 @@
               </a-form-item>
                   </div>
                 </section>
-                <section v-show="showWizardStage(4)" class="import-form-section import-options-section">
+                <section v-if="!guidedImage" v-show="showWizardStage(4)" class="import-form-section import-options-section">
                   <div class="import-form-section-header">
                     <cloud-server-outlined class="import-form-section-icon" />
                     <span>{{ $t(staged ? 'label.vmware.import.method.storage' : 'label.import.instance') }}</span>
@@ -449,7 +449,7 @@
                   :minimumCpuspeed="isVmRunning ? resource.cpuspeed : null"
                   :minimumMemory="isVmRunning ? resource.memory : null"
                   :allowAllOfferings="selectedVmwareVcenter ? true : false"
-                  :hide-inheritance-note="migrationStorageStage || (guidedKvm && isExternalImport)"
+                  :hide-inheritance-note="migrationStorageStage || guidedKvm || guidedImage"
                   size="small"
                   @select-compute-item="($event) => updateComputeOffering($event)"
                   @handle-search-filter="($event) => fetchComputeOfferings($event)" />
@@ -521,7 +521,7 @@
                   </a-table>
                   <div v-else>{{ resourceDisks[0].label || resourceDisks[0].id }} · {{ getDiskCapacityLabel(resourceDisks[0].capacity) }}</div>
                   <a-alert
-                    v-if="(migrationStorageStage || (guidedKvm && isExternalImport)) && computeOffering?.diskofferingid"
+                    v-if="(migrationStorageStage || guidedKvm) && computeOffering?.diskofferingid"
                     class="vmware-root-disk-policy ablestack-import-alert"
                     type="info"
                     show-icon
@@ -540,6 +540,16 @@
                   @select-multi-disk-offering="updateMultiDiskOffering" />
               </div>
                   </div>
+                </section>
+                <section v-if="guidedImage" v-show="showWizardStage(4)" class="import-form-section image-import-root">
+                  <h2 class="resource-create-section-title">{{ $t('label.rootdisk') }}</h2>
+                  <a-descriptions bordered size="small" :column="1">
+                    <a-descriptions-item :label="$t('label.image.import.file')">{{ wizardImage.path }}</a-descriptions-item>
+                    <a-descriptions-item :label="$t('label.format')">{{ wizardImage.format }}</a-descriptions-item>
+                    <a-descriptions-item :label="$t('label.image.import.virtual.size')">{{ $bytesToHumanReadableSize(wizardImage.virtualsize) }}</a-descriptions-item>
+                    <a-descriptions-item :label="$t('label.storagepool')">{{ pool.name }}</a-descriptions-item>
+                  </a-descriptions>
+                  <a-alert class="image-import-note" :message="$t('message.image.import.root')" type="info" show-icon />
                 </section>
                 <section v-if="(resource.nic && resource.nic.length > 0) || isDiskImport || (!isExternalImport && !isDiskImport) || (!selectedVmwareVcenter && !isDiskImport)" v-show="showWizardStage(5)" class="import-form-section">
                   <div class="import-form-section-header">
@@ -607,12 +617,14 @@
                 </div>
               </a-row>
               <div v-if="isDiskImport">
-                <a-form-item name="networkid" ref="networkid">
+                <a-form-item name="networkid" ref="networkid" :required="guidedImage">
                   <template #label>
                     <tooltip-label :title="$t('label.network')"/>
                   </template>
                   <a-select
                     v-model:value="form.networkid"
+                    :aria-label="$t('label.network')"
+                    :placeholder="guidedImage ? $t('label.image.import.target.network') : undefined"
                     showSearch
                     optionFilterProp="label"
                     :filterOption="(input, option) => {
@@ -626,8 +638,12 @@
                     </a-select-option>
                   </a-select>
                 </a-form-item>
+                <a-alert v-if="guidedImage && imageNetworkError" :message="$t('error.fetching.data')" type="error" show-icon>
+                  <template #action><a-button size="small" @click="loadImageNetworks">{{ $t('label.retry') }}</a-button></template>
+                </a-alert>
+                <p v-else-if="guidedImage" class="kvm-import-storage-hint">{{ $t('message.image.import.network') }}</p>
               </div>
-              <a-row v-if="!selectedVmwareVcenter" :gutter="12">
+              <a-row v-if="!selectedVmwareVcenter && !guidedImage" :gutter="12">
                 <a-col :md="24" :lg="12">
                   <a-form-item name="migrateallowed" ref="migrateallowed">
                     <template #label>
@@ -650,7 +666,13 @@
                   </div>
                 </section>
                 <section v-if="staged && wizardStage === 6" class="vmware-import-review">
-                  <h2 class="resource-create-section-title">{{ $t(guidedKvm ? 'label.kvm.import.review.' + importsource : 'label.vmware.import.review.details') }}</h2>
+                  <h2 class="resource-create-section-title">{{ $t(wizardReviewTitle) }}</h2>
+                  <a-alert
+                    v-if="guidedImage"
+                    class="n2k-review-note"
+                    type="info"
+                    show-icon
+                    :message="$t('message.image.import.review')" />
                   <a-alert
                     v-if="guidedKvm"
                     class="ablestack-import-alert n2k-review-note"
@@ -663,7 +685,7 @@
                     type="info"
                     show-icon
                     :message="$t('message.nutanix.import.review.phase2')" />
-                  <a-descriptions bordered size="small" :column="isAblestackN2KImport || guidedKvm ? 1 : { xs: 1, sm: 1, md: 2 }">
+                  <a-descriptions bordered size="small" :column="isAblestackN2KImport || guidedKvm || guidedImage ? 1 : { xs: 1, sm: 1, md: 2 }">
                     <a-descriptions-item v-for="field in wizardReview" :key="field.label" :label="$t(field.label)">
                       {{ field.value || $t('label.vmware.import.unselected') }}
                     </a-descriptions-item>
@@ -718,6 +740,7 @@ export default {
     wizard: { type: Boolean, default: false },
     wizardStage: Number,
     wizardContext: Object,
+    wizardImage: Object,
     workspaceOperation: { type: String, default: '' },
     sourceidentity: { type: String, default: undefined },
     cluster: {
@@ -798,6 +821,9 @@ export default {
   data () {
     return {
       form: null,
+      imageNetworkRequest: null,
+      imageNetworkLoadedKey: '',
+      imageNetworkError: false,
       options: {
         domains: [],
         projects: [],
@@ -896,18 +922,50 @@ export default {
   },
   beforeUnmount () {
     this.n2kPreflightRequest = null
+    this.imageNetworkRequest = null
   },
   computed: {
     staged () { return this.wizardStage !== undefined },
     guidedKvm () { return this.staged && this.sourceprovider === 'kvm' },
+    guidedImage () { return this.staged && Boolean(this.wizardImage) },
+    wizardReviewTitle () {
+      if (this.guidedImage) return 'label.image.import.review'
+      return this.guidedKvm ? 'label.kvm.import.review.' + this.importsource : 'label.vmware.import.review.details'
+    },
+    imageNetworkQuery () {
+      if (!this.guidedImage || !this.form) return null
+      const { account, domainid, projectid } = this.form
+      const ownership = account && domainid
+        ? { account, domainid }
+        : { projectid: projectid || this.$store.getters.project?.id, listall: !projectid && !this.$store.getters.project?.id }
+      return { zoneid: this.zoneid, issystem: false, ...ownership }
+    },
+    imageNetworkKey () {
+      return this.wizardStage >= 5 && this.imageNetworkQuery ? JSON.stringify(this.imageNetworkQuery) : ''
+    },
+    imageWizardReview () {
+      return [
+        ['label.image.import.source', this.$t('label.image.import.' + this.importsource)],
+        ['label.storagepool', this.pool.name],
+        ['label.image.import.file', this.wizardImage.path],
+        ['label.format', this.wizardImage.format],
+        ['label.image.import.virtual.size', this.$bytesToHumanReadableSize(this.wizardImage.virtualsize)],
+        ['label.image.import.location', this.wizardContext?.target],
+        ['label.displayname', this.form.displayname],
+        ['label.hostnamelabel', this.form.hostname],
+        ['label.compute.offerings', this.computeOffering.name],
+        ['label.network', this.networkSelectOptions.find(option => option.value === this.form.networkid)?.label]
+      ].map(([label, value]) => ({ label, value }))
+    },
     wizardSourceLabel () {
       if (this.guidedKvm && !this.isExternalImport) return 'label.kvm.import.source.host'
       return this.isAblestackN2KImport || this.guidedKvm ? 'label.source.credential.select' : 'label.vmware.import.source.name'
     },
-    kvmReview () { return this.guidedKvm ? this.wizardReview : null },
+    configurationReview () { return this.guidedKvm || this.guidedImage ? this.wizardReview : null },
     wizardReview () {
       const form = this.form
       if (!form) return []
+      if (this.guidedImage) return this.imageWizardReview
       const labelFor = (options, value) => options.find(item => item.value === value)?.label
       const networkLabel = Object.entries(this.nicsNetworksMapping).map(([nic, mapping]) => {
         const name = labelFor(this.networkSelectOptions, mapping.network) || mapping.network
@@ -1008,7 +1066,7 @@ export default {
         },
         networks: {
           list: 'listNetworks',
-          isLoad: true,
+          isLoad: !this.guidedImage,
           field: 'networkid',
           options: {
             zoneid: this.zoneid,
@@ -1017,7 +1075,7 @@ export default {
         },
         templates: {
           list: 'listTemplates',
-          isLoad: true,
+          isLoad: !this.guidedImage,
           options: {
             templatefilter: 'all',
             isready: true,
@@ -1083,7 +1141,7 @@ export default {
     networkSelectOptions () {
       var networks = this.options.networks.map((network) => {
         return {
-          label: network.name + ' (' + network.displaytext + ')',
+          label: this.guidedImage && network.name === network.displaytext ? network.name : network.name + ' (' + network.displaytext + ')',
           value: network.id
         }
       })
@@ -1226,8 +1284,11 @@ export default {
     }
   },
   watch: {
-    kvmReview (review) {
+    configurationReview (review) {
       if (review) this.$emit('review-changed', review)
+    },
+    imageNetworkKey (key) {
+      if (key) this.loadImageNetworks()
     },
     preflightKey () {
       this.preflightResult = null
@@ -1270,6 +1331,30 @@ export default {
   },
   methods: {
     showWizardStage (stage) { return !this.staged || this.wizardStage === stage },
+    async loadImageNetworks () {
+      const key = this.imageNetworkKey
+      if (!key || key === this.imageNetworkLoadedKey || this.imageNetworkRequest?.key === key) return
+      const request = { key, token: Symbol('image-network') }
+      this.imageNetworkRequest = request
+      this.imageNetworkLoadedKey = ''
+      this.optionsLoading.networks = true
+      this.imageNetworkError = false
+      this.form.networkid = undefined
+      this.options.networks = []
+      try {
+        const data = await getAPI('listNetworks', this.imageNetworkQuery)
+        if (this.imageNetworkRequest?.token !== request.token) return
+        this.options.networks = data.listnetworksresponse?.network || []
+        this.imageNetworkLoadedKey = key
+      } catch (_) {
+        if (this.imageNetworkRequest?.token === request.token) this.imageNetworkError = true
+      } finally {
+        if (this.imageNetworkRequest?.token === request.token) {
+          this.imageNetworkRequest = null
+          this.optionsLoading.networks = false
+        }
+      }
+    },
     async validateWizardStage (stage) {
       if (stage === 3) {
         try {
@@ -1293,6 +1378,7 @@ export default {
           return 'message.nutanix.import.retention.invalid'
         }
       } else if (stage === 5) {
+        if (this.guidedImage && !this.form.networkid) return 'message.image.import.network.required'
         const mappings = Object.values(this.nicsNetworksMapping)
         const networks = new Set(mappings.map(mapping => mapping.network))
         if (mappings.length !== this.nics.length || networks.size !== mappings.length || mappings.some(mapping => !mapping.network || ('ipAddress' in mapping && !mapping.ipAddress))) {
@@ -1345,7 +1431,7 @@ export default {
       if (this.resourceDisks.length > 1) {
         this.updateSelectedRootDisk()
       }
-      if (this.guidedKvm) return
+      if (this.guidedKvm || this.guidedImage) return
       this.fetchKvmHostsForConversion()
       this.fetchKvmHostsForImporting()
       this.fetchVmwareToKVMExtraConfigsSetting()
@@ -1458,6 +1544,7 @@ export default {
         page: options.page,
         pageSize: options.pageSize,
         details: 'min',
+        ...(this.guidedImage ? { zoneid: this.zoneid, storagetype: this.importsource } : {}),
         response: 'json'
       }).then(response => {
         this.totalComputeOfferings = response.listserviceofferingsresponse.count
@@ -1530,7 +1617,7 @@ export default {
       this.nicsNetworksMapping = data
     },
     defaultTemplateType () {
-      if (this.cluster.hypervisortype === 'VMware' || (this.guidedKvm && this.isExternalImport)) {
+      if (this.wizardImage || this.cluster.hypervisortype === 'VMware' || (this.guidedKvm && this.isExternalImport)) {
         return 'auto'
       }
       if (this.cluster.hypervisortype === 'KVM' && !this.selectedVmwareVcenter && !this.isDiskImport && !this.isExternalImport) {
@@ -2704,5 +2791,6 @@ body.dark-mode {
   border: 0;
   color: var(--ui-text-primary);
 }
+.image-import-note { margin-top: 12px; }
 .kvm-import-storage-hint { color: var(--ui-text-secondary); }
 </style>
