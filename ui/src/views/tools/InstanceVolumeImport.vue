@@ -95,6 +95,9 @@
       :total="total"
       :page="query.page"
       :page-size="query.pagesize"
+      :sort-key="query.sortkey"
+      :sort-order="query.sortorder"
+      @change-sort="sortChanged"
       @change-pagination="pageChanged"
       @fetch-import-vm-tasks="fetchTasks()"
       @task-submitted="taskChanged"
@@ -285,7 +288,7 @@ export default {
       const request = markRaw({ scope })
       this.currentRequest = request
       this.loading = true
-      request.promise = getAPI('listImportWorkspaceTasks', this.requestParams, { preserveOnFailure: true }).then(response => {
+      request.promise = getAPI('listImportWorkspaceTasks', { ...this.requestParams }, { preserveOnFailure: true }).then(response => {
         if (this.currentRequest !== request) return
         const result = response.listimportworkspacetasksresponse
         this.tasks = result.importvmtask || []
@@ -326,6 +329,10 @@ export default {
     applyFilters () {
       this.query = { ...this.query, page: 1, operation: this.draftOperation || undefined, taskstatus: this.draftStatus || undefined }
       this.filterOpen = false
+    },
+    sortChanged (sortkey, sortorder) {
+      if (this.query.sortkey === sortkey && this.query.sortorder === sortorder) return
+      this.query = { ...this.query, sortkey, sortorder, page: 1 }
     },
     pageChanged (page, size) {
       this.query = { ...this.query, page: size === this.query.pagesize ? page : 1, pagesize: size }

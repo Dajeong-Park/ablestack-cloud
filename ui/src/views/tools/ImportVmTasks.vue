@@ -29,6 +29,7 @@
       :row-selection="{ selectedRowKeys }"
       :context-actions="workspaceActions"
       :pagination="false"
+      @change="workspaceTableChanged"
       @selection-change="selectedRowKeys = $event">
       <template #bodyCell="{ column, record }">
         <a v-if="column.key === 'sourcevmname'" href="#" class="mold-list-name-cell" @click.prevent.stop="openTaskDetail(record)">
@@ -392,6 +393,8 @@ export default {
   props: {
     workspace: Boolean,
     scope: { type: String, default: '' },
+    sortKey: { type: String, default: 'created' },
+    sortOrder: { type: String, default: 'desc' },
     tasks: {
       type: Array,
       required: true
@@ -581,10 +584,35 @@ export default {
         ['label.currentstep', 'step', 172],
         ['label.progress', 'progress', 115],
         ['label.created', 'created', 145]
-      ].map(([label, key, width]) => ({ title: this.$t(label), key, dataIndex: key, ...(width ? { width } : {}) }))
+      ].map(([label, key, width]) => {
+        const order = this.sortKey === key ? this.sortOrder : null
+        return {
+          title: this.$t(label),
+          key,
+          dataIndex: key,
+          ...(width ? { width } : {}),
+          sorter: true,
+          sortOrder: order && (order === 'asc' ? 'ascend' : 'descend'),
+          sortDirections: key === 'created' ? ['descend', 'ascend', 'descend'] : ['ascend', 'descend'],
+          customHeaderCell: () => ({
+            tabindex: 0,
+            'aria-sort': order ? (order === 'asc' ? 'ascending' : 'descending') : undefined,
+            onKeydown: event => {
+              if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return
+              event.preventDefault()
+              event.currentTarget.click()
+            }
+          })
+        }
+      })
     }
   },
   methods: {
+    workspaceTableChanged (_pagination, _filters, sorter, extra) {
+      if (extra?.action !== 'sort') return
+      this.$emit('change-sort', sorter.order ? sorter.columnKey : undefined,
+        sorter.order ? (sorter.order === 'ascend' ? 'asc' : 'desc') : undefined)
+    },
     workspaceCell (record, field) {
       if (field === 'operation') return this.$t('label.import.workspace.operation.' + record.operation)
       if (field === 'step') return record.displaystep || record.step || '-'

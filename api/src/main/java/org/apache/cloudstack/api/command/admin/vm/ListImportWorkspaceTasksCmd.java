@@ -50,6 +50,16 @@ public class ListImportWorkspaceTasksCmd extends BaseListCmd {
     @Parameter(name = "taskstatus", type = CommandType.STRING, description = "Filter by workspace status")
     private String taskStatus;
 
+    @Parameter(name = ApiConstants.SORT_KEY, type = CommandType.STRING,
+            description = "Workspace sort column: sourcevmname, operation, targetvmname, state, step, progress or created (default)")
+    private String sortKey;
+
+    @Parameter(name = "sortorder", type = CommandType.STRING, description = "Sort direction: asc or desc (default)")
+    private String sortOrder;
+
+    public String getSortKey() { return sortKey; }
+    public String getSortOrder() { return sortOrder; }
+
     public Long getZoneId() { return zoneId; }
     public Long getProjectId() { return projectId; }
     public String getOperation() { return operation; }

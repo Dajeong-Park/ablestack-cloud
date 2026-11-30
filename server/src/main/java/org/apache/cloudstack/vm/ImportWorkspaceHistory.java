@@ -21,7 +21,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +38,7 @@ import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.Pair;
 import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.ImportVMTaskVO;
 
 public class ImportWorkspaceHistory {
     private static final Set<String> OPERATIONS = Set.of("vmware", "nutanix", "kvm", "image", "volume",
@@ -47,7 +50,7 @@ public class ImportWorkspaceHistory {
                 + "UNION ALL "
                 + "SELECT uuid, "
                 + "CASE WHEN source_provider = 'nutanix' OR migration_tool = 'ablestack_n2k' THEN 'nutanix' ELSE 'vmware' END, "
-                + "zone_id, account_id, source_vm_name, COALESCE(target_vm_name, display_name), NULL, NULL, NULL, "
+                + "zone_id, account_id, source_vm_name, COALESCE(NULLIF(target_vm_name, ''), display_name), NULL, NULL, NULL, "
                 + "CASE WHEN state = 'Running' AND COALESCE(v2k_step, '') NOT LIKE 'Phase2!_%' ESCAPE '!' AND "
                 + "(v2k_step = 'Phase1_Completed' OR (current_phase = 'phase1' AND migration_state IN ('completed','done')) "
                 + "OR migration_step LIKE '%Phase1!_Completed%' ESCAPE '!') THEN 'Waiting' "
@@ -55,6 +58,67 @@ public class ImportWorkspaceHistory {
                 + "ELSE state END, "
                 + "created, updated, 1 "
                 + "FROM import_vm_task WHERE removed IS NULL AND target_provider = 'cloud'";
+
+    enum SortColumn {
+        SOURCEVMNAME("source_name"), OPERATION("operation"), TARGETVMNAME("target_name"), STATE("status"),
+        STEP(null), PROGRESS(null), CREATED("created");
+
+        private final String column;
+
+        SortColumn(String column) {
+            this.column = column;
+        }
+    }
+
+    static final class Sort {
+        private final SortColumn column;
+        private final boolean ascending;
+
+        Sort(SortColumn column, boolean ascending) {
+            this.column = column;
+            this.ascending = ascending;
+        }
+
+        static Sort parse(String key, String order) {
+            try {
+                SortColumn column = StringUtils.isBlank(key) ? SortColumn.CREATED :
+                        SortColumn.valueOf(key.toUpperCase(Locale.ROOT));
+                if (!StringUtils.isBlank(order) && !"asc".equalsIgnoreCase(order) && !"desc".equalsIgnoreCase(order)) {
+                    throw new IllegalArgumentException("Invalid sort direction");
+                }
+                return new Sort(column, "asc".equalsIgnoreCase(order));
+            } catch (IllegalArgumentException e) {
+                throw new InvalidParameterValueException("Invalid import workspace sort key or direction");
+            }
+        }
+
+        boolean usesSnapshot() {
+            return column.column == null;
+        }
+
+        String sqlOrder() {
+            String field = "work." + column.column;
+            String direction = ascending ? " ASC" : " DESC";
+            if (column == SortColumn.CREATED) {
+                return " ORDER BY work.created" + direction + ", work.uuid DESC";
+            }
+            return " ORDER BY (" + field + " IS NULL OR " + field + " = '') ASC, "
+                    + field + direction + ", work.created DESC, work.uuid DESC";
+        }
+
+        Comparator<Row> snapshotOrder() {
+            Comparator<Row> order;
+            if (column == SortColumn.STEP) {
+                Comparator<String> names = ascending ? String.CASE_INSENSITIVE_ORDER : String.CASE_INSENSITIVE_ORDER.reversed();
+                order = Comparator.comparing(row -> row.sortStep, Comparator.nullsLast(names));
+            } else {
+                Comparator<Integer> numbers = ascending ? Comparator.naturalOrder() : Comparator.reverseOrder();
+                order = Comparator.comparing(row -> row.sortProgress, Comparator.nullsLast(numbers));
+            }
+            return order.thenComparing(row -> row.created, Comparator.nullsLast(Comparator.reverseOrder()))
+                    .thenComparing(Row::id, Comparator.reverseOrder());
+        }
+    }
 
     static final class Request {
         private final long callerId;
@@ -86,6 +150,8 @@ public class ImportWorkspaceHistory {
         private final Date created;
         private final Date updated;
         private final boolean nativeTask;
+        private String sortStep;
+        private Integer sortProgress;
 
         Row(String id, String operation, String source, String target, String sourceHost, String targetHost, String reference, String status, Date created, Date updated, boolean nativeTask) {
             this.id = id;
@@ -105,6 +171,40 @@ public class ImportWorkspaceHistory {
         String operation() { return operation; }
         String status() { return status; }
         boolean nativeTask() { return nativeTask; }
+        void readSortSnapshot(ResultSet records) throws SQLException {
+            if (!nativeTask) {
+                return;
+            }
+            ImportVMTaskVO snapshot = new ImportVMTaskVO();
+            if (records.getBoolean("snapshot_completed")) {
+                snapshot.setState(ImportVmTask.TaskState.Completed);
+            }
+            snapshot.setMigrationStep(records.getString("snapshot_step"));
+            snapshot.setV2kStep(records.getString("snapshot_v2k_step"));
+            snapshot.setStatusJson(records.getString("snapshot_status_json"));
+            snapshot.setDescription(records.getString("snapshot_description"));
+
+            ImportVMTaskResponse values = new ImportVMTaskResponse();
+            values.setDisplayStep(ImportTaskDisplay.resolveDisplayStep(snapshot));
+            ImportTaskDisplay.applyStoredSyncProgress(values, snapshot);
+            sortStep = "-".equals(values.getDisplayStep()) ? null : StringUtils.trimToNull(values.getDisplayStep());
+            sortProgress = ImportTaskDisplay.progressPercent(values);
+        }
+
+        void applySnapshotSortValue(ImportVMTaskResponse response, Sort sort) {
+            if (sort.column == SortColumn.STEP) {
+                String label = StringUtils.defaultIfBlank(sortStep, "-");
+                response.setDisplayStep(label);
+                response.setStep(label);
+            } else if (sort.column == SortColumn.PROGRESS) {
+                response.setSyncPercent(sortProgress);
+                if (sortProgress == null) {
+                    response.setSyncDoneBytes(null);
+                    response.setSyncTotalBytes(null);
+                }
+            }
+        }
+
         ImportVMTaskResponse response() {
             ImportVMTaskResponse response = new ImportVMTaskResponse();
             response.setId(id);
@@ -219,7 +319,7 @@ public class ImportWorkspaceHistory {
     }
 
     public Pair<List<Row>, Integer> list(Long zone, Long account, String operation, String status,
-            String keyword, long offset, long limit) {
+            String keyword, long offset, long limit, Sort sort) {
         if (StringUtils.isNotBlank(operation) && !OPERATIONS.contains(operation)) {
             throw new InvalidParameterValueException("Unknown import workspace operation");
         }
@@ -228,31 +328,38 @@ public class ImportWorkspaceHistory {
         }
         reconcile();
         List<Object> args = new ArrayList<>();
-        StringBuilder from = new StringBuilder(" FROM (").append(UNIFIED).append(") work WHERE 1=1");
+        StringBuilder from = new StringBuilder(" FROM (").append(UNIFIED).append(") work");
+        if (sort.usesSnapshot()) {
+            from.append(" LEFT JOIN import_vm_task snapshot ON work.native_task=1 AND snapshot.uuid=work.uuid");
+        }
+        from.append(" WHERE 1=1");
         if (zone != null) {
-            from.append(" AND zone_id=?");
+            from.append(" AND work.zone_id=?");
             args.add(zone);
         }
         if (account != null) {
-            from.append(" AND account_id=?");
+            from.append(" AND work.account_id=?");
             args.add(account);
         }
         if (StringUtils.isNotBlank(operation)) {
-            from.append(" AND operation=?");
+            from.append(" AND work.operation=?");
             args.add(operation);
         }
         if (StringUtils.isNotBlank(status)) {
-            from.append(" AND status=?");
+            from.append(" AND work.status=?");
             args.add(status);
         }
         if (StringUtils.isNotBlank(keyword)) {
-            from.append(" AND (source_name LIKE ? ESCAPE '!' OR target_name LIKE ? ESCAPE '!' OR uuid LIKE ? ESCAPE '!')");
+            from.append(" AND (work.source_name LIKE ? ESCAPE '!' OR work.target_name LIKE ? ESCAPE '!' OR work.uuid LIKE ? ESCAPE '!')");
             String term = "%" + keyword.trim().replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%";
             args.addAll(List.of(term, term, term));
         }
+        if (sort.usesSnapshot()) {
+            return listByStoredStatus(from.toString(), args, offset, limit, sort);
+        }
         try (TransactionLegacy txn = TransactionLegacy.open("listImportWorkspace");
              PreparedStatement count = txn.prepareAutoCloseStatement("SELECT COUNT(*)" + from);
-             PreparedStatement list = txn.prepareAutoCloseStatement("SELECT *" + from + " ORDER BY created DESC, uuid DESC LIMIT ? OFFSET ?")) {
+             PreparedStatement list = txn.prepareAutoCloseStatement("SELECT work.*" + from + sort.sqlOrder() + " LIMIT ? OFFSET ?")) {
             bind(count, args.toArray());
             bind(list, args.toArray());
             list.setLong(args.size() + 1, limit);
@@ -261,16 +368,44 @@ public class ImportWorkspaceHistory {
                 countResult.next();
                 List<Row> result = new ArrayList<>();
                 while (records.next()) {
-                    result.add(new Row(records.getString("uuid"), records.getString("operation"), records.getString("source_name"),
-                            records.getString("target_name"), records.getString("source_host"), records.getString("target_host"),
-                            records.getString("result_uuid"), records.getString("status"), records.getTimestamp("created"),
-                            records.getTimestamp("updated"), records.getBoolean("native_task")));
+                    result.add(readRow(records));
                 }
                 return new Pair<>(result, countResult.getInt(1));
             }
         } catch (SQLException e) {
             throw new CloudRuntimeException("Unable to list import workspace jobs", e);
         }
+    }
+
+    private Pair<List<Row>, Integer> listByStoredStatus(String from, List<Object> args, long offset, long limit, Sort sort) {
+        // Only the persisted display data is collected for ordering. Full responses are assembled for the requested page.
+        String select = "SELECT work.*, snapshot.status_json AS snapshot_status_json, snapshot.description AS snapshot_description, "
+                + "snapshot.state='Completed' AS snapshot_completed, snapshot.migration_step AS snapshot_step, snapshot.v2k_step AS snapshot_v2k_step";
+        try (TransactionLegacy txn = TransactionLegacy.open("listImportWorkspaceByStoredStatus");
+             PreparedStatement list = txn.prepareAutoCloseStatement(select + from)) {
+            bind(list, args.toArray());
+            List<Row> rows = new ArrayList<>();
+            try (ResultSet records = list.executeQuery()) {
+                while (records.next()) {
+                    Row row = readRow(records);
+                    row.readSortSnapshot(records);
+                    rows.add(row);
+                }
+            }
+            rows.sort(sort.snapshotOrder());
+            int start = (int) Math.min(offset, rows.size());
+            int end = start + (int) Math.min(limit, rows.size() - start);
+            return new Pair<>(rows.subList(start, end), rows.size());
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("Unable to sort import workspace jobs by stored status", e);
+        }
+    }
+
+    private static Row readRow(ResultSet records) throws SQLException {
+        return new Row(records.getString("uuid"), records.getString("operation"), records.getString("source_name"),
+                records.getString("target_name"), records.getString("source_host"), records.getString("target_host"),
+                records.getString("result_uuid"), records.getString("status"), records.getTimestamp("created"),
+                records.getTimestamp("updated"), records.getBoolean("native_task"));
     }
 
     boolean remove(String id) {

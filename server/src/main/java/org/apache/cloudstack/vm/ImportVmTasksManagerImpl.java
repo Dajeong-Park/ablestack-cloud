@@ -164,8 +164,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             }
             accountId = project.getProjectAccountId();
         }
+        ImportWorkspaceHistory.Sort sort = ImportWorkspaceHistory.Sort.parse(cmd.getSortKey(), cmd.getSortOrder());
         Pair<List<ImportWorkspaceHistory.Row>, Integer> rows = workspace.list(cmd.getZoneId(), accountId,
-                cmd.getOperation(), cmd.getTaskStatus(), cmd.getKeyword(), cmd.getStartIndex(), cmd.getPageSizeVal());
+                cmd.getOperation(), cmd.getTaskStatus(), cmd.getKeyword(), cmd.getStartIndex(), cmd.getPageSizeVal(), sort);
         List<ImportVMTaskResponse> responses = new ArrayList<>();
         for (ImportWorkspaceHistory.Row row : rows.first()) {
             if (!row.nativeTask()) {
@@ -175,6 +176,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             ImportVMTaskVO legacy = importVMTaskDao.findByUuid(row.id());
             if (legacy != null) {
                 ImportVMTaskResponse response = createImportVMTaskResponse(legacy);
+                row.applySnapshotSortValue(response, sort);
                 response.setOperation(row.operation());
                 boolean waitingForCutover = legacy.getState() == ImportVmTask.TaskState.Running
                         && !StringUtils.startsWith(legacy.getV2kStep(), "Phase2_") && isPhase1CompletedWaiting(legacy);
@@ -696,8 +698,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         String resolvedV2kStep = resolveV2KStep(task);
         response.setV2kStep(StringUtils.defaultIfBlank(resolvedV2kStep, V2K_STEP_NONE));
         response.setStep(StringUtils.isNotBlank(resolvedV2kStep) ? getStoredV2KStepDisplayField(resolvedV2kStep) : getStepDisplayField(task.getStep()));
-        response.setDisplayStep(resolveDisplayStep(task));
-        applyStoredSyncProgress(response, task);
+        response.setDisplayStep(ImportTaskDisplay.resolveDisplayStep(task));
+        ImportTaskDisplay.applyStoredSyncProgress(response, task);
         if (StringUtils.isNotBlank(response.getDisplayStep())) {
             response.setStep(response.getDisplayStep());
         }
@@ -947,7 +949,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     private ImportVmTaskStatus normalizeV2KStatus(AblestackV2KStatusAnswer status) {
         return new ImportVmTaskStatus(StringUtils.trimToNull(status.getPhase()), StringUtils.trimToNull(status.getMigrationState()),
                 StringUtils.trimToNull(status.getMigrationStep()), StringUtils.trimToNull(status.getWorkdir()),
-                StringUtils.trimToNull(status.getSyncPhysical()), normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
+                StringUtils.trimToNull(status.getSyncPhysical()), ImportTaskDisplay.normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
                 StringUtils.trimToNull(status.getSyncProgressLabel()), status.getSyncDoneBytes(), status.getSyncTotalBytes(), status.getSyncPercent(),
                 status.getSyncCumulativeDoneBytes(), status.getSyncCumulativeKnownBytes(), status.getSyncCumulativePercent());
     }
@@ -955,7 +957,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     private ImportVmTaskStatus normalizeN2KStatus(AblestackN2KStatusAnswer status) {
         return new ImportVmTaskStatus(StringUtils.trimToNull(status.getPhase()), StringUtils.trimToNull(status.getMigrationState()),
                 StringUtils.trimToNull(status.getMigrationStep()), StringUtils.trimToNull(status.getWorkdir()),
-                StringUtils.trimToNull(status.getSyncPhysical()), normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
+                StringUtils.trimToNull(status.getSyncPhysical()), ImportTaskDisplay.normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
                 StringUtils.trimToNull(status.getSyncProgressLabel()), status.getSyncDoneBytes(), status.getSyncTotalBytes(), status.getSyncPercent(),
                 status.getSyncCumulativeDoneBytes(), status.getSyncCumulativeKnownBytes(), status.getSyncCumulativePercent());
     }
@@ -1080,7 +1082,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         if (response == null || status == null) {
             return;
         }
-        response.setDisplayStep(StringUtils.defaultIfBlank(status.getDisplayStep(), normalizeDisplayStep(status.getMigrationStep(), status.getMigrationStep())));
+        response.setDisplayStep(StringUtils.defaultIfBlank(status.getDisplayStep(), ImportTaskDisplay.normalizeDisplayStep(status.getMigrationStep(), status.getMigrationStep())));
         response.setSyncProgressLabel(status.getSyncProgressLabel());
         response.setSyncDoneBytes(status.getSyncDoneBytes());
         response.setSyncTotalBytes(status.getSyncTotalBytes());
@@ -1089,129 +1091,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         response.setSyncCumulativeKnownBytes(status.getSyncCumulativeKnownBytes());
         response.setSyncCumulativePercent(status.getSyncCumulativePercent());
         if (response.getSyncDoneBytes() == null || response.getSyncTotalBytes() == null || response.getSyncPercent() == null) {
-            applySyncPhysicalFallback(response, status.getSyncPhysical());
+            ImportTaskDisplay.applySyncPhysicalFallback(response, status.getSyncPhysical());
         }
-    }
-
-    private void applyStoredSyncProgress(ImportVMTaskResponse response, ImportVMTaskVO task) {
-        if (response == null || task == null || StringUtils.isBlank(task.getStatusJson())) {
-            applySyncPhysicalFallback(response, task != null ? task.getDescription() : null);
-            return;
-        }
-        Map<String, String> payload;
-        try {
-            payload = GsonHelper.getGson().fromJson(task.getStatusJson(), CREDENTIAL_PAYLOAD_TYPE);
-        } catch (RuntimeException e) {
-            applySyncPhysicalFallback(response, task.getDescription());
-            return;
-        }
-        if (payload == null) {
-            return;
-        }
-        response.setDisplayStep(StringUtils.defaultIfBlank(payload.get("displaystep"), response.getDisplayStep()));
-        response.setSyncProgressLabel(payload.get("syncprogresslabel"));
-        response.setSyncDoneBytes(parseLong(payload.get("syncdonebytes")));
-        response.setSyncTotalBytes(parseLong(payload.get("synctotalbytes")));
-        response.setSyncPercent(parseInteger(payload.get("syncpercent")));
-        response.setSyncCumulativeDoneBytes(parseLong(payload.get("synccumulativedonebytes")));
-        response.setSyncCumulativeKnownBytes(parseLong(payload.get("synccumulativeknownbytes")));
-        response.setSyncCumulativePercent(parseInteger(payload.get("synccumulativepercent")));
-        if (response.getSyncDoneBytes() == null || response.getSyncTotalBytes() == null || response.getSyncPercent() == null) {
-            applySyncPhysicalFallback(response, StringUtils.defaultIfBlank(payload.get("syncphysical"), task.getDescription()));
-        }
-    }
-
-    private void applySyncPhysicalFallback(ImportVMTaskResponse response, String syncPhysical) {
-        if (response == null || StringUtils.isBlank(syncPhysical)) {
-            return;
-        }
-        Matcher matcher = Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?)\\s*G\\s*/\\s*([0-9]+(?:\\.[0-9]+)?)\\s*G\\s*\\((\\d+)%\\)").matcher(syncPhysical);
-        if (!matcher.find()) {
-            return;
-        }
-        long doneBytes = gibToBytes(matcher.group(1));
-        long totalBytes = gibToBytes(matcher.group(2));
-        Integer percent = parseInteger(matcher.group(3));
-        response.setSyncDoneBytes(doneBytes);
-        response.setSyncTotalBytes(totalBytes);
-        response.setSyncPercent(percent);
-        response.setSyncCumulativeDoneBytes(doneBytes);
-        response.setSyncCumulativeKnownBytes(totalBytes);
-        response.setSyncCumulativePercent(percent);
-    }
-
-    private long gibToBytes(String value) {
-        try {
-            return Math.round(Double.parseDouble(value) * 1024 * 1024 * 1024);
-        } catch (RuntimeException e) {
-            return 0L;
-        }
-    }
-
-    private Long parseLong(String value) {
-        try {
-            return StringUtils.isBlank(value) ? null : Long.parseLong(value);
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private Integer parseInteger(String value) {
-        Long parsed = parseLong(value);
-        return parsed != null ? parsed.intValue() : null;
-    }
-
-    private String resolveDisplayStep(ImportVMTaskVO task) {
-        if (task == null) {
-            return "-";
-        }
-        if (task.getState() == ImportVmTask.TaskState.Completed || StringUtils.equals(task.getV2kStep(), ImportVmTask.V2KStep.Completed.name())) {
-            return "Migration Completed";
-        }
-        return normalizeDisplayStep(task.getMigrationStep(), task.getV2kStep());
-    }
-
-    private String normalizeDisplayStep(String primaryStep, String fallbackStep) {
-        String step = StringUtils.defaultIfBlank(primaryStep, fallbackStep);
-        String normalized = StringUtils.lowerCase(StringUtils.trimToEmpty(step));
-        if (StringUtils.isBlank(normalized) || "-".equals(normalized) || "unknown".equals(normalized)) {
-            return "-";
-        }
-        if (normalized.contains("completed") || normalized.contains("success") || normalized.equals("done")) {
-            return "Migration Completed";
-        }
-        if (normalized.contains("final") && normalized.contains("sync")) {
-            return "Final Sync";
-        }
-        if (normalized.contains("final") && (normalized.contains("snap") || normalized.contains("recovery-point"))) {
-            return "Final Snap";
-        }
-        if (normalized.contains("shutdown")) {
-            return "Guest Shutdown";
-        }
-        if (normalized.contains("incr") && normalized.contains("sync")) {
-            return "Incr Sync";
-        }
-        if (normalized.contains("incr") && (normalized.contains("snap") || normalized.contains("recovery-point"))) {
-            return "Incr Snap";
-        }
-        if (normalized.contains("base") && normalized.contains("sync")) {
-            return "Base Sync";
-        }
-        if (normalized.contains("base") && (normalized.contains("snap") || normalized.contains("recovery-point"))) {
-            return "Base Snap";
-        }
-        if (normalized.contains("initramfs") || normalized.contains("winpe") || normalized.contains("bootstrap")) {
-            return "Initramfs/WinPE";
-        }
-        if (normalized.contains("init") || normalized.contains("preflight") || normalized.contains("inventory")
-                || normalized.contains("prepare")) {
-            return "Init";
-        }
-        if (normalized.contains("cutover") || normalized.contains("define-target") || normalized.contains("cleanup")) {
-            return "Migration Completed";
-        }
-        return step;
     }
 
     private void cleanupAblestackV2KDomain(ImportVMTaskVO task) {
