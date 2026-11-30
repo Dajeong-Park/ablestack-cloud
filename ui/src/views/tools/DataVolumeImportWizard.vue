@@ -26,7 +26,7 @@
     summary-title-key="label.vmware.import.summary"
     split-scroll
     @close="$emit('close')">
-    <div class="volume-wizard" :data-volume-step="step">
+    <div class="volume-wizard" :class="{ 'volume-wizard--table': tableStage }" :data-volume-step="step">
       <section v-if="step === 1">
         <div class="volume-heading">
           <h2 class="resource-create-section-title">{{ $t(managed ? 'label.managed.volumes' : 'label.image.import.source') }}</h2>
@@ -77,7 +77,7 @@
         <ManageVolumes v-if="managed && pool" :key="pool.id" :fixed-managed-pool="pool" embedded workspace @workspace-changed="$emit('workspace-changed')" />
       </section>
 
-      <section v-else-if="step === 2">
+      <section v-else-if="step === 2" class="volume-table-step">
         <div class="volume-heading volume-heading--inventory">
           <h2 class="resource-create-section-title">{{ $t('label.unmanaged.volumes') }}</h2>
           <div class="volume-tools">
@@ -111,18 +111,6 @@
           </MoldListTable>
           <MoldListPagination class="volume-pagination" :page="page" :page-size="pageSize" :total="volumes.length" :loading="loadingInventory" @change="changePage" />
         </div>
-        <div class="volume-heading volume-check">
-          <TableOverflowText :text="candidate?.path || $t('message.volume.wizard.select.volume')" />
-          <a-button :disabled="!candidate || !!confirmed || loadingInventory" :loading="!!inspectionRequest" @click="inspect">
-            {{ $t(confirmed ? 'label.volume.wizard.checked' : 'label.volume.wizard.check') }}
-          </a-button>
-        </div>
-        <a-alert v-if="inspectionError" type="error" show-icon :message="$t(inspectionError)" />
-        <a-descriptions v-else-if="confirmed" class="volume-confirmed" bordered size="small" :column="1">
-          <a-descriptions-item :label="$t('label.path')">{{ confirmed.path }}</a-descriptions-item>
-          <a-descriptions-item :label="$t('label.volume.wizard.format.size')">{{ format(confirmed) }} · {{ size(confirmed.virtualsize) }}</a-descriptions-item>
-          <a-descriptions-item :label="$t('label.storagepool')">{{ pool.name }}</a-descriptions-item>
-        </a-descriptions>
       </section>
 
       <section v-else-if="step === 3">
@@ -173,7 +161,7 @@
         </a-form>
       </section>
 
-      <section v-else-if="step === 4">
+      <section v-else-if="step === 4" class="volume-table-step">
         <div class="volume-heading volume-heading--inventory">
           <h2 class="resource-create-section-title">{{ $t('label.diskoffering') }}</h2>
           <div class="volume-tools">
@@ -202,10 +190,6 @@
           </MoldListTable>
           <MoldListPagination class="volume-pagination" :page="offeringPage" :page-size="offeringPageSize" :total="matchingOfferings.length" :loading="Boolean(offeringRequest)" @change="changeOfferingPage" />
         </div>
-        <a-descriptions bordered size="small" :column="1">
-          <a-descriptions-item :label="$t('label.volume.wizard.source.volume')">{{ format(confirmed) }} · {{ size(confirmed.virtualsize) }}</a-descriptions-item>
-          <a-descriptions-item :label="$t('label.storagepool')">{{ pool.name }}</a-descriptions-item>
-        </a-descriptions>
       </section>
 
       <section v-else @keydown.ctrl.enter.prevent="submit" @keydown.meta.enter.prevent="submit">
@@ -218,6 +202,25 @@
           <a-descriptions-item v-for="[label, value] in review" :key="label" :label="$t(label)">{{ value }}</a-descriptions-item>
         </a-descriptions>
       </section>
+
+      <div v-if="tableStage" class="volume-source-footer">
+        <template v-if="step === 2">
+          <a-alert v-if="inspectionError" class="volume-feedback" type="error" show-icon :message="$t(inspectionError)" />
+          <div class="volume-heading volume-check">
+            <TableOverflowText :text="candidate?.path || $t('message.volume.wizard.select.volume')" />
+            <a-button :disabled="!candidate || !!confirmed || loadingInventory" :loading="!!inspectionRequest" @click="inspect">
+              {{ $t(confirmed ? 'label.volume.wizard.checked' : 'label.volume.wizard.check') }}
+            </a-button>
+          </div>
+        </template>
+        <a-descriptions class="volume-source-details" bordered size="small" :column="1">
+          <a-descriptions-item :label="$t('label.path')"><TableOverflowText :text="confirmed?.path || '—'" /></a-descriptions-item>
+          <a-descriptions-item :label="$t('label.volume.wizard.format.size')">
+            {{ confirmed ? format(confirmed) + ' · ' + size(confirmed.virtualsize) : '—' }}
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('label.storagepool')"><TableOverflowText :text="pool?.name || '—'" /></a-descriptions-item>
+        </a-descriptions>
+      </div>
     </div>
     <template #summary>
       <aside class="kubernetes-create-summary volume-summary" :aria-label="$t('label.vmware.import.summary')" tabindex="0">
@@ -358,6 +361,7 @@ export default {
         { key: 'tags', dataIndex: 'tags', title: this.$t('label.volume.wizard.storage.tags') }
       ]
     },
+    tableStage () { return this.step === 2 || this.step === 4 },
     loadingInventory () { return !!this.inventoryRequest },
     volumeSelection () { return { type: 'radio', selectedRowKeys: this.candidate ? [this.candidate.path] : [] } },
     offeringSelection () { return { type: 'radio', selectedRowKeys: this.offering ? [this.offering.id] : [] } },
@@ -738,11 +742,24 @@ export default {
 .volume-hint { color: var(--ui-text-secondary); margin-block: 6px; overflow-wrap: anywhere; }
 .volume-tools { display: flex; align-items: center; gap: 8px; }
 .volume-tools :deep(.ant-input-search) { width: min(245px, 40vw); }
+.volume-wizard--table {
+  display: grid;
+  grid-template-rows: minmax(min-content, 1fr) auto;
+  gap: 14px;
+  block-size: 100%;
+  min-block-size: 26rem;
+}
+.volume-table-step {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
 .volume-inventory, .volume-offerings {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  height: clamp(192px, 36vh, 330px);
-  min-width: 0;
+  flex: 1;
+  min-block-size: 8rem;
+  min-inline-size: 0;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius, 4px);
   overflow: hidden;
@@ -751,8 +768,10 @@ export default {
   border-top: 1px solid var(--ui-border);
   padding-inline: 8px;
 }
-.volume-offerings { margin-bottom: 14px; height: clamp(155px, 31vh, 260px); }
-.volume-check { margin-top: 14px; }
+.volume-source-footer { min-inline-size: 0; }
+.volume-source-details :deep(table) { table-layout: fixed; }
+.volume-source-details :deep(.ant-descriptions-item-label) { width: 38%; }
+.volume-check { margin-bottom: 12px; }
 .volume-check :deep(.ant-btn) { flex-shrink: 0; }
 .volume-feedback { margin-bottom: 14px; }
 .volume-summary dl { margin: 0 0 15px; }
