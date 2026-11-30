@@ -1157,6 +1157,30 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void testCleanupWaitsForCloudPreparationBeforeCountingMissingRuntimeAsFailure() {
+        DrPlanVO plan = new DrPlanVO("target-cleanup", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_TEST_CLEANUP);
+        run.setState(DrConstants.RUN_STATE_PREPARING);
+        run.setCurrentStepName("prepare");
+        run.setStarted(new Date(System.currentTimeMillis() - 600_000));
+        FtctlDrStatusAnswer status = Mockito.mock(FtctlDrStatusAnswer.class);
+        JsonObject runtime = JsonParser.parseString("{\"result\":\"run_not_found\"}").getAsJsonObject();
+
+        Boolean pending = ReflectionTestUtils.invokeMethod(adapter, "deferRuntimeNotFound", plan, run, status, runtime);
+
+        Assert.assertEquals(Boolean.TRUE, pending);
+        Assert.assertEquals(DrConstants.RUN_STATE_PREPARING, run.getState());
+        Assert.assertEquals("prepare", run.getCurrentStepName());
+        Mockito.verifyNoInteractions(drRunDao);
+
+        run.setState(DrConstants.RUN_STATE_DISPATCHING);
+        run.setDispatchStarted(new Date(System.currentTimeMillis() - 600_000));
+        Boolean expired = ReflectionTestUtils.invokeMethod(adapter, "deferRuntimeNotFound", plan, run, status, runtime);
+
+        Assert.assertEquals(Boolean.FALSE, expired);
+    }
+
+    @Test
     public void remoteTestFailoverDefersRunNotFoundUsingResolvedRunWithoutSecondDaoRead() {
         DrPlanVO plan = new DrPlanVO("remote-test-pending", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
         plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);

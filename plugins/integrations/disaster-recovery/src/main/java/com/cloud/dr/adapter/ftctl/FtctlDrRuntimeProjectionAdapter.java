@@ -4626,6 +4626,13 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (run == null || run.getCompleted() != null) {
             return false;
         }
+        // The Cloud target VM is stopped and removed before artifact cleanup is dispatched.
+        // During this phase the host cannot have an operation record for this Run yet.
+        if (StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP)
+                && StringUtils.equalsIgnoreCase(run.getState(), DrConstants.RUN_STATE_PREPARING)
+                && run.getDispatchStarted() == null) {
+            return true;
+        }
         if (isWithinRuntimeCreationGrace(run)) {
             markRunProjectionPending(plan, run, status);
             return true;
@@ -5268,6 +5275,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         copyJsonProperty(source, compact, "vmConfigSignal");
         copyJsonProperty(source, compact, "created");
         copyJsonProperty(source, compact, "cleanupRequired");
+        copyJsonProperty(source, compact, "cleanupRetryable");
+        copyJsonProperty(source, compact, "cleanupErrorCode");
+        copyJsonProperty(source, compact, "cleanupMessage");
+        copyJsonProperty(source, compact, "lastSnapshotRef");
+        copyJsonProperty(source, compact, "cleanedAtEpochMs");
         copyJsonProperty(source, compact, "error_code");
         copyJsonProperty(source, compact, "message");
         copyJsonProperty(source, compact, "vmRef");
