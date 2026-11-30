@@ -350,6 +350,19 @@
           type="info"
           show-icon
           :message="$t('message.dr.plan.create.dialog.summary')" />
+        <a-alert
+          v-if="planInventoryState === 'unavailable'"
+          class="cross-dr-plan-section-alert"
+          type="warning"
+          showIcon
+          :message="$t('message.dr.plan.inventory.unavailable')">
+          <template #description>
+            <div>{{ sourceWorkloadMessage }}</div>
+            <a-button type="link" size="small" @click="fetchSourceWorkloads(true)">
+              {{ $t('label.retry') }}
+            </a-button>
+          </template>
+        </a-alert>
         <div class="cross-dr-plan-create-layout">
           <aside class="cross-dr-plan-summary">
             <section class="cross-dr-plan-summary-panel">
@@ -362,13 +375,19 @@
               </dl>
               <div v-if="diskMappingRows.length > 0" class="cross-dr-plan-summary-note">
                 {{ diskMappingSummaryText }}
+                <ul class="cross-dr-plan-disk-review">
+                  <li v-for="disk in diskMappingRows" :key="disk.sourceDiskRef || disk.sourcePath">
+                    <strong>{{ disk.sourceLabel }}</strong>
+                    <span v-if="disk.targetDiskName">{{ disk.targetDiskName }}</span>
+                    <span v-if="disk.targetDiskOfferingId">
+                      {{ optionDisplayName(targetDiskOfferingOptions, disk.targetDiskOfferingId) }}
+                    </span>
+                    <span v-if="disk.targetStorageRef">
+                      {{ optionDisplayName(targetStorageOptions, disk.targetStorageRef) }}
+                    </span>
+                  </li>
+                </ul>
               </div>
-              <a-alert
-                v-if="inventoryBlockingReasons.length > 0"
-                type="warning"
-                showIcon
-                class="cross-dr-plan-summary-alert"
-                :message="inventoryBlockingReasons.join(', ')" />
             </section>
           </aside>
           <main class="cross-dr-plan-config">
@@ -481,13 +500,6 @@
               </a-select-option>
             </a-select>
             <div v-if="sourceWorkloadHelpText" class="cross-dr-form-help">{{ sourceWorkloadHelpText }}</div>
-            <a-button
-              v-if="sourceWorkloadMessage && canDiscoverSourceWorkloads && !sourceWorkloadLoading"
-              type="link"
-              size="small"
-              @click="fetchSourceWorkloads(true)">
-              {{ $t('label.retry') }}
-            </a-button>
           </a-form-item>
           </a-collapse-panel>
           <a-collapse-panel key="objectives" :header="$t('label.dr.recovery.objective')">
@@ -527,6 +539,15 @@
             </a-row>
           </a-collapse-panel>
           <a-collapse-panel key="target" :header="$t('label.dr.target.placement')">
+            <a-alert
+              v-if="planInventoryState === 'awaitingSites'"
+              type="info"
+              showIcon
+              :message="$t('message.dr.plan.inventory.awaiting.sites')" />
+            <div v-else-if="planInventoryState === 'loading'" role="status" class="cross-dr-inventory-loading">
+              <a-spin size="small" />
+              {{ $t('message.dr.plan.inventory.loading') }}
+            </div>
             <a-row :gutter="16">
               <a-col v-if="directionUsesKvmTarget || targetWorkerHostOptions.length > 0" :xs="24" :md="12">
           <a-form-item v-if="directionUsesKvmTarget || targetWorkerHostOptions.length > 0">
@@ -545,9 +566,9 @@
             type="warning"
             showIcon
             class="cross-dr-form-alert"
-            :message="inventoryBlockingReasons.join(', ')" />
+            :message="inventoryBlockingMessages.join(', ')" />
               </a-col>
-              <a-col :xs="24" :md="12">
+              <a-col v-if="targetStorageOptions.length > 0 || showEmptyPlacementOptions" :xs="24" :md="12">
           <a-form-item>
             <template #label>
               <tooltip-label :title="$t('label.dr.default.target.storage')" :tooltip="$t('message.dr.plan.default.target.storage.help')" />
@@ -581,7 +602,7 @@
             </div>
           </a-form-item>
               </a-col>
-              <a-col :xs="24" :md="12">
+              <a-col v-if="targetComputeOptions.length > 0 || showEmptyPlacementOptions" :xs="24" :md="12">
           <a-form-item>
             <template #label>
               <tooltip-label :title="$t('label.dr.target.compute')" :tooltip="$t('message.dr.plan.target.compute.help')" />
@@ -625,7 +646,7 @@
                   </div>
                 </a-form-item>
               </a-col>
-              <a-col :xs="24" :md="12">
+              <a-col v-if="targetNetworkOptions.length > 0 || showEmptyPlacementOptions" :xs="24" :md="12">
           <a-form-item>
             <template #label>
               <tooltip-label :title="$t('label.dr.target.network')" :tooltip="$t('message.dr.plan.target.network.help')" />
@@ -1490,6 +1511,20 @@ export default {
     canDiscoverSourceWorkloads () {
       return !!(this.createForm.sourcesiteid && this.createForm.targetsiteid && this.createForm.direction)
     },
+    planInventoryState () {
+      if (!this.canDiscoverSourceWorkloads) return 'awaitingSites'
+      if (this.sourceWorkloadLoading) return 'loading'
+      if (this.sourceWorkloadMessage) return 'unavailable'
+      return this.sourceWorkloadLoadedKey === this.sourceWorkloadInventoryKey() ? 'loaded' : 'idle'
+    },
+    showEmptyPlacementOptions () {
+      return this.planInventoryState === 'loaded' && !this.inventoryBlockingReasons.includes('TARGET_SITE_ZONE_REQUIRED')
+    },
+    inventoryBlockingMessages () {
+      return this.inventoryBlockingReasons.map(reason => reason === 'TARGET_SITE_ZONE_REQUIRED'
+        ? this.$t('message.dr.plan.inventory.target.zone.required')
+        : reason)
+    },
     directionUsesVmwareTarget () {
       return String(this.createForm.direction || '').toUpperCase().endsWith('_VMWARE')
     },
@@ -1523,13 +1558,10 @@ export default {
       return this.$t('message.dr.plan.source.vm.placeholder')
     },
     sourceWorkloadHelpText () {
-      if (this.sourceWorkloadMessage) {
-        return this.sourceWorkloadMessage
-      }
       if (!this.canDiscoverSourceWorkloads) {
         return this.$t('message.dr.plan.source.vm.help.wait.site')
       }
-      if (!this.sourceWorkloadLoading && this.sourceWorkloadOptions.length === 0 && this.sourceWorkloadLoadedKey) {
+      if (this.planInventoryState === 'loaded' && this.sourceWorkloadOptions.length === 0) {
         return this.$t('message.dr.plan.source.vm.empty')
       }
       return ''
@@ -1633,6 +1665,16 @@ export default {
           key: 'defaultStorage',
           label: this.$t('label.dr.default.target.storage'),
           value: this.optionDisplayName(this.targetStorageOptions, this.createForm.targetstorageref)
+        },
+        {
+          key: 'targetCompute',
+          label: this.$t('label.dr.target.compute'),
+          value: this.optionDisplayName(this.targetComputeOptions, this.createForm.targetcomputeref)
+        },
+        {
+          key: 'targetNetwork',
+          label: this.$t('label.dr.target.network'),
+          value: this.optionDisplayName(this.targetNetworkOptions, this.createForm.targetnetworkref)
         }
       ]
     },
@@ -1886,7 +1928,7 @@ export default {
         description: '',
         sourcesiteid: undefined,
         targetsiteid: undefined,
-        direction: 'KVM_TO_KVM',
+        direction: undefined,
         sourcevmid: '',
         sourceexternalref: '',
         sourceworkloadvalue: undefined,
@@ -1985,7 +2027,8 @@ export default {
       this.ensureSourceWorkloads()
     },
     refreshDirectionFromSites () {
-      if (!this.createForm.sourcesiteid || !this.createForm.targetsiteid) {
+      if (!this.selectedSourceSite.id || !this.selectedTargetSite.id) {
+        this.createForm.direction = undefined
         return
       }
       this.createForm.direction = this.directionForSites(this.selectedSourceSite, this.selectedTargetSite)
@@ -2035,6 +2078,9 @@ export default {
         this.createForm.sourceworkloadname = ''
         this.createForm.sourcevmid = ''
         this.createForm.sourceexternalref = ''
+        this.createForm.sourceworkerhostid = ''
+        this.createForm.targetworkerhostid = ''
+        this.createForm.coordinatorworkerhostid = ''
         this.createForm.targetvmname = ''
         this.createForm.targetzoneid = ''
         this.createForm.targetstorageref = ''
@@ -2057,7 +2103,7 @@ export default {
       ].join('|')
     },
     ensureSourceWorkloads () {
-      if (this.planFormMode !== 'create' || !this.canDiscoverSourceWorkloads) {
+      if (this.planFormMode !== 'create' || this.sourceWorkloadLoading || this.sourceWorkloadMessage || !this.canDiscoverSourceWorkloads) {
         return
       }
       if (this.sourceWorkloadLoadedKey !== this.sourceWorkloadInventoryKey()) {
@@ -2065,16 +2111,24 @@ export default {
       }
     },
     searchSourceWorkloads (keyword) {
+      if ((keyword || '') === this.sourceWorkloadKeyword) return
       this.sourceWorkloadKeyword = keyword || ''
-      if (this.sourceWorkloadSearchTimer) {
-        clearTimeout(this.sourceWorkloadSearchTimer)
-      }
+      this.sourceWorkloadRequest++
+      this.sourceWorkloadLoading = true
+      clearTimeout(this.sourceWorkloadSearchTimer)
       this.sourceWorkloadSearchTimer = setTimeout(() => {
+        this.sourceWorkloadSearchTimer = null
         this.fetchSourceWorkloads(true)
       }, 350)
     },
     fetchSourceWorkloads (force = false) {
-      if (!('discoverDrPlanInventory' in this.$store.getters.apis) || !this.canDiscoverSourceWorkloads) {
+      if (!this.canDiscoverSourceWorkloads) {
+        this.sourceWorkloadLoading = false
+        return Promise.resolve()
+      }
+      if (!('discoverDrPlanInventory' in this.$store.getters.apis)) {
+        this.sourceWorkloadLoading = false
+        this.sourceWorkloadMessage = this.$t('message.dr.plan.source.vm.discovery.failed')
         return Promise.resolve()
       }
       const inventoryKey = this.sourceWorkloadInventoryKey()
@@ -2121,27 +2175,14 @@ export default {
           this.rebuildDiskMappingRows()
         }
         this.applyDefaultGuidedSelections()
-        this.sourceWorkloadLoadedKey = this.sourceWorkloadInventoryKey()
         if (result.healthstate && result.healthstate !== 'CONNECTED') {
+          this.sourceWorkloadLoadedKey = ''
           this.sourceWorkloadMessage = result.message || this.$t('message.dr.plan.source.vm.discovery.failed')
+        } else {
+          this.sourceWorkloadLoadedKey = this.sourceWorkloadInventoryKey()
         }
       }).catch(error => {
         if (!isCurrent()) return
-        this.sourceWorkloadOptions = []
-        this.sourceWorkerHostOptions = []
-        this.targetWorkerHostOptions = []
-        this.coordinatorWorkerHostOptions = []
-        this.targetZoneOption = null
-        this.targetServiceOfferingOptions = []
-        this.targetDiskOfferingOptions = []
-        this.targetStorageOptions = []
-        this.targetComputeOptions = []
-        this.targetNetworkOptions = []
-        this.targetFolderOptions = []
-        this.sourceDiskOptions = []
-        this.sourceNicOptions = []
-        this.inventoryBlockingReasons = []
-        this.inventoryWarnings = []
         this.sourceWorkloadLoadedKey = ''
         const discoveryFailed = this.$t('message.dr.plan.source.vm.discovery.failed')
         this.sourceWorkloadMessage = error.code === 'DR_PLAN_INVENTORY_RESULT_MISSING'
@@ -2278,15 +2319,26 @@ export default {
     },
     changeSourceWorkload (optionKey) {
       const workload = this.sourceWorkloadOptions.find(item => item.optionKey === optionKey)
+      const previousDefaultName = this.defaultTargetVmName({ name: this.createForm.sourceworkloadname })
+      clearTimeout(this.sourceWorkloadSearchTimer)
+      this.sourceWorkloadSearchTimer = null
+      this.sourceWorkloadKeyword = ''
+      if (this.createForm.targetvmname === previousDefaultName) {
+        this.createForm.targetvmname = ''
+      }
       this.createForm.sourceworkloadvalue = optionKey
       this.createForm.sourceworkloadname = workload?.name || ''
       this.createForm.sourcevmid = ''
       this.createForm.sourceexternalref = ''
       this.sourceDiskOptions = []
       this.sourceNicOptions = []
+      this.sourceHardware = {}
+      this.resolvedTargetHardware = {}
       this.diskMappingRows = []
       this.createForm.diskmappingsjson = ''
+      this.inventoryBlockingReasons = []
       if (!workload) {
+        this.fetchSourceWorkloads(true)
         return
       }
       if ((workload.referencetype || '').toUpperCase() === 'CLOUD_VM_ID') {
@@ -2994,7 +3046,7 @@ export default {
     },
     onCreateEngineChange (engineType) {
       this.createForm.enginebindingtype = engineType
-      if (engineType === 'FTCTL') {
+      if (engineType === 'FTCTL' && this.canDiscoverSourceWorkloads) {
         this.createForm.direction = 'KVM_TO_KVM'
       }
     },
@@ -3179,9 +3231,15 @@ export default {
       if (Number(this.createForm.testboottimeoutseconds) < 30 || Number(this.createForm.testboottimeoutseconds) > 1800) {
         return this.planValidationMessage('testboottimeoutseconds', this.$t('message.dr.plan.validation.test.boot.timeout'))
       }
+      if (this.planFormMode === 'create' && this.planInventoryState === 'loading') {
+        return this.planValidationMessage('targetstorageref', this.$t('message.dr.plan.inventory.loading'))
+      }
+      if (this.planFormMode === 'create' && this.planInventoryState === 'unavailable') {
+        return this.planValidationMessage('targetstorageref', this.$t('message.dr.plan.inventory.unavailable'))
+      }
       if (this.directionUsesKvmTarget) {
         if (this.inventoryBlockingReasons.length > 0) {
-          return this.planValidationMessage(this.inventoryBlockingReasons[0], this.inventoryBlockingReasons.join(', '))
+          return this.planValidationMessage(this.inventoryBlockingReasons[0], this.inventoryBlockingMessages.join(', '))
         }
         if (!this.hasDiskLevelStorageAuthority && !this.createForm.targetstorageref) {
           return this.planValidationMessage('targetstorageref', this.$t('message.dr.plan.validation.target.storage'))
@@ -4091,5 +4149,24 @@ export default {
   color: currentColor;
   font-size: 12px;
   opacity: 0.65;
+}
+.cross-dr-inventory-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.cross-dr-plan-disk-review {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+
+.cross-dr-plan-disk-review li {
+  display: grid;
+  overflow-wrap: anywhere;
 }
 </style>
