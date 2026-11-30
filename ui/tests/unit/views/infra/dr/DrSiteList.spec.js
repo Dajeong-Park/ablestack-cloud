@@ -79,7 +79,7 @@ describe('DR site list and health history', () => {
     ['ko_KR', koKR, '수동', '정기', '자격증명이 유효하지 않습니다']
   ])('localizes check details for %s and preserves unknown diagnostics', (locale, messages, manual, scheduled, invalid) => {
     const i18n = createI18n({ locale, messages: { [locale]: messages } })
-    const context = { $t: i18n.global.t, $te: i18n.global.te }
+    const context = { $t: i18n.global.t }
     expect(DrSiteList.methods.healthTriggerLabel.call(context, 'MANUAL')).toBe(manual)
     expect(DrSiteList.methods.healthTriggerLabel.call(context, 'SCHEDULED')).toBe(scheduled)
     expect(DrSiteList.methods.healthReasonLabel.call(context, 'CREDENTIAL_INVALID')).toBe(invalid)

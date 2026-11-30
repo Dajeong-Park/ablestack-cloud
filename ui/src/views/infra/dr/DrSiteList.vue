@@ -536,6 +536,17 @@ import { DR_SITE_HEALTH_STATES, drSiteListQuery } from '@/utils/dr/siteListNavig
 import { mixinDevice } from '@/utils/mixin.js'
 import { ClockCircleOutlined, GlobalOutlined, SafetyCertificateOutlined } from '@ant-design/icons-vue'
 
+const healthReasonCodes = [
+  'CREDENTIAL_MISSING',
+  'CREDENTIAL_INVALID',
+  'ENDPOINT_UNREACHABLE',
+  'ENDPOINT_HTTP_ERROR',
+  'MOLD_API_OK',
+  'VCENTER_API_OK',
+  'VCENTER_ENDPOINT_REACHABLE',
+  'UNSUPPORTED_SITE_TYPE'
+]
+
 export default {
   name: 'DrSiteList',
   directives: { scrollActivity },
@@ -1084,8 +1095,7 @@ export default {
     },
     healthReasonLabel (code) {
       if (!code) return '-'
-      const key = 'label.dr.site.health.reason.' + code.toLowerCase()
-      return this.$te(key) ? this.$t(key) : code
+      return healthReasonCodes.includes(code) ? this.$t('label.dr.site.health.reason.' + code.toLowerCase()) : code
     },
     async checkSite (site) {
       if (!site?.id || this.checking || !('checkDrSite' in this.$store.getters.apis)) return
