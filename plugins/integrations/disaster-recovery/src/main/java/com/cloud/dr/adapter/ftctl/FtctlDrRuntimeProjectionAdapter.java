@@ -112,6 +112,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private static final int CYCLE_EVIDENCE_MAX_RETRIES = 3;
     private static final Gson GSON = new Gson();
     private static final int RUNTIME_CREATION_GRACE_SECONDS = 120;
+    private static final int CLOUD_TEST_CLEANUP_PREPARATION_GRACE_SECONDS = 600;
+    private static final String ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT = "DR_TEST_CLOUD_CLEANUP_TIMEOUT";
     private static final int WORKER_START_GRACE_SECONDS = 60;
     private static final int STEP_ORDER_RUNTIME_PROJECTION = 30;
     private static final int STEP_ORDER_SOURCE_ISOLATION = 35;
@@ -440,6 +442,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                         GSON.toJson(details));
             }
             failRunFromProjection(plan, projectionRun, status, runtimeStatus);
+            if (isPreparingCloudTestCleanup(projectionRun)) {
+                return DrAdapterResult.failure(ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT,
+                        "Cloud did not finish removing the test VM and volumes before dispatch",
+                        GSON.toJson(details));
+            }
             return DrAdapterResult.failure(DrConstants.ERROR_RUNTIME_NOT_CREATED,
                     "FTCTL_DR operation runtime was not created within the allowed grace period",
                     GSON.toJson(details));
@@ -3861,13 +3868,16 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private void failRunFromProjection(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status, JsonObject runtime) {
         String errorCode = StringUtils.defaultIfBlank(status.getErrorCode(),
                 StringUtils.defaultIfBlank(stringValue(runtime, "error_code"), DrConstants.ERROR_ENGINE_ACTION_FAILED));
-        if (StringUtils.equalsIgnoreCase(errorCode, "not_found")) {
-            errorCode = DrConstants.ERROR_RUNTIME_NOT_CREATED;
+        if (isNotFoundStatus(status, runtime)) {
+            errorCode = isPreparingCloudTestCleanup(run)
+                    ? ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT : DrConstants.ERROR_RUNTIME_NOT_CREATED;
         } else if (StringUtils.equalsIgnoreCase(errorCode, DrConstants.ERROR_ENGINE_ACTION_FAILED)
                 && StringUtils.equalsIgnoreCase(stringValue(runtime, "worker_state"), "FAILED")) {
             errorCode = DrConstants.ERROR_ENGINE_WORKER_FAILED;
         }
-        String message = projectionFailureMessage(errorCode, status, runtime);
+        String message = StringUtils.equals(errorCode, ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT)
+                ? "Cloud did not finish removing the test VM and volumes before dispatch"
+                : projectionFailureMessage(errorCode, status, runtime);
         String compactStatusJson = compactRuntimeStatusJson(status.getStatusJson());
         recordRunProjectionStep(run, DrConstants.STEP_STATE_FAILED, 100, compactStatusJson, errorCode, message);
         run.setState(DrConstants.RUN_STATE_FAILED);
@@ -4627,17 +4637,22 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return false;
         }
         // The Cloud target VM is stopped and removed before artifact cleanup is dispatched.
-        // During this phase the host cannot have an operation record for this Run yet.
-        if (StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP)
-                && StringUtils.equalsIgnoreCase(run.getState(), DrConstants.RUN_STATE_PREPARING)
-                && run.getDispatchStarted() == null) {
-            return true;
+        // Its preparation deadline is distinct from the host runtime creation deadline.
+        if (isPreparingCloudTestCleanup(run)) {
+            Date start = run.getStarted() != null ? run.getStarted() : run.getCreated();
+            return start != null && System.currentTimeMillis() - start.getTime() < CLOUD_TEST_CLEANUP_PREPARATION_GRACE_SECONDS * 1000L;
         }
         if (isWithinRuntimeCreationGrace(run)) {
             markRunProjectionPending(plan, run, status);
             return true;
         }
         return false;
+    }
+
+    private boolean isPreparingCloudTestCleanup(DrRunVO run) {
+        return StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP)
+                && StringUtils.equalsIgnoreCase(run.getState(), DrConstants.RUN_STATE_PREPARING)
+                && run.getDispatchStarted() == null;
     }
 
     private boolean isNotFoundStatus(FtctlDrStatusAnswer status, JsonObject runtime) {

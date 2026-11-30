@@ -254,6 +254,24 @@ public class DrResponseGeneratorTest {
     }
 
     @Test
+    public void snapshotCleanupUsesTypedSchedulerStateWhenTheSidecarIsMissing() {
+        DrRunVO run = new DrRunVO(42L, DrConstants.RUN_TYPE_SYNC);
+        run.setState(DrConstants.RUN_STATE_RUNNING);
+        run.setLastStatusJson("{\"cycle_state\":\"WAITING_CLEANUP\",\"retryable\":true,"
+                + "\"error_code\":\"DR_SOURCE_SITE_UNAVAILABLE\",\"error_message\":\"vCenter unavailable\"}");
+        JsonObject response = GSON.toJsonTree(generator.createRunResponse(run, Collections.emptyList(), true)).getAsJsonObject();
+
+        Assert.assertEquals("DR_SOURCE_SITE_UNAVAILABLE", response.get("runtimesourcesnapshoterrorcode").getAsString());
+        Assert.assertTrue(response.get("runtimesourcesnapshotcleanuprequired").getAsBoolean());
+        Assert.assertTrue(response.get("runtimesourcesnapshotcleanupretryable").getAsBoolean());
+
+        run.setLastStatusJson("{\"cycle_state\":\"WAITING_SOURCE\",\"retryable\":true,"
+                + "\"error_code\":\"DR_SOURCE_SITE_UNAVAILABLE\"}");
+        response = GSON.toJsonTree(generator.createRunResponse(run, Collections.emptyList(), true)).getAsJsonObject();
+        Assert.assertFalse(response.has("runtimesourcesnapshoterrorcode"));
+    }
+
+    @Test
     public void liveTransferRaisesWholeOperationProgressAbovePhaseLocalValue() {
         DrRunVO run = new DrRunVO(42L, DrConstants.RUN_TYPE_SYNC);
         run.setState(DrConstants.RUN_STATE_RUNNING);

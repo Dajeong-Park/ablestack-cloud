@@ -857,7 +857,7 @@ public class DrResponseGenerator extends ManagerBase {
     }
 
     private void populateSourceSnapshotStatus(DrPlanResponse response, JsonObject runtime) {
-        JsonObject status = firstObject(runtime, "source_snapshot");
+        JsonObject status = sourceSnapshotStatus(runtime);
         response.setRuntimeSourceSnapshotReady(firstBoolean(status, "ready"));
         String errorCode = sourceSnapshotErrorCode(status);
         response.setRuntimeSourceSnapshotErrorCode(errorCode);
@@ -872,7 +872,7 @@ public class DrResponseGenerator extends ManagerBase {
     }
 
     private void populateSourceSnapshotStatus(DrRunResponse response, JsonObject runtime) {
-        JsonObject status = firstObject(runtime, "source_snapshot");
+        JsonObject status = sourceSnapshotStatus(runtime);
         response.setRuntimeSourceSnapshotReady(firstBoolean(status, "ready"));
         String errorCode = sourceSnapshotErrorCode(status);
         response.setRuntimeSourceSnapshotErrorCode(errorCode);
@@ -884,6 +884,31 @@ public class DrResponseGenerator extends ManagerBase {
         response.setRuntimeSourceSnapshotCleanupRequired(firstBoolean(status, "cleanupRequired"));
         response.setRuntimeSourceSnapshotLastRef(firstString(status, "lastSnapshotRef"));
         response.setRuntimeSourceSnapshotCleanedAtEpochMs(firstLong(status, "cleanedAtEpochMs"));
+    }
+
+    private JsonObject sourceSnapshotStatus(JsonObject runtime) {
+        JsonObject status = firstObject(runtime, "source_snapshot");
+        if (status.size() > 0) {
+            return status;
+        }
+        // The scheduler can retain the cleanup cause when the operation status lacks the sidecar.
+        String code = firstString(runtime, "error_code");
+        boolean cleanup = StringUtils.equalsIgnoreCase(firstString(runtime, "cycle_state"), "WAITING_CLEANUP");
+        boolean snapshotFailure = StringUtils.equalsAny(code, "DR_VMWARE_SNAPSHOT_OWNERSHIP_CONFLICT",
+                "DR_VMWARE_SNAPSHOT_ACCESS_DENIED", "DR_VMWARE_SNAPSHOT_CLEANUP_FAILED", "DR_VMWARE_SNAPSHOT_CREATE_FAILED",
+                "DR_VMWARE_SNAPSHOT_CLEANUP_PENDING");
+        if (!snapshotFailure && !(cleanup && StringUtils.equals(code, "DR_SOURCE_SITE_UNAVAILABLE"))) {
+            return status;
+        }
+        status.addProperty("ready", false);
+        status.addProperty("error_code", code);
+        status.addProperty("message", firstString(runtime, "error_message"));
+        status.addProperty("cleanupRequired", cleanup);
+        if (cleanup) {
+            status.addProperty("lifecycleState", "CLEANUP_FAILED");
+            status.addProperty("cleanupRetryable", firstBoolean(runtime, "retryable"));
+        }
+        return status;
     }
 
     private String sourceSnapshotErrorCode(JsonObject status) {

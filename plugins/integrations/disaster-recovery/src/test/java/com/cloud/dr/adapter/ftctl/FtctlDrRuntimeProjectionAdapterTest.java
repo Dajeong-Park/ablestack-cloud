@@ -1162,7 +1162,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_TEST_CLEANUP);
         run.setState(DrConstants.RUN_STATE_PREPARING);
         run.setCurrentStepName("prepare");
-        run.setStarted(new Date(System.currentTimeMillis() - 600_000));
+        run.setStarted(new Date(System.currentTimeMillis() - 240_000));
         FtctlDrStatusAnswer status = Mockito.mock(FtctlDrStatusAnswer.class);
         JsonObject runtime = JsonParser.parseString("{\"result\":\"run_not_found\"}").getAsJsonObject();
 
@@ -1172,6 +1172,10 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertEquals(DrConstants.RUN_STATE_PREPARING, run.getState());
         Assert.assertEquals("prepare", run.getCurrentStepName());
         Mockito.verifyNoInteractions(drRunDao);
+
+        run.setStarted(new Date(System.currentTimeMillis() - 660_000));
+        Assert.assertEquals(Boolean.FALSE,
+                ReflectionTestUtils.invokeMethod(adapter, "deferRuntimeNotFound", plan, run, status, runtime));
 
         run.setState(DrConstants.RUN_STATE_DISPATCHING);
         run.setDispatchStarted(new Date(System.currentTimeMillis() - 600_000));
