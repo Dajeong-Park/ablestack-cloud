@@ -17,6 +17,9 @@
 
 package com.cloud.dr;
 
+import java.util.Date;
+import java.util.concurrent.TimeUnit;
+
 import javax.inject.Inject;
 import javax.inject.Provider;
 
@@ -26,10 +29,18 @@ import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.adapter.ftctl.FtctlDrUnifiedActionAdapter;
+import com.cloud.dr.health.DrSiteHealthCheckScheduler;
+import com.cloud.utils.db.GlobalLock;
 import com.cloud.agent.api.FtctlDrReversePreflightAnswer;
 import com.cloud.utils.component.ManagerBase;
 
 public class DrFailbackPreflightServiceImpl extends ManagerBase implements DrFailbackPreflightService {
+    private static final int FAILED_HEALTH_FRESHNESS_SECONDS = 60;
+    private static final int SITE_PROBE_LOCK_WAIT_SECONDS = 1;
+    private static final String ERROR_SITE_HEALTH_CHECK_PENDING = "DR_FAILBACK_SITE_HEALTH_CHECK_PENDING";
+
+    @Inject
+    private DrSiteService drSiteService;
     @Inject
     private DrPlanDao drPlanDao;
     @Inject
@@ -47,7 +58,12 @@ public class DrFailbackPreflightServiceImpl extends ManagerBase implements DrFai
 
     @Override
     public DrFailbackPreflightResult validate(long planId) {
-        return validate(drPlanDao.findById(planId));
+        return validate(planId, false);
+    }
+
+    @Override
+    public DrFailbackPreflightResult validate(long planId, boolean refreshSiteHealth) {
+        return validate(drPlanDao.findById(planId), null, refreshSiteHealth);
     }
 
     @Override
@@ -57,6 +73,10 @@ public class DrFailbackPreflightServiceImpl extends ManagerBase implements DrFai
 
     @Override
     public DrFailbackPreflightResult validate(DrPlanVO plan, DrRunVO run) {
+        return validate(plan, run, false);
+    }
+
+    private DrFailbackPreflightResult validate(DrPlanVO plan, DrRunVO run, boolean refreshSiteHealth) {
         if (plan == null || plan.getRemoved() != null) {
             return failure(DrConstants.ERROR_PLAN_NOT_FOUND, "DR plan was not found", null, null, null);
         }
@@ -71,6 +91,30 @@ public class DrFailbackPreflightServiceImpl extends ManagerBase implements DrFai
                         authority.getAuthoritySide())) {
             return failure(DrConstants.ERROR_FAILBACK_REQUIRES_TARGET_ACTIVE,
                     "Failback requires committed TARGET authority", activeSite, destinationSite, checkpoint);
+        }
+        if (activeSite == null || activeSite.getRemoved() != null
+                || destinationSite == null || destinationSite.getRemoved() != null) {
+            return failure(DrConstants.ERROR_FAILBACK_SITE_NOT_READY,
+                    "Both DR sites must still be registered before failback", activeSite, destinationSite, checkpoint);
+        }
+        long requestedAt = System.currentTimeMillis();
+        try {
+            DrSiteVO checkedActive = checkSiteIfNeeded(activeSite, refreshSiteHealth, requestedAt);
+            if (checkedActive == null) {
+                return failure(ERROR_SITE_HEALTH_CHECK_PENDING,
+                        "A DR site connectivity check is in progress", activeSite, destinationSite, checkpoint);
+            }
+            activeSite = checkedActive;
+            DrSiteVO checkedDestination = checkSiteIfNeeded(destinationSite, refreshSiteHealth, requestedAt);
+            if (checkedDestination == null) {
+                return failure(ERROR_SITE_HEALTH_CHECK_PENDING,
+                        "A DR site connectivity check is in progress", activeSite, destinationSite, checkpoint);
+            }
+            destinationSite = checkedDestination;
+        } catch (RuntimeException e) {
+            logger.warn("Unable to recheck DR site connectivity for failback plan {}", plan.getUuid(), e);
+            return failure(DrConstants.ERROR_FAILBACK_SITE_NOT_READY,
+                    "Unable to check DR site connectivity", activeSite, destinationSite, checkpoint);
         }
         if (!siteReady(activeSite) || !siteReady(destinationSite)) {
             return failure(DrConstants.ERROR_FAILBACK_SITE_NOT_READY,
@@ -101,6 +145,44 @@ public class DrFailbackPreflightServiceImpl extends ManagerBase implements DrFai
         FtctlDrReversePreflightAnswer reverse = adapter != null
                 ? adapter.probeReversePreflight(plan, run) : null;
         return result.withReversePreflight(reverse);
+    }
+
+    private DrSiteVO checkSiteIfNeeded(DrSiteVO site, boolean refresh, long requestedAt) {
+        int interval = siteReady(site)
+                ? Math.max(FAILED_HEALTH_FRESHNESS_SECONDS, DrSiteHealthCheckScheduler.DrSiteHealthCheckSchedulerInterval.value())
+                : FAILED_HEALTH_FRESHNESS_SECONDS;
+        // The stored timestamp has second precision. Share checks started in the same second.
+        long cutoff = refresh ? requestedAt - requestedAt % 1000 : requestedAt - TimeUnit.SECONDS.toMillis(interval);
+        if (hasRecentHealthCheck(site, cutoff)) {
+            return site;
+        }
+        GlobalLock lock = siteHealthCheckLock(site.getId());
+        boolean acquired = false;
+        try {
+            acquired = lock.lock(SITE_PROBE_LOCK_WAIT_SECONDS);
+            if (!acquired) {
+                return null;
+            }
+            DrSiteVO latest = drSiteDao.findById(site.getId());
+            if (latest == null || latest.getRemoved() != null || hasRecentHealthCheck(latest, cutoff)) {
+                return latest;
+            }
+            return drSiteService.checkSite(site.getId(), true, DrConstants.HEALTH_TRIGGER_PREFLIGHT, null);
+        } finally {
+            if (acquired) {
+                lock.unlock();
+            }
+            lock.releaseRef();
+        }
+    }
+
+    GlobalLock siteHealthCheckLock(long siteId) {
+        return GlobalLock.getInternLock("DrFailbackSiteHealth:" + siteId);
+    }
+
+    private boolean hasRecentHealthCheck(DrSiteVO site, long cutoff) {
+        Date lastChecked = site.getLastChecked();
+        return lastChecked != null && lastChecked.getTime() >= cutoff;
     }
 
     private boolean siteReady(DrSiteVO site) {

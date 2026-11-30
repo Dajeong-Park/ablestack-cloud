@@ -1011,9 +1011,19 @@
             class="cross-dr-failback-alert"
             show-icon
             :type="actionPreflightLoading ? 'info' : (failbackPreflight.ready ? 'success' : 'error')"
-            :message="failbackPreflight.ready
-              ? $t('message.dr.failback.preflight.ready')
-              : failbackPreflightMessage()" />
+            :message="actionPreflightLoading
+              ? $t('message.dr.failback.preflight.checking')
+              : failbackPreflight.ready ? $t('message.dr.failback.preflight.ready') : failbackPreflightMessage()" />
+          <div class="cross-dr-tab-toolbar">
+            <a-button
+              size="small"
+              :loading="actionPreflightLoading"
+              :disabled="!('getDrFailbackPreflight' in $store.getters.apis)"
+              @click="loadFailbackPreflight(selectedActionPlan, true)">
+              <template #icon><ReloadOutlined /></template>
+              {{ $t('label.dr.failback.recheck.sites') }}
+            </a-button>
+          </div>
           <a-descriptions
             class="cross-dr-failback-route"
             size="small"
@@ -1024,6 +1034,8 @@
                 <div class="cross-dr-failback-site__identity">
                   <strong>{{ failbackSiteValue('active', 'sitename') }}</strong>
                   <span>{{ failbackSiteValue('active', 'sitetype') }}</span>
+                  <span>{{ $t('label.dr.last.checked') }} · {{ failbackSiteValue('active', 'sitelastchecked') }}</span>
+                  <span v-if="failbackSiteReason('active')">{{ failbackSiteReason('active') }}</span>
                 </div>
                 <div class="cross-dr-failback-site__statuses">
                   <dr-status-pill :status="failbackSiteValue('active', 'sitehealth')" />
@@ -1036,6 +1048,8 @@
                 <div class="cross-dr-failback-site__identity">
                   <strong>{{ failbackSiteValue('destination', 'sitename') }}</strong>
                   <span>{{ failbackSiteValue('destination', 'sitetype') }}</span>
+                  <span>{{ $t('label.dr.last.checked') }} · {{ failbackSiteValue('destination', 'sitelastchecked') }}</span>
+                  <span v-if="failbackSiteReason('destination')">{{ failbackSiteReason('destination') }}</span>
                 </div>
                 <div class="cross-dr-failback-site__statuses">
                   <dr-status-pill :status="failbackSiteValue('destination', 'sitehealth')" />
@@ -3440,7 +3454,8 @@ export default {
       }
       return payload
     },
-    loadFailbackPreflight (plan) {
+    loadFailbackPreflight (plan, refreshSiteHealth = false) {
+      if (this.actionPreflightLoading) return
       if (!plan?.id || !('getDrFailbackPreflight' in this.$store.getters.apis)) {
         this.failbackPreflight = {
           ready: false,
@@ -3448,22 +3463,29 @@ export default {
         }
         return
       }
+      const requestKey = this.actionRequestKey
       this.actionPreflightLoading = true
-      getDrFailbackPreflight(plan.id).then(result => {
-        this.failbackPreflight = result || {}
+      return getDrFailbackPreflight(plan.id, refreshSiteHealth).then(result => {
+        if (this.actionRequestKey === requestKey) this.failbackPreflight = result || {}
       }).catch(error => {
+        if (this.actionRequestKey !== requestKey) return
         this.failbackPreflight = {
           ready: false,
           message: error?.response?.data?.errorresponse?.errortext ||
             this.$t('message.dr.failback.preflight.not.ready')
         }
       }).finally(() => {
-        this.actionPreflightLoading = false
+        if (this.actionRequestKey === requestKey) this.actionPreflightLoading = false
       })
     },
     failbackSiteValue (side, field) {
       const prefix = side === 'active' ? 'active' : 'destination'
       return this.failbackPreflight[`${prefix}${field}`] || '-'
+    },
+    failbackSiteReason (side) {
+      if (this.failbackSiteValue(side, 'sitehealth') === 'CONNECTED') return ''
+      const reason = this.failbackSiteValue(side, 'sitehealthreason')
+      return reason === '-' ? '' : reason
     },
     failbackPreflightMessage () {
       const errorCode = String(this.failbackPreflight.errorcode || '').toLowerCase()

@@ -229,8 +229,8 @@ export function getDrPlan (id) {
   return getAPI('getDrPlan', { id }).then(response => extractDrObject(response, 'getDrPlan'))
 }
 
-export function getDrFailbackPreflight (planId) {
-  return getAPI('getDrFailbackPreflight', { planid: planId })
+export function getDrFailbackPreflight (planId, refreshSiteHealth = false) {
+  return getAPI('getDrFailbackPreflight', { planid: planId, refreshsitehealth: refreshSiteHealth || undefined })
     .then(response => extractDrObject(response, 'getDrFailbackPreflight'))
 }
 
