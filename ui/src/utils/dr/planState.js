@@ -103,7 +103,7 @@ export function isExpectedDrReplicationPause (plan = {}) {
     String(plan.projectionintegritystate || '').toUpperCase() === 'INCONSISTENT'
   return !errors && !isDrReplicationResuming(plan) &&
     !['ERROR', 'FAILED'].includes(protection) &&
-    ['NONE', 'SUPPRESSED', ''].includes(recovery) &&
+    ['NONE', 'SUPPRESSED', 'SUCCEEDED', ''].includes(recovery) &&
     (health === 'PAUSED' ||
       (control === 'PAUSED' || (!control && desired === 'PAUSED')) &&
       ['DEAD', 'HEALTHY', 'STOPPED', ''].includes(health) &&

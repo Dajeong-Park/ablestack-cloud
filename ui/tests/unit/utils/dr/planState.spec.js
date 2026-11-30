@@ -333,6 +333,7 @@ describe('DR protection state helpers', () => {
       schedulerstate: 'PAUSED',
       schedulerdesiredstate: 'RUNNING',
       schedulerhealth: 'DEAD',
+      schedulerrecoverystate: 'SUCCEEDED',
       runtimecontrolstate: 'PAUSED',
       ownermatched: false,
       freshnessstate: 'OVERDUE',
