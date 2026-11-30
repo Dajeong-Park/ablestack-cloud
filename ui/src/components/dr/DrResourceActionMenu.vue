@@ -28,6 +28,7 @@
           <dr-action-menu-content
             :actions="actions"
             :resource="resource"
+            :showDisabledReasons="showDisabledReasons"
             @exec-action="execAction" />
         </div>
       </template>
@@ -48,6 +49,7 @@ export default {
     DrActionMenuContent
   },
   props: {
+    showDisabledReasons: Boolean,
     actions: {
       type: Array,
       default: () => []

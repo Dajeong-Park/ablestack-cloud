@@ -29,13 +29,17 @@
           :key="entry.action.key || entry.action.api"
           :disabled="!entry.state.enabled"
           :class="{
-            'cross-dr-action-menu__item--danger': entry.action.danger && entry.state.enabled
+            'cross-dr-action-menu__item--danger': entry.action.danger && entry.state.enabled,
+            'cross-dr-action-menu__item--with-reason': showDisabledReasons && !entry.state.enabled
           }"
           @click="execute(entry)">
-          <a-tooltip :title="disabledReason(entry)">
+          <a-tooltip :title="showDisabledReasons ? '' : disabledReason(entry)">
             <span class="cross-dr-action-menu__item-content">
               <render-icon :icon="entry.action.icon" />
-              <span>{{ $t(entry.action.label) }}</span>
+              <span>
+                <span>{{ $t(entry.action.label) }}</span>
+                <small v-if="showDisabledReasons && !entry.state.enabled">{{ disabledReason(entry) }}</small>
+              </span>
             </span>
           </a-tooltip>
         </a-menu-item>
@@ -66,6 +70,7 @@ export default {
     RenderIcon
   },
   props: {
+    showDisabledReasons: Boolean,
     actions: {
       type: Array,
       default: () => []
