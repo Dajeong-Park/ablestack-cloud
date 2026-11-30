@@ -727,6 +727,37 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             errorCode = null;
             errorMessage = null;
         }
+        String engineProtectionState = StringUtils.defaultIfBlank(status.getProtectionState(),
+                stringValue(runtime, "protection_state"));
+        boolean sourceRecoveryWaiting = (Boolean.TRUE.equals(booleanValue(runtime, "retryable"))
+                && StringUtils.equalsIgnoreCase(errorCode, "DR_SOURCE_SITE_UNAVAILABLE"))
+                || StringUtils.equalsIgnoreCase(schedulerHealth, "WAITING_SOURCE")
+                || StringUtils.equalsIgnoreCase(cycleState, "WAITING_SOURCE");
+        String controlState = StringUtils.defaultIfBlank(status.getControlState(), stringValue(runtime, "control_state"));
+        boolean pauseRequested = StringUtils.equalsIgnoreCase(controlState, "PAUSED")
+                || StringUtils.isBlank(controlState) && StringUtils.equalsIgnoreCase(schedulerDesiredState, "PAUSED");
+        boolean reportedFailure = StringUtils.equalsAnyIgnoreCase(engineProtectionState, "ERROR", "FAILED")
+                || StringUtils.equalsAnyIgnoreCase(cycleState, "ERROR", "FAILED")
+                || pauseRequested && StringUtils.isNotBlank(errorCode);
+        boolean expectedPause = !committedTargetAuthority && pauseRequested && !reportedFailure
+                && !sourceRecoveryWaiting && !nbdQuarantined
+                && (StringUtils.equalsIgnoreCase(engineProtectionState, "PAUSED")
+                    || StringUtils.equalsIgnoreCase(schedulerState, "PAUSED"))
+                && !StringUtils.equalsAnyIgnoreCase(stringValue(runtime, "transition_state"), "PREPARING", "QUIESCED", "EXECUTING")
+                && StringUtils.equalsAnyIgnoreCase(schedulerRecoveryState,
+                    DrConstants.SCHEDULER_RECOVERY_NONE, DrConstants.SCHEDULER_RECOVERY_SUPPRESSED)
+                && (StringUtils.isBlank(schedulerHealth)
+                    || StringUtils.equalsAnyIgnoreCase(schedulerHealth, "PAUSED", "HEALTHY", "DEAD", "STOPPED"));
+        if (expectedPause) {
+            // The process lease is live telemetry. An acknowledged pause may legitimately have no worker.
+            schedulerState = "PAUSED";
+            schedulerHealth = "PAUSED";
+            sourceAt = firstDate(sourceAt, authority.getLastSourceCheckpointAt(), plan.getLastSourceCheckpointAt());
+            durableAt = firstDate(durableAt, authority.getLastTargetDurableAt(), plan.getLastTargetDurableAt());
+        }
+        boolean runtimeFailed = !committedTargetAuthority && !sourceRecoveryWaiting
+                && (reportedFailure || StringUtils.equalsAnyIgnoreCase(schedulerHealth,
+                    "DEAD", "OWNER_MISMATCH", "DUPLICATE_WORKER"));
         Integer committedRpoSeconds = committedTargetRpoSeconds(plan, committedTargetSession, sourceAt);
         long rpoAge = committedTargetAuthority && committedRpoSeconds != null
                 ? Math.max(0L, committedRpoSeconds)
@@ -734,17 +765,6 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         long rpoLimit = plan.getRpoSeconds() != null ? Math.max(1, plan.getRpoSeconds()) : 300L;
         String evaluatedFreshnessState = classifyRpoFreshness(committedTargetAuthority, durableAt, rpoAge, rpoLimit);
         boolean overdue = StringUtils.equals(evaluatedFreshnessState, "OVERDUE");
-        String engineProtectionState = StringUtils.defaultIfBlank(status.getProtectionState(),
-                stringValue(runtime, "protection_state"));
-        boolean sourceRecoveryWaiting = (Boolean.TRUE.equals(booleanValue(runtime, "retryable"))
-                && StringUtils.equalsIgnoreCase(errorCode, "DR_SOURCE_SITE_UNAVAILABLE"))
-                || StringUtils.equalsIgnoreCase(schedulerHealth, "WAITING_SOURCE")
-                || StringUtils.equalsIgnoreCase(cycleState, "WAITING_SOURCE");
-        boolean runtimeFailed = !committedTargetAuthority
-                && !sourceRecoveryWaiting
-                && (StringUtils.equalsAnyIgnoreCase(engineProtectionState, "ERROR", "FAILED")
-                || StringUtils.equalsAnyIgnoreCase(cycleState, "ERROR", "FAILED")
-                || StringUtils.equalsAnyIgnoreCase(schedulerHealth, "DEAD", "OWNER_MISMATCH", "DUPLICATE_WORKER"));
         boolean reseeding = isFullSeedMode(cycleMode)
                 && !StringUtils.equalsAnyIgnoreCase(cycleState, "COMPLETED", "READY");
         long heartbeatAge = workerHeartbeatAt != null

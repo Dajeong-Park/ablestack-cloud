@@ -82,6 +82,34 @@ export function reconcileDrPlanProjection (cachedPlan = {}, livePlan = {}, optio
   return projection
 }
 
+function drControlState (plan) {
+  return String(plan.runtimecontrolstate || plan.controlstate || '').toUpperCase()
+}
+
+function isDrReplicationResuming (plan) {
+  return ['RESUMING', 'RUNNING_PENDING_ACK'].includes(drControlState(plan)) ||
+    String(plan.schedulerstate || '').toUpperCase() === 'RESUMING'
+}
+
+export function isExpectedDrReplicationPause (plan = {}) {
+  const control = drControlState(plan)
+  const desired = String(plan.schedulerdesiredstate || '').toUpperCase()
+  const scheduler = String(plan.schedulerstate || '').toUpperCase()
+  const health = String(plan.schedulerhealth || '').toUpperCase()
+  const recovery = String(plan.schedulerrecoverystate || '').toUpperCase()
+  const protection = String(plan.protectionstate || '').toUpperCase()
+  const errors = plan.runtimeerrorcode || plan.lasterrorcode || plan.errorcode ||
+    String(plan.currentseverity || '').toUpperCase() === 'ERROR' ||
+    String(plan.projectionintegritystate || '').toUpperCase() === 'INCONSISTENT'
+  return !errors && !isDrReplicationResuming(plan) &&
+    !['ERROR', 'FAILED'].includes(protection) &&
+    ['NONE', 'SUPPRESSED', ''].includes(recovery) &&
+    (health === 'PAUSED' ||
+      (control === 'PAUSED' || (!control && desired === 'PAUSED')) &&
+      ['DEAD', 'HEALTHY', 'STOPPED', ''].includes(health) &&
+      (protection === 'PAUSED' || scheduler === 'PAUSED'))
+}
+
 export function resolveDrPlanState (plan = {}, currentRun = null) {
   const state = String(plan.state || '').toUpperCase()
   const adminState = String(plan.adminstate || plan.adminState || '').toUpperCase()
@@ -124,11 +152,14 @@ export function resolveDrPlanState (plan = {}, currentRun = null) {
   if (operatingSide === 'TARGET' && protectionPhase) {
     return protectionPhase
   }
+  if (isExpectedDrReplicationPause(plan)) return 'PAUSED'
+  if (drControlState(plan) === 'PAUSED' && ['ERROR', 'FAILED'].includes(protection)) return protection
   const ownerMatched = plan.ownermatched
   if (['DEAD', 'OWNER_MISMATCH', 'DUPLICATE_WORKER', 'STALE'].includes(schedulerHealth) ||
       (schedulerHealth && ownerMatched === false)) {
     return 'DEGRADED'
   }
+  if (isDrReplicationResuming(plan) && !runtimeError && !['ERROR', 'FAILED'].includes(protection)) return 'RESUMING'
   if (protection) {
     return protection
   }
@@ -233,13 +264,16 @@ export function resolveDrReplicationResumeState (plan = {}) {
   const schedulerState = String(plan.schedulerstate || '').toUpperCase()
   const protectionState = String(plan.protectionstate || '').toUpperCase()
   const replicationActivity = String(plan.replicationactivity || '').toUpperCase()
-  const controlState = String(plan.controlstate || '').toUpperCase()
+  const controlState = drControlState(plan)
+  if (isExpectedDrReplicationPause(plan)) return 'PAUSED'
+  if (controlState === 'PAUSED' && ['ERROR', 'FAILED'].includes(protectionState)) return 'DEGRADED'
   if (['DEAD', 'OWNER_MISMATCH', 'DUPLICATE_WORKER', 'STALE'].includes(schedulerHealth) || plan.ownermatched === false) {
     return 'DEGRADED'
   }
   if (recoveryState === 'REQUIRED') {
     return 'RECOVERY_REQUIRED'
   }
+  if (isDrReplicationResuming(plan)) return 'RESUMING'
   if (protectionState === 'PAUSED' || schedulerState === 'PAUSED' || controlState === 'PAUSED') {
     return 'PAUSED'
   }
