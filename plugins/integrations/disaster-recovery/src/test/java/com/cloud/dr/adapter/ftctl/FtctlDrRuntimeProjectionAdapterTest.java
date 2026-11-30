@@ -3662,6 +3662,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         runtime.addProperty("scheduler_state", schedulerState);
         runtime.addProperty("scheduler_desired_state", "RUNNING");
         runtime.addProperty("scheduler_health", schedulerHealth);
+        runtime.addProperty("scheduler_recovery_state", DrConstants.SCHEDULER_RECOVERY_SUCCEEDED);
         runtime.addProperty("control_state", controlState);
         runtime.addProperty("cycle_state", "IDLE");
         runtime.addProperty("protection_state", "PAUSED".equals(schedulerState) ? "PAUSED" : "READY");

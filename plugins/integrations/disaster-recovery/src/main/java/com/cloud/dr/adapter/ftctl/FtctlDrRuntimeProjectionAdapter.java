@@ -745,7 +745,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     || StringUtils.equalsIgnoreCase(schedulerState, "PAUSED"))
                 && !StringUtils.equalsAnyIgnoreCase(stringValue(runtime, "transition_state"), "PREPARING", "QUIESCED", "EXECUTING")
                 && StringUtils.equalsAnyIgnoreCase(schedulerRecoveryState,
-                    DrConstants.SCHEDULER_RECOVERY_NONE, DrConstants.SCHEDULER_RECOVERY_SUPPRESSED)
+                    DrConstants.SCHEDULER_RECOVERY_NONE, DrConstants.SCHEDULER_RECOVERY_SUPPRESSED,
+                    DrConstants.SCHEDULER_RECOVERY_SUCCEEDED)
                 && (StringUtils.isBlank(schedulerHealth)
                     || StringUtils.equalsAnyIgnoreCase(schedulerHealth, "PAUSED", "HEALTHY", "DEAD", "STOPPED"));
         if (expectedPause) {
