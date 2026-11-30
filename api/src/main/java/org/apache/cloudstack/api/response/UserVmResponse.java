@@ -243,6 +243,10 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @Param(description = "ordinary virtual machine operations blocked by local disaster recovery, with reasons")
     private Map<String, String> drVmOperationRestrictions;
 
+    public Map<String, String> getDrVmOperationRestrictions() {
+        return drVmOperationRestrictions;
+    }
+
     public void setDrVmOperationRestrictions(Map<String, String> restrictions) {
         this.drVmOperationRestrictions = restrictions.isEmpty() ? null : restrictions;
     }
