@@ -113,7 +113,25 @@ public class DrVmOperationPolicyTest {
         assertTrue(policy.ordinaryRestrictions(VM_ID).isEmpty());
         DrPlanVO plan = replicaPlan(DrConstants.AUTHORITY_SIDE_TARGET);
         plan.setState(DrConstants.PLAN_STATE_UNPROTECTED);
+        plan.setAdminState(DrConstants.ADMIN_STATE_DISABLED);
         policy.check(VM_ID, Operation.CHANGE_OFFERING, null);
+        assertTrue(policy.ordinaryRestrictions(VM_ID).isEmpty());
+    }
+
+    @Test
+    public void completedReleaseSupportsOldRowsAfterTheReplicaWasRemoved() {
+        DrPlanVO plan = plan(DrConstants.AUTHORITY_SIDE_TARGET);
+        plan.setState(DrConstants.PLAN_STATE_UNPROTECTED);
+        plan.setAdminState(DrConstants.ADMIN_STATE_DISABLED);
+        DrTargetResourceClaimVO claim = new DrTargetResourceClaimVO(PLAN_ID, 4L, null, null, "VM", VM_ID, null,
+                null, 1L, "VM:" + VM_ID, "target");
+        when(claimDao.findActiveByResourceKey("VM:" + VM_ID)).thenReturn(claim);
+        DrRunVO release = new DrRunVO(PLAN_ID, DrConstants.RUN_TYPE_RELEASE);
+        when(runDao.findLatestByPlanId(PLAN_ID)).thenReturn(release);
+        assertDenied(Operation.START, "PROTECTED_STANDBY");
+        release.setCompleted(new Date());
+        release.setState(DrConstants.RUN_STATE_SUCCEEDED);
+        policy.check(VM_ID, Operation.START, null);
         assertTrue(policy.ordinaryRestrictions(VM_ID).isEmpty());
     }
 

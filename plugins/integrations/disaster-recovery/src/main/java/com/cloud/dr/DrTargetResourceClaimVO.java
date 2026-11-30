@@ -128,10 +128,17 @@ public class DrTargetResourceClaimVO implements InternalIdentity {
     public void setClaimState(String claimState) { this.claimState = claimState; this.updated = new Date(); }
     public void setManifestSha256(String manifestSha256) { this.manifestSha256 = manifestSha256; this.updated = new Date(); }
     public void release() {
-        this.claimState = "RELEASED";
-        this.activeResourceKey = null;
-        this.activeRoleKey = null;
-        this.released = new Date();
-        this.updated = this.released;
+        Date finished = new Date();
+        // GenericDao tracks persisted field updates through the entity setters.
+        setClaimState("RELEASED");
+        setActiveResourceKey(null);
+        setActiveRoleKey(null);
+        setReleased(finished);
+        setUpdated(finished);
     }
+
+    public void setActiveResourceKey(String activeResourceKey) { this.activeResourceKey = activeResourceKey; }
+    public void setActiveRoleKey(String activeRoleKey) { this.activeRoleKey = activeRoleKey; }
+    public void setReleased(Date released) { this.released = released; }
+    public void setUpdated(Date updated) { this.updated = updated; }
 }
