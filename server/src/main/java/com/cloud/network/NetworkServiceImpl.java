@@ -41,6 +41,8 @@ import java.util.UUID;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.resourcelimit.CheckedReservation;
 import org.apache.cloudstack.acl.ControlledEntity.ACLType;
 import org.apache.cloudstack.acl.SecurityChecker.AccessType;
@@ -920,6 +922,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
 
         // verify permissions
         _accountMgr.checkAccess(caller, null, true, vm);
+        DrVmOperationGuard.check(vm.getId(), Operation.CHANGE_NIC);
 
         Network network = _networksDao.findById(networkId);
         if (network == null) {
@@ -1025,6 +1028,7 @@ public class NetworkServiceImpl extends ManagerBase implements NetworkService, C
         }
         // verify permissions
         _accountMgr.checkAccess(caller, null, true, vm);
+        DrVmOperationGuard.check(vm.getId(), Operation.CHANGE_NIC);
 
         Network network = _networksDao.findById(secIpVO.getNetworkId());
 

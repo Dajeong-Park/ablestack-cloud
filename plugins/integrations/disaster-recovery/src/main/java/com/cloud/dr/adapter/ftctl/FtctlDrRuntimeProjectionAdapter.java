@@ -1765,7 +1765,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             }
             try {
                 stopPlanOwnedTargetExportForPromotion(plan, projectionRun, cutoverSession);
-                DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId());
+                DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId(), projectionRun.getId());
                 if (!commitCloudOwnedCutover(plan, projectionRun, cutoverSession, status, runtime, powerOnResult)) {
                     return;
                 }
@@ -3978,7 +3978,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         drCutoverSessionDao.update(session.getId(), session);
 
         try {
-            drTargetMaterializationService.ensureTargetPoweredOff(plan.getId());
+            drTargetMaterializationService.ensureTargetPoweredOff(plan.getId(), run.getId());
         } catch (RuntimeException e) {
             session.setState("ABORT_FAILED");
             session.setCleanupRequired(true);
@@ -4284,7 +4284,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return;
         }
         try {
-            DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId());
+            DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId(), run.getId());
             if (powerOnResult == null || !powerOnResult.isReady()) {
                 return;
             }

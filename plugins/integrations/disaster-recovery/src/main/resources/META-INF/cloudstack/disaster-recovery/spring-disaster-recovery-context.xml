@@ -124,6 +124,7 @@
     </bean>
     <bean id="drResponseGenerator" class="com.cloud.dr.response.DrResponseGenerator"/>
 
+    <bean id="drVmOperationPolicy" class="com.cloud.dr.DrVmOperationPolicy"/>
     <bean id="disasterRecoveryHelper" class="com.cloud.dr.cluster.DisasterRecoveryHelperImpl" >
         <property name="name" value="DisasterRecoveryHelper" />
     </bean>

@@ -14,6 +14,7 @@
 // under the License.
 
 import { reactive } from 'vue'
+import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 
 export const nicOperations = reactive({})
 export const clearNicOperations = () => Object.keys(nicOperations).forEach(key => delete nicOperations[key])
@@ -26,6 +27,8 @@ export const nicAllocationLabel = nic => nic?.attachmentstate === 'Unknown' ? 'l
 const topology = ['createNetwork', 'addNicToVirtualMachine', 'removeNicFromVirtualMachine', 'updateDefaultNicForVirtualMachine']
 
 export function nicActionReason (api, nic, vm, context = {}) {
+  const drReason = drVmOperationReason(vm, api)
+  if (drReason) return drReason
   if (!vm || !['Running', 'Stopped'].includes(vm.state) || vm.hypervisor === 'External') return 'message.vmnic.unavailable'
   if (topology.includes(api)) {
     if (context.snapshots == null || !context.zone) return 'message.vmnic.context'

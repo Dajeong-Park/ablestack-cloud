@@ -17,11 +17,24 @@
 
 package com.cloud.dr.cluster;
 
+import java.util.Map;
+
 import com.cloud.utils.component.Adapter;
 
 public interface DisasterRecoveryHelper extends Adapter {
 
     void checkVmCanBeDestroyed(long vmId);
     void checkVmCanBeStarted(long vmId);
+    default void checkVmOperation(long vmId, DrVmOperationGuard.Operation operation, DrVmOperationGuard.Grant grant) {
+    }
+
+    default Map<String, String> getVmOperationRestrictions(long vmId) {
+        return Map.of();
+    }
+
+    default DrVmOperationGuard.RunnableScope enterVmOperation(long vmId, DrVmOperationGuard.Operation operation, DrVmOperationGuard.Grant grant) {
+        checkVmOperation(vmId, operation, grant);
+        return () -> { };
+    }
 
 }

@@ -276,6 +276,8 @@ import com.cloud.domain.Domain;
 import com.cloud.domain.DomainVO;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.dr.cluster.DisasterRecoveryHelper;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventTypes;
@@ -1716,6 +1718,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private UserVm upgradeStoppedVirtualMachine(Long vmId, Long svcOffId, Map<String, String> customParameters) throws ResourceAllocationException {
+        DrVmOperationGuard.check(vmId, Operation.CHANGE_OFFERING);
         checkFastCloneOperationAllowed(vmId, "scale");
 
         VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
@@ -1861,6 +1864,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         // Perform permission check on VM
         _accountMgr.checkAccess(caller, null, true, vmInstance);
+        DrVmOperationGuard.check(vmId, Operation.CHANGE_NIC);
 
         DataCenterVO dc = _dcDao.findById(vmInstance.getDataCenterId());
         validateVmZoneTypeForAddNic(vmInstance, dc);
@@ -2077,6 +2081,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         // Perform permission check on VM
         _accountMgr.checkAccess(caller, null, true, vmInstance);
+        DrVmOperationGuard.check(vmId, Operation.CHANGE_NIC);
 
         // Verify that zone is not Basic
         DataCenterVO dc = _dcDao.findById(vmInstance.getDataCenterId());
@@ -2146,6 +2151,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         // Perform permission check on VM
         _accountMgr.checkAccess(caller, null, true, vmInstance);
+        DrVmOperationGuard.check(vmId, Operation.CHANGE_NIC);
 
         // Verify that zone is not Basic
         DataCenterVO dc = _dcDao.findById(vmInstance.getDataCenterId());
@@ -2313,6 +2319,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         // verify permissions
         _accountMgr.checkAccess(caller, null, true, vm);
+        DrVmOperationGuard.check(vm.getId(), Operation.CHANGE_NIC);
         Account ipOwner = _accountDao.findByIdIncludingRemoved(vm.getAccountId());
 
         // verify ip address
@@ -2425,6 +2432,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         _accountMgr.checkAccess(caller, null, true, vmInstance);
+        DrVmOperationGuard.check(vmInstance.getId(), Operation.CHANGE_NIC);
 
         if (isNicEnabled == null) {
             return vmInstance;
@@ -2537,6 +2545,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         Account caller = CallContext.current().getCallingAccount();
         _accountMgr.checkAccess(caller, null, true, vmInstance);
+        DrVmOperationGuard.check(vmId, Operation.CHANGE_OFFERING);
         if (vmInstance == null) {
             logger.error(String.format("VM instance with id [%s] is null, it is not possible to upgrade a null VM.", vmId));
             return false;
@@ -2896,6 +2905,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new PermissionDeniedException("Recovering a vm can only be done by an Admin. Or when the allow.user.expunge.recover.vm key is set.");
         }
 
+        _accountMgr.checkAccess(caller, null, true, vm);
+        DrVmOperationGuard.check(vmId, Operation.RESTORE);
+
         if (vm.getRemoved() != null) {
             if (logger.isDebugEnabled()) {
                 logger.debug("Unable to find vm. vm is removed: {}", vm);
@@ -3108,6 +3120,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     @Override
     public boolean expunge(UserVmVO vm) {
+        DrVmOperationGuard.check(vm.getId(), Operation.EXPUNGE);
         vm = _vmDao.acquireInLockTable(vm.getId());
         if (vm == null) {
             return false;
@@ -4218,6 +4231,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         _accountMgr.checkAccess(caller, null, true, vmInstance);
+        DrVmOperationGuard.check(vmId, Operation.REBOOT);
 
         autoScaleManager.checkIfVmActionAllowed(vmId);
 
@@ -4331,6 +4345,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (vm == null || vm.getRemoved() != null) {
             throw new InvalidParameterValueException("unable to find a virtual machine with id " + vmId);
         }
+        _accountMgr.checkAccess(ctx.getCallingAccount(), null, true, vm);
+        DrVmOperationGuard.check(vmId, Operation.DESTROY);
         checkFastCloneOperationAllowed(vmId, "destroy");
         if (UserVmManager.SHAREDFSVM.equals(vm.getUserVmType())) {
             throw new InvalidParameterValueException("Operation not supported on Shared FileSystem Instance");
@@ -6651,6 +6667,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (vm == null) {
             throw new InvalidParameterValueException("unable to find a virtual machine with id " + vmId);
         }
+        _accountMgr.checkAccess(caller, null, true, vm);
+        DrVmOperationGuard.check(vmId, Operation.STOP);
         checkFastCloneOperationAllowed(vmId, "stop");
 
         if (forced) {
@@ -6937,6 +6955,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         _accountMgr.checkAccess(callerAccount, null, true, vm);
+        DrVmOperationGuard.check(vmId, Operation.START);
 
         Account owner = _accountDao.findById(vm.getAccountId());
 
@@ -7083,6 +7102,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             return vm;
         }
 
+        DrVmOperationGuard.check(vmId, Operation.DESTROY);
         vmStatsDao.removeAllByVmId(vmId);
 
         boolean status;
@@ -7307,6 +7327,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         validateVmExpungeAllowed(vm);
+        DrVmOperationGuard.check(vmId, Operation.EXPUNGE);
 
         if (!(vm.getState() == State.Destroyed || vm.getState() == State.Expunging || vm.getState() == State.Error)) {
             CloudRuntimeException ex = new CloudRuntimeException("Please destroy vm with specified vmId before expunge");
@@ -8336,6 +8357,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+        DrVmOperationGuard.check(vmId, Operation.MIGRATE);
         if (vm == null) {
             throw new InvalidParameterValueException("Unable to find the VM by id=" + vmId);
         }
@@ -8965,6 +8987,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+        DrVmOperationGuard.check(vmId, Operation.MIGRATE);
         if (vm == null) {
             throw new InvalidParameterValueException("Unable to find the VM by ID " + vmId);
         }
@@ -10073,6 +10096,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Long userId = caller.getId();
         _userDao.findById(userId);
         UserVmVO vm = _vmDao.findById(vmId);
+        _accountMgr.checkAccess(caller, null, true, vm);
+        DrVmOperationGuard.check(vmId, Operation.RESTORE);
         Account owner = _accountDao.findById(vm.getAccountId());
         boolean needRestart = false;
 

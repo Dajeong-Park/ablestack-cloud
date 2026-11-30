@@ -20,6 +20,7 @@ package com.cloud.dr.cluster;
 import javax.inject.Inject;
 
 import java.util.List;
+import java.util.Map;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -28,6 +29,11 @@ import com.cloud.dr.cluster.dao.DisasterRecoveryClusterDao;
 import com.cloud.dr.cluster.dao.DisasterRecoveryClusterVmMapDao;
 import com.cloud.utils.script.Script;
 import com.cloud.utils.component.AdapterBase;
+import com.cloud.dr.DrVmOperationLocks;
+import com.cloud.dr.DrVmOperationPolicy;
+import com.cloud.dr.cluster.DrVmOperationGuard.Grant;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.cluster.DrVmOperationGuard.RunnableScope;
 import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
 
@@ -51,6 +57,31 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     private DisasterRecoveryClusterDao disasterRecoveryClusterDao;
     @Inject
     private DisasterRecoveryClusterVmMapDao disasterRecoveryClusterVmMapDao;
+
+    @Inject
+    private DrVmOperationPolicy drVmOperationPolicy;
+
+    @Override
+    public void checkVmOperation(long vmId, Operation operation, Grant grant) {
+        drVmOperationPolicy.check(vmId, operation, grant);
+    }
+
+    @Override
+    public Map<String, String> getVmOperationRestrictions(long vmId) {
+        return drVmOperationPolicy.ordinaryRestrictions(vmId);
+    }
+
+    @Override
+    public RunnableScope enterVmOperation(long vmId, Operation operation, Grant grant) {
+        DrVmOperationLocks guard = DrVmOperationLocks.lockResource(vmId);
+        try {
+            checkVmOperation(vmId, operation, grant);
+            return guard;
+        } catch (RuntimeException | Error e) {
+            guard.close();
+            throw e;
+        }
+    }
 
     public void checkVmCanBeDestroyed(long vmId) {
         List<DisasterRecoveryClusterVO> drCluster = disasterRecoveryClusterDao.listAll();

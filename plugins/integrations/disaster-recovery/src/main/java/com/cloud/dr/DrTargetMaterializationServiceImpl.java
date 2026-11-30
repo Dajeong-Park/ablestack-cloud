@@ -49,6 +49,8 @@ import com.cloud.agent.api.FtctlDrCapabilitiesAnswer;
 import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
 import com.cloud.domain.Domain;
 import com.cloud.dr.dao.DrEventDao;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
@@ -164,7 +166,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     private DrWorkerPlacementService drWorkerPlacementService;
 
     @Override
-    public DrTargetPowerOnResult ensureTargetPoweredOn(long planId) {
+    public DrTargetPowerOnResult ensureTargetPoweredOn(long planId, long runId) {
         DrPlanVO plan = drPlanDao.findById(planId);
         if (plan == null) {
             throw new CloudRuntimeException("DR plan was removed before target power-on");
@@ -195,8 +197,10 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         try {
             Long targetHostId = drWorkerPlacementService != null
                     ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET) : null;
-            userVmManager.startVirtualMachine(targetVm.getId(), targetHostId,
-                    new HashMap<VirtualMachineProfile.Param, Object>(), null);
+            try (var grant = DrVmOperationGuard.internal(planId, runId, targetVm.getId(), Operation.START)) {
+                userVmManager.startVirtualMachine(targetVm.getId(), targetHostId,
+                        new HashMap<VirtualMachineProfile.Param, Object>(), null);
+            }
         } catch (ConcurrentOperationException | InsufficientCapacityException | ResourceAllocationException | ResourceUnavailableException e) {
             throw new CloudRuntimeException("Failed to start the prepared DR target VM: " + e.getMessage(), e);
         }
@@ -208,7 +212,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     }
 
     @Override
-    public void ensureTargetPoweredOff(long planId) {
+    public void ensureTargetPoweredOff(long planId, long runId) {
         DrPlanVO plan = drPlanDao.findById(planId);
         if (plan == null) {
             throw new CloudRuntimeException("DR plan was removed before target power-off");
@@ -231,7 +235,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         if (targetVm.getState() != VirtualMachine.State.Running) {
             throw new CloudRuntimeException("DR target VM is not stoppable from state " + targetVm.getState());
         }
-        try {
+        try (var grant = DrVmOperationGuard.internal(planId, runId, targetVm.getId(), Operation.STOP)) {
             userVmManager.stopVirtualMachine(targetVm.getId(), true);
         } catch (ConcurrentOperationException e) {
             throw new CloudRuntimeException("Failed to stop the DR target candidate VM: " + e.getMessage(), e);
@@ -314,6 +318,18 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                     : "POWER_STATE_VALIDATED".equals(session.getBootValidationState()));
     }
 
+    private void destroyProtectedVm(long planId, long runId, UserVmVO vm)
+            throws ResourceUnavailableException, ConcurrentOperationException {
+        try (var grant = DrVmOperationGuard.internal(planId, runId, vm.getId(),
+                Operation.DESTROY, Operation.STOP, Operation.EXPUNGE)) {
+            userVmService.destroyVm(vm.getId(), true);
+            UserVmVO destroyed = userVmDao.findById(vm.getId());
+            if (destroyed != null && destroyed.getRemoved() == null && !userVmManager.expunge(destroyed)) {
+                throw new CloudRuntimeException("Cloud-managed expunge returned false for DR VM " + vm.getUuid());
+            }
+        }
+    }
+
     @Override
     public boolean isTestTargetCleaned(long planId) {
         DrTestSessionVO session = drTestSessionDao.findActiveByPlanId(planId);
@@ -355,12 +371,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             if (session.getTargetVmId() != null) {
                 UserVmVO testVm = userVmDao.findById(session.getTargetVmId());
                 if (testVm != null && testVm.getRemoved() == null) {
-                    userVmService.destroyVm(testVm.getId(), true);
-                    UserVmVO destroyedTestVm = userVmDao.findById(testVm.getId());
-                    if (destroyedTestVm != null && destroyedTestVm.getRemoved() == null
-                            && !userVmManager.expunge(destroyedTestVm)) {
-                        throw new CloudRuntimeException("Cloud-managed expunge returned false for DR test VM " + testVm.getUuid());
-                    }
+                    destroyProtectedVm(planId, cleanupRunId, testVm);
                 }
             }
             AccountVO owner = resolveOwner(drPlanDao.findById(planId));
@@ -447,13 +458,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                     UserVmVO targetVm = userVmDao.findById(replica.getTargetVmId());
                     if (targetVm != null && targetVm.getRemoved() == null) {
                         targetResourceOwnershipService.assertVmOwnedBy(plan, replica, targetVm);
-                        userVmService.destroyVm(targetVm.getId(), true);
-                        UserVmVO destroyedTargetVm = userVmDao.findById(targetVm.getId());
-                        if (destroyedTargetVm != null && destroyedTargetVm.getRemoved() == null
-                                && !userVmManager.expunge(destroyedTargetVm)) {
-                            throw new CloudRuntimeException(DrConstants.ERROR_RELEASE_TARGET_NOT_DELETABLE
-                                    + ": Cloud-managed expunge returned false for DR standby VM " + targetVm.getUuid());
-                        }
+                        destroyProtectedVm(planId, releaseRunId, targetVm);
                     }
                 }
                 if (disks != null) {
@@ -633,16 +638,19 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
             if (DrTestBootValidationService.requiresQga(session)) { bootValidation.begin(session); }
-            if ("NIC_DISABLED".equals(networkMode)) {
-                disableTestNics(testVm);
-                List<com.cloud.vm.NicVO> nics = testNicDao.listByVmId(testVm.getId());
-                if (nics.isEmpty() || nics.stream().anyMatch(nic -> nic.isEnabled())) {
-                    throw new CloudRuntimeException("DR_TEST_NIC_NOT_DISABLED: all test adapters must be disabled before boot");
+            try (var grant = DrVmOperationGuard.internal(plan.getId(), run.getId(), testVm.getId(),
+                    Operation.START, Operation.CHANGE_NIC)) {
+                if ("NIC_DISABLED".equals(networkMode)) {
+                    disableTestNics(testVm);
+                    List<com.cloud.vm.NicVO> nics = testNicDao.listByVmId(testVm.getId());
+                    if (nics.isEmpty() || nics.stream().anyMatch(nic -> nic.isEnabled())) {
+                        throw new CloudRuntimeException("DR_TEST_NIC_NOT_DISABLED: all test adapters must be disabled before boot");
+                    }
                 }
-            }
-            if (testVm.getState() != VirtualMachine.State.Running) {
-                userVmManager.startVirtualMachine(testVm.getId(), placement.getWorkerHostId(),
-                        new HashMap<VirtualMachineProfile.Param, Object>(), null);
+                if (testVm.getState() != VirtualMachine.State.Running) {
+                    userVmManager.startVirtualMachine(testVm.getId(), placement.getWorkerHostId(),
+                            new HashMap<VirtualMachineProfile.Param, Object>(), null);
+                }
             }
             UserVmVO running = userVmDao.findById(testVm.getId());
             if (running == null || running.getState() != VirtualMachine.State.Running) {

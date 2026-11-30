@@ -239,6 +239,14 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @Param(description = "Reason why disk topology changes are blocked by backup protection")
     private String volumeMutationBlockedReason = "";
 
+    @SerializedName("drvmoperationrestrictions")
+    @Param(description = "ordinary virtual machine operations blocked by local disaster recovery, with reasons")
+    private Map<String, String> drVmOperationRestrictions;
+
+    public void setDrVmOperationRestrictions(Map<String, String> restrictions) {
+        this.drVmOperationRestrictions = restrictions.isEmpty() ? null : restrictions;
+    }
+
     public String getVolumeMutationBlockedReason() { return volumeMutationBlockedReason; }
     public void setVolumeMutationBlockedReason(String reason) { volumeMutationBlockedReason = reason == null ? "" : reason; }
 
