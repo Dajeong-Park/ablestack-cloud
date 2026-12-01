@@ -472,10 +472,57 @@ def remove_partition(identifier):
     raise GpuError("This GPU partition is not owned by Mold")
 
 
+def migration_fingerprints(identifiers):
+    fingerprints = {}
+    version = invoke("virsh", "--connect", "qemu:///system", "version", timeout=5).strip()
+    if "Running hypervisor:" not in version:
+        raise GpuError("Cannot establish the running KVM migration stack")
+    topology = [re.sub(r"\x1b\[[0-9;]*m", "", line)
+                for line in invoke("nvidia-smi", "topo", "-m", timeout=5).splitlines()]
+    header = next((line.split() for line in topology if line.lstrip().startswith("GPU0")), [])
+    width = len([column for column in header if re.fullmatch(r"GPU[0-9]+", column)])
+    if not width:
+        raise GpuError("Cannot establish the GPU interconnect topology")
+    for value in identifiers:
+        identifier = str(uuid.UUID(value))
+        device = (MDEVS / identifier).resolve(strict=True)
+        function = device.parent
+        upstream = function / "physfn"
+        physical = upstream.resolve(strict=True) if upstream.is_symlink() else function
+        if linked_name(physical / "driver") != "nvidia" or not linked_name(function / "iommu_group"):
+            raise GpuError("The host has no verified migration adapter for this mdev")
+        settings = invoke("nvidia-smi", "-i", physical.name,
+                          "--query-gpu=index,driver_version,ecc.mode.current,mig.mode.current",
+                          "--format=csv,noheader", timeout=5).strip().split(",")
+        if len(settings) != 4:
+            raise GpuError("Incomplete GPU migration settings")
+        index, driver, ecc, mig = (value.strip() for value in settings)
+        if not driver or ecc not in ("Enabled", "Disabled") or mig != "Disabled":
+            raise GpuError("The physical GPU has an unverified ECC or MIG configuration")
+        row = next((line.split()[1:width + 1] for line in topology if line.split()[:1] == ["GPU" + index]
+                    and "X" in line.split()[1:width + 1]), [])
+        if len(row) != width or "N/A" in row:
+            raise GpuError("Incomplete GPU interconnect topology")
+        parameters = read(device / "nvidia" / "vgpu_params")
+        if re.search(r"(?:enable_uvm|enable_debugging|enable_profiling)\s*=\s*(?!0(?:\s|,|$))[^\s,]+", parameters):
+            raise GpuError("The vGPU configuration enables a feature incompatible with live migration")
+        hardware = [read(physical / name) for name in ("vendor", "device", "subsystem_vendor", "subsystem_device")]
+        profile = linked_name(device / "mdev_type")
+        if not all(hardware) or not profile:
+            raise GpuError("Incomplete GPU PCI identity or mediated profile")
+        fingerprints[identifier] = {
+            "backend": "nvidia-mdev", "hardware": hardware, "driver": driver, "ecc": ecc, "mig": mig,
+            "profile": profile, "kernel": platform.release(), "stack": version, "topology": sorted(row),
+            "parameters": parameters,
+        }
+    return fingerprints
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect")
+    commands.add_parser("migration-fingerprint").add_argument("identifiers", nargs="+")
     commands.add_parser("enable-sriov").add_argument("address")
     commands.add_parser("enable-configured").add_argument("config", type=Path)
     create = commands.add_parser("create-partitions")
@@ -490,6 +537,8 @@ def main():
     try:
         if args.command == "inspect":
             print(json.dumps(inspect()))
+        elif args.command == "migration-fingerprint":
+            print(json.dumps(migration_fingerprints(args.identifiers)))
         elif args.command == "enable-sriov":
             enable(args.address)
             print("{}")

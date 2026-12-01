@@ -18,6 +18,8 @@
 // under the License.
 package com.cloud.server;
 
+import org.apache.cloudstack.gpu.GpuService;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
@@ -1106,6 +1108,8 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
     @Inject
     private VgpuProfileDao vgpuProfileDao;
     @Inject
+    private GpuService gpuService;
+    @Inject
     private VMInstanceDao _vmInstanceDao;
     @Inject
     private VolumeDao _volumeDao;
@@ -1831,6 +1835,11 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
             }
         }
 
+        final boolean kvmVgpu = vm.getHypervisorType() == HypervisorType.KVM &&
+                vmProfile.getServiceOffering().getVgpuProfileId() != null;
+        if (kvmVgpu) {
+            canMigrateWithStorage = false;
+        }
         if (!canMigrateWithStorage && usesLocal) {
             throw new InvalidParameterValueException("Unsupported operation, instance uses Local storage, cannot migrate");
         }
@@ -1897,8 +1906,17 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
             if (logger.isDebugEnabled()) {
                 logger.debug("Searching for all hosts in cluster " + cluster + " for migrating Instance " + vm);
             }
-            allHostsPair = searchForServers(startIndex, pageSize, null, hostType, null, null, null, cluster, null, keyword, null, null, null,
-                null, srcHost.getId());
+            allHostsPair = searchForServers(kvmVgpu ? null : startIndex, kvmVgpu ? null : pageSize, null, hostType,
+                    null, null, null, cluster, null, keyword, null, null, null, null, srcHost.getId());
+            if (kvmVgpu) {
+                List<HostVO> compatible = allHostsPair.first().stream()
+                        .filter(host -> gpuService.getLiveGpuMigrationBlocker(vm, srcHost, host, false) == null)
+                        .collect(Collectors.toList());
+                int first = startIndex == null ? 0 : (int) Math.min(startIndex, compatible.size());
+                int last = pageSize == null || pageSize < 0 ? compatible.size() :
+                        (int) Math.min(first + pageSize, compatible.size());
+                allHostsPair = new Pair<>(compatible.subList(first, last), compatible.size());
+            }
             allHosts = allHostsPair.first();
             plan = new DataCenterDeployment(srcHost.getDataCenterId(), srcHost.getPodId(), srcHost.getClusterId(), null, null, null);
         }

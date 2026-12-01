@@ -50,7 +50,15 @@ public interface GpuService extends Manager {
     ConfigKey<Boolean> GpuDetachOnStop = new ConfigKey<>(Boolean.class, "gpu.detach.on.stop", "Advanced", "false",
             "Whether to detach GPU devices from VM on stop or keep them allocated", true, ConfigKey.Scope.Domain, null);
 
+    ConfigKey<Boolean> KvmVgpuLiveMigration = new ConfigKey<>(Boolean.class, "gpu.kvm.live.migration.enabled", "Advanced", "false",
+            "Allow live migration between independently verified KVM vGPU hosts in this cluster",
+            true, ConfigKey.Scope.Cluster, null);
+
     String getHostGpuCapabilities(long hostId);
+
+    String getLiveGpuMigrationBlocker(VirtualMachine vm, Host source, Host destination, boolean targetReserved);
+
+    List<String> listSourceGpuMigrationAddresses(long vmId, long sourceHostId);
 
     void manageHostGpuPartition(long hostId, String operation, String busAddress, String type, String profile,
             Integer count, String requestId, boolean persistent, Long deviceId);

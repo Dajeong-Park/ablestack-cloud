@@ -32,6 +32,8 @@ import com.cloud.gpu.dao.VgpuProfileDao;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
+import com.cloud.hypervisor.Hypervisor;
+import com.cloud.resource.ResourceState;
 import com.cloud.host.dao.HostDao;
 import com.cloud.resource.ResourceManager;
 import com.cloud.service.ServiceOfferingVO;
@@ -91,6 +93,7 @@ import com.cloud.agent.api.GpuPartitionAnswer;
 import com.cloud.agent.api.GpuPartitionCommand;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.cloudstack.api.command.admin.gpu.GetHostGpuCapabilitiesCmd;
 import org.apache.cloudstack.api.command.admin.gpu.ManageHostGpuPartitionCmd;
@@ -342,7 +345,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[]{GpuDetachOnStop};
+        return new ConfigKey<?>[]{GpuDetachOnStop, KvmVgpuLiveMigration};
     }
 
     @Override
@@ -1056,6 +1059,71 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         } finally {
             lock.releaseRef();
         }
+    }
+
+    @Override
+    public List<String> listSourceGpuMigrationAddresses(long vmId, long sourceHostId) {
+        return gpuDeviceDao.listByHostAndVm(sourceHostId, vmId).stream()
+                .map(GpuDeviceVO::getBusAddress).sorted().collect(Collectors.toList());
+    }
+
+    @Override
+    public String getLiveGpuMigrationBlocker(VirtualMachine vm, Host source, Host destination, boolean targetReserved) {
+        ServiceOfferingVO offering = serviceOfferingDao.findById(vm.getServiceOfferingId());
+        if (vm.getHypervisorType() != Hypervisor.HypervisorType.KVM || offering == null || offering.getVgpuProfileId() == null) {
+            return null;
+        }
+        if (source == null || destination == null || source.getClusterId() == null ||
+                !source.getClusterId().equals(destination.getClusterId()) || !KvmVgpuLiveMigration.valueIn(source.getClusterId())) {
+            return "Live vGPU migration requires a verified KVM cluster with GPU live migration enabled. Use cold migration when unavailable.";
+        }
+        if (source.getStatus() != Status.Up || destination.getStatus() != Status.Up ||
+                source.getResourceState() != ResourceState.Enabled || destination.getResourceState() != ResourceState.Enabled ||
+                destination.getHypervisorType() != Hypervisor.HypervisorType.KVM) {
+            return "Live vGPU migration requires enabled KVM hosts in Up state.";
+        }
+        List<GpuDeviceVO> assigned = gpuDeviceDao.listByHostAndVm(source.getId(), vm.getId());
+        Integer count = offering.getGpuCount();
+        if (count == null || count <= 0 || assigned.size() != count ||
+                assigned.stream().anyMatch(device -> device.getState() != GpuDevice.State.Allocated ||
+                        device.getType() != GpuDevice.DeviceType.MDEV || device.getVgpuProfileId() != offering.getVgpuProfileId())) {
+            return "Live migration is unavailable for this GPU attachment. Use cold migration.";
+        }
+        List<GpuDeviceVO> targets = targetReserved ?
+                gpuDeviceDao.listByHostAndVm(destination.getId(), vm.getId()) :
+                gpuDeviceDao.listDevicesForAllocation(destination.getId(), offering.getVgpuProfileId());
+        if (targets.size() < count || (targetReserved && targets.size() != count) ||
+                targets.stream().anyMatch(device -> device.getType() != GpuDevice.DeviceType.MDEV ||
+                        device.getState() != (targetReserved ? GpuDevice.State.Allocated : GpuDevice.State.Free) ||
+                        device.getVgpuProfileId() != offering.getVgpuProfileId())) {
+            return "The destination does not have enough compatible mediated GPU devices.";
+        }
+        try {
+            Set<JsonElement> sourceFingerprints = gpuMigrationFingerprints(source.getId(), assigned);
+            Set<JsonElement> destinationFingerprints = gpuMigrationFingerprints(destination.getId(), targets);
+            if (sourceFingerprints.size() != 1 || !sourceFingerprints.equals(destinationFingerprints)) {
+                return "GPU hardware, profile, ECC, topology, driver or KVM stack differs between the source and destination.";
+            }
+        } catch (RuntimeException error) {
+            logger.warn("Unable to verify live GPU migration from {} to {}: {}", source.getId(), destination.getId(), error.getMessage());
+            return "Live migration compatibility could not be verified on both GPU hosts. Use cold migration.";
+        }
+        return null;
+    }
+
+    private Set<JsonElement> gpuMigrationFingerprints(long hostId, List<GpuDeviceVO> devices) {
+        List<String> addresses = devices.stream().map(GpuDeviceVO::getBusAddress).collect(Collectors.toList());
+        JsonObject fingerprints = JsonParser.parseString(runHostGpuCommand(requireGpuHost(hostId),
+                "migration-fingerprint", addresses)).getAsJsonObject();
+        Set<JsonElement> result = new HashSet<>();
+        for (String address : addresses) {
+            JsonElement fingerprint = fingerprints.get(StringUtils.lowerCase(address, Locale.ROOT));
+            if (fingerprint == null || !fingerprint.isJsonObject() || fingerprint.getAsJsonObject().entrySet().isEmpty()) {
+                throw new CloudRuntimeException("Incomplete host GPU migration fingerprint");
+            }
+            result.add(fingerprint);
+        }
+        return result;
     }
 
     @Override
