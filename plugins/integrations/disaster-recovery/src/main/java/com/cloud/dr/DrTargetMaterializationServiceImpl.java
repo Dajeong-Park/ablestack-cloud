@@ -71,11 +71,15 @@ import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.DiskOfferingVO;
+import com.cloud.storage.GuestOSHypervisorVO;
+import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
+import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.dao.GuestOSHypervisorDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountVO;
@@ -91,6 +95,7 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.PciTopologyProfile;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -115,6 +120,10 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
 
     @Inject
     private DrPlanDao drPlanDao;
+    @Inject
+    private GuestOSDao guestOsDao;
+    @Inject
+    private GuestOSHypervisorDao guestOsHypervisorDao;
     @Inject
     private DrReplicaDao drReplicaDao;
     @Inject
@@ -1551,7 +1560,31 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 placement != null ? placement.getTargetCpuSpeed() : null);
         putDynamicVmDetail(details, VmDetailConstants.MEMORY, serviceOffering != null ? serviceOffering.getRamSize() : null,
                 placement != null ? placement.getTargetMemory() : null);
+        configureVmwareWindowsBoot(plan, sourceHardware, details);
         return details;
+    }
+
+    private void configureVmwareWindowsBoot(DrPlanVO plan, JsonObject sourceHardware, Map<String, String> details) {
+        String guestId = firstString(sourceHardware, "guestId");
+        if (!DrConstants.DIRECTION_VMWARE_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !StringUtils.startsWithIgnoreCase(guestId, "windows")) {
+            return;
+        }
+
+        GuestOSVO guestOs = guestOsHypervisorDao
+                .listByOsNameAndHypervisorMinimumVersion(guestId, HypervisorType.VMware.toString(), "0")
+                .stream()
+                .sorted(java.util.Comparator.comparingLong(GuestOSHypervisorVO::getId).reversed())
+                .map(mapping -> guestOsDao.findById(mapping.getGuestOsId()))
+                .filter(os -> os != null && StringUtils.startsWithIgnoreCase(os.getDisplayName(), "Windows"))
+                .findFirst()
+                .orElseThrow(() -> new CloudRuntimeException("DR_VMWARE_GUEST_OS_UNMAPPED: " + guestId));
+        details.put("vm.creation.source", "true");
+        details.put("vm.creation.source.osuuid", guestOs.getUuid());
+        if (PciTopologyProfile.q35Requested(details)) {
+            details.put(PciTopologyProfile.PROFILE_KEY, PciTopologyProfile.WINDOWS_Q35_16.id());
+            details.put(PciTopologyProfile.VERSION_KEY, PciTopologyProfile.VERSION);
+        }
     }
 
     private Map<String, String> buildTargetVmDetails(DrPlanVO plan, DrResolvedTargetPlacement placement,

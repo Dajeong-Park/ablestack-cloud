@@ -40,6 +40,11 @@ import com.cloud.dr.dao.DrTestDiskDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.GuestOSHypervisorVO;
+import com.cloud.storage.GuestOSVO;
+import com.cloud.storage.dao.GuestOSDao;
+import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.vm.PciTopologyProfile;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.user.AccountVO;
@@ -344,6 +349,40 @@ public class DrTargetMaterializationServiceImplTest {
         DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_RECOVER_SYNC);
 
         Assert.assertTrue(service.isMaterializationOwnerRun(plan, run));
+    }
+
+    @Mock
+    private GuestOSDao guestOsDao;
+    @Mock
+    private GuestOSHypervisorDao guestOsHypervisorDao;
+
+    @Test
+    public void vmwareWindowsBootUsesTheGuestOsAndWindowsPciTopology() {
+        DrPlanVO plan = new DrPlanVO("windows", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        plan.setMappingJson("{\"source\":{\"hardware\":{\"guestId\":\"windows9Server64Guest\"}}}");
+        GuestOSHypervisorVO mapping = Mockito.mock(GuestOSHypervisorVO.class);
+        Mockito.when(mapping.getGuestOsId()).thenReturn(19L);
+        Mockito.when(guestOsHypervisorDao.listByOsNameAndHypervisorMinimumVersion(
+                "windows9Server64Guest", "VMware", "0")).thenReturn(java.util.List.of(mapping));
+        GuestOSVO guestOs = Mockito.mock(GuestOSVO.class);
+        Mockito.when(guestOsDao.findById(19L)).thenReturn(guestOs);
+        Mockito.when(guestOs.getDisplayName()).thenReturn("Windows Server 2019 (64-bit)");
+        Mockito.when(guestOs.getUuid()).thenReturn("windows-guest-profile");
+        VolumeVO root = Mockito.mock(VolumeVO.class);
+        DrResolvedTargetHardware hardware = new DrResolvedTargetHardware();
+        hardware.setBootType(ApiConstants.BootType.UEFI);
+        hardware.setBootMode(ApiConstants.BootMode.LEGACY);
+
+        Map<String, String> details = service.buildTargetVmDetails(plan, null, new DrResolvedTargetPlacement(),
+                null, root, hardware);
+
+        Assert.assertEquals("true", details.get("vm.creation.source"));
+        Assert.assertEquals("windows-guest-profile", details.get("vm.creation.source.osuuid"));
+        Assert.assertEquals(PciTopologyProfile.WINDOWS_Q35_16, PciTopologyProfile.fromDetails(details));
+        hardware.setBootType(ApiConstants.BootType.BIOS);
+        details = service.buildTargetVmDetails(plan, null, new DrResolvedTargetPlacement(), null, root, hardware);
+        Assert.assertEquals("windows-guest-profile", details.get("vm.creation.source.osuuid"));
+        Assert.assertNull(PciTopologyProfile.fromDetails(details));
     }
 
     @Test
