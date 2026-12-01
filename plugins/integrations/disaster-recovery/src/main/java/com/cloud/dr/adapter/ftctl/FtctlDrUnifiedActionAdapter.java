@@ -1300,6 +1300,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())) {
             requiredFeatures.add("dr-nutanix-snapshot-nfs-full-seed-v1");
             requiredFeatures.add("dr-nutanix-checkpoint-floor-v1");
+            requiredFeatures.add("dr-nutanix-changed-regions-v1");
         }
         command.setRequiredFeatures(requiredFeatures);
         try {
@@ -1645,7 +1646,6 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             request.addProperty("durableCheckpointProtocol", 1);
         }
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
-            request.addProperty("maxCycles", 1);
             DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
             DrSyncCycleVO latestAttempt = drSyncCycleDao.findLatestByPlanId(plan.getId());
             long durableSequence = latest != null && latest.getCheckpointSequence() != null
