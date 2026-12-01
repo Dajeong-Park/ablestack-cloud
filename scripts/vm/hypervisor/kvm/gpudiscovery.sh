@@ -992,7 +992,7 @@ for LINE in "${LINES[@]}"; do
 	# === full_passthrough block ===
 	# If vgpu_instances and vf_instances are empty, we can assume full passthrough
 	FP_ENABLED=0
-	if [[ ${#vlist[@]} -eq 0 && ${#flist[@]} -eq 0 ]]; then
+	if [[ $NUMVFS == 0 && ${#vlist[@]} -eq 0 && ${#flist[@]} -eq 0 ]]; then
 		FP_ENABLED=1
 	fi
 

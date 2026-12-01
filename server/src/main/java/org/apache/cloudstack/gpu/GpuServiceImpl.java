@@ -177,6 +177,13 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
             removeHostGpuPartition(host, deviceId);
         } else if ("create".equals(operation)) {
             createHostGpuPartitions(host, busAddress, type, profile, count, requestId, persistent);
+        } else if ("prepare".equals(operation)) {
+            if (!isGpuPciAddress(busAddress)) {
+                throw new InvalidParameterValueException("A physical GPU PCI address is required");
+            }
+            runHostGpuCommand(host, "enable-sriov", List.of(busAddress));
+            refreshHostGpuInventory(host);
+            org.apache.cloudstack.context.CallContext.current().setEventDetails("Prepared GPU " + busAddress + " on host " + host.getUuid());
         } else {
             throw new InvalidParameterValueException("Unsupported GPU partition operation");
         }
@@ -204,9 +211,13 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         return result;
     }
 
+    private boolean isGpuPciAddress(String address) {
+        return StringUtils.defaultString(address).matches("(?i)([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]");
+    }
+
     private void createHostGpuPartitions(HostVO host, String busAddress, String type, String profile,
             Integer count, String requestId, boolean persistent) {
-        if (!StringUtils.defaultString(busAddress).matches("(?i)([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]") ||
+        if (!isGpuPciAddress(busAddress) ||
                 !List.of("mdev", "vendor-vfio").contains(StringUtils.defaultString(type)) ||
                 !StringUtils.defaultString(profile).matches("[A-Za-z0-9_-]+") || count == null || count < 1 ||
                 StringUtils.isBlank(requestId)) {
@@ -229,8 +240,10 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
             throw new CloudRuntimeException("The host returned an incomplete GPU partition operation");
         }
         refreshHostGpuInventory(host);
+        List<String> identifiers = new ArrayList<>();
         for (JsonElement item : result) {
             String identifier = item.getAsJsonObject().get("identifier").getAsString();
+            identifiers.add(identifier);
             GpuDeviceVO record = gpuDeviceDao.findByHostIdAndBusAddress(host.getId(), identifier);
             if (record == null && identifier.startsWith("0000:")) {
                 record = gpuDeviceDao.findByHostIdAndBusAddress(host.getId(), identifier.substring(5));
@@ -239,6 +252,8 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                 throw new CloudRuntimeException("The created GPU partition is not yet present in the inventory");
             }
         }
+        org.apache.cloudstack.context.CallContext.current().setEventDetails("Host " + host.getUuid() +
+                " GPU " + busAddress + " created " + String.join(", ", identifiers));
     }
 
     private void removeHostGpuPartition(HostVO host, Long deviceId) {
@@ -281,6 +296,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         runHostGpuCommand(host, "remove-partition", List.of(identifier));
         gpuDeviceDao.remove(deviceId);
         refreshHostGpuInventory(host);
+        org.apache.cloudstack.context.CallContext.current().setEventDetails("Host " + host.getUuid() + " removed " + identifier);
     }
 
     private void refreshHostGpuInventory(HostVO host) {

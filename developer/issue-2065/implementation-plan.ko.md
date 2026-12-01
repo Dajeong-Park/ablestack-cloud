@@ -75,3 +75,9 @@ KVM 호스트에서 `python3 gpu-device.py inspect`로 장치, 드라이버, IOM
 승인된 유휴 물리 GPU에서 `python3 gpu-device.py enable-sriov <PCI 주소>`를 실행한다. NVIDIA 경로는 벤더 도구를 호출하고, 실제 VF가 생겼는지 확인한다. 실행 중인 가상머신에 연결된 장치와 드라이버 준비 실패를 확인하며, 드라이버의 일시적인 잠금 오류만 제한된 횟수로 재시도한다.
 
 부팅 초기화에 사용할 때는 로컬 서비스의 `ExecStart`를 `/usr/bin/python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.py enable-configured /etc/cloudstack/agent/gpu-sriov.conf`로 설정한다. 설정 파일에는 운영자가 초기화를 허용한 GPU PCI 주소를 한 줄에 하나씩 기록한다. 서비스는 벤더 매니저 및 사용 중인 libvirt 서비스 또는 소켓 뒤에 실행하고, 기존 mdev 복원 서비스보다 먼저 실행하도록 배치한다. 개별 카드에서 오류가 나면 성공한 다른 GPU의 상태를 그대로 두고 실패한 카드와 이유를 반환한다.
+
+## Mold 호스트에서 vGPU 사용
+
+드라이버와 IOMMU를 확인한 뒤 **인프라스트럭쳐 → 호스트 → GPU → vGPU 장치 관리**를 연다. 물리 GPU를 선택하고 드라이버, IOMMU 그룹, 활성/최대 VF를 확인한다. 호환 어댑터와 미활성 VF가 보고되면 **GPU VF 준비**로 선택한 GPU만 초기화한다. 완료 메시지가 표시되면 드라이버가 제공한 프로필과 가용 수량을 다시 확인한다.
+
+프로필과 수량을 선택해 vGPU를 생성한다. 지원되는 mdev에서는 재부팅 후 복원 여부를 선택할 수 있다. 생성한 프로필을 컴퓨트 오퍼링에 연결하고, VM과 호스트 인벤토리에 표시된 장치를 대조한다. VM에서 반환된 관리 장치는 같은 화면에서 제거한다. 초기화·생성·제거의 상태와 실패 사유를 화면에서 확인하고, 이벤트 조회 시 호스트와 장치 식별자를 대조한다.

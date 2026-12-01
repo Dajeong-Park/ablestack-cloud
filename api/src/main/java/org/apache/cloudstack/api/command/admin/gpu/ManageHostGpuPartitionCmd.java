@@ -37,7 +37,7 @@ public class ManageHostGpuPartitionCmd extends BaseAsyncCmd {
     @Parameter(name = ApiConstants.HOST_ID, type = CommandType.UUID, entityType = HostResponse.class,
             required = true, description = "KVM host ID")
     private Long hostId;
-    @Parameter(name = "operation", type = CommandType.STRING, required = true, description = "create or remove")
+    @Parameter(name = "operation", type = CommandType.STRING, required = true, description = "prepare, create or remove")
     private String operation;
     @Parameter(name = ApiConstants.BUS_ADDRESS, type = CommandType.STRING, description = "Parent physical GPU PCI address")
     private String busAddress;
@@ -64,12 +64,15 @@ public class ManageHostGpuPartitionCmd extends BaseAsyncCmd {
 
     @Override
     public String getEventType() {
+        if ("prepare".equals(operation)) {
+            return EventTypes.EVENT_GPU_DEVICE_EDIT;
+        }
         return "remove".equals(operation) ? EventTypes.EVENT_GPU_DEVICE_DELETE : EventTypes.EVENT_GPU_DEVICE_CREATE;
     }
 
     @Override
     public String getEventDescription() {
-        return "managing GPU partitions on host " + hostId;
+        return "GPU operation " + operation + " on host " + hostId;
     }
 
     @Override

@@ -117,6 +117,8 @@ def capabilities(device):
         "iommu_group": group,
         "sriov_total": total,
         "sriov_enabled": enabled,
+        "can_enable_sriov": bool(total and group and read(device / "vendor") == "0x10de" and
+                                 driver == "nvidia" and os.access(NVIDIA_SRIOV, os.X_OK)),
         "modes": modes,
         "mdev_profiles": profiles,
         "vfio_profiles": [{"parent": vf.name, **profile} for vf in vfs for profile in vfio_profiles(vf)],
@@ -217,7 +219,7 @@ def enable(bdf):
             raise GpuError(f"{bdf} does not expose an IOMMU group and SR-IOV capacity")
         if state["sriov_enabled"]:
             return
-        if state["vendor"] != "0x10de" or state["driver"] != "nvidia" or not os.access(NVIDIA_SRIOV, os.X_OK):
+        if not state["can_enable_sriov"]:
             raise GpuError(f"No VF initialization adapter is available for {bdf}")
         nvidia_enable(device)
 
@@ -393,6 +395,7 @@ def main():
             print(json.dumps(inspect()))
         elif args.command == "enable-sriov":
             enable(args.address)
+            print("{}")
         elif args.command == "enable-configured":
             configured_devices(args.config)
         elif args.command == "create-partitions":

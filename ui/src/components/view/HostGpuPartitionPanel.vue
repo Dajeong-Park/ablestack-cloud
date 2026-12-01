@@ -20,12 +20,29 @@
   <mold-dialog :visible="visible" :title="$t('label.gpu.partition.manage')" @cancel="close">
     <a-spin :spinning="loading">
       <a-space direction="vertical" style="width: 100%">
-        <label>{{ $t('label.gpu.partition.physical') }}</label>
-        <a-select v-model:value="address" :options="deviceOptions" style="width: 100%" @change="profileKey = undefined" />
-        <label>{{ $t('label.vgpu.profile') }}</label>
-        <a-select v-model:value="profileKey" :options="profileOptions" style="width: 100%" />
-        <label>{{ $t('label.gpu.partition.count') }}</label>
-        <a-input-number v-model:value="count" :min="1" :precision="0" style="width: 100%" />
+        <label for="mold-gpu-parent">{{ $t('label.gpu.partition.physical') }}</label>
+        <a-select id="mold-gpu-parent" v-model:value="address" :aria-label="$t('label.gpu.partition.physical')" :options="deviceOptions" style="width: 100%" @change="selectParent" />
+        <template v-if="selectedDevice">
+          <a-descriptions size="small" :column="1">
+            <a-descriptions-item :label="$t('label.gpu.partition.driver')">
+              {{ selectedDevice.driver || $t('label.none') }}
+            </a-descriptions-item>
+            <a-descriptions-item :label="$t('label.gpu.partition.iommu')">
+              {{ selectedDevice.iommu_group || $t('label.none') }}
+            </a-descriptions-item>
+            <a-descriptions-item v-if="selectedDevice.sriov_total" :label="$t('label.gpu.partition.vfs')">
+              {{ selectedDevice.sriov_enabled }} / {{ selectedDevice.sriov_total }}
+            </a-descriptions-item>
+          </a-descriptions>
+          <a-alert v-if="readinessMessage" type="info" show-icon :message="readinessMessage" />
+          <a-button v-if="canPrepare" :disabled="busy || loading" :loading="busy" @click="prepare">
+            {{ $t('label.gpu.partition.prepare') }}
+          </a-button>
+        </template>
+        <label for="mold-gpu-profile">{{ $t('label.vgpu.profile') }}</label>
+        <a-select id="mold-gpu-profile" v-model:value="profileKey" :aria-label="$t('label.vgpu.profile')" :options="profileOptions" :disabled="!profiles.length" style="width: 100%" />
+        <label for="mold-gpu-count">{{ $t('label.gpu.partition.count') }}</label>
+        <a-input-number id="mold-gpu-count" v-model:value="count" :min="1" :precision="0" style="width: 100%" />
         <a-checkbox v-if="profile?.mode === 'mdev'" v-model:checked="persistent">
           {{ $t('label.gpu.partition.persistent') }}
         </a-checkbox>
@@ -33,11 +50,13 @@
           {{ $t('label.gpu.partition.create') }}
         </a-button>
         <a-divider />
-        <label>{{ $t('label.gpu.partition.owned') }}</label>
-        <a-select v-model:value="deviceId" :options="managedOptions" style="width: 100%" />
+        <label for="mold-gpu-owned">{{ $t('label.gpu.partition.owned') }}</label>
+        <a-select id="mold-gpu-owned" v-model:value="deviceId" :aria-label="$t('label.gpu.partition.owned')" :options="managedOptions" style="width: 100%" />
         <a-button danger :disabled="!deviceId || loading || busy" :loading="busy" @click="remove">
           {{ $t('label.gpu.partition.remove') }}
         </a-button>
+        <a-alert v-if="busy || operationMessage" :type="operationStatus" show-icon
+          :message="busy ? $t('message.gpu.partition.working') : operationMessage" />
       </a-space>
     </a-spin>
     <template #footer>
@@ -69,7 +88,9 @@ export default {
       deviceId: undefined,
       count: 1,
       persistent: true,
-      previousRequest: null
+      previousRequest: null,
+      operationMessage: '',
+      operationStatus: 'info'
     }
   },
   computed: {
@@ -79,8 +100,24 @@ export default {
         label: [device.address, device.driver, device.sriov_total ? device.sriov_enabled + '/' + device.sriov_total : ''].filter(Boolean).join(' · ')
       }))
     },
+    selectedDevice () {
+      return this.devices.find(device => device.address === this.address)
+    },
+    canPrepare () {
+      return this.selectedDevice?.can_enable_sriov && !this.selectedDevice.sriov_enabled
+    },
+    readinessMessage () {
+      const device = this.selectedDevice
+      if (!device) return ''
+      if (!device.driver) return this.$t('message.gpu.partition.no.driver')
+      if (!device.iommu_group) return this.$t('message.gpu.partition.no.iommu')
+      if (device.sriov_total && !device.sriov_enabled) {
+        return this.$t(device.can_enable_sriov ? 'message.gpu.partition.vf.required' : 'message.gpu.partition.no.initializer')
+      }
+      return this.profiles.length ? '' : this.$t('message.gpu.partition.no.profile')
+    },
     profiles () {
-      const device = this.devices.find(d => d.address === this.address)
+      const device = this.selectedDevice
       if (!device) return []
       const available = new Map()
       const profiles = [
@@ -89,12 +126,17 @@ export default {
       ]
       for (const profile of profiles.filter(item => item.available > 0)) {
         const key = profile.mode + ':' + profile.type
-        available.set(key, { ...profile, key })
+        if (!available.has(key) || available.get(key).available < profile.available) {
+          available.set(key, { ...profile, key })
+        }
       }
       return [...available.values()]
     },
     profileOptions () {
-      return this.profiles.map(p => ({ value: p.key, label: p.name + ' · ' + p.mode }))
+      return this.profiles.map(p => ({
+        value: p.key,
+        label: [p.name, p.mode, this.$t('label.gpu.partition.available.per.function', { number: p.available })].join(' · ')
+      }))
     },
     profile () {
       return this.profiles.find(p => p.key === this.profileKey)
@@ -145,6 +187,13 @@ export default {
         this.loading = false
       }
     },
+    selectParent () {
+      this.profileKey = undefined
+      this.operationMessage = ''
+    },
+    prepare () {
+      this.submit({ operation: 'prepare', busaddress: this.address })
+    },
     create () {
       const values = {
         operation: 'create',
@@ -166,6 +215,8 @@ export default {
     async submit (values) {
       if (this.busy) return
       this.busy = true
+      this.operationStatus = 'info'
+      this.operationMessage = ''
       try {
         const response = await postAPI('manageHostGpuPartition', { ...values, hostid: this.hostId }, { preserveOnFailure: true })
         const id = response.managehostgpupartitionresponse?.jobid
@@ -174,9 +225,16 @@ export default {
         if (result.jobstatus === 1) {
           this.previousRequest = null
           this.$emit('refresh')
+          this.operationStatus = 'success'
+          this.operationMessage = this.$t('message.gpu.partition.complete')
+        } else {
+          this.operationStatus = 'error'
+          this.operationMessage = result.jobresult?.errortext || this.$t('message.gpu.partition.failed')
         }
         await this.load()
       } catch (error) {
+        this.operationStatus = 'error'
+        this.operationMessage = this.$t('message.gpu.partition.failed')
         this.$notifyError(error)
       } finally {
         this.busy = false
