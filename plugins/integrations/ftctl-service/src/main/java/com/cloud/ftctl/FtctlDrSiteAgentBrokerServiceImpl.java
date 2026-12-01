@@ -232,27 +232,13 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
 
     private DispatchResult dispatch(String commandType, Command command, List<HostVO> candidates) {
         RuntimeException lastError = null;
-        FtctlDrActionCommand checkpointAck = command instanceof FtctlDrActionCommand
-                && ((FtctlDrActionCommand) command).getAction() == FtctlDrActionCommand.Action.CHECKPOINT_ACK
-                ? (FtctlDrActionCommand) command : null;
-        DispatchResult fallback = null;
+        DispatchResult readOnlyFallback = null;
         for (HostVO host : candidates) {
             try {
                 prepareSiteLocalCommand(command, host);
                 Answer answer = agentManager.send(host.getId(), command);
                 if (answer != null) {
                     DispatchResult result = new DispatchResult(host, answer);
-                    if (checkpointAck != null) {
-                        // A migrated VM's active scheduler can retain the pending publication on the old host.
-                        // Each Agent applies the ACK only to an exact, locally pending checkpoint contract.
-                        if (matchesCheckpointAck(checkpointAck, answer)) {
-                            return result;
-                        }
-                        if (fallback == null && !answer.getResult()) {
-                            fallback = result;
-                        }
-                        continue;
-                    }
                     if (!isReadOnlyOrCancel(commandType)) {
                         return result;
                     }
@@ -260,11 +246,11 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
                         if (!(answer instanceof FtctlDrStatusAnswer)) {
                             return result;
                         }
-                        if (fallback == null
+                        if (readOnlyFallback == null
                                 || compareStatusAuthority((FtctlDrStatusAnswer) answer,
-                                        (FtctlDrStatusAnswer) fallback.answer,
+                                        (FtctlDrStatusAnswer) readOnlyFallback.answer,
                                         command) > 0) {
-                            fallback = result;
+                            readOnlyFallback = result;
                         }
                     }
                 }
@@ -274,29 +260,17 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             } catch (OperationTimedoutException e) {
                 lastError = new CloudRuntimeException("FTCTL DR site command timed out: " + commandType, e);
             }
-            if (checkpointAck == null && ("ACTION".equals(commandType) || "REVERSE_PREFLIGHT".equals(commandType))) {
+            if ("ACTION".equals(commandType) || "REVERSE_PREFLIGHT".equals(commandType)) {
                 break;
             }
         }
-        if (fallback != null) {
-            return fallback;
+        if (readOnlyFallback != null) {
+            return readOnlyFallback;
         }
         if (lastError != null) {
             throw lastError;
         }
         throw new CloudRuntimeException("No FTCTL DR site Agent returned matching evidence for " + commandType);
-    }
-
-    private boolean matchesCheckpointAck(FtctlDrActionCommand command, Answer answer) {
-        if (!answer.getResult() || !(answer instanceof FtctlDrActionAnswer)) {
-            return false;
-        }
-        FtctlDrActionAnswer ack = (FtctlDrActionAnswer) answer;
-        return ack.getAction() == command.getAction()
-                && StringUtils.equals(command.getPlanUuid(), ack.getPlanUuid())
-                && StringUtils.equals(command.getRunUuid(), ack.getRunUuid())
-                && Boolean.TRUE.equals(ack.getAccepted())
-                && "COMMITTED".equals(ack.getState());
     }
 
     private boolean isReadOnlyOrCancel(String commandType) {
