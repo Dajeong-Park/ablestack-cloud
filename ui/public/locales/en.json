@@ -7012,6 +7012,7 @@
   "label.host.gpu.boot.retry": "Retry applying settings",
   "message.host.gpu.boot.conflict": "An existing host boot configuration needs review.",
   "message.host.gpu.boot.adopt.preview": "Current and next boot PF list: {addresses}. Mold will keep these targets and take ownership of the configuration.",
+  "message.host.gpu.boot.required.count": "This physical GPU is required by {count} persistent vGPU device(s).",
   "message.host.gpu.boot.required": "An existing persistent vGPU requires this physical device at boot.",
   "message.host.gpu.boot.reserved": "This physical GPU is reserved for PCI passthrough.",
   "message.host.gpu.boot.effect": "The setting takes effect on the next boot. Running virtual machines and active VFs are preserved.",

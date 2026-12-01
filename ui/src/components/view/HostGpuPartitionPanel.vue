@@ -57,7 +57,7 @@
             <a-checkbox v-model:checked="bootRequested" :disabled="busy || bootRequired || bootReserved">
               {{ $t('label.host.gpu.boot.restore') }}
             </a-checkbox>
-            <a-alert v-if="bootRequired" type="info" show-icon :message="$t('message.host.gpu.boot.required')" />
+            <a-alert v-if="bootRequired" type="info" show-icon :message="$t(persistentVfCounts[address] ? 'message.host.gpu.boot.required.count' : 'message.host.gpu.boot.required', { count: persistentVfCounts[address] })" />
             <a-alert v-else-if="bootReserved" type="info" show-icon :message="$t('message.host.gpu.boot.reserved')" />
             <a-alert v-else type="info" show-icon :message="$t('message.host.gpu.boot.effect')" />
           </template>
@@ -158,6 +158,7 @@ export default {
       bootPolicy: {},
       bootRequested: false,
       persistentVfParents: [],
+      persistentVfCounts: {},
       previousRequest: null,
       operationMessage: '',
       operationStatus: 'info',
@@ -310,6 +311,7 @@ export default {
         this.managed = snapshot.managed_partitions || []
         this.bootPolicy = snapshot.boot_policy || {}
         this.persistentVfParents = snapshot.persistent_vf_parents || []
+        this.persistentVfCounts = snapshot.persistent_vf_counts || {}
         this.bootRequested = this.bootConfigured
         this.inventory = inventory.listgpudevicesresponse.gpudevice || []
       } catch (error) {

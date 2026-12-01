@@ -238,32 +238,37 @@ def boot_identity(device):
     return identity.lower()
 
 
-def persistent_vf_parents(exclude=None):
-    parents = set()
+def persistent_vf_devices(exclude=None):
+    parents = {}
     for path in REQUESTS.glob("*.json"):
         record = json.loads(path.read_text())
         target, mode, _, _, persistent = record["parameters"]
-        if mode == "mdev" and persistent and any(
-            entry["identifier"] != exclude and entry["parent"] != target for entry in record["devices"]
-        ):
-            parents.add(address(target))
+        if mode != "mdev" or not persistent:
+            continue
+        for entry in record["devices"]:
+            if entry["identifier"] != exclude and entry["parent"] != target:
+                parents.setdefault(address(target), set()).add(entry["identifier"])
     return parents
 
 
-def boot_definition_parents(exclude=None):
-    if not Path("/etc/mdevctl.d").is_dir():
-        return set()
-    return {
-        fields[1] for line in invoke("mdevctl", "list", "--defined", timeout=5).splitlines()
-        if len(fields := line.split()) >= 4 and fields[3] == "auto" and fields[0] != exclude
-    }
+def boot_definition_devices(exclude=None):
+    definitions = {}
+    if Path("/etc/mdevctl.d").is_dir():
+        for line in invoke("mdevctl", "list", "--defined", timeout=5).splitlines():
+            fields = line.split()
+            if len(fields) >= 4 and fields[3] == "auto" and fields[0] != exclude:
+                definitions.setdefault(fields[1], set()).add(fields[0])
+    return definitions
 
 
-def boot_required_parents(physical, exclude=None):
-    required = persistent_vf_parents(exclude)
+def boot_required_devices(physical, exclude=None):
+    required = persistent_vf_devices(exclude)
     if physical:
-        definitions = boot_definition_parents(exclude)
-        required.update(device.name for device in physical if any(vf.name in definitions for vf in functions(device)))
+        definitions = boot_definition_devices(exclude)
+        for device in physical:
+            for vf in functions(device):
+                if vf.name in definitions:
+                    required.setdefault(device.name, set()).update(definitions[vf.name])
     return required
 
 
@@ -276,7 +281,7 @@ def apply_boot_policy(operation, target=None, exclude=None):
     planned = previous["targets"] if previous else {}
     retained = [device for bdf, device in eligible.items() if bdf in planned or bdf == target]
     try:
-        gpu_boot.apply(invoke, address, eligible, boot_identity, boot_required_parents(retained, exclude), operation, target)
+        gpu_boot.apply(invoke, address, eligible, boot_identity, set(boot_required_devices(retained, exclude)), operation, target)
     except RuntimeError as error:
         raise GpuError(str(error)) from error
 
@@ -290,15 +295,16 @@ def inspect():
             services[service] = "unknown"
     physical = list(gpu_devices())
     try:
-        required = boot_required_parents([device for device in physical if boot_eligible(device)])
+        required = boot_required_devices([device for device in physical if boot_eligible(device)])
     except GpuError:
-        required = persistent_vf_parents()
+        required = persistent_vf_devices()
     return {
         "kernel": platform.release(),
         "os": read(Path("/etc/os-release")),
         "services": services,
         "boot_policy": gpu_boot.snapshot(invoke, address),
         "persistent_vf_parents": sorted(required),
+        "persistent_vf_counts": {target: len(identifiers) for target, identifiers in required.items()},
         "devices": [capabilities(device) for device in physical],
         "managed_partitions": [entry for path in REQUESTS.glob("*.json")
                                for entry in json.loads(path.read_text())["devices"] if active_device(entry)],

@@ -42,6 +42,14 @@ class GpuReadinessTest(unittest.TestCase):
             (node / key).write_text(value)
         return node
 
+    def test_external_and_managed_persistent_devices_are_counted_once(self):
+        pf = self.pci("0000:31:00.0", "0x030200")
+        vf = self.pci("0000:31:00.4", "0x030200")
+        (pf / "virtfn0").symlink_to(vf)
+        with patch.object(gpu, "persistent_vf_devices", return_value={pf.name: {"managed"}}), \
+                patch.object(gpu, "boot_definition_devices", return_value={vf.name: {"managed", "external"}}):
+            self.assertEqual({pf.name: {"managed", "external"}}, gpu.boot_required_devices([pf]))
+
     def test_sysfs_exposes_legacy_mdev_and_pending_sriov_without_gpu_model_mapping(self):
         legacy = self.pci("0001:81:00.0", "0x038000", vendor="0x8086")
         mdev = legacy / "mdev_supported_types/custom-profile"

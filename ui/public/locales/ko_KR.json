@@ -7594,6 +7594,7 @@
   "label.host.gpu.boot.retry": "설정 적용 다시 시도",
   "message.host.gpu.boot.conflict": "기존 호스트 부팅 설정을 확인해야 합니다.",
   "message.host.gpu.boot.adopt.preview": "현재 및 다음 부팅 대상 PF는 {addresses}입니다. 기존 대상을 유지한 상태로 설정을 인수합니다.",
+  "message.host.gpu.boot.required.count": "기존 영구 vGPU {count}개가 이 물리 GPU의 VF를 사용하므로 복원을 유지합니다.",
   "message.host.gpu.boot.required": "기존 영구 vGPU가 이 물리 GPU의 VF를 사용하므로 복원을 유지합니다.",
   "message.host.gpu.boot.reserved": "이 물리 GPU는 전체 PCI 패스스루용으로 예약되어 있습니다.",
   "message.host.gpu.boot.effect": "설정은 다음 부팅에 적용됩니다. 현재 실행 중인 VM과 활성 VF는 유지됩니다.",
