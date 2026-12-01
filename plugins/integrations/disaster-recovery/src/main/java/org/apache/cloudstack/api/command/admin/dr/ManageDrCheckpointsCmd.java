@@ -22,6 +22,7 @@ import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.response.dr.DrCheckpointManagementResponse;
+import org.apache.cloudstack.context.CallContext;
 import com.cloud.dr.DrCheckpointCleanupService;
 import com.cloud.user.Account;
 
@@ -41,8 +42,15 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
     private String reason;
     @Parameter(name = "savepolicy", type = CommandType.BOOLEAN, description = "Persist manual retention selection policy, without automatic deletion")
     private Boolean savePolicy;
+    @Parameter(name = "recorduuid", type = CommandType.STRING, description = "Independent unregistered Plan record UUID")
+    private String recordUuid;
+    @Parameter(name = "recordaction", type = CommandType.STRING, description = "Inspect, retire, cleanup or manually confirm detached resources")
+    private String recordAction;
     @Override public void execute() {
-        String details = (planUuid == null ? service.records()
+        String details = (recordUuid != null
+                ? service.reconcileUnregistered(recordUuid, recordAction == null ? "inspect" : recordAction,
+                        selection, reason, CallContext.current().getCallingUserId())
+                : planUuid == null ? service.records()
                 : service.manage(planUuid, keepCount, keepDays, selection, reason, Boolean.TRUE.equals(savePolicy))).toString();
         DrCheckpointManagementResponse response = new DrCheckpointManagementResponse(details);
         response.setResponseName(getCommandName());

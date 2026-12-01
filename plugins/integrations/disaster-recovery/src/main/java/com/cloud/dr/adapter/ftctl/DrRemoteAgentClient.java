@@ -75,7 +75,15 @@ public class DrRemoteAgentClient {
     public <T extends Answer> T execute(DrPlanVO plan, String commandType, Command command,
             String workerHostUuid, Class<T> answerType) {
         attachSourceVmIdentity(plan, command);
-        DrSiteVO sourceSite = drSiteDao.findById(plan.getSourceSiteId());
+        return executeAtSite(plan.getSourceSiteId(), commandType, command, workerHostUuid, answerType);
+    }
+
+    public <T extends Answer> T executeAtSite(long siteId, String commandType, Command command,
+            String workerHostUuid, Class<T> answerType) {
+        DrSiteVO sourceSite = drSiteDao.findById(siteId);
+        if (sourceSite == null) {
+            throw new CloudRuntimeException("Remote DR source site is unavailable");
+        }
         DrResolvedSiteCredential credential = drSiteCredentialService.resolveCredential(sourceSite);
         if (credential == null || !credential.hasSecrets()) {
             throw new CloudRuntimeException("Remote DR source site credentials are unavailable");

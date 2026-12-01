@@ -20,10 +20,17 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
+import java.util.UUID;
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.FtctlDrActionAnswer;
+import com.cloud.agent.api.FtctlDrActionCommand;
+import com.cloud.host.HostVO;
+import com.cloud.host.dao.HostDao;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -33,6 +40,7 @@ import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -93,4 +101,87 @@ public class DrCheckpointCleanupServiceTest {
     public void cleanupRequiresReason() {
         service.manage(plan.getUuid(), 2, 0, "[{}]", "", false);
     }
+    @Test
+    public void manualEvidenceDoesNotMakeAnUnreachableLegacyRecordComplete() {
+        DrEventVO event = detachedRecord(new JsonObject());
+        JsonObject value = service.reconcileUnregistered(event.getUuid(), "manual", null, "storage operator checked", 71L);
+        assertEquals("REMOTE_CLEANUP_UNVERIFIED", value.get("state").getAsString());
+        assertEquals(71L, value.getAsJsonObject("manual").get("operatorId").getAsLong());
+        assertEquals("storage operator checked", value.getAsJsonObject("manual").get("reason").getAsString());
+        verify(events).releaseFromLockTable(event.getId());
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void detachedSelectionRejectsAnArtifactFromAnotherPlan() {
+        DrEventVO event = detachedRecord(new JsonObject());
+        String selection = "[{\"checkpointRef\":\"ftctl:" + plan.getUuid()
+                + ":other:1\",\"manifestSha256\":\"" + "a".repeat(64) + "\"}]";
+        service.reconcileUnregistered(event.getUuid(), "cleanup", selection, "test", 71L);
+    }
+
+    @Test
+    public void aFailedSelectionRefreshesTheIndependentJournalAndShowsPartialProgress() throws Exception {
+        JsonObject record = new JsonObject();
+        JsonObject worker = new JsonObject();
+        worker.addProperty("hostId", 4L);
+        worker.addProperty("hostUuid", "known-host");
+        worker.addProperty("targetStorage", true);
+        JsonArray workers = new JsonArray();
+        workers.add(worker);
+        record.add("workers", workers);
+        record.add("disks", new JsonArray());
+        record.addProperty("remoteSource", false);
+        DrEventVO event = detachedRecord(record);
+
+        HostDao hosts = mock(HostDao.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getUuid()).thenReturn("known-host");
+        when(hosts.findById(4L)).thenReturn(host);
+        inject("hosts", hosts);
+        AgentManager agents = mock(AgentManager.class);
+        inject("agents", agents);
+        String planId = record.get("planUuid").getAsString();
+        String ref = "ftctl:" + planId + ":producer:7";
+        String sha = "a".repeat(64);
+        when(agents.easySend(eq(4L), any(FtctlDrActionCommand.class))).thenAnswer(invocation -> {
+            FtctlDrActionCommand command = invocation.getArgument(1);
+            assertEquals(planId, command.getPlanUuid());
+            if ("DETACHED_RETIRE".equals(command.getActionName())) {
+                assertTrue(command.isDryRun());
+                return new FtctlDrActionAnswer(command, true, null, null, planId, command.getRunUuid(), "ok",
+                        true, "RELEASED", "detached-plan-retired", 100, null, null, null, 0, null, "{}");
+            }
+            JsonObject spec = JsonParser.parseString(command.getArtifactSpecJson()).getAsJsonObject();
+            assertTrue(spec.get("detached").getAsBoolean());
+            if (!spec.getAsJsonArray("selected").isEmpty()) {
+                return new FtctlDrActionAnswer(command, false, "one disk still pending");
+            }
+            JsonObject inventory = new JsonObject();
+            inventory.addProperty("planUuid", planId);
+            JsonObject set = new JsonObject();
+            set.addProperty("checkpointRef", ref);
+            set.addProperty("state", "DELETING");
+            JsonArray sets = new JsonArray();
+            sets.add(set);
+            inventory.add("sets", sets);
+            return new FtctlDrActionAnswer(command, true, null, null, planId, command.getRunUuid(), "ok",
+                    true, "READY", "managed", 100, null, null, null, 0, null, inventory.toString());
+        });
+        String selection = "[{\"checkpointRef\":\"" + ref + "\",\"manifestSha256\":\"" + sha + "\"}]";
+        JsonObject value = service.reconcileUnregistered(event.getUuid(), "cleanup", selection, "test", 71L);
+        assertEquals("PARTIAL", value.get("state").getAsString());
+        assertTrue(value.get("canCleanup").getAsBoolean());
+    }
+
+    private DrEventVO detachedRecord(JsonObject value) {
+        value.addProperty("planUuid", UUID.randomUUID().toString());
+        DrEventVO event = new DrEventVO("DR_UNREGISTERED_RESOURCES", "INFO", "CLOUD");
+        event.setDetailsJson(value.toString());
+        when(events.findByUuid(event.getUuid())).thenReturn(event);
+        when(events.findById(event.getId())).thenReturn(event);
+        when(events.acquireInLockTable(event.getId(), 5)).thenReturn(event);
+        when(events.update(eq(event.getId()), any(DrEventVO.class))).thenReturn(true);
+        return event;
+    }
+
 }
