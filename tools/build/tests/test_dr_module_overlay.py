@@ -16,8 +16,11 @@
 # specific language governing permissions and limitations
 
 import importlib.util
+import contextlib
+import io
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -101,6 +104,42 @@ class DrModuleOverlayTest(unittest.TestCase):
         (ui / "index.html").symlink_to(self.root / "outside")
         with self.assertRaisesRegex(RuntimeError, "UI payload contains a link"):
             overlay.static_payload(self.root, webapp)
+
+    def test_failed_browser_gate_restores_and_verifies_changed_static_and_jar(self):
+        webapp = self.root / "webapp"
+        (webapp / "WEB-INF").mkdir(parents=True)
+        config = self.root / "config.json"
+        config.write_text("{}")
+        (webapp / "config.json").symlink_to(config)
+        index = webapp / "index.html"
+        index.write_text("original page")
+        jar = self.root / "base.jar"
+        with zipfile.ZipFile(jar, "w") as original:
+            original.writestr("Changed.class", b"original")
+        original_hash = overlay.digest(jar)
+        patch_class = self.root / "Changed.class"
+        patch_class.write_bytes(b"candidate")
+        patch_index = self.root / "index.html"
+        patch_index.write_text("candidate page")
+        log = self.root / "management.log"
+        log.touch()
+        stage = self.root / "stage"
+        stage.mkdir()
+        args = SimpleNamespace(webapp=webapp, stage=stage, jar=jar, log=log, client="test", timeout=30)
+        manifest = {"role": "target", "baseline_sha256": original_hash}
+        with patch.object(overlay, "command"), patch.object(overlay, "wait_management"), \
+                patch.object(overlay, "check_start_log"), patch.object(overlay, "journal_cursor"), \
+                patch.object(overlay, "verify_runtime_api"), contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(overlay, "read_operator", side_effect=[
+                    '{"username": "fixture", "password": "fixture", "domain": "/"}', "FAIL",
+                ]):
+            with self.assertRaisesRegex(RuntimeError, "Mold UI verification failed"):
+                overlay.apply(args, manifest, {"Changed.class": patch_class}, {"index.html": patch_index},
+                              overlay.protected_webapp(webapp))
+        self.assertEqual(overlay.digest(jar), original_hash)
+        self.assertEqual(index.read_text(), "original page")
+        self.assertTrue((webapp / "config.json").is_symlink())
+        self.assertIn('"state": "ROLLED_BACK"', (stage / "deployment.jsonl").read_text())
 
 
 if __name__ == "__main__":
