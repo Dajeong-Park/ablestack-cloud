@@ -169,6 +169,14 @@ public final class DrNutanixInventoryClient {
         return nics;
     }
 
+    public Map<String, String> hardware(DrSiteVO site, DrResolvedSiteCredential credential, String reference) {
+        Map<String, String> values = hardware(workload(site, credential, reference));
+        if (!values.containsKey("firmware") || !values.containsKey("secureBoot")) {
+            throw new IllegalStateException("Prism Element did not report VM boot configuration");
+        }
+        return values;
+    }
+
     Map<String, String> hardware(JsonObject vm) {
         String sockets = value(vm, "num_vcpus");
         String cores = value(vm, "num_cores_per_vcpu");
@@ -176,12 +184,18 @@ public final class DrNutanixInventoryClient {
         if (StringUtils.isAnyBlank(sockets, cores, memory)) {
             return Map.of();
         }
+        Map<String, String> values = new java.util.LinkedHashMap<>();
+        values.put("cpuCount", Integer.toString(Math.multiplyExact(Integer.parseInt(sockets), Integer.parseInt(cores))));
+        values.put("memoryMiB", memory);
         JsonObject boot = object(vm, "boot");
-        return Map.of(
-                "cpuCount", Integer.toString(Math.multiplyExact(Integer.parseInt(sockets), Integer.parseInt(cores))),
-                "memoryMiB", memory,
-                "firmware", Boolean.parseBoolean(value(boot, "uefi_boot")) ? "UEFI" : "BIOS",
-                "secureBoot", Boolean.toString(Boolean.parseBoolean(value(boot, "secure_boot"))));
+        JsonElement uefi = boot.get("uefi_boot");
+        JsonElement secure = boot.get("secure_boot");
+        if (uefi != null && uefi.isJsonPrimitive() && uefi.getAsJsonPrimitive().isBoolean()
+                && secure != null && secure.isJsonPrimitive() && secure.getAsJsonPrimitive().isBoolean()) {
+            values.put("firmware", uefi.getAsBoolean() ? "UEFI" : "BIOS");
+            values.put("secureBoot", Boolean.toString(secure.getAsBoolean()));
+        }
+        return values;
     }
 
     private DrInventoryOption option(String type, String id, String name, String referenceType) {

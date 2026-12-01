@@ -307,6 +307,16 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                         GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)));
             }
         }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())
+                && (action == FtctlDrActionCommand.Action.SYNC || action == FtctlDrActionCommand.Action.RECOVER_SYNC)) {
+            try {
+                recordNutanixSourceHardware(context.getPlan());
+            } catch (RuntimeException e) {
+                return DrAdapterResult.failure(DrPlanReadinessValidator.REASON_SOURCE_HARDWARE_INVENTORY_REQUIRED,
+                        "Prism Element source hardware could not be confirmed before DR synchronization",
+                        GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)));
+            }
+        }
         FtctlDrActionCommand command;
         try {
             command = buildActionCommand(context, action, sourceHardware);
@@ -491,6 +501,30 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private boolean targetOnlyRecovery(DrRunVO run) {
         return sourceIndependentTest(run) || run != null && ("TEST_CLEANUP".equalsIgnoreCase(run.getRunType())
                 || "FAILOVER".equalsIgnoreCase(run.getRunType()) && DrFailoverExecutionPolicy.isDisaster(run));
+    }
+
+    private void recordNutanixSourceHardware(DrPlanVO plan) {
+        DrSiteVO site = drSiteDao.findById(plan.getSourceSiteId());
+        if (!DrNutanixInventoryClient.supports(site)) {
+            throw new IllegalStateException("Nutanix source site is invalid");
+        }
+        try (DrResolvedSiteCredential credential = drSiteCredentialService.resolveCredential(site)) {
+            if (credential == null || !credential.hasSecrets()) {
+                throw new IllegalStateException("Nutanix source credential is unavailable");
+            }
+            DrNutanixInventoryClient inventory = new DrNutanixInventoryClient();
+            inventory.checkCluster(site, credential);
+            JsonObject hardware = GSON.toJsonTree(inventory.hardware(site, credential, plan.getSourceExternalRef())).getAsJsonObject();
+            JsonObject mapping = parseObject(plan.getMappingJson());
+            JsonObject source = objectAt(mapping, "source");
+            source.add("hardware", hardware);
+            mapping.add("source", source);
+            plan.setMappingJson(GSON.toJson(mapping));
+            plan.markUpdated();
+            if (!cleanupRecoveryPlanDao.update(plan.getId(), plan)) {
+                throw new IllegalStateException("Nutanix source inventory could not be saved");
+            }
+        }
     }
 
     private DrSourceVmHardware resolveSourceHardwareSnapshot(DrExecutionContext context,
