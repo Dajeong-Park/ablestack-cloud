@@ -1440,8 +1440,13 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 schedulerSessionUuid, schedulerLeaseEpoch, cycleToken)) {
             return sequenceCycle;
         }
+        return allocateProjectionCycle(plan, status, engineRunUuid, engineSequence, cycleToken, sequenceCycle == null);
+    }
+
+    private DrSyncCycleVO allocateProjectionCycle(DrPlanVO plan, FtctlDrStatusAnswer status, String engineRunUuid,
+            long engineSequence, String cycleToken, boolean requestedSequenceAvailable) {
         DrSyncCycleVO latest = drSyncCycleDao.findLatestByPlanId(plan.getId());
-        if (sequenceCycle == null && (latest == null || latest.getSequence() < engineSequence)) {
+        if (requestedSequenceAvailable && (latest == null || latest.getSequence() < engineSequence)) {
             return newProjectionCycle(plan.getId(), engineRunUuid, engineSequence, cycleToken);
         }
         long canonicalSequence = engineSequence;
@@ -1449,7 +1454,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             canonicalSequence = latest.getSequence() + 1L;
         }
         Long authoritySequence = status.getAuthoritySequence() != null ? status.getAuthoritySequence()
-                : longValue(runtime, "authority_sequence");
+                : longValue(parseObject(status.getStatusJson()), "authority_sequence");
         if (authoritySequence != null) {
             canonicalSequence = Math.max(canonicalSequence, authoritySequence);
         }
@@ -3409,20 +3414,40 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (!legacyArtifactsMatch && immutablePoint == null) {
             return;
         }
+        if (immutablePoint != null && drPlanDao.acquireInLockTable(plan.getId(), 10) == null) {
+            return;
+        }
+        try {
+            bindLateTerminalCycle(plan, run, status, runtime, sequence, expectedToken, immutablePoint);
+        } finally {
+            if (immutablePoint != null) {
+                drPlanDao.releaseFromLockTable(plan.getId());
+            }
+        }
+    }
+
+    private void bindLateTerminalCycle(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status, JsonObject runtime,
+            long sequence, String expectedToken, DrRestorePointVO immutablePoint) {
         boolean cycleAlreadyBound = run.getAcceptedCycleSequence() != null;
         if (cycleAlreadyBound && (immutablePoint == null
                 || (StringUtils.equals(expectedToken, run.getAcceptedCycleToken())
                         && isAcceptedRunOwnedDurableFullSeedCycle(run, resolveAcceptedCycle(run))))) {
             return;
         }
+        String engineRunUuid = schemaSafeRuntimeRunUuid(run.getUuid());
         DrSyncCycleVO cycle = immutablePoint != null
                 ? drSyncCycleDao.findByPlanCycleToken(plan.getId(), expectedToken) : null;
         if (cycle == null || !Objects.equals(cycle.getRunId(), run.getId())) {
-            cycle = resolveCycleForProjection(plan, status,
-                    schemaSafeRuntimeRunUuid(controlRequestRunUuid), sequence, expectedToken);
+            cycle = resolveCycleForProjection(plan, status, engineRunUuid, sequence, expectedToken);
         }
-        if (immutablePoint != null && cycle.getRunId() != null && cycle.getRunId() != run.getId()) {
-            return;
+        boolean schedulerScopeCollision = immutablePoint != null && cycle.getRunId() != null
+                && cycle.getRunId() != run.getId();
+        if (schedulerScopeCollision) {
+            // The old cycle belongs to another operation even though its scheduler token
+            // was reused. Keep the terminal recovery record out of that scheduler scope.
+            DrSyncCycleVO sequenceCycle = drSyncCycleDao.findByPlanSequence(plan.getId(), sequence);
+            cycle = sequenceCycle == null ? newProjectionCycle(plan.getId(), engineRunUuid, sequence, expectedToken)
+                    : allocateProjectionCycle(plan, status, engineRunUuid, sequence, expectedToken, false);
         }
         if (cycle.getCompleted() == null) {
             Date sourceAt = immutablePoint != null ? immutablePoint.getSourceCreated()
@@ -3437,10 +3462,12 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 return;
             }
             cycle.setRunId(run.getId());
-            cycle.setSchedulerSessionUuid(StringUtils.defaultIfBlank(status.getSchedulerSessionUuid(),
-                    stringValue(runtime, "scheduler_session_uuid")));
-            cycle.setSchedulerLeaseEpoch(status.getSchedulerLeaseEpoch() != null ? status.getSchedulerLeaseEpoch()
-                    : longValue(runtime, "scheduler_lease_epoch"));
+            if (!schedulerScopeCollision) {
+                cycle.setSchedulerSessionUuid(StringUtils.defaultIfBlank(status.getSchedulerSessionUuid(),
+                        stringValue(runtime, "scheduler_session_uuid")));
+                cycle.setSchedulerLeaseEpoch(status.getSchedulerLeaseEpoch() != null ? status.getSchedulerLeaseEpoch()
+                        : longValue(runtime, "scheduler_lease_epoch"));
+            }
             cycle.setAuthoritySequence(status.getAuthoritySequence() != null ? status.getAuthoritySequence()
                     : longValue(runtime, "authority_sequence"));
             cycle.setCycleToken(expectedToken);
