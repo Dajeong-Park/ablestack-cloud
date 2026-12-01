@@ -46,8 +46,10 @@ public final class EuropaSchemaUpgrade {
     public static final String S6 = "europa-4.23-s6-v1";
     public static final String S7 = "europa-4.23-s7-v1";
     public static final String S8 = "europa-4.23-s8-v1";
-    public static final String S9 = "europa-4.23-s9-v1";
+    public static final String S9 = "europa-4.23-s9-v3";
     public static final String S11 = "europa-4.23-s11-vm-process-config-v1";
+
+    public static final String ASYNC_JOB_RESULT = "europa-4.23-async-job-result-v1";
 
     private EuropaSchemaUpgrade() {
     }
@@ -147,6 +149,30 @@ public final class EuropaSchemaUpgrade {
             throw new IOException("Missing Europa migration: " + path);
         }
         return input;
+    }
+  
+    public static void migrateAsyncJobResult(Connection conn) {
+        try {
+            final String collation;
+            try (Statement statement = conn.createStatement();
+                    ResultSet column = statement.executeQuery("SELECT DATA_TYPE, COLLATION_NAME FROM information_schema.COLUMNS "
+                            + "WHERE TABLE_SCHEMA = 'cloud' AND TABLE_NAME = 'async_job' AND COLUMN_NAME = 'job_result'")) {
+                if (!column.next()) {
+                    throw new CloudRuntimeException("Missing cloud.async_job.job_result column");
+                }
+                String type = column.getString(1);
+                if ("mediumtext".equalsIgnoreCase(type) || "longtext".equalsIgnoreCase(type)) {
+                    return;
+                }
+                collation = column.getString(2);
+            }
+            try (Statement statement = conn.createStatement()) {
+                statement.execute("ALTER TABLE cloud.async_job MODIFY COLUMN job_result MEDIUMTEXT COLLATE "
+                        + collation + " NULL COMMENT 'job result info'");
+            }
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("Unable to enlarge Europa async job result storage", e);
+        }
     }
 
     static void ensureVolumeUsageIndex(Connection conn) throws SQLException {

@@ -31,6 +31,18 @@ import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = Snapshot.class)
 public class SnapshotResponse extends BaseResponseWithTagInformation implements ControlledViewEntityResponse {
+    @SerializedName("drvolumeoperationrestrictions")
+    @Param(description = "Disaster recovery restrictions on the snapshot source volume")
+    private Map<String, String> drVolumeOperationRestrictions;
+
+    public Map<String, String> getDrVolumeOperationRestrictions() {
+        return drVolumeOperationRestrictions;
+    }
+
+    public void setDrVolumeOperationRestrictions(Map<String, String> restrictions) {
+        drVolumeOperationRestrictions = restrictions == null || restrictions.isEmpty() ? null : restrictions;
+    }
+
     @SerializedName("copy")
     @Param(description = "Snapshot/datastore reference facts for showunique=false: opaque stable id, role, state, availability (Ready/NotReady/Unknown), nullable virtualsize and download progress. Missing datastore references are Unknown, never physical copies.")
     private java.util.Map<String, Object> copyInfo;

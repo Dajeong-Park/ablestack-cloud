@@ -29,15 +29,23 @@
           v-for="entry in group.entries"
           :key="entry.key"
           :disabled="entry.disabled"
-          :class="{ 'resource-action-menu__item--danger': entry.danger && !entry.disabled }"
+          :class="{
+            'resource-action-menu__item--danger': entry.danger && !entry.disabled,
+            'resource-action-menu__item--with-reason': entry.disabled && entry.showDisabledReason
+          }"
           @click="execute(entry)">
-          <a-tooltip placement="right" :title="entry.disabled ? entry.tooltip : ''">
+          <a-tooltip placement="right" :title="entry.disabled && !entry.showDisabledReason ? entry.tooltip : ''">
             <span class="resource-action-menu__item-content">
               <span class="resource-action-menu__item-icon" aria-hidden="true">
                 <render-icon v-if="typeof entry.icon === 'string'" :icon="entry.icon" />
                 <font-awesome-icon v-else-if="entry.icon" :icon="entry.icon" />
               </span>
-              <span class="resource-action-menu__item-label">{{ $t(entry.label) }}</span>
+              <span class="resource-action-menu__item-label">
+                <span>{{ $t(entry.label) }}</span>
+                <small v-if="entry.disabled && entry.showDisabledReason" class="resource-action-menu__disabled-reason">
+                  {{ entry.tooltip }}
+                </small>
+              </span>
               <a-badge
                 v-if="entry.badge"
                 class="resource-action-menu__badge"

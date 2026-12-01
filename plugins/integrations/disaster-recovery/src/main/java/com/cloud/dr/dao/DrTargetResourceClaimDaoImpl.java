@@ -21,6 +21,7 @@ import java.util.List;
 
 import com.cloud.dr.DrTargetResourceClaimVO;
 import com.cloud.utils.db.DB;
+import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
@@ -31,8 +32,13 @@ public class DrTargetResourceClaimDaoImpl extends GenericDaoBase<DrTargetResourc
     private final SearchBuilder<DrTargetResourceClaimVO> resourceKeySearch;
     private final SearchBuilder<DrTargetResourceClaimVO> roleKeySearch;
     private final SearchBuilder<DrTargetResourceClaimVO> activePlanSearch;
+    private final SearchBuilder<DrTargetResourceClaimVO> vmHistorySearch;
 
     public DrTargetResourceClaimDaoImpl() {
+        vmHistorySearch = createSearchBuilder();
+        vmHistorySearch.and("resourceType", vmHistorySearch.entity().getResourceType(), SearchCriteria.Op.EQ);
+        vmHistorySearch.and("resourceUuid", vmHistorySearch.entity().getResourceUuid(), SearchCriteria.Op.EQ);
+        vmHistorySearch.done();
         resourceKeySearch = createSearchBuilder();
         resourceKeySearch.and("activeResourceKey", resourceKeySearch.entity().getActiveResourceKey(), SearchCriteria.Op.EQ);
         resourceKeySearch.done();
@@ -65,5 +71,14 @@ public class DrTargetResourceClaimDaoImpl extends GenericDaoBase<DrTargetResourc
         sc.setParameters("planId", planId);
         sc.setParameters("claimState", "CLAIMED");
         return listBy(sc);
+    }
+
+    @Override
+    public DrTargetResourceClaimVO findLatestVmClaim(String vmUuid) {
+        SearchCriteria<DrTargetResourceClaimVO> sc = vmHistorySearch.create();
+        sc.setParameters("resourceType", "VM");
+        sc.setParameters("resourceUuid", vmUuid);
+        List<DrTargetResourceClaimVO> claims = listBy(sc, new Filter(DrTargetResourceClaimVO.class, "id", false, 0L, 1L));
+        return claims.isEmpty() ? null : claims.get(0);
     }
 }

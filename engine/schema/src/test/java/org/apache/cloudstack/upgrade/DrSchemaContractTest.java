@@ -94,6 +94,24 @@ public class DrSchemaContractTest {
         }
     }
 
+    @Test
+    public void testCycleIndexDdlUsesIndividualJdbcStatementsAndReplacesBeforeDropping() throws IOException {
+        Path directory = findRepositoryRoot().resolve("engine/schema/src/main/resources/META-INF/db");
+        for (String script : new String[]{"schema-42210to42300.sql", "schema-europa-4.23-s9.sql"}) {
+            String schema = read(directory.resolve(script));
+            for (String action : new String[]{"add_plan_sequence", "add_plan_run_sequence",
+                    "drop_plan_sequence", "drop_plan_run_sequence"}) {
+                assertTrue(script + " must execute each prepared statement separately",
+                        schema.contains("PREPARE stmt FROM @dr_cycle_" + action
+                                + ";\nEXECUTE stmt;\nDEALLOCATE PREPARE stmt;"));
+            }
+            int lastAdd = schema.indexOf("PREPARE stmt FROM @dr_cycle_add_plan_run_sequence");
+            int firstDrop = schema.indexOf("PREPARE stmt FROM @dr_cycle_drop_plan_sequence");
+            assertTrue(script + " must install replacement indexes before dropping the legacy ones",
+                    schema.indexOf("PREPARE stmt FROM @dr_cycle_add_plan_sequence") < lastAdd && lastAdd < firstDrop);
+        }
+    }
+
     private void assertContainsTable(String schema, String table) {
         assertTrue("Schema is missing table " + table,
                 schema.contains("CREATE TABLE `cloud`.`" + table + "`")

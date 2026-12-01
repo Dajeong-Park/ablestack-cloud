@@ -18,12 +18,16 @@
 -->
 <template>
   <a-spin :spinning="loading">
-    <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
+    <a-alert v-if="loadError" type="warning" show-icon class="cross-dr-detail-warning" :message="loadError">
+      <template #description>
+        <span v-if="listLastUpdated">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(new Date(listLastUpdated).toISOString()) }) }}</span>
+      </template>
+    </a-alert>
     <div class="cross-dr-tab-toolbar">
       <dr-checkpoint-manager :planId="planId" />
-      <a-button size="small" @click="fetchData">
+      <a-button size="small" :loading="loading || !!listRefreshing" @click="fetchData">
         <template #icon><ReloadOutlined /></template>
-        {{ $t('label.refresh') }}
+        {{ $t(loadError ? 'label.retry' : 'label.refresh') }}
       </a-button>
     </div>
     <a-alert
@@ -32,6 +36,7 @@
       class="cross-dr-checkpoint-note"
       :message="$t('message.dr.sync.checkpoint.help')" />
     <a-table
+      v-if="!loadError || listLastUpdated"
       size="small"
       :columns="columns"
       :dataSource="checkpoints"
@@ -79,12 +84,14 @@ export default {
   name: 'DrSyncCheckpointsTab',
   components: { DrStatusPill, DrCheckpointManager },
   props: {
-    planId: { type: String, required: true }
+    planId: { type: String, required: true },
+    refreshKey: { type: Number, default: 0 }
   },
   data () {
     return {
       loading: false,
       checkpoints: [],
+      loadError: '',
       byteColumns: ['changedbytes', 'sourcereadbytes', 'targetwrittenbytes', 'transferpayloadbytes', 'throughputbps'],
       columns: [
         { key: 'checkpointsequence', title: this.$t('label.dr.checkpoint.sequence'), dataIndex: 'checkpointsequence' },
@@ -110,7 +117,15 @@ export default {
     }
   },
   watch: {
-    planId () { this.fetchData() }
+    planId () {
+      this.checkpoints = []
+      this.loadError = ''
+      this.listLastUpdated = null
+      this.fetchData()
+    },
+    refreshKey () {
+      this.fetchData()
+    }
   },
   created () { this.fetchData() },
   methods: {
@@ -130,6 +145,7 @@ export default {
       const request = hasNewApi ? listDrSyncCheckpoints : listDrRestorePoints
       return request({ planid: this.planId }).then(result => {
         if (!this.isListRequestCurrent('fetchData', listRequest)) return
+        this.loadError = ''
         this.checkpoints = (result.items || []).map(item => ({
           ...item,
           transferratio: this.transferRatio(item)
@@ -138,7 +154,7 @@ export default {
         if (!this.isListRequestCurrent('fetchData', listRequest)) return
         listRequest.failed = true
         this.listRefreshFailed = true
-        if (!listRequest.loaded) this.$notifyError(error)
+        this.loadError = error?.response?.data?.errorresponse?.errortext || error?.message || this.$t('message.error')
       }).finally(() => {
         if (!this.isListRequestCurrent('fetchData', listRequest)) return
         this.loading = false

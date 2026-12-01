@@ -41,10 +41,14 @@ public class GetDrFailbackPreflightCmd extends BaseCmd {
             required = true, description = "the DR plan ID")
     private Long planId;
 
+    @Parameter(name = "refreshsitehealth", type = CommandType.BOOLEAN,
+            description = "check current connectivity for the registered failback sites")
+    private Boolean refreshSiteHealth;
+
     @Override
     public void execute() {
         DrFailbackPreflightResponse response = DrFailbackPreflightResponse.from(
-                drFailbackPreflightService.validate(planId));
+                drFailbackPreflightService.validate(planId, Boolean.TRUE.equals(refreshSiteHealth)));
         response.setResponseName(getCommandName());
         setResponseObject(response);
     }

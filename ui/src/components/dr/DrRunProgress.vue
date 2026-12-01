@@ -114,7 +114,10 @@
 <script>
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import {
+  drOperationErrorCode,
   drOperationProgress,
+  drOperationStep,
+  drOperationStepText,
   drStateProgress,
   drTransferPercent,
   drTransferWorkflowProgress,
@@ -149,6 +152,7 @@ export default {
     metaFields () {
       return [
         { label: this.$t('label.dr.current.step'), value: this.currentStepText },
+        { label: this.$t('label.dr.runtime.step'), value: this.engineStepText },
         { label: this.$t('label.dr.runtime.state'), value: this.run.runtimestate },
         { label: this.$t('label.dr.test.session.state'), value: this.run.testsessionstate },
         { label: this.$t('label.dr.boot.validation.mode'), value: this.run.testbootvalidationmode },
@@ -161,13 +165,11 @@ export default {
       ].filter(item => item.value)
     },
     currentStepText () {
-      if (this.run.testsessionstate === 'CLOUD_VM_VALIDATING') return this.$t('message.dr.test.failover.boot.validating')
-      const step = String(this.run.runtimestep || this.run.currentstep || '')
-      const normalized = step.trim().toUpperCase().replace(/_/g, '-')
-      if (normalized.includes('REMOTE-SOURCE-PROTECTION-RESUME')) {
-        return this.$t('label.dr.failback.protection.resume.verifying')
-      }
-      return step
+      return drOperationStepText(this.run, this.$t)
+    },
+    engineStepText () {
+      const engine = String(this.run.runtimestep || '').trim()
+      return engine !== drOperationStep(this.run) ? engine : ''
     },
     retryMeta () {
       if (this.run.testsessionstate === 'CLOUD_VM_VALIDATING') return ''
@@ -246,7 +248,7 @@ export default {
       const runType = String(this.run.runtype || this.run.runType || '').toUpperCase()
       const state = String(this.run.state || '').toUpperCase()
       if (runType !== 'FAILBACK' || ['SUCCEEDED', 'FAILED', 'CANCELED'].includes(state)) return ''
-      const step = String(this.run.runtimestep || this.run.currentstep || '').toUpperCase().replace(/_/g, '-')
+      const step = drOperationStep(this.run).toUpperCase().replace(/_/g, '-')
       if (step.includes('REMOTE-SOURCE-PROTECTION-RESUME') || step === 'PROTECTION-RESUMING') {
         return this.$t('message.dr.failback.protection.resume.verifying')
       }
@@ -256,9 +258,7 @@ export default {
       return this.failureText || this.errorCode
     },
     errorCode () {
-      const runFailed = String(this.run.state || '').toUpperCase() === 'FAILED'
-      const code = this.run.runtimeerrorcode || (runFailed ? this.run.errorcode : null)
-      return code || ''
+      return drOperationErrorCode(this.run)
     },
     failureText () {
       const code = this.errorCode

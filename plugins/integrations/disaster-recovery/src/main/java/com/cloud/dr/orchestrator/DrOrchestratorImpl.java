@@ -17,8 +17,11 @@
 package com.cloud.dr.orchestrator;
 
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import javax.inject.Inject;
 
@@ -38,6 +41,12 @@ import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.dao.DrFailbackSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.DrReplicaVO;
+import com.cloud.dr.DrVmOperationLocks;
+import com.cloud.dr.dao.DrReplicaDao;
+import com.cloud.dr.dao.DrReplicaDiskDao;
+import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.dr.dao.DrTargetResourceClaimDao;
 import com.cloud.dr.dao.DrRunStepDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -58,6 +67,12 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
     @Inject
     private DrRunDao drRunDao;
     @Inject
+    private DrReplicaDao drReplicaDao;
+    @Inject
+    private DrTargetResourceClaimDao drTargetResourceClaimDao;
+    @Inject private DrReplicaDiskDao drReplicaDiskDao;
+    @Inject private VMInstanceDao vmInstanceDao;
+    @Inject
     private DrRunStepDao drRunStepDao;
     @Inject
     private DrEventDao drEventDao;
@@ -77,6 +92,46 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
     public DrRunVO createRun(final long planId, final String runType, final String idempotencyKey, final Long requestedByUserId, final Long asyncJobId,
             final String requestJson) {
         validateRequestContainsNoSecrets(runType, requestJson);
+        DrPlanVO plan = requirePlan(planId);
+        Set<Long> vms = new HashSet<>();
+        Set<Long> volumes = new HashSet<>();
+        if (plan.getSourceVmId() != null) {
+            vms.add(plan.getSourceVmId());
+        } else if (StringUtils.isNotBlank(plan.getSourceExternalRef())
+                && DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection())) {
+            var source = vmInstanceDao.findByUuid(plan.getSourceExternalRef());
+            if (source != null) {
+                vms.add(source.getId());
+            }
+        }
+        for (DrReplicaVO replica : drReplicaDao.listActiveByPlanId(planId)) {
+            if (replica.getTargetVmId() != null) {
+                vms.add(replica.getTargetVmId());
+            }
+            drReplicaDiskDao.listActiveByReplicaId(replica.getId()).forEach(disk -> {
+                if (disk.getTargetVolumeId() != null) {
+                    volumes.add(disk.getTargetVolumeId());
+                }
+                if (plan.getSourceVmId() != null && disk.getSourceVolumeId() != null) {
+                    volumes.add(disk.getSourceVolumeId());
+                }
+            });
+        }
+        drTargetResourceClaimDao.listActiveByPlanId(planId).forEach(claim -> {
+            if (claim.getResourceId() != null) {
+                if ("VM".equals(claim.getResourceType())) {
+                    vms.add(claim.getResourceId());
+                } else if ("VOLUME".equals(claim.getResourceType())) {
+                    volumes.add(claim.getResourceId());
+                }
+            }
+        });
+        try (var guard = DrVmOperationLocks.lockResources(vms, volumes)) {
+            return persistRun(planId, runType, idempotencyKey, requestedByUserId, asyncJobId, requestJson);
+        }
+    }
+
+    private DrRunVO persistRun(long planId, String runType, String idempotencyKey, Long requestedByUserId, Long asyncJobId, String requestJson) {
         return Transaction.execute(new TransactionCallback<DrRunVO>() {
             @Override
             public DrRunVO doInTransaction(TransactionStatus status) {

@@ -18,10 +18,15 @@
 package com.cloud.dr;
 
 import java.util.Collections;
+import java.util.Date;
+import java.util.Map;
 
 import org.apache.cloudstack.api.response.dr.DrVmPlanAssociationResponse;
 import org.apache.cloudstack.api.response.dr.DrVmProtectionViewResponse;
+import org.apache.cloudstack.context.CallContext;
+import org.junit.After;
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
@@ -31,14 +36,23 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrPlanRuntimeDao;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.dao.DrReplicaDao;
+import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.dao.DrTestSessionDao;
+import com.cloud.dr.dao.DrTargetResourceClaimDao;
+import com.cloud.exception.PermissionDeniedException;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
+import com.cloud.user.User;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.UserVmDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 
-@RunWith(MockitoJUnitRunner.class)
+@RunWith(MockitoJUnitRunner.Silent.class)
 public class DrVmProtectionViewServiceImplTest {
     private static final long VM_ID = 42L;
     private static final long PLAN_ID = 71L;
@@ -50,7 +64,75 @@ public class DrVmProtectionViewServiceImplTest {
     @Mock private DrPlanRuntimeDao drPlanRuntimeDao;
     @Mock private DrRunDao drRunDao;
     @Mock private DrSiteDao drSiteDao;
+    @Mock private AccountManager accountManager;
+    @Mock private Account account;
+    @Mock private DrRestorePointDao drRestorePointDao;
+    @Mock private DrTargetResourceClaimDao drTargetResourceClaimDao;
+    @Mock private DrVmOperationPolicy drVmOperationPolicy;
+    @Mock private DrVolumeOperationPolicy drVolumeOperationPolicy;
+    @Mock private VMInstanceDetailsDao vmDetailsDao;
+    @Mock private VolumeDao volumeDao;
     @InjectMocks private DrVmProtectionViewServiceImpl service;
+
+    @Before
+    public void registerCaller() {
+        CallContext.register(Mockito.mock(User.class), account);
+    }
+
+    @After
+    public void unregisterCaller() {
+        CallContext.unregister();
+    }
+
+    @Test
+    public void rejectsVmAccessDenialsBeforeReadingPlanData() {
+        UserVmVO vm = vm("vm-42", "private");
+        Mockito.when(userVmDao.findById(VM_ID)).thenReturn(vm);
+        Mockito.doThrow(new PermissionDeniedException("unavailable")).when(accountManager).checkAccess(account, null, true, vm);
+
+        Assert.assertThrows(PermissionDeniedException.class, () -> service.getView(VM_ID));
+        Mockito.verifyNoInteractions(drPlanDao, drReplicaDao, vmDetailsDao);
+    }
+
+    @Test
+    public void showsForeignControllerWithoutLinkingThePlanLocally() {
+        UserVmVO vm = vm("vm-42", "remote");
+        Mockito.when(userVmDao.findById(VM_ID)).thenReturn(vm);
+        Mockito.when(vmDetailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + "286674d7-80e1-418b-8925-4742bad20552",
+                DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+
+        DrVmPlanAssociationResponse association = service.getView(VM_ID).getAssociations().get(0);
+        Assert.assertFalse(association.isLocalPlan());
+        Assert.assertEquals("PROTECTED", association.getProtectionState());
+        Assert.assertEquals("UNKNOWN", association.getAuthorityRole());
+        Assert.assertNull(association.getCheckpointSequence());
+    }
+
+    @Test
+    public void releasedTargetRequiresCompletedReleaseAndMatchingClaim() {
+        UserVmVO vm = vm("vm-42", "retained");
+        Mockito.when(userVmDao.findById(VM_ID)).thenReturn(vm);
+        DrTargetResourceClaimVO claim = Mockito.mock(DrTargetResourceClaimVO.class);
+        Mockito.when(claim.getPlanId()).thenReturn(PLAN_ID);
+        Mockito.when(claim.getResourceUuid()).thenReturn("vm-42");
+        Mockito.when(drTargetResourceClaimDao.findLatestVmClaim("vm-42")).thenReturn(claim);
+        DrPlanVO plan = plan("plan-71", VM_ID + 1, "TARGET");
+        Mockito.when(plan.getState()).thenReturn(DrConstants.PLAN_STATE_UNPROTECTED);
+        Mockito.when(plan.getAdminState()).thenReturn(DrConstants.ADMIN_STATE_DISABLED);
+        Mockito.when(drPlanDao.findById(PLAN_ID)).thenReturn(plan);
+        DrRunVO run = new DrRunVO(PLAN_ID, DrConstants.RUN_TYPE_RELEASE);
+        run.setState(DrConstants.RUN_STATE_SUCCEEDED);
+        run.setCompleted(new Date());
+        Mockito.when(drRunDao.findLatestByPlanId(PLAN_ID)).thenReturn(run);
+
+        DrVmPlanAssociationResponse association = service.getView(VM_ID).getAssociations().get(0);
+        Assert.assertTrue(association.isLocalPlan());
+        Assert.assertEquals("RELEASED", association.getAuthorityRole());
+        Assert.assertEquals("RELEASED", association.getProtectionState());
+        Assert.assertNull(association.getCheckpointSequence());
+        Mockito.verifyNoInteractions(drRestorePointDao);
+    }
 
     @Test
     public void returnsNotManagedHereWithoutRemoteFallback() {
@@ -87,6 +169,9 @@ public class DrVmProtectionViewServiceImplTest {
         Mockito.when(drTestSessionDao.listActiveByTargetVmId(VM_ID)).thenReturn(Collections.emptyList());
         Mockito.when(drPlanDao.findById(PLAN_ID)).thenReturn(plan);
         Mockito.when(drPlanRuntimeDao.findByPlanId(PLAN_ID)).thenReturn(null);
+        DrRestorePointVO point = Mockito.mock(DrRestorePointVO.class);
+        Mockito.when(point.getCheckpointSequence()).thenReturn(12L);
+        Mockito.when(drRestorePointDao.findLatestTargetReadyByPlanId(PLAN_ID)).thenReturn(point);
         Mockito.when(drRunDao.findLatestByPlanId(PLAN_ID)).thenReturn(null);
         Mockito.when(drSiteDao.findById(10L)).thenReturn(sourceSite);
         Mockito.when(drSiteDao.findById(20L)).thenReturn(targetSite);
@@ -102,6 +187,7 @@ public class DrVmProtectionViewServiceImplTest {
         Assert.assertEquals("source-vm-uuid", association.getSourceVmId());
         Assert.assertEquals("target-vm-uuid", association.getTargetVmId());
         Assert.assertEquals("UNKNOWN", association.getProjectionState());
+        Assert.assertEquals(Long.valueOf(12L), association.getCheckpointSequence());
         Mockito.verify(userVmDao, Mockito.never()).findById(VM_ID + 1);
     }
 
@@ -157,6 +243,7 @@ public class DrVmProtectionViewServiceImplTest {
     private UserVmVO vm(String uuid, String name) {
         UserVmVO vm = Mockito.mock(UserVmVO.class);
         Mockito.when(vm.getUuid()).thenReturn(uuid);
+        Mockito.when(vm.getId()).thenReturn(VM_ID);
         Mockito.when(vm.getDisplayName()).thenReturn(name);
         return vm;
     }

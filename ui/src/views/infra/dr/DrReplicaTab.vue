@@ -40,7 +40,7 @@
           <dr-status-pill :status="text" />
         </template>
         <template v-else-if="column.key === 'targetvmname'">
-          <router-link v-if="record.targetvmid" :to="{ path: '/vm/' + record.targetvmid }">{{ text || record.targetvmid }}</router-link>
+          <router-link v-if="record.targetvmid" :to="{ path: '/vm/' + record.targetvmid, query: { tab: 'drplans' } }">{{ text || record.targetvmid }}</router-link>
           <span v-else>{{ text || '-' }}</span>
         </template>
       </template>
