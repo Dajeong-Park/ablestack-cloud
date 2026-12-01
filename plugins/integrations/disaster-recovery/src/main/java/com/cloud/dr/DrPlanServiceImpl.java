@@ -34,6 +34,7 @@ import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrSiteDao;
+import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -367,6 +368,12 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         eligibility.put("releaseProtection", enabled && !activeRun && hasEngine && ftctlDrPlan && ftctlDrControlReady && ftctlDrReleaseReady);
         eligibility.put("migrationOnly", vmwarePhase1 || v2kPlan);
         eligibility.put("cancelRun", activeRun);
+        boolean nutanixPlan = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
+        if (nutanixPlan) {
+            for (String action : List.of("testFailover", "stopTestFailover", "failover", "disasterFailover", "failback", "reprotect")) {
+                eligibility.put(action, false);
+            }
+        }
         if (capabilitySnapshot != null) {
             for (String action : new String[] {"sync", "recoverSync", "pauseSync", "resumeSync",
                     "testFailover", "stopTestFailover", "failover", "failback", "reprotect",
@@ -401,6 +408,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         context.sourceAuthority = sourceAuthority;
         context.targetAuthority = failedOver || targetActive;
         context.v2kPlan = v2kPlan;
+        context.nutanixPlan = nutanixPlan;
         context.legacyFtctlPlan = legacyFtctlPlan;
         context.ftctlDrPlan = ftctlDrPlan;
         context.syncPausable = syncPausable;
@@ -632,11 +640,16 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         String direction = StringUtils.upperCase(plan.getDirection());
         String engineType = StringUtils.upperCase(StringUtils.defaultIfBlank(plan.getEngineType(), plan.getEngineBindingType()));
         if (!StringUtils.equalsAny(direction, DrConstants.DIRECTION_KVM_TO_KVM, DrConstants.DIRECTION_KVM_TO_VMWARE,
-                DrConstants.DIRECTION_VMWARE_TO_VMWARE, DrConstants.DIRECTION_VMWARE_TO_KVM)) {
+                DrConstants.DIRECTION_VMWARE_TO_VMWARE, DrConstants.DIRECTION_VMWARE_TO_KVM, DrConstants.DIRECTION_NUTANIX_TO_KVM)) {
             throw new InvalidParameterValueException("Unsupported DR plan direction: " + plan.getDirection());
         }
 
         validateSiteHypervisor(direction, sourceSite, targetSite);
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equals(direction)
+                && (!DrNutanixInventoryClient.supports(sourceSite) || plan.getSourceVmId() != null
+                        || StringUtils.isBlank(plan.getSourceExternalRef()) || !DrConstants.ENGINE_TYPE_FTCTL_DR.equals(engineType))) {
+            throw new InvalidParameterValueException("Nutanix DR requires a Prism AHV workload reference and the FTCTL_DR engine");
+        }
         if (StringUtils.equals(engineType, DrConstants.ENGINE_TYPE_FTCTL)
                 && !StringUtils.equals(direction, DrConstants.DIRECTION_KVM_TO_KVM)) {
             throw new InvalidParameterValueException("FTCTL DR plans support only " + DrConstants.DIRECTION_KVM_TO_KVM);

@@ -28,6 +28,7 @@ class DrPlanActionAvailabilityContext {
     boolean sourceAuthority;
     boolean targetAuthority;
     boolean v2kPlan;
+    boolean nutanixPlan;
     boolean legacyFtctlPlan;
     boolean ftctlDrPlan;
     boolean syncPausable;

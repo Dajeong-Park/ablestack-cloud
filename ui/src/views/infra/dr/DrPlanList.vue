@@ -469,7 +469,7 @@
               optionFilterProp="label"
               :placeholder="$t('message.dr.plan.target.site.placeholder')"
               @change="changeTargetSite">
-              <a-select-option v-for="site in sites" :key="site.id" :value="site.id" :label="site.name">{{ site.name }}</a-select-option>
+              <a-select-option v-for="site in targetSiteOptions" :key="site.id" :value="site.id" :label="site.name">{{ site.name }}</a-select-option>
             </a-select>
           </a-form-item>
               </a-col>
@@ -1458,7 +1458,7 @@ export default {
       inventoryBlockingReasons: [],
       inventoryWarnings: [],
       planSectionActiveKeys: [...DEFAULT_DR_PLAN_ACTIVE_SECTIONS],
-      directions: ['KVM_TO_KVM', 'KVM_TO_VMWARE', 'VMWARE_TO_VMWARE', 'VMWARE_TO_KVM'],
+      directions: ['KVM_TO_KVM', 'KVM_TO_VMWARE', 'VMWARE_TO_VMWARE', 'VMWARE_TO_KVM', 'NUTANIX_TO_KVM'],
       engineOptions: [
         { value: 'FTCTL_DR', label: 'label.dr.engine.ftctl.dr' },
         { value: 'FTCTL', label: 'label.dr.engine.ftctl' },
@@ -1640,6 +1640,10 @@ export default {
       return this.inventoryBlockingReasons.map(reason => reason === 'TARGET_SITE_ZONE_REQUIRED'
         ? this.$t('message.dr.plan.inventory.target.zone.required')
         : reason)
+    },
+    targetSiteOptions () {
+      return this.sites.filter(site => site.sitetype !== 'NUTANIX_DIRECT' &&
+        (this.selectedSourceSite.sitetype !== 'NUTANIX_DIRECT' || site.sitetype === 'MOLD_KVM'))
     },
     directionUsesVmwareTarget () {
       return String(this.createForm.direction || '').toUpperCase().endsWith('_VMWARE')
@@ -2194,6 +2198,9 @@ export default {
       this.onCreateEngineChange(this.createForm.enginetype)
     },
     directionForSites (sourceSite, targetSite) {
+      if (sourceSite?.sitetype === 'NUTANIX_DIRECT') {
+        return targetSite?.sitetype === 'MOLD_KVM' ? 'NUTANIX_TO_KVM' : undefined
+      }
       const sourceVmware = this.isVmwareSite(sourceSite)
       const targetVmware = this.isVmwareSite(targetSite)
       if (sourceVmware && targetVmware) return 'VMWARE_TO_VMWARE'
@@ -2386,6 +2393,7 @@ export default {
     },
     sourceDiskPath (disk) {
       const details = (disk && disk.detailsObject) || {}
+      if (this.createForm.direction === 'NUTANIX_TO_KVM') return details.diskRef || ''
       return details.path || details.vmdkFile || details.backingFile || disk.description || ''
     },
     sourceDiskType (disk) {
@@ -2395,6 +2403,7 @@ export default {
     },
     sourceDiskFormat (disk) {
       const details = (disk && disk.detailsObject) || {}
+      if (this.createForm.direction === 'NUTANIX_TO_KVM') return 'raw'
       return resolveDrSourceDiskFormat(details, this.sourceDiskPath(disk), this.directionUsesKvmSource)
     },
     sourceDiskRef (disk, index) {
@@ -3015,7 +3024,8 @@ export default {
         KVM_TO_KVM: 'label.dr.direction.kvm.to.kvm',
         KVM_TO_VMWARE: 'label.dr.direction.kvm.to.vmware',
         VMWARE_TO_VMWARE: 'label.dr.direction.vmware.to.vmware',
-        VMWARE_TO_KVM: 'label.dr.direction.vmware.to.kvm'
+        VMWARE_TO_KVM: 'label.dr.direction.vmware.to.kvm',
+        NUTANIX_TO_KVM: 'label.dr.direction.nutanix.to.kvm'
       }[direction] || direction || '-'
     },
     engineLabel (engineType) {
@@ -3405,7 +3415,7 @@ export default {
         if (incompleteDisk) {
           return this.planValidationMessage('diskmappingsjson', this.$t('message.dr.plan.validation.disk.mapping'))
         }
-        if (String(this.createForm.direction || '').toUpperCase() === 'VMWARE_TO_KVM') {
+        if (['VMWARE_TO_KVM', 'NUTANIX_TO_KVM'].includes(String(this.createForm.direction || '').toUpperCase())) {
           const unresolvedDisk = this.diskMappingRows.find(row => !this.normalizeDiskSizeBytes(row.capacityBytes || row.sizeBytes))
           if (unresolvedDisk) {
             return this.planValidationMessage('sourceDiskSize', this.$t('message.dr.plan.validation.source.disk.size'))

@@ -41,6 +41,7 @@ import com.cloud.agent.api.FtctlDrStatusCommand;
 import com.cloud.agent.api.FtctlDrReversePreflightAnswer;
 import com.cloud.agent.api.FtctlDrReversePreflightCommand;
 import com.cloud.dr.DrConstants;
+import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.dr.DrFailbackPreflightResult;
 import com.cloud.dr.DrFailbackPreflightService;
 import com.cloud.dr.DrPlanVO;
@@ -152,9 +153,15 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
         String direction = StringUtils.upperCase(plan.getDirection(), Locale.ROOT);
         if (!StringUtils.equalsAny(direction, DrConstants.DIRECTION_KVM_TO_KVM, DrConstants.DIRECTION_KVM_TO_VMWARE,
-                DrConstants.DIRECTION_VMWARE_TO_VMWARE, DrConstants.DIRECTION_VMWARE_TO_KVM)) {
+                DrConstants.DIRECTION_VMWARE_TO_VMWARE, DrConstants.DIRECTION_VMWARE_TO_KVM, DrConstants.DIRECTION_NUTANIX_TO_KVM)) {
             return DrAdapterResult.failure(DrConstants.ERROR_ENGINE_UNSUPPORTED,
                     "FTCTL_DR does not support direction " + plan.getDirection(), GSON.toJson(buildValidationDetails(plan)));
+        }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equals(direction)
+                && (drSiteDao == null || drSiteCredentialService == null
+                        || !drSiteCredentialService.hasUsableCredential(drSiteDao.findById(plan.getSourceSiteId())))) {
+            return DrAdapterResult.failure(DrConstants.ERROR_CREDENTIAL_INVALID,
+                    "Prism credentials are required for the Nutanix source site", GSON.toJson(buildValidationDetails(plan)));
         }
         DrAdapterResult credentialResult = validateVmwareCredentials(plan, direction);
         if (credentialResult != null) {
@@ -246,6 +253,16 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         if (action == null) {
             String message = "DR run type " + context.getRun().getRunType() + " is not supported by FTCTL_DR";
             return DrAdapterResult.failure(DrConstants.ERROR_ACTION_UNSUPPORTED, message, GSON.toJson(buildExecutionDetails(context, null, null)));
+        }
+
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())
+                && (action == FtctlDrActionCommand.Action.TEST_PREPARE
+                        || action == FtctlDrActionCommand.Action.TEST_CLEANUP
+                        || action == FtctlDrActionCommand.Action.FAILOVER
+                        || action == FtctlDrActionCommand.Action.FAILBACK
+                        || action == FtctlDrActionCommand.Action.REPROTECT)) {
+            return DrAdapterResult.failure(DrConstants.ERROR_ACTION_UNSUPPORTED,
+                    "This Nutanix DR action is not supported", GSON.toJson(buildExecutionDetails(context, action, null)));
         }
 
         Long coordinatorHostId = resolveCoordinatorHostId(context.getPlan(), context.getRun());
@@ -1246,6 +1263,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                         || action == FtctlDrActionCommand.Action.FAILOVER)) {
             requiredFeatures.add("dr-site-agent-rbd-transport-v1");
         }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())) {
+            requiredFeatures.add("dr-nutanix-snapshot-nfs-full-seed-v1");
+        }
         command.setRequiredFeatures(requiredFeatures);
         try {
             Answer answer = dispatchesOnRemoteSource(context.getPlan(), context.getRun(), action)
@@ -1589,6 +1609,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         if ("ABLESTACK".equalsIgnoreCase(firstString(profile.getAsJsonObject("target"), "provider"))) {
             request.addProperty("durableCheckpointProtocol", 1);
         }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            request.addProperty("maxCycles", 1);
+        }
         request.remove(DrRunTargetCompute.INPUT);
         profile.add("request", request);
         return GSON.toJson(profile);
@@ -1637,14 +1660,19 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         addIfNotBlank(endpoint, "hostUuid", firstString(hardware, "sourceHostUuid", "hostUuid"));
         addIfNotBlank(endpoint, "hostName", firstString(hardware, "sourceHostName", "hostName"));
         addIfNotBlank(endpoint, "instanceName", firstString(hardware, "instanceName"));
+        if (sourceSite != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            endpoint.addProperty("endpoint", DrNutanixInventoryClient.endpoint(sourceSite.getEndpoint()));
+        }
         return endpoint;
     }
 
     private JsonObject buildEndpoint(String direction, boolean source, DrSiteVO site, Long vmId, String externalRef) {
         JsonObject endpoint = new JsonObject();
         boolean vmware = source ? StringUtils.startsWith(direction, "VMWARE_") : StringUtils.endsWith(direction, "_VMWARE");
-        endpoint.addProperty("provider", vmware ? "VMWARE" : "ABLESTACK");
-        endpoint.addProperty("driver", vmware ? (source ? "VMWARE_CBT" : "VMWARE_VDDK") : (source ? "KVM_QMP" : "ABLESTACK"));
+        boolean nutanix = source && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(direction);
+        endpoint.addProperty("provider", nutanix ? DrConstants.PROVIDER_NUTANIX : vmware ? "VMWARE" : "ABLESTACK");
+        endpoint.addProperty("driver", nutanix ? "NUTANIX_SNAPSHOT_NFS"
+                : vmware ? (source ? "VMWARE_CBT" : "VMWARE_VDDK") : (source ? "KVM_QMP" : "ABLESTACK"));
         if (source && vmware) {
             JsonObject cbtPolicy = new JsonObject();
             cbtPolicy.addProperty("required", true);

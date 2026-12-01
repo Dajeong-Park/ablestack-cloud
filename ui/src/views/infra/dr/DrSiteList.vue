@@ -450,8 +450,23 @@
                 :placeholder="$t('message.dr.site.vcenter.password.placeholder')" />
             </a-form-item>
           </template>
+          <template v-else-if="usesPrismCredential">
+            <div class="cross-dr-form-section-title"><span>{{ $t('label.dr.site.connection.info') }}</span></div>
+            <a-form-item :label="$t('label.dr.prism.central.url')" :required="siteFormMode === 'create'">
+              <a-input v-model:value="createForm.prismcentralurl" placeholder="https://prism-central:9440" />
+            </a-form-item>
+            <a-form-item :label="$t('label.dr.prism.element.url')" :required="siteFormMode === 'create'">
+              <a-input v-model:value="createForm.prismelementurl" placeholder="https://prism-element:9440" />
+            </a-form-item>
+            <a-form-item :label="$t('label.username')" :required="siteFormMode === 'create'">
+              <a-input v-model:value="createForm.prismusername" autocomplete="username" />
+            </a-form-item>
+            <a-form-item :label="$t('label.password')" :required="siteFormMode === 'create'">
+              <a-input-password v-model:value="createForm.prismpassword" autocomplete="new-password" />
+            </a-form-item>
+          </template>
           <a-form-item
-            v-if="usesMoldCredential || usesVCenterCredential">
+            v-if="usesMoldCredential || usesVCenterCredential || usesPrismCredential">
             <template #label>
               <tooltip-label
                 :title="$t(tlsVerifyLabel)"
@@ -680,7 +695,7 @@ export default {
       return ['hypervisortype']
     },
     siteTypeFilters () {
-      return [...new Set(['MOLD_KVM', 'VMWARE_DIRECT', ...this.sites.map(site => site.sitetype).filter(Boolean)])]
+      return [...new Set(['MOLD_KVM', 'VMWARE_DIRECT', 'NUTANIX_DIRECT', ...this.sites.map(site => site.sitetype).filter(Boolean)])]
     },
     canViewHealthHistory () {
       return 'listDrSiteHealthChecks' in this.$store.getters.apis
@@ -690,6 +705,9 @@ export default {
     },
     usesVCenterCredential () {
       return this.createForm.sitetype === 'VMWARE_DIRECT'
+    },
+    usesPrismCredential () {
+      return this.createForm.sitetype === 'NUTANIX_DIRECT'
     },
     showCreateAdvancedSettings () {
       return this.usesMoldCredential
@@ -721,10 +739,12 @@ export default {
     siteTypeOptions () {
       return [
         { value: 'MOLD_KVM', label: 'label.dr.site.type.mold.kvm' },
-        { value: 'VMWARE_DIRECT', label: 'label.dr.site.type.vmware.direct' }
+        { value: 'VMWARE_DIRECT', label: 'label.dr.site.type.vmware.direct' },
+        { value: 'NUTANIX_DIRECT', label: 'label.dr.site.type.nutanix.direct' }
       ]
     },
     tlsVerifyLabel () {
+      if (this.usesPrismCredential) return 'label.dr.prism.tls.verify'
       return this.usesVCenterCredential ? 'label.dr.vcenter.tls.verify' : 'label.dr.mold.tls.verify'
     },
     columnSelectorColumns () {
@@ -959,6 +979,10 @@ export default {
         vcenterurl: '',
         vcenterusername: '',
         vcenterpassword: '',
+        prismcentralurl: '',
+        prismelementurl: '',
+        prismusername: '',
+        prismpassword: '',
         tlsverify: true,
         zoneid: undefined,
         zoneexternalid: undefined,
@@ -1061,7 +1085,8 @@ export default {
       return {
         MOLD_KVM: 'label.dr.site.type.mold.kvm',
         MOLD_VMWARE: 'label.dr.site.type.mold.vmware',
-        VMWARE_DIRECT: 'label.dr.site.type.vmware.direct'
+        VMWARE_DIRECT: 'label.dr.site.type.vmware.direct',
+        NUTANIX_DIRECT: 'label.dr.site.type.nutanix.direct'
       }[siteType] || siteType || '-'
     },
     credentialSummary (site) {
@@ -1161,6 +1186,10 @@ export default {
     changeCreateSiteType (siteType) {
       this.createForm.hypervisortype = this.resolveHypervisorType(siteType)
       this.createForm.endpoint = ''
+      this.createForm.prismcentralurl = ''
+      this.createForm.prismelementurl = ''
+      this.createForm.prismusername = ''
+      this.createForm.prismpassword = ''
       this.resetSiteInventory()
       if (siteType === 'VMWARE_DIRECT') {
         this.createForm.moldapiurl = ''
@@ -1423,6 +1452,14 @@ export default {
         payload.tlsverify = this.createForm.tlsverify
         payload.endpoint = this.createForm.vcenterurl
       }
+      if (this.usesPrismCredential && this.shouldSubmitCredential(['prismcentralurl', 'prismelementurl', 'prismusername', 'prismpassword'])) {
+        payload.credentialtype = 'PRISM'
+        payload.prismcentralurl = this.createForm.prismcentralurl.trim()
+        payload.endpoint = this.createForm.prismelementurl.trim()
+        payload.prismusername = this.createForm.prismusername.trim()
+        payload.prismpassword = this.createForm.prismpassword
+        payload.tlsverify = this.createForm.tlsverify
+      }
       return this.compactPayload(payload)
     },
     validateSiteForm () {
@@ -1465,9 +1502,20 @@ export default {
         }
         return ''
       }
+      if (this.usesPrismCredential) {
+        const fields = ['prismcentralurl', 'prismelementurl', 'prismusername', 'prismpassword']
+        const enteringCredentials = this.siteFormMode === 'create' || !this.hasNoCredentialValues(fields)
+        if (enteringCredentials && !this.hasAllCredentialValues(fields)) {
+          return this.$t('message.dr.site.validation.prism.credentials')
+        }
+        if (enteringCredentials && ![this.createForm.prismcentralurl, this.createForm.prismelementurl].every(url => /^https:\/\//i.test(url.trim()) && this.isHttpUrl(url))) {
+          return this.$t('message.dr.site.validation.prism.https')
+        }
+      }
       return ''
     },
     resolveHypervisorType (siteType) {
+      if (siteType === 'NUTANIX_DIRECT') return 'AHV'
       return siteType === 'MOLD_KVM' ? 'KVM' : 'VMWARE'
     },
     hasAllCredentialValues (fields) {
