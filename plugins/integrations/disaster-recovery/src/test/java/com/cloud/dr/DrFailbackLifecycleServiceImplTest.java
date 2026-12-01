@@ -244,9 +244,13 @@ public class DrFailbackLifecycleServiceImplTest {
 
     @Test
     public void remoteKvmFailbackRestoresForwardExportBeforeAuthorityCommit() {
+        Mockito.when(drPlanOwnedTransportService.supports(plan)).thenReturn(true);
+        Mockito.when(ftctlDrUnifiedActionAdapterProvider.get()).thenReturn(ftctlDrUnifiedActionAdapter);
+        Mockito.when(ftctlDrUnifiedActionAdapter.buildForwardExportRecoveryProfile(plan, run)).thenReturn("current plan profile");
+
         service.restoreForwardPlanOwnedExport(plan, run);
 
-        Mockito.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, null);
+        Mockito.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, "current plan profile");
     }
 
     @Test
@@ -255,9 +259,12 @@ public class DrFailbackLifecycleServiceImplTest {
         plan.setSourceExternalRef("remote-source-vm");
         Mockito.when(drPlanOwnedTransportService.supports(plan)).thenReturn(true);
 
+        Mockito.when(ftctlDrUnifiedActionAdapterProvider.get()).thenReturn(ftctlDrUnifiedActionAdapter);
+        Mockito.when(ftctlDrUnifiedActionAdapter.buildForwardExportRecoveryProfile(plan, run)).thenReturn("current plan profile");
+
         service.ensureForwardPlanOwnedExportForProtectionResume(plan, run);
 
-        Mockito.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, null);
+        Mockito.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, "current plan profile");
     }
 
     @Test
@@ -328,7 +335,9 @@ public class DrFailbackLifecycleServiceImplTest {
     public void rollbackStopsForwardExportBeforeTargetRecovery() {
         service.stopForwardPlanOwnedExportForTargetRecovery(plan, run);
 
-        Mockito.verify(drPlanOwnedTransportService).stopForwardTargetExport(plan, run, null, null);
+        org.mockito.InOrder transport = Mockito.inOrder(drPlanOwnedTransportService);
+        transport.verify(drPlanOwnedTransportService).stopReverseTargetExport(plan, run);
+        transport.verify(drPlanOwnedTransportService).stopForwardTargetExport(plan, run, null, null);
     }
 
     @Test

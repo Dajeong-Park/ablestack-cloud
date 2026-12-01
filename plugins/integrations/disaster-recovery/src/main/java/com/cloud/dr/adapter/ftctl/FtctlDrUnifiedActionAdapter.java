@@ -810,6 +810,10 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         return GSON.toJson(profile);
     }
 
+    public String buildForwardExportRecoveryProfile(DrPlanVO plan, DrRunVO run) {
+        return buildProfileJson(plan, run, new JsonObject(), null, true);
+    }
+
     public FtctlDrActionAnswer resumeRemoteSourceProtection(DrPlanVO plan, DrRunVO run) {
         return resumeRemoteSourceProtection(plan, run, null, null);
     }

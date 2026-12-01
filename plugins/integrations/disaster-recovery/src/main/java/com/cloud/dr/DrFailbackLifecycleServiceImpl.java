@@ -765,15 +765,21 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     }
 
     void restoreForwardPlanOwnedExport(DrPlanVO plan, DrRunVO run) {
-        if (drPlanOwnedTransportService != null) {
-            drPlanOwnedTransportService.startForwardTargetExport(plan, run, null);
+        if (drPlanOwnedTransportService == null || !drPlanOwnedTransportService.supports(plan)) {
+            return;
         }
+        FtctlDrUnifiedActionAdapter adapter = ftctlDrUnifiedActionAdapterProvider != null
+                ? ftctlDrUnifiedActionAdapterProvider.get() : null;
+        if (adapter == null) {
+            throw new CloudRuntimeException("FTCTL adapter is unavailable for forward export recovery");
+        }
+        // The host-local profile might describe the reverse export on a shared worker.
+        String profileJson = adapter.buildForwardExportRecoveryProfile(plan, run);
+        drPlanOwnedTransportService.startForwardTargetExport(plan, run, profileJson);
     }
 
     void ensureForwardPlanOwnedExportForProtectionResume(DrPlanVO plan, DrRunVO run) {
-        if (drPlanOwnedTransportService != null && drPlanOwnedTransportService.supports(plan)) {
-            drPlanOwnedTransportService.startForwardTargetExport(plan, run, null);
-        }
+        restoreForwardPlanOwnedExport(plan, run);
     }
 
     void ensureRemoteSourceSchedulerResumedForProtectionResume(DrPlanVO plan, DrRunVO run,
@@ -953,6 +959,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
 
     void stopForwardPlanOwnedExportForTargetRecovery(DrPlanVO plan, DrRunVO run) {
         if (drPlanOwnedTransportService != null) {
+            drPlanOwnedTransportService.stopReverseTargetExport(plan, run);
             drPlanOwnedTransportService.stopForwardTargetExport(plan, run, null, null);
         }
     }
