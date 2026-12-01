@@ -17,27 +17,31 @@
 
 <template>
   <a-row :gutter="12" v-if="isPageAllowed">
-    <a-col :span="24" class="content-breadcrumb">
-      <a-card class="breadcrumb-card">
-        <a-col :md="24" style="display: flex">
-          <breadcrumb style="padding-top: 6px; padding-left: 8px" />
-          <a-button
-            style="margin-left: 12px; margin-top: 4px"
-            :loading="viewLoading"
-            size="small"
-            shape="round"
-            @click="fetchData()" >
-            <template #icon><reload-outlined /></template>
-            {{ $t('label.refresh') }}
-          </a-button>
-        </a-col>
+    <a-col v-if="!embedded" :span="24" class="content-breadcrumb">
+      <a-card class="breadcrumb-card breadcrumb-toolbar">
+        <div class="breadcrumb-toolbar-row">
+          <div class="breadcrumb-toolbar-path">
+            <breadcrumb>
+              <template #end>
+                <a-button
+                  :loading="viewLoading"
+                  size="small"
+                  shape="round"
+                  @click="fetchData()" >
+                  <template #icon><reload-outlined /></template>
+                  {{ $t('label.refresh') }}
+                </a-button>
+              </template>
+            </breadcrumb>
+          </div>
+        </div>
       </a-card>
     </a-col>
-    <a-col
-      :md="24">
+    <a-col :md="24">
       <div>
         <a-card>
           <a-alert
+            v-if="!fixedManagedPool"
             type="info"
             :showIcon="true"
             :message="$t('label.desc.import.unmanage.volume')"
@@ -46,18 +50,15 @@
               <span v-html="$t('message.desc.import.unmanage.volume')" />
             </template>
           </a-alert>
-          <br />
-          <a-row :gutter="12">
-            <!-- ------------ -->
-            <!-- TOP -->
-            <!-- ------------ -->
-            <a-card class="source-dest-card">
-              <template #title>
-                {{ $t('label.storagepool') }}
-              </template>
-              <a-col :md="24" :lg="48">
+          <br v-if="!fixedManagedPool" />
+          <a-row v-if="!fixedManagedPool" :gutter="12">
+            <a-col :span="24">
+              <a-card class="volume-storage-pool">
+                <template #title>
+                  {{ $t('label.storagepool') }}
+                </template>
                 <a-form
-                  style="min-width: 170px"
+                  class="volume-scope-form"
                   :ref="formRef"
                   :model="form"
                   :rules="rules"
@@ -92,7 +93,7 @@
                       :filterOption="(input, option) => {
                         return option.label.toLowerCase().indexOf(input.toLowerCase()) >= 0
                       }"
-                      @change="onSelectZoneId"
+                      @change="value => onSelectZoneId(value)"
                       :loading="optionLoading.zones"
                     >
                       <a-select-option v-for="zoneitem in zoneSelectOptions" :key="zoneitem.value" :label="zoneitem.label">
@@ -116,7 +117,7 @@
                       :filterOption="filterOption"
                       :options="podSelectOptions"
                       :loading="optionLoading.pods"
-                      @change="onSelectPodId"
+                      @change="value => onSelectPodId(value)"
                     ></a-select>
                   </a-form-item>
                   <a-form-item
@@ -131,7 +132,7 @@
                       :filterOption="filterOption"
                       :options="clusterSelectOptions"
                       :loading="optionLoading.clusters"
-                      @change="onSelectClusterId"
+                      @change="value => onSelectClusterId(value)"
                     ></a-select>
                   </a-form-item>
                   <a-form-item
@@ -150,7 +151,7 @@
                         :filterOption="filterOption"
                         :options="hostSelectOptions"
                         :loading="optionLoading.hosts"
-                        @change="onSelectHostId"
+                        @change="value => onSelectHostId(value)"
                       ></a-select>
                   </a-form-item>
                   <a-form-item
@@ -168,17 +169,21 @@
                         :filterOption="filterOption"
                         :options="poolSelectOptions"
                         :loading="optionLoading.pools"
-                        @change="onSelectPoolId"
+                        @change="value => onSelectPoolId(value)"
                       ></a-select>
                   </a-form-item>
                 </a-form>
-              </a-col>
-            </a-card>
+              </a-card>
+            </a-col>
           </a-row>
 
-          <a-row :gutter="12">
-            <a-col :md="24" :lg="12">
-              <a-card class="volumes-card">
+          <a-radio-group v-if="!fixedManagedPool" v-model:value="volumeList" class="volume-list-panels" button-style="solid" @change="fetchVolumes">
+            <a-radio-button v-if="canListUnmanaged" value="unmanaged">{{ $t('label.unmanaged.volumes') }}</a-radio-button>
+            <a-radio-button v-if="canListManaged" value="managed">{{ $t('label.managed.volumes') }}</a-radio-button>
+          </a-radio-group>
+          <a-row :gutter="[12, 16]" class="volume-list-panels">
+            <a-col v-if="canListUnmanaged" v-show="volumeList === 'unmanaged'" :span="24">
+              <a-card class="volumes-card unmanaged-volumes-card">
                 <template #title>
                   {{ $t('label.unmanaged.volumes') }}
                   <a-tooltip :title="$t('message.volumes.unmanaged')">
@@ -201,10 +206,12 @@
                     />
                   </span>
                 </template>
+                <a-alert v-if="unmanagedListError" type="error" show-icon :message="$t('message.request.failed')" />
                 <a-table
-                  class="volumes-card-table"
+                  class="workspace-table workspace-import-table volumes-card-table"
+                  v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.storagepool'), scope: JSON.stringify([page, pageSize]) }"
                   :loading="unmanagedVolumesLoading"
-                  :rowSelection="unmanagedVolumeSelection"
+                  :custom-row="unmanagedRow"
                   :rowKey="(record, index) => index"
                   :columns="unmanagedVolumesColumns"
                   :data-source="unmanagedVolumes"
@@ -212,10 +219,10 @@
                   size="middle"
                   :rowClassName="getRowClassName"
                 >
-                  <template #bodyCell="{ column, text }">
-                    <template v-if="column.key === 'state'">
-                      <status :text="text ? text : ''" displayText />
-                    </template>
+                  <template #bodyCell="{ column, text, record }">
+                    <template v-if="column.key === 'format'">{{ readableVolumeFormat(record) }}</template>
+                    <template v-else-if="column.key === 'allocated'">{{ isRbd(record) ? '—' : readableSize(text) }}</template>
+                    <template v-else-if="column.key === 'virtual'">{{ readableSize(text) }}</template>
                   </template>
                 </a-table>
                 <div class="volumes-card-footer">
@@ -237,7 +244,7 @@
                   <div :span="24" class="action-button-right">
                     <a-button
                       :loading="importUnmanagedVolumeLoading"
-                      :disabled="!(('importVolume' in $store.getters.apis) && unmanagedVolumesSelectedRowKeys.length > 0)"
+                      :disabled="!(('importVolume' in $store.getters.apis) && selectedImportVolume)"
                       type="primary"
                       @click="onImportVolumeAction">
                       <template #icon><import-outlined /></template>
@@ -247,7 +254,7 @@
                 </div>
               </a-card>
             </a-col>
-            <a-col :md="24" :lg="12">
+            <a-col v-if="canListManaged" v-show="volumeList === 'managed'" :span="24">
               <a-card class="volumes-card">
                 <template #title>
                   {{ $t('label.managed.volumes') }}
@@ -271,10 +278,12 @@
                     />
                   </span>
                 </template>
+                <a-alert v-if="managedListError" type="error" show-icon :message="$t('message.request.failed')" />
                 <a-table
-                  class="volumes-card-table"
+                  class="workspace-table workspace-import-table volumes-card-table"
+                  v-scroll-activity="{ selector: tableScrollSelector, label: $t('label.storagepool'), scope: JSON.stringify([page, pageSize]) }"
                   :loading="managedVolumesLoading"
-                  :rowSelection="managedVolumeSelection"
+                  :custom-row="managedRow"
                   :rowKey="(record, index) => index"
                   :columns="managedVolumesColumns"
                   :data-source="managedVolumes"
@@ -309,7 +318,8 @@
                   </a-pagination>
                   <div :span="24" class="action-button-right">
                     <a-button
-                      :disabled="!(('unmanageVolume' in $store.getters.apis) && managedVolumesSelectedRowKeys.length > 0)"
+                      :loading="unmanagePending"
+                      :disabled="!(('unmanageVolume' in $store.getters.apis) && releasableVolumes.length > 0)"
                       type="primary"
                       @click="onUnmanageVolumeAction">
                       <template #icon><disconnect-outlined /></template>
@@ -326,7 +336,8 @@
           v-if="showImportForm"
           :visible="showImportForm"
           :title="$t('label.import.volume')"
-          :closable="true"
+          :closable="!importUnmanagedVolumeLoading"
+          :keyboard="!importUnmanagedVolumeLoading"
           :maskClosable="false"
           :footer="null"
           :cancelText="$t('label.cancel')"
@@ -345,6 +356,10 @@
             v-ctrl-enter="handleSubmitImportVolumeForm"
             class="import-form"
           >
+            <a-descriptions v-if="selectedUnmanagedVolume" bordered size="small" :column="1">
+              <a-descriptions-item :label="$t('label.path')">{{ selectedUnmanagedVolume.path }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.format')">{{ readableVolumeFormat(selectedUnmanagedVolume) }}</a-descriptions-item>
+            </a-descriptions>
             <a-form-item
               name="name"
               ref="name"
@@ -361,18 +376,15 @@
                 v-model:value="importForm.selectedAccountType"
                 v-focus="true"
                 showSearch
-                optionFilterProp="value"
-                :filterOption="(input, option) => {
-                  return option.value.toLowerCase().indexOf(input.toLowerCase()) >= 0
-                }">
-                <a-select-option :value="null"></a-select-option>
-                <a-select-option :value="$t('label.account')">{{ $t('label.account') }}</a-select-option>
-                <a-select-option :value="$t('label.project')">{{ $t('label.project') }}</a-select-option>
+                optionFilterProp="label">
+                <a-select-option value="Current">{{ $t('label.current.account') }}</a-select-option>
+                <a-select-option value="Account" :label="$t('label.account')">{{ $t('label.account') }}</a-select-option>
+                <a-select-option value="Project" :label="$t('label.project')">{{ $t('label.project') }}</a-select-option>
               </a-select>
             </a-form-item>
 
             <a-form-item
-              v-if="importForm.selectedAccountType === $t('label.account') || importForm.selectedAccountType === $t('label.project')"
+              v-if="importForm.selectedAccountType === 'Account' || importForm.selectedAccountType === 'Project'"
               name="domain"
               ref="domain"
               :label="$t('label.domain')">
@@ -389,7 +401,7 @@
             </a-form-item>
 
             <a-form-item
-              v-if="importForm.selectedAccountType === $t('label.account')"
+              v-if="importForm.selectedAccountType === 'Account'"
               name="account"
               ref="account"
               :label="$t('label.account')">
@@ -407,7 +419,7 @@
             </a-form-item>
 
             <a-form-item
-              v-if="importForm.selectedAccountType === $t('label.project')"
+              v-if="importForm.selectedAccountType === 'Project'"
               name="project"
               ref="project"
               :label="$t('label.project')">
@@ -447,8 +459,8 @@
             </a-form-item>
 
             <div :span="24" class="action-button">
-              <a-button @click="onCloseImportVolumeForm">{{ $t('label.cancel') }}</a-button>
-              <a-button type="primary" ref="submit" @click="handleSubmitImportVolumeForm">{{ $t('label.ok') }}</a-button>
+              <a-button :disabled="importUnmanagedVolumeLoading" @click="onCloseImportVolumeForm">{{ $t('label.cancel') }}</a-button>
+              <a-button type="primary" ref="submit" :loading="importUnmanagedVolumeLoading" :disabled="!canSubmitVolume" @click="handleSubmitImportVolumeForm">{{ $t('label.ok') }}</a-button>
             </div>
           </a-form>
         </a-modal>
@@ -458,9 +470,13 @@
 </template>
 
 <script>
+import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
+import { selectableImportRow } from '@/utils/moldListSelection'
+import { restoreImportOptions } from '@/utils/importOptionNavigation'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import { importWorkspaceRequest } from '@/utils/importWorkspaceRequest'
 import _ from 'lodash'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import Status from '@/components/widgets/Status'
@@ -480,6 +496,13 @@ export default {
     InfiniteScrollSelect
   },
   name: 'ManageVolumes',
+  props: {
+    embedded: { type: Boolean, default: false },
+    workspace: Boolean,
+    fixedManagedPool: Object
+  },
+  emits: ['workspace-changed'],
+  directives: { scrollActivity },
   data () {
     const unmanagedVolumesColumns = [
       {
@@ -493,10 +516,12 @@ export default {
         dataIndex: 'format'
       },
       {
+        key: 'allocated',
         title: this.$t('label.size'),
         dataIndex: 'size'
       },
       {
+        key: 'virtual',
         title: this.$t('label.virtualsize'),
         dataIndex: 'virtualsize'
       }
@@ -589,16 +614,34 @@ export default {
       managedVolumesSelectedRowKeys: [],
       showImportForm: false,
       selectedUnmanagedVolume: null,
+      initialOptionsPending: false,
+      volumeList: 'unmanaged',
+      unmanagedListError: false,
+      managedListError: false,
+      unmanagePending: false,
+      optionRequestIds: {},
+      diskOfferingRequest: null,
       query: {}
     }
   },
   created () {
+    if (this.workspace) {
+      this.query = { ...this.$route.query }
+      if (['zone', 'cluster', 'host'].includes(this.query.scope)) this.poolscope = this.query.scope
+    }
     this.page.unmanaged = parseInt(this.$route.query.unmanagedpage || 1)
     this.page.managed = parseInt(this.$route.query.managedpage || 1)
+    if (!this.canListUnmanaged) this.volumeList = 'managed'
     this.initForm()
-    this.fetchData()
+    if (this.fixedManagedPool) {
+      this.poolId = this.fixedManagedPool.id
+      this.fetchManagedVolumes()
+    } else {
+      this.fetchData()
+    }
   },
   computed: {
+    tableScrollSelector () { return tableScrollSelector },
     isPageAllowed () {
       if (this.$route.meta.permission) {
         for (var apiName of this.$route.meta.permission) {
@@ -648,6 +691,22 @@ export default {
         isrecursive: false
       }
     },
+    canListUnmanaged () {
+      return !this.fixedManagedPool && 'listVolumesForImport' in this.$store.getters.apis
+    },
+    canListManaged () {
+      return 'listVolumes' in this.$store.getters.apis
+    },
+    selectedImportVolume () {
+      return this.unmanagedVolumes[this.unmanagedVolumesSelectedRowKeys[0]]
+    },
+    releasableVolumes () {
+      return this.managedVolumesSelectedRowKeys.map(key => this.managedVolumes[key]).filter(volume =>
+        volume && volume.state === 'Ready' && volume.type === 'DATADISK' && !volume.virtualmachineid && !volume.vmname)
+    },
+    canSubmitVolume () {
+      return this.importForm.name?.trim() && this.importForm.selectedDiskoffering && !this.loading
+    },
     showHost () {
       return this.poolscope === 'host'
     },
@@ -655,7 +714,6 @@ export default {
       return {
         zones: {
           list: 'listZones',
-          isLoad: true,
           field: 'zoneid',
           options: {
             showicon: true
@@ -663,7 +721,6 @@ export default {
         },
         pods: {
           list: 'listPods',
-          isLoad: false,
           options: {
             zoneid: _.get(this.zone, 'id')
           },
@@ -671,7 +728,6 @@ export default {
         },
         clusters: {
           list: 'listClusters',
-          isLoad: false,
           options: {
             zoneid: _.get(this.zone, 'id'),
             podid: this.podId
@@ -680,7 +736,6 @@ export default {
         },
         hosts: {
           list: 'listHosts',
-          isLoad: false,
           options: {
             zoneid: _.get(this.zone, 'id'),
             podid: this.podId,
@@ -690,7 +745,6 @@ export default {
         },
         pools: {
           list: 'listStoragePools',
-          isLoad: false,
           options: {
             zoneid: _.get(this.zone, 'id'),
             podid: this.podId,
@@ -800,6 +854,12 @@ export default {
     }
   },
   methods: {
+    unmanagedRow (record, index) {
+      return selectableImportRow(this.unmanagedVolumeSelection, this.unmanagedVolumes, index)
+    },
+    managedRow (record, index) {
+      return selectableImportRow(this.managedVolumeSelection, this.managedVolumes, index)
+    },
     initForm () {
       this.formRef = ref()
       this.form = reactive({
@@ -810,63 +870,58 @@ export default {
       this.importForm = reactive({
       })
     },
-    fetchData () {
+    async fetchData () {
+      if (this.initialOptionsPending) return
+      this.initialOptionsPending = true
       this.unmanagedVolumes = []
       this.managedVolumes = []
-      _.each(this.params, (param, name) => {
-        if (param.isLoad) {
-          this.fetchOptions(param, name)
-        }
-      })
+      try {
+        await restoreImportOptions(this.$router, initial => this.fetchOptions(this.params.zones, 'zones', undefined, initial), this.workspace ? this.query : undefined)
+      } finally {
+        this.initialOptionsPending = false
+      }
     },
     filterOption (input, option) {
       return (
         option.label.toUpperCase().indexOf(input.toUpperCase()) >= 0
       )
     },
-    fetchOptions (param, name, exclude) {
-      if (exclude && exclude.length > 0) {
-        if (exclude.includes(name)) {
-          return
-        }
-      }
+    fetchOptions (param, name, exclude, initial) {
+      if (exclude?.includes(name)) return
+      if (!(param.list in this.$store.getters.apis)) return
+      const request = Symbol(name)
+      this.optionRequestIds[name] = request
       this.optionLoading[name] = true
-      param.loading = true
-      param.opts = []
-      const options = param.options || {}
-      if (!('listall' in options) && !['zones', 'pods', 'clusters', 'hosts', 'pools'].includes(name)) {
-        options.listall = true
-      }
-      getAPI(param.list, options).then((response) => {
-        param.loading = false
-        _.map(response, (responseItem, responseKey) => {
-          if (Object.keys(responseItem).length === 0) {
-            this.rowCount[name] = 0
-            this.options[name] = []
-            return
-          }
-          if (!responseKey.includes('response')) {
-            return
-          }
-          _.map(responseItem, (response, key) => {
-            if (key === 'count') {
-              this.rowCount[name] = response
-              return
-            }
-            if (name === 'clusters') {
-              response = response.filter(cluster => ['KVM'].includes(cluster.hypervisortype))
-            }
-            param.opts = response
-            this.options[name] = response
-          })
-          this.handleFetchOptionsSuccess(name, param)
-        })
-      }).catch(function (error) {
+      const params = { ...param.options }
+      return getAPI(param.list, params).then(response => {
+        if (this.optionRequestIds[name] !== request || (initial && this.$router.currentRoute.value !== initial.route)) return
+        const body = Object.entries(response).find(([key]) => key.includes('response'))?.[1]
+        let options = Object.values(body || {}).find(Array.isArray) || []
+        if (name === 'clusters') options = options.filter(cluster => cluster.hypervisortype === 'KVM')
+        this.rowCount[name] = body?.count ?? options.length
+        this.options[name] = options
+        return this.handleFetchOptionsSuccess(name, param, initial)
+      }).catch(error => {
         console.log(error.stack)
-        param.loading = false
       }).finally(() => {
-        this.optionLoading[name] = false
+        if (this.optionRequestIds[name] === request) this.optionLoading[name] = false
       })
+    },
+    isRbd (volume) {
+      return volume.storagetype?.toUpperCase() === 'RBD'
+    },
+    readableVolumeFormat (volume) {
+      return this.isRbd(volume) ? 'RBD' : volume.format || '—'
+    },
+    readableSize (size) {
+      return size == null ? '—' : this.$bytesToHumanReadableSize(size)
+    },
+    clearPoolOptions (fields) {
+      for (const field of fields) {
+        this.options[field] = []
+        this.optionLoading[field] = false
+        this.optionRequestIds[field] = undefined
+      }
     },
     getRowClassName (record, index) {
       if (index % 2 === 0) {
@@ -874,10 +929,10 @@ export default {
       }
       return 'dark-row'
     },
-    handleFetchOptionsSuccess (name, param) {
+    handleFetchOptionsSuccess (name, param, initial) {
       if (['zones', 'pods', 'clusters', 'hosts', 'pools'].includes(name)) {
         let paramid = ''
-        const query = Object.assign({}, this.$route.query)
+        const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
         if (query[param.field] && _.find(this.options[name], (option) => option.id === query[param.field])) {
           paramid = query[param.field]
         }
@@ -887,25 +942,25 @@ export default {
         if (paramid) {
           this.form[param.field] = paramid
           if (name === 'zones') {
-            this.onSelectZoneId(paramid)
+            return this.onSelectZoneId(paramid, initial)
           } else if (name === 'pods') {
             this.form.podid = paramid
-            this.onSelectPodId(paramid)
+            return this.onSelectPodId(paramid, initial)
           } else if (name === 'clusters') {
             this.form.clusterid = paramid
-            this.onSelectClusterId(paramid)
+            return this.onSelectClusterId(paramid, initial)
           } else if (name === 'hosts') {
             this.form.hostid = paramid
-            this.onSelectHostId(paramid)
+            return this.onSelectHostId(paramid, initial)
           } else if (name === 'pools') {
             this.form.poolid = paramid
-            this.onSelectPoolId(paramid)
+            return this.onSelectPoolId(paramid, initial)
           }
         }
       }
     },
-    updateQuery (field, value) {
-      const query = Object.assign({}, this.$route.query)
+    updateQuery (field, value, initial) {
+      const query = initial?.query || (this.workspace ? this.query : { ...this.$route.query })
       if (query[field] === value + '') {
         return
       }
@@ -916,9 +971,14 @@ export default {
         this.searchParams.managed.keyword = null
         this.searchParams.unmanaged.keyword = null
       }
-      this.$router.push({ query })
+      if (!initial && !this.workspace) this.$router.push({ query })
     },
     resetLists () {
+      this.unmanagedListError = false
+      this.managedListError = false
+      this.unmanagedVolumesLoading = false
+      this.managedVolumesLoading = false
+      this.itemCount = {}
       this.page.unmanaged = 1
       this.unmanagedVolumes = []
       this.unmanagedVolumesSelectedRowKeys = []
@@ -926,7 +986,7 @@ export default {
       this.managedVolumes = []
       this.managedVolumesSelectedRowKeys = []
     },
-    onSelectZoneId (value) {
+    onSelectZoneId (value, initial) {
       this.zoneId = value
       this.podId = null
       this.clusterId = null
@@ -938,10 +998,13 @@ export default {
       this.form.podid = undefined
       this.form.hostid = undefined
       this.form.poolid = undefined
-      this.updateQuery('zoneid', value)
-      this.fetchOptions(this.params.pods, 'pods')
+      this.clearPoolOptions(['pods', 'clusters', 'hosts', 'pools'])
+      this.updateQuery('zoneid', value, initial)
+      return this.poolscope === 'zone'
+        ? this.fetchOptions(this.params.pools, 'pools', undefined, initial)
+        : this.fetchOptions(this.params.pods, 'pods', undefined, initial)
     },
-    onSelectPodId (value) {
+    onSelectPodId (value, initial) {
       this.podId = value
       this.pod = _.find(this.options.pods, (option) => option.id === value)
       this.resetLists()
@@ -951,10 +1014,11 @@ export default {
       this.poolId = null
       this.form.hostid = undefined
       this.form.poolid = undefined
-      this.updateQuery('podid', value)
-      this.fetchOptions(this.params.clusters, 'clusters', value)
+      this.clearPoolOptions(['clusters', 'hosts', 'pools'])
+      this.updateQuery('podid', value, initial)
+      return this.fetchOptions(this.params.clusters, 'clusters', value, initial)
     },
-    onSelectClusterId (value) {
+    onSelectClusterId (value, initial) {
       this.clusterId = value
       this.cluster = _.find(this.options.clusters, (option) => option.id === value)
       this.resetLists()
@@ -962,30 +1026,34 @@ export default {
       this.poolId = null
       this.form.hostid = undefined
       this.form.poolid = undefined
-      this.updateQuery('clusterid', value)
+      this.clearPoolOptions(['hosts', 'pools'])
+      this.updateQuery('clusterid', value, initial)
       if (this.showHost) {
-        this.fetchOptions(this.params.hosts, 'hosts', value)
+        return this.fetchOptions(this.params.hosts, 'hosts', value, initial)
       } else {
-        this.fetchOptions(this.params.pools, 'pools', value)
+        return this.fetchOptions(this.params.pools, 'pools', value, initial)
       }
     },
-    onSelectHostId (value) {
+    onSelectHostId (value, initial) {
       this.hostId = value
-      this.updateQuery('scope', 'local')
-      this.updateQuery('hostid', value)
-      this.fetchOptions(this.params.pools, 'pools', value)
+      this.poolId = null
+      this.form.poolid = undefined
+      this.clearPoolOptions(['pools'])
+      this.resetLists()
+      this.updateQuery('hostid', value, initial)
+      return this.fetchOptions(this.params.pools, 'pools', value, initial)
     },
-    onSelectPoolId (value) {
+    onSelectPoolId (value, initial) {
       this.poolId = value
-      this.updateQuery('poolid', value)
-      this.fetchVolumes()
+      this.updateQuery('poolid', value, initial)
+      if (initial) initial.read = () => this.fetchVolumes()
+      else this.fetchVolumes()
     },
     onSelectPoolScope (value) {
       this.poolscope = value
-      this.zoneId = null
-      this.podId = null
-      this.clusterId = null
-      this.poolId = null
+      this.zoneId = this.podId = this.clusterId = this.hostId = this.poolId = null
+      this.clearPoolOptions(['pods', 'clusters', 'hosts', 'pools'])
+      this.resetLists()
       this.updateQuery('scope', value)
       this.fetchOptions(this.params.zones, 'zones', value)
     },
@@ -994,13 +1062,18 @@ export default {
       this.importForm.selectedAccount = null
       this.importForm.selectedProject = null
       this.importForm.selectedDiskoffering = null
-      this.diskOfferings = {}
+      this.diskOfferings = []
+      this.diskOfferingRequest = null
+      this.loading = false
+      if (this.importForm.selectedAccountType === 'Current') this.fetchDiskOfferings()
     },
     changeDomain () {
       this.importForm.selectedAccount = null
       this.importForm.selectedProject = null
       this.importForm.selectedDiskoffering = null
-      this.diskOfferings = {}
+      this.diskOfferings = []
+      this.diskOfferingRequest = null
+      this.loading = false
       // InfiniteScrollSelect will auto-reload when apiParams changes
     },
     changeAccount () {
@@ -1016,9 +1089,12 @@ export default {
       this.fetchDiskOfferings()
     },
     fetchDiskOfferings () {
+      const pool = this.options.pools.find(option => option.id === this.poolId)
+      if (!pool) return
+      const request = Symbol('diskOfferings')
+      this.diskOfferingRequest = request
       this.loading = true
-      const selectedPool = this.options.pools.filter(pool => pool.id === this.poolId)
-      const storagetype = selectedPool[0].scope === 'HOST' ? 'local' : 'shared'
+      const storagetype = pool.scope === 'HOST' ? 'local' : 'shared'
       var params = {
         zoneid: this.zoneId,
         storageid: this.poolId,
@@ -1035,20 +1111,22 @@ export default {
       }
 
       getAPI('listDiskOfferings', params).then(json => {
-        this.diskOfferings = json.listdiskofferingsresponse.diskoffering || []
+        if (this.diskOfferingRequest === request) this.diskOfferings = json.listdiskofferingsresponse.diskoffering || []
+      }).catch(error => {
+        if (this.diskOfferingRequest === request) this.$notifyError(error)
       }).finally(() => {
-        this.loading = false
+        if (this.diskOfferingRequest === request) this.loading = false
       })
     },
     fetchVolumes () {
-      this.fetchUnmanagedVolumes()
-      this.fetchManagedVolumes()
+      if (this.volumeList === 'unmanaged' && this.canListUnmanaged) return this.fetchUnmanagedVolumes()
+      if (this.volumeList === 'managed' && this.canListManaged) return this.fetchManagedVolumes()
     },
     fetchUnmanagedVolumes (page, pageSize) {
       const params = {
         storageid: this.poolId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.unmanaged = page || parseInt(query.unmanagedpage) || this.page.unmanaged
       this.updateQuery('unmanagedpage', this.page.unmanaged)
       params.page = this.page.unmanaged
@@ -1060,6 +1138,7 @@ export default {
       if (!this.poolId) {
         return
       }
+      this.unmanagedListError = false
       const listRequest = this.listRequestToken('fetchUnmanagedVolumes')
       this.unmanagedVolumesLoading = !listRequest.loaded
       this.searchParams.unmanaged = params
@@ -1070,20 +1149,14 @@ export default {
       return getAPI(apiName, params).then(json => {
         if (!this.isListRequestCurrent('fetchUnmanagedVolumes', listRequest)) return
         const selectedIds = new Set(this.unmanagedVolumesSelectedRowKeys.map(index => this.unmanagedVolumes[index]).filter(Boolean).map(row => row.id || row.path))
-        this.unmanagedVolumes = []
         const response = json.listvolumesforimportresponse
-        const listUnmanagedVolumes = response.volumeforimport
-        if (this.arrayHasItems(listUnmanagedVolumes)) {
-          for (let index = (this.page.unmanaged - 1) * this.pageSize.unmanaged; index < this.page.unmanaged * this.pageSize.unmanaged - 1; index++) {
-            if (listUnmanagedVolumes[index]) {
-              this.unmanagedVolumes.push(listUnmanagedVolumes[index])
-            }
-          }
-        }
+        const start = (this.page.unmanaged - 1) * this.pageSize.unmanaged
+        this.unmanagedVolumes = (response.volumeforimport || []).slice(start, start + this.pageSize.unmanaged)
         this.unmanagedVolumesSelectedRowKeys = this.unmanagedVolumes.map((row, index) => selectedIds.has(row.id || row.path) ? index : -1).filter(index => index >= 0)
         this.itemCount.unmanaged = response.count
       }).catch(error => {
         if (!this.isListRequestCurrent('fetchUnmanagedVolumes', listRequest)) return
+        this.unmanagedListError = true
         listRequest.failed = true
         this.listRefreshFailed = true
         if (!listRequest.loaded) this.$notifyError(error)
@@ -1102,7 +1175,7 @@ export default {
         projectId: -1,
         storageid: this.poolId
       }
-      const query = Object.assign({}, this.$route.query)
+      const query = this.workspace ? this.query : this.$route.query
       this.page.managed = page || parseInt(query.managedpage) || this.page.managed
       this.updateQuery('managedpage', this.page.managed)
       params.page = this.page.managed
@@ -1114,6 +1187,7 @@ export default {
       if (!this.poolId) {
         return
       }
+      this.managedListError = false
       const listRequest = this.listRequestToken('fetchManagedVolumes')
       this.managedVolumesLoading = !listRequest.loaded
       this.searchParams.managed = params
@@ -1131,6 +1205,7 @@ export default {
         this.itemCount.managed = response.count
       }).catch(error => {
         if (!this.isListRequestCurrent('fetchManagedVolumes', listRequest)) return
+        this.managedListError = true
         listRequest.failed = true
         this.listRefreshFailed = true
         if (!listRequest.loaded) this.$notifyError(error)
@@ -1165,70 +1240,78 @@ export default {
       }
     },
     onImportVolumeAction () {
-      this.selectedUnmanagedVolume = null
-      if (this.unmanagedVolumes.length > 0 &&
-        this.unmanagedVolumesSelectedRowKeys.length > 0) {
-        this.selectedUnmanagedVolume = this.unmanagedVolumes[this.unmanagedVolumesSelectedRowKeys[0]]
-        this.importForm.name = this.selectedUnmanagedVolume.name
-      }
+      if (!this.selectedImportVolume) return
+      this.selectedUnmanagedVolume = this.selectedImportVolume
+      this.importForm.name = this.selectedUnmanagedVolume.name
+      this.importForm.selectedAccountType = 'Current'
+      this.importForm.selectedDiskoffering = null
       this.fetchDiskOfferings()
       this.showImportForm = true
     },
-    handleSubmitImportVolumeForm () {
-      if (this.selectedUnmanagedVolume === null) {
-        return
-      }
-      this.values = toRaw(this.importForm)
-      const volumeName = this.selectedUnmanagedVolume.name
-
-      let variableKey = ''
-      let variableValue = ''
-      if (this.values.selectedAccountType === 'Account') {
-        if (!this.values.selectedAccount) {
-          this.importForm.accountError = true
-          return
-        }
-        variableKey = 'account'
-        variableValue = this.values.selectedAccount
-      } else if (this.values.selectedAccountType === 'Project') {
-        if (!this.values.selectedProject) {
-          this.importForm.projectError = true
-          return
-        }
-        variableKey = 'projectid'
-        variableValue = this.values.selectedProject
-      }
-
-      var params = {
-        diskofferingid: this.importForm.selectedDiskoffering,
-        domainid: this.importForm.selectedDomain,
-        [variableKey]: variableValue,
+    async handleSubmitImportVolumeForm () {
+      const selected = this.selectedUnmanagedVolume
+      if (!selected || this.importUnmanagedVolumeLoading || !this.canSubmitVolume) return
+      const { selectedAccountType, selectedAccount, selectedProject, selectedDomain, selectedDiskoffering, name } = toRaw(this.importForm)
+      const params = {
+        diskofferingid: selectedDiskoffering,
         storageid: this.poolId,
-        path: this.selectedUnmanagedVolume.path,
-        name: this.values.name
+        path: selected.path,
+        name: name.trim()
       }
-      postAPI('importVolume', params).then(json => {
-        const jobId = json.importvolumeresponse.jobid
+      if (selectedAccountType === 'Account') {
+        this.importForm.accountError = !selectedDomain || !selectedAccount
+        if (this.importForm.accountError) return
+        Object.assign(params, { account: selectedAccount, domainid: selectedDomain })
+      } else if (selectedAccountType === 'Project') {
+        this.importForm.projectError = !selectedDomain || !selectedProject
+        if (this.importForm.projectError) return
+        Object.assign(params, { projectid: selectedProject, domainid: selectedDomain })
+      }
+
+      this.importUnmanagedVolumeLoading = true
+      const complete = () => {
+        this.importUnmanagedVolumeLoading = false
+        if (this.workspace) this.$emit('workspace-changed')
+      }
+      try {
+        const result = await getAPI('listVolumesForImport', { storageid: params.storageid, path: params.path })
+        const source = result.listvolumesforimportresponse?.volumeforimport?.[0]
+        const sourceIdentity = selected.details?.SOURCE_IDENTITY
+        if (!source || (sourceIdentity && source.details?.SOURCE_IDENTITY !== sourceIdentity)) {
+          complete()
+          this.$notification.error({ message: this.$t('message.request.failed'), description: this.$t('message.please.enter.valid.value') })
+          return
+        }
+        if (source.details?.SOURCE_IDENTITY) params.sourceidentity = source.details.SOURCE_IDENTITY
+        const request = importWorkspaceRequest(this.workspace ? 'volume' : '')
+        const response = await postAPI('importVolume', { ...params, ...request })
+        if (this.workspace) this.$emit('workspace-changed')
         this.$pollJob({
-          jobId,
+          jobId: response.importvolumeresponse.jobid,
           title: this.$t('label.import.volume'),
-          description: volumeName,
-          loadingMessage: `${this.$t('label.import.volume')} ${volumeName} ${this.$t('label.in.progress')}`,
+          description: params.name,
+          loadingMessage: this.$t('label.in.progress'),
           catchMessage: this.$t('error.fetching.async.job.result'),
-          successMessage: this.$t('message.success.import.volume') + ' ' + volumeName,
-          successMethod: result => {
-            this.fetchVolumes()
+          successMessage: this.$t('message.success.import.volume') + ' ' + params.name,
+          errorMethod: complete,
+          catchMethod: complete,
+          successMethod: () => {
+            complete()
+            this.onCloseImportVolumeForm()
+            if (params.storageid === this.poolId) {
+              this.volumeList = this.canListManaged ? 'managed' : 'unmanaged'
+              this.fetchVolumes()
+            }
           }
         })
-      }).catch(error => {
+      } catch (error) {
+        complete()
         this.$notifyError(error)
-      }).finally(() => {
-        this.loading = false
-      })
-      this.selectedUnmanagedVolume = null
-      this.onCloseImportVolumeForm()
+      }
     },
     onCloseImportVolumeForm () {
+      if (this.importUnmanagedVolumeLoading) return
+      this.selectedUnmanagedVolume = null
       this.showImportForm = false
       this.importForm.selectedAccountType = null
       this.importForm.selectedDomain = null
@@ -1236,50 +1319,47 @@ export default {
       this.importForm.selectedProject = null
     },
     onUnmanageVolumeAction () {
-      const self = this
-      const title = this.managedVolumesSelectedRowKeys.length > 1
-        ? this.$t('message.action.unmanage.volumes')
-        : this.$t('message.action.unmanage.volume')
-      var volumeNames = []
-      for (var index of this.managedVolumesSelectedRowKeys) {
-        volumeNames.push(this.managedVolumes[index].name)
-      }
-      const content = volumeNames.join(', ')
+      const volumes = this.releasableVolumes
+      if (!volumes.length || this.unmanagePending || !('unmanageVolume' in this.$store.getters.apis)) return
       this.$confirm({
-        title: title,
+        title: this.$t(volumes.length > 1 ? 'message.action.unmanage.volumes' : 'message.action.unmanage.volume'),
         okText: this.$t('label.ok'),
         okType: 'danger',
-        content: content,
+        content: volumes.map(volume => volume.name).join(', '),
         cancelText: this.$t('label.cancel'),
-        onOk () {
-          self.unmanageVolumes()
-        }
+        onOk: () => this.unmanageVolumes(volumes)
       })
     },
-    unmanageVolumes () {
-      for (var index of this.managedVolumesSelectedRowKeys) {
-        const vm = this.managedVolumes[index]
-        var params = { id: vm.id }
-        postAPI('unmanageVolume', params).then(json => {
-          const jobId = json.unmanagevolumeresponse.jobid
-          this.$pollJob({
-            jobId,
-            title: this.$t('label.unmanage.volume'),
-            description: vm.name,
-            loadingMessage: `${this.$t('label.unmanage.volume')} ${vm.name} ${this.$t('label.in.progress')}`,
-            catchMessage: this.$t('error.fetching.async.job.result'),
-            successMessage: this.$t('message.success.unmanage.volume') + ' ' + vm.name,
-            successMethod: result => {
-              if (index === this.managedVolumesSelectedRowKeys[this.managedVolumesSelectedRowKeys.length - 1]) {
-                this.fetchVolumes()
-              }
-            }
+    async unmanageVolumes (volumes) {
+      this.unmanagePending = true
+      const pool = this.poolId
+      try {
+        const results = await Promise.allSettled(volumes.map(async volume => {
+          const request = importWorkspaceRequest(this.workspace ? 'unmanage-volume' : '')
+          const response = await postAPI('unmanageVolume', { id: volume.id, ...request })
+          if (this.workspace) this.$emit('workspace-changed')
+          return new Promise(resolve => {
+            this.$pollJob({
+              jobId: response.unmanagevolumeresponse.jobid,
+              title: this.$t('label.unmanage.volume'),
+              description: volume.name,
+              loadingMessage: this.$t('label.in.progress'),
+              catchMessage: this.$t('error.fetching.async.job.result'),
+              successMessage: this.$t('message.success.unmanage.volume') + ' ' + volume.name,
+              successMethod: () => resolve(true),
+              errorMethod: () => resolve(false),
+              catchMethod: () => resolve(false)
+            })
           })
-        }).catch(error => {
-          this.$notifyError(error)
-        }).finally(() => {
-          this.loading = false
-        })
+        }))
+        results.filter(result => result.status === 'rejected').forEach(result => this.$notifyError(result.reason))
+        if (this.workspace) this.$emit('workspace-changed')
+        if (this.poolId === pool) {
+          if (this.canListUnmanaged && results.every(result => result.status === 'fulfilled' && result.value)) this.volumeList = 'unmanaged'
+          await this.fetchVolumes()
+        }
+      } finally {
+        this.unmanagePending = false
       }
     }
   }
@@ -1323,22 +1403,31 @@ export default {
 .volumes-card {
   height: 100%;
 }
-.source-dest-card {
-  width: 50%;
-  height: 100%;
+.volume-scope-form {
+  display: grid;
+  grid-template-columns: ~"repeat(auto-fit, minmax(min(100%, 180px), 1fr))";
+  gap: 0 12px;
+}
+
+.volume-list-panels {
+  margin-block-start: 16px;
 }
 .volumes-card-table {
-  overflow-y: auto;
-  margin-bottom: 100px;
+  flex: none;
+  min-block-size: 7.5rem;
+}
+
+.volumes-card-table :deep(.ant-table-container > :is(.ant-table-content, .ant-table-body)) {
+  flex: 0 1 auto;
+  min-block-size: 7.5rem;
+  max-block-size: 45vh;
 }
 .volumes-card-footer {
-  height: 100px;
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  margin-left: 10px;
-  right: 0;
-  margin-right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .row-element {
   margin-top: 10px;
@@ -1367,4 +1456,12 @@ export default {
   vertical-align: text-bottom;
 }
 
+:deep(.ant-table-tbody > .import-row-selected > td) {
+  background-color: var(--ui-bg-selected);
+}
+
+:deep(.ant-table-tbody > tr:focus-visible) {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
 </style>

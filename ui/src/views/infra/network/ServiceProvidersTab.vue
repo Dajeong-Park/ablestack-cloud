@@ -49,21 +49,21 @@
             </a-button>
           </template>
         </resource-table-toolbar>
-        <a-table
+        <detail-tab-table
           size="small"
           row-key="name"
           :columns="serviceColumns"
           :data-source="visibleServices"
-          :pagination="{ pageSize: 6, hideOnSinglePage: true, showSizeChanger: false }"
+          :pagination="{ pageSize: 12, hideOnSinglePage: true, showSizeChanger: false }"
           table-layout="fixed">
           <template #bodyCell="{ column, record }">
-            <a-button v-if="column.key === 'name'" type="link" @click="openService(record.name)">
+            <a-button v-if="column.key === 'name'" type="link" class="service-name-link" @click="openService(record.name)">
               {{ serviceName(record.name) }}
             </a-button>
             <span v-else-if="column.key === 'providers'">{{ record.providers.map(provider => provider.name).join(', ') }}</span>
             <span v-else>{{ record.activeProviders }} / {{ record.providers.length }}</span>
           </template>
-        </a-table>
+        </detail-tab-table>
       </div>
     </a-spin>
 
@@ -1620,6 +1620,7 @@ export default {
       try {
         const hasJobId = await this.executeApi(this.currentAction.api, params)
         if (!hasJobId) {
+          if (this.actionTarget?.name === 'SecurityGroupProvider') this.$store.dispatch('DiscoverSecurityGroups')
           await this.fetchData()
         }
         this.actionLoading = false
@@ -1678,11 +1679,13 @@ export default {
 .provider-details {
   overflow-wrap: anywhere;
 }
-.service-directory :deep(.ant-btn-link) {
+.service-name-link {
+  inline-size: min(100%, 12rem);
+  justify-content: flex-start;
   height: auto;
   min-height: 32px;
   max-width: 100%;
-  padding-inline: 0;
+  padding-inline: 8px;
   white-space: normal;
   text-align: start;
 }

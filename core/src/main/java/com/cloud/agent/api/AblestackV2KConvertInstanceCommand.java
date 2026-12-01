@@ -19,11 +19,25 @@ package com.cloud.agent.api;
 import com.cloud.agent.api.to.DataStoreTO;
 
 public class AblestackV2KConvertInstanceCommand extends Command {
+    private boolean verifySourceTls;
+    private String sourceCertificate;
+
+    public void setSourceTrust(boolean verifyTls, String certificate) {
+        this.verifySourceTls = verifyTls;
+        this.sourceCertificate = certificate;
+    }
+
+    public boolean isVerifySourceTls() { return verifySourceTls; }
+    public String getSourceCertificate() { return sourceCertificate; }
+
 
     private String vmName;
     private String vcenter;
     private String username;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String password;
+    @LogLevel(LogLevel.Log4jLevel.Off)
+    private AblestackSourceGuestCredentials sourceGuestCredentials;
     private DataStoreTO targetStorageLocation;
     private String splitMode;
     private String workdir;
@@ -34,11 +48,32 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String targetProfile;
     private String targetProvider;
     private String cloudEndpoint;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudApiKey;
+    @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudSecretKey;
     private String cloudZoneId;
     private String cloudServiceOfferingId;
     private String cloudNetworkIds;
+    private String cloudNicSelectionJson;
+    private boolean registerOnly;
+    private boolean keepSourceVmRunning;
+
+    public boolean isKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
+
+    public void setKeepSourceVmRunning(boolean keepSourceVmRunning) {
+        this.keepSourceVmRunning = keepSourceVmRunning;
+    }
+
+    public boolean isRegisterOnly() {
+        return registerOnly;
+    }
+
+    public void setRegisterOnly(boolean registerOnly) {
+        this.registerOnly = registerOnly;
+    }
     private String cloudStorageId;
     private String cloudDiskOfferingId;
     private String cloudHostId;
@@ -61,6 +96,14 @@ public class AblestackV2KConvertInstanceCommand extends Command {
         this.password = password;
         this.targetStorageLocation = targetStorageLocation;
         this.splitMode = splitMode;
+    }
+
+    public AblestackSourceGuestCredentials getSourceGuestCredentials() {
+        return sourceGuestCredentials;
+    }
+
+    public void setSourceGuestCredentials(AblestackSourceGuestCredentials sourceGuestCredentials) {
+        this.sourceGuestCredentials = sourceGuestCredentials;
     }
 
     public String getVmName() {
@@ -189,6 +232,14 @@ public class AblestackV2KConvertInstanceCommand extends Command {
 
     public void setCloudNetworkIds(String cloudNetworkIds) {
         this.cloudNetworkIds = cloudNetworkIds;
+    }
+
+    public String getCloudNicSelectionJson() {
+        return cloudNicSelectionJson;
+    }
+
+    public void setCloudNicSelectionJson(String cloudNicSelectionJson) {
+        this.cloudNicSelectionJson = cloudNicSelectionJson;
     }
 
     public String getCloudStorageId() {

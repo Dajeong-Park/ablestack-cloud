@@ -53,9 +53,14 @@
     show-icon
     class="l2-details-notice"
     :message="$t(l2Network.configDrive ? 'message.l2.network.configdrive' : 'message.l2.network.basic')" />
+  <router-link
+    v-if="$route.meta.name === 'webhookdeliveries' && dataResource.webhookid"
+    :to="{ path: '/webhook/' + dataResource.webhookid, query: { tab: 'recent.deliveries' } }">
+    {{ $t('label.webhook.delivery.back') }}
+  </router-link>
   <a-list
     class="resource-details-list"
-    :class="{ 'template-details-list': ['template', 'iso'].includes($route.meta.name), 's2s-gateway-details': $route.meta.name === 's2svpn', 'vm-details-list': kmsRoute($route) || ['vm', 'vnfapp', 'publicip', 's2svpn', 'acllist', 'event', 'vpnuser', 'project', 'guestvlans', 'ipv4subnets', 'dnszone', 'dnsserver', 'zone', 'physicalnetwork', 'host', 'cluster', 'ldapsetting', 'oauthsetting', 'storagepool', 'imagestore'].includes($route.meta.name) }"
+    :class="{ 'template-details-list': ['template', 'iso'].includes($route.meta.name), 's2s-gateway-details': $route.meta.name === 's2svpn', 'vm-details-list': kmsRoute($route) || ['vm', 'vnfapp', 'systemoffering', 'publicip', 's2svpn', 'acllist', 'event', 'vpnuser', 'project', 'guestvlans', 'ipv4subnets', 'dnszone', 'dnsserver', 'zone', 'physicalnetwork', 'host', 'cluster', 'ldapsetting', 'oauthsetting', 'storagepool', 'imagestore', 'secondarystorageselector'].includes($route.meta.name) }"
     size="small"
     :dataSource="(fetchDetails() || []).concat(Object.keys(allocationDetails))">
     <template #renderItem="{item}">
@@ -77,6 +82,13 @@
         <div>
           <strong>{{ $t('label.' + item) }}</strong>
           <div><a-tag :color="hostStatusColor(dataResource[item])">{{ $t(hostStatusLabel(dataResource[item])) }}</a-tag></div>
+        </div>
+      </a-list-item>
+      <a-list-item v-else-if="$route.meta.name === 'runtimebundle' && dataResource.id && ['state', 'validationstatus', 'serviceimpact', 'artifactsize', 'compatibility', 'eligibilityreason'].includes(item)">
+        <div class="runtime-catalog-detail-field">
+          <strong>{{ $t(['compatibility', 'eligibilityreason'].includes(item) ? 'label.runtime.catalog.' + item : 'label.' + item) }}</strong>
+          <div><RuntimeCatalogValue :group="item" :value="dataResource[item]" /></div>
+          <small v-if="item === 'compatibility'">{{ $t('message.runtime.catalog.profile.compatibility') }}</small>
         </div>
       </a-list-item>
       <a-list-item v-else-if="$route.meta.name === 'cluster' && ['allocationstate', 'managedstate', 'clustertype', 'haenable'].includes(item)">
@@ -147,6 +159,17 @@
       <a-list-item v-else-if="$route.meta.name === 'acllist' && item === 'scope' && dataResource.id">
         <div><strong>{{ $t('label.scope') }}</strong><br/><AclScopeValue :resource="dataResource" /></div>
       </a-list-item>
+      <a-list-item v-else-if="$route.meta.name === 'systemoffering' && dataResource.id && systemOfferingDetailLabels.has(item)">
+        <div class="system-offering-detail-value">
+          <strong>{{ $t(systemOfferingDetailLabels.get(item)) }}</strong><br />
+          <status v-if="item === 'state'" :text="dataResource.state" :display-label="systemOfferingValue(item, dataResource, $t)" display-text />
+          <template v-else>{{ systemOfferingValue(item, dataResource, $t) }}</template>
+          <div v-if="item === 'systemofferingvmcount' && dataResource.systemofferingvmcount > 0" class="system-offering-consumer-links">
+            <router-link v-if="dataResource.systemvmtype === 'domainrouter' && $store.getters.apis.listRouters" to="/router">{{ $t('label.virtual.routers') }}</router-link>
+            <router-link v-else-if="['consoleproxy', 'secondarystoragevm'].includes(dataResource.systemvmtype) && $store.getters.apis.listSystemVms" to="/systemvm">{{ $t('label.system.vms') }}</router-link>
+          </div>
+        </div>
+      </a-list-item>
       <a-list-item v-else-if="($route.meta.name !== 's2svpn' || item !== 'fordisplay' || $store.getters.userInfo?.roletype === 'Admin') && (($route.meta.name === 's2svpn' && (item !== 'fordisplay' || $store.getters.userInfo?.roletype === 'Admin')) || ($route.meta.name === 'publicip' && (item === 'virtualmachinename' || publicIpDetailFields.includes(item))) || (['vm', 'vnfapp'].includes($route.meta.name) && (['deleteprotection', 'ostypename', 'osdisplayname', 'state'].includes(item) || vmBooleanFields.has(item))) || allocationDetails[item] || ($route.meta.name === 'ipv4subnets' && ((item === 'networkname' && dataResource.networkid) || (item === 'vpcname' && dataResource.vpcid))) || (item in dataResource && !customDisplayItems.includes(item) && !($route.meta.name === 'dnszone' && item === 'associatednetworks')) || ($route.meta.name === 'ilb' && item === 'loadbalancerrule') || ($route.meta.name === 'guestnetwork' && (item === 'displaytext' || item === 'sharedscope' || (item === 'hideipaddressusage' && dataResource.type === 'Shared'))) || ($route.meta.name === 'computeoffering' && item === 'diskofferingcomputeonly' && dataResource.diskofferingid) || (offeringDetails.includes(item) && dataResource.serviceofferingdetails)|| ($route.path.includes('/alertRules') && ['summary', 'description'].includes(item)))">
         <div style="width: 100%">
           <strong>{{ allocationDetails[item] ? $t(allocationDetails[item].label) : item === 'service' ? $t('label.supportedservices') :
@@ -176,11 +199,24 @@
             <div v-if="dataResource.scopeenabled === false">{{ $t('message.oauth.scope.disabled') }}</div>
             <div v-if="dataResource.pluginavailable === false">{{ $t('message.oauth.plugin.unavailable') }}</div>
           </div>
+          <div v-else-if="$route.meta.name === 'webhook' && ['scope', 'state', 'sslverification'].includes(item)">
+            {{ item === 'sslverification' ? $t(dataResource[item] ? 'label.yes' : 'label.no') : dataResource[item] ? $t('label.' + dataResource[item].toLowerCase()) : '—' }}
+          </div>
+          <div v-else-if="$route.meta.name === 'webhook' && item === 'payloadurl'" class="webhook-long-value">
+            <span>{{ dataResource[item] }}</span>
+            <tooltip-button v-if="dataResource[item]" :tooltip="$t('label.copy')" icon="copy-outlined" size="small" :copyResource="dataResource[item]" @copy-success="$message.success($t('label.copied.clipboard'))" />
+          </div>
+          <div v-else-if="$route.meta.name === 'webhook' && item === 'secretkeyconfigured'">{{ $t((dataResource.secretkeyconfigured ?? !!dataResource.secretkey) ? 'label.yes' : 'label.no') }}</div>
           <div v-else-if="$route.meta.name === 'oauthsetting' && ['secretkeyconfigured', 'configuredenabled'].includes(item)">{{ $t(dataResource[item] ? 'label.yes' : 'label.no') }}</div>
           <div v-else-if="['vm', 'vnfapp'].includes($route.meta.name) && item !== 'deleteprotection' && (vmBooleanFields.has(item) || typeof dataResource[item] === 'boolean')">{{ $t(vmBooleanLabel(dataResource[item])) }}</div>
           <div v-else-if="['vm', 'vnfapp'].includes($route.meta.name) && item === 'deleteprotection'">
             <a-tag :color="dataResource.deleteprotection === true ? 'warning' : dataResource.deleteprotection === false ? 'success' : 'default'">{{ $t('label.vm.protection.' + (resourceReadFailed() ? 'failed' : dataResource.deleteprotection === true ? 'protected' : dataResource.deleteprotection === false ? 'unprotected' : 'unknown')) }}</a-tag>
             <div>{{ $t('message.vm.delete.edit') }}</div>
+          </div>
+          <div v-else-if="$route.meta.name === 'extension' && ['pathready', 'isuserdefined', 'orchestratorrequirespreparevm'].includes(item)">{{ $t(dataResource[item] ? 'label.yes' : 'label.no') }}</div>
+          <div v-else-if="$route.meta.name === 'extension' && ['path', 'id'].includes(item)" class="extension-long-value">
+            <span>{{ dataResource[item] }}</span>
+            <tooltip-button :tooltip="$t('label.copy')" icon="copy-outlined" size="small" :copyResource="dataResource[item]" @copy-success="$message.success($t('label.copied.clipboard'))" />
           </div>
           <a-tag v-else-if="$route.meta.name === 'acllist' && item === 'fordisplay'">{{ $t(aclDisplayLabel(dataResource.fordisplay)) }}</a-tag>
           <div v-else-if="['acllist', 'ldapsetting'].includes($route.meta.name) && item === 'id'" :class="{ 'acl-details-id': $route.meta.name === 'acllist' }">
@@ -530,8 +566,10 @@ display-text />
 </template>
 
 <script>
+import RuntimeCatalogValue from '@/components/view/RuntimeCatalogValue'
 import { hostStatusColor, hostStatusLabel } from '@/utils/hostPresentation'
 import { clusterStateLabel } from '@/utils/clusterSearch'
+import { systemOfferingDetailLabels, systemOfferingValue } from '@/utils/systemOfferingTypes'
 import { zoneDnsSearchOrder, zoneFeatureLabel, zoneFeatureState } from '@/utils/zone'
 import Ipv4SubnetResourceLink from '@/components/widgets/Ipv4SubnetResourceLink'
 import AclScopeValue from '@/components/view/AclScopeValue'
@@ -577,6 +615,7 @@ import VnfAccessNotice from '@/components/compute/VnfAccessNotice'
 export default {
   name: 'DetailsTab',
   components: {
+    RuntimeCatalogValue,
     Ipv4SubnetResourceLink,
     VpnUserValue,
     AclScopeValue,
@@ -626,6 +665,7 @@ export default {
   },
   data () {
     return {
+      alertRuleReadKey: '',
       dedicatedRoutes: ['zone', 'pod', 'cluster', 'host'],
       dedicatedSectionActive: false,
       projectname: '',
@@ -644,6 +684,7 @@ export default {
     this.dedicatedSectionActive = this.dedicatedRoutes.includes(this.$route.meta.name)
   },
   computed: {
+    systemOfferingDetailLabels () { return systemOfferingDetailLabels },
     guestPvlan () {
       if (this.$route.meta.name !== 'guestnetwork' || !['L2', 'Shared'].includes(this.dataResource.type)) return null
       return l2PvlanDetails(this.dataResource.broadcasturi)
@@ -727,10 +768,11 @@ export default {
         if ('account' in this.dataResource && this.dataResource.account.startsWith('PrjAcct-')) {
           this.projectname = this.dataResource.account.substring(this.dataResource.account.indexOf('-') + 1, this.dataResource.account.lastIndexOf('-'))
           this.dataResource.projectname = this.projectname
-          this.ensureAlertRuleLoaded()
         }
+        this.ensureAlertRuleLoaded()
       }
     },
+    loading (pending) { if (!pending) this.ensureAlertRuleLoaded() },
     $route () {
       this.dedicatedSectionActive = this.dedicatedRoutes.includes(this.$route.meta.name)
       this.fetchProjectAdmins()
@@ -738,6 +780,7 @@ export default {
     }
   },
   methods: {
+    systemOfferingValue,
     zoneDnsSearchOrder,
     clusterStateLabel,
     zoneFeatureState,
@@ -805,6 +848,7 @@ export default {
       return detailsKeys
     },
     getDetailTitle (detail) {
+      if (this.$route.meta.name === 'webhook' && detail === 'secretkeyconfigured') return 'label.webhook.secret.configured'
       if (this.$route.meta.name === 's2svpn' && detail === 'fordisplay') return 'label.public.ip.display'
       if (this.$route.meta.name === 'publicip' && publicIpDetailFields.includes(detail)) return publicIpFieldLabel(detail)
       if (['vm', 'vnfapp'].includes(this.$route.meta.name) && ['osdisplayname', 'ostypename'].includes(detail)) return 'label.ostypename'
@@ -947,10 +991,10 @@ export default {
     // ▼ 추가: uid로 들어온 경우 스스로 단건을 로드해 dataResource를 보정
     async ensureAlertRuleLoaded () {
       // /alertRules 상세 화면에서만 동작
-      if (!this.$route.path.startsWith('/alertRules')) return
+      if (this.loading || !this.$route.path.startsWith('/alertRules')) return
 
       const routeKey = String(this.$route.params.id || '')
-      if (!routeKey) return
+      if (!routeKey || routeKey === this.alertRuleReadKey) return
 
       // 이미 prop으로 받은 resource가 일치하면 그대로 사용
       const r = this.resource || {}
@@ -967,6 +1011,7 @@ export default {
         return Array.isArray(list) && list.length ? list[0] : null
       }
 
+      this.alertRuleReadKey = routeKey
       try {
         let found = null
 
@@ -1002,6 +1047,7 @@ export default {
           )
         }
 
+        if (String(this.$route.params.id || '') !== routeKey) return
         if (found) {
           this.dataResource = found
         } else {
@@ -1015,6 +1061,8 @@ export default {
         /* eslint-disable no-console */
         console.warn('[DetailsTab] ensureAlertRuleLoaded failed:', e)
         /* eslint-enable no-console */
+      } finally {
+        if (this.alertRuleReadKey === routeKey) this.alertRuleReadKey = ''
       }
     },
     getSummaryOrDescriptionPlain (key) {
@@ -1041,6 +1089,7 @@ export default {
 <style scoped src="@/style/components/view/resource-details-list.css" />
 
 <style scoped>
+.webhook-long-value { display: flex; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
 .network-ip-usage-detail p { color: var(--ui-text-secondary); margin: 4px 0 0; overflow-wrap: anywhere; }
 :deep(.resource-details-list .ant-list-item) {
   padding: 12px 8px;
@@ -1055,6 +1104,7 @@ export default {
 
 /* Same row rhythm as the VM InstanceTab details. */
 .s2s-gateway-details :deep(.ant-list-item) { padding-top: 12px; padding-bottom: 12px; }
+.system-offering-detail-value { width: 100%; }
 .preline {
   white-space: pre-line;
   word-break: break-word;
@@ -1067,4 +1117,9 @@ export default {
 
 <style scoped>
 .kms-metadata { min-width: 0; overflow-wrap: anywhere; }
+</style>
+
+<style scoped>
+.extension-long-value { display: flex; align-items: flex-start; gap: 8px; }
+.extension-long-value span { min-width: 0; overflow-wrap: anywhere; }
 </style>

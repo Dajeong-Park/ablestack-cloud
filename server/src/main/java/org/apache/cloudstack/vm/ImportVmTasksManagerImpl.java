@@ -48,10 +48,13 @@ import com.cloud.vm.ImportVMTaskCredentialVO;
 import com.cloud.vm.ImportVMTaskEventVO;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.vm.UserVmVO;
+import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.ImportVMTaskCredentialDao;
 import com.cloud.vm.dao.ImportVMTaskDao;
 import com.cloud.vm.dao.ImportVMTaskEventDao;
+import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
+import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackV2KCmd;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.google.gson.reflect.TypeToken;
 import org.apache.cloudstack.api.ApiErrorCode;
@@ -59,6 +62,10 @@ import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.admin.vm.ExecuteImportVMTaskActionCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTaskEventsCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTasksCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListImportWorkspaceTasksCmd;
+import org.apache.cloudstack.context.CallContext;
+import com.cloud.projects.Project;
+import com.cloud.projects.dao.ProjectDao;
 import org.apache.cloudstack.api.response.ImportVMTaskEventResponse;
 import org.apache.cloudstack.api.response.ImportVMTaskResponse;
 import org.apache.cloudstack.api.response.ListResponse;
@@ -88,6 +95,9 @@ import static org.apache.cloudstack.vm.ImportVmTask.Step.Importing;
 import static org.apache.cloudstack.vm.ImportVmTask.Step.Prepare;
 
 public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
+    @Inject
+    private MigrationSourceProfiles sourceProfiles;
+
 
     protected Logger logger = LogManager.getLogger(ImportVmTasksManagerImpl.class);
     private static final String V2K_STATUS_PREFIX = "[V2K] ";
@@ -114,6 +124,10 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     @Inject
     private ImportVMTaskDao importVMTaskDao;
     @Inject
+    private ImportWorkspaceHistory workspace;
+    @Inject
+    private ProjectDao projectDao;
+    @Inject
     private ImportVMTaskCredentialDao importVMTaskCredentialDao;
     @Inject
     private ImportVMTaskEventDao importVMTaskEventDao;
@@ -128,10 +142,57 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     @Inject
     private UserVmDao userVmDao;
     @Inject
+    private NicDao nicDao;
+    @Inject
     private ServiceOfferingDao serviceOfferingDao;
     @Inject
     private AgentManager agentManager;
     public ImportVmTasksManagerImpl() {
+    }
+
+    @Override
+    public ListResponse<ImportVMTaskResponse> listImportWorkspaceTasks(ListImportWorkspaceTasksCmd cmd) {
+        Account caller = CallContext.current().getCallingAccount();
+        if (!accountService.isRootAdmin(caller.getId())) {
+            throw new ServerApiException(ApiErrorCode.ACCOUNT_ERROR, "Import workspace requires administrator access");
+        }
+        Long accountId = null;
+        if (cmd.getProjectId() != null) {
+            Project project = projectDao.findById(cmd.getProjectId());
+            if (project == null) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Unable to find the project");
+            }
+            accountId = project.getProjectAccountId();
+        }
+        ImportWorkspaceHistory.Sort sort = ImportWorkspaceHistory.Sort.parse(cmd.getSortKey(), cmd.getSortOrder());
+        Pair<List<ImportWorkspaceHistory.Row>, Integer> rows = workspace.list(cmd.getZoneId(), accountId,
+                cmd.getOperation(), cmd.getTaskStatus(), cmd.getKeyword(), cmd.getStartIndex(), cmd.getPageSizeVal(), sort);
+        List<ImportVMTaskResponse> responses = new ArrayList<>();
+        for (ImportWorkspaceHistory.Row row : rows.first()) {
+            if (!row.nativeTask()) {
+                responses.add(row.response());
+                continue;
+            }
+            ImportVMTaskVO legacy = importVMTaskDao.findByUuid(row.id());
+            if (legacy != null) {
+                ImportVMTaskResponse response = createImportVMTaskResponse(legacy);
+                row.applySnapshotSortValue(response, sort);
+                response.setOperation(row.operation());
+                boolean waitingForCutover = legacy.getState() == ImportVmTask.TaskState.Running
+                        && !StringUtils.startsWith(legacy.getV2kStep(), "Phase2_") && isPhase1CompletedWaiting(legacy);
+                if (waitingForCutover) {
+                    response.setWorkspaceStatus("Waiting");
+                } else if (legacy.getState() == ImportVmTask.TaskState.Cancelling) {
+                    response.setWorkspaceStatus("Running");
+                } else {
+                    response.setWorkspaceStatus(legacy.getState().name());
+                }
+                responses.add(response);
+            }
+        }
+        ListResponse<ImportVMTaskResponse> result = new ListResponse<>();
+        result.setResponses(responses, rows.second());
+        return result;
     }
 
     @Override
@@ -174,6 +235,13 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
 
     @Override
     public ImportVMTaskResponse executeImportVMTaskAction(ExecuteImportVMTaskActionCmd cmd) {
+        if ("delete".equalsIgnoreCase(cmd.getAction()) && workspace != null
+                && workspace.remove(cmd.getImportVmTaskId())) {
+            ImportVMTaskResponse deleted = new ImportVMTaskResponse();
+            deleted.setId(cmd.getImportVmTaskId());
+            deleted.setObjectName("importvmtask");
+            return deleted;
+        }
         ImportVMTaskVO task = getImportVMTaskOrThrow(cmd.getImportVmTaskId());
         ImportVmTask.Action action;
         try {
@@ -184,13 +252,14 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
 
         if (action == ImportVmTask.Action.Refresh) {
             appendImportVMTaskEvent(task, EVENT_TYPE_ACTION, null, "Refresh import VM task status", actionPayload(action));
-            return createImportVMTaskResponse(importVMTaskDao.findById(task.getId()));
+            return createImportVMTaskResponse(importVMTaskDao.findById(task.getId()), true);
         }
         if (action == ImportVmTask.Action.ClearCredentials) {
             if (task.getState() == ImportVmTask.TaskState.Running && !isPhase1CompletedWaiting(task)) {
                 throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Cannot clear import VM task credentials while the task is running");
             }
             boolean removed = removeImportVMTaskSourceCredentials(task);
+            if (sourceProfiles != null) sourceProfiles.clearTask(task.getUuid());
             appendImportVMTaskEvent(task, EVENT_TYPE_ACTION, null, removed ? "Cleared import VM task credentials" : "No import VM task credentials to clear",
                     actionPayload(action));
             return createImportVMTaskResponse(importVMTaskDao.findById(task.getId()));
@@ -579,6 +648,10 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     }
 
     private ImportVMTaskResponse createImportVMTaskResponse(ImportVMTaskVO task) {
+        return createImportVMTaskResponse(task, false);
+    }
+
+    private ImportVMTaskResponse createImportVMTaskResponse(ImportVMTaskVO task, boolean reconcileN2K) {
         ImportVMTaskResponse response = new ImportVMTaskResponse();
         response.setId(task.getUuid());
         DataCenterVO zone = dataCenterDao.findById(task.getZoneId());
@@ -603,6 +676,15 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         response.setDatacenterName(task.getDatacenter());
         response.setSourceVMName(task.getSourceVMName());
         response.setMigrationTool(StringUtils.defaultIfBlank(task.getMigrationTool(), ImportVmTask.MigrationTool.Legacy.getValue()));
+        boolean registrationOnly = false;
+        if (isV2KTask(task) || isN2KTask(task)) {
+            String mode = AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson());
+            response.setGuestConfigurationMode(mode);
+            registrationOnly = ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(mode);
+            if (registrationOnly) {
+                response.setKeepSourceVmRunning(AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()));
+            }
+        }
         response.setSourceProvider(task.getSourceProvider());
         response.setTargetProvider(task.getTargetProvider());
         response.setTargetProfile(task.getTargetProfile());
@@ -616,16 +698,20 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         String resolvedV2kStep = resolveV2KStep(task);
         response.setV2kStep(StringUtils.defaultIfBlank(resolvedV2kStep, V2K_STEP_NONE));
         response.setStep(StringUtils.isNotBlank(resolvedV2kStep) ? getStoredV2KStepDisplayField(resolvedV2kStep) : getStepDisplayField(task.getStep()));
-        response.setDisplayStep(resolveDisplayStep(task));
-        applyStoredSyncProgress(response, task);
+        response.setDisplayStep(ImportTaskDisplay.resolveDisplayStep(task));
+        ImportTaskDisplay.applyStoredSyncProgress(response, task);
         if (StringUtils.isNotBlank(response.getDisplayStep())) {
             response.setStep(response.getDisplayStep());
         }
         response.setDescription(task.getDescription());
         response.setState(task.getState().name());
         setAblestackV2KStatus(response, task);
-        setAblestackN2KStatus(response, task);
+        setAblestackN2KStatus(response, task, reconcileN2K);
+        if (registrationOnly && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null) {
+            response.setGuestConfigurationStatus("SKIPPED");
+        }
         response.setCredentialState(getCredentialState(task));
+        if (sourceProfiles != null && isAblestackImportTask(task)) sourceProfiles.describeTask(task.getUuid(), response);
         response.setAvailableActions(getAvailableActions(task));
 
         Date updated = task.getUpdated();
@@ -651,6 +737,11 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             if (userVm != null) {
                 // Migrated VM could have been removed from CloudStack after the migration
                 response.setVirtualMachineId(userVm.getUuid());
+                if (registrationOnly) {
+                    response.setTargetVmIpAddresses(nicDao.listByVmId(userVm.getId()).stream()
+                            .map(nic -> nic.getIPv4Address()).filter(StringUtils::isNotBlank)
+                            .collect(java.util.stream.Collectors.joining(", ")));
+                }
             }
         }
         response.setCreated(task.getCreated());
@@ -668,7 +759,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             return;
         }
 
-        AblestackV2KStatusCommand statusCommand = new AblestackV2KStatusCommand(task.getSourceVMName());
+        AblestackV2KStatusCommand statusCommand = new AblestackV2KStatusCommand(task.getSourceVMName(), task.getWorkdir());
         statusCommand.setWait(30);
         try {
             Answer answer = agentManager.send(host.getId(), statusCommand);
@@ -694,8 +785,12 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         }
     }
 
-    private void setAblestackN2KStatus(ImportVMTaskResponse response, ImportVMTaskVO task) {
-        if (task == null || task.getState() != ImportVmTask.TaskState.Running || !isN2KTask(task) || StringUtils.isBlank(task.getWorkdir())) {
+    private void setAblestackN2KStatus(ImportVMTaskResponse response, ImportVMTaskVO task, boolean reconcile) {
+        if (task == null || !isN2KTask(task) || StringUtils.isBlank(task.getWorkdir())) {
+            return;
+        }
+        boolean running = task.getState() == ImportVmTask.TaskState.Running;
+        if (!running && (!reconcile || task.getState() != ImportVmTask.TaskState.Failed)) {
             return;
         }
         HostVO host = hostDao.findById(task.getConvertHostId());
@@ -713,6 +808,13 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
                 return;
             }
             AblestackN2KStatusAnswer status = (AblestackN2KStatusAnswer) answer;
+            if (reconcile && reconcileCompletedN2KCloudTask(task, status)) {
+                response.setState(task.getState().name());
+                response.setV2kStep(task.getV2kStep());
+                response.setDescription(task.getDescription());
+            } else if (!running) {
+                return;
+            }
             ImportVmTaskStatus normalizedStatus = normalizeN2KStatusForTask(task, status);
             response.setPhase(normalizedStatus.getCurrentPhase());
             response.setCurrentPhase(normalizedStatus.getCurrentPhase());
@@ -727,6 +829,37 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             logger.debug("Error while retrieving ablestack-n2k status for source VM {} on host {}: {}",
                     task.getSourceVMName(), host.getName(), e.getMessage());
         }
+    }
+
+    private boolean reconcileCompletedN2KCloudTask(ImportVMTaskVO task, AblestackN2KStatusAnswer status) {
+        String cloudVmId = status.getCloudVmId();
+        if (task.getVmId() != null || StringUtils.isBlank(cloudVmId)
+                || !"ablestack-cloud".equals(status.getTargetProvider())
+                || !"phase2".equals(status.getPhase()) || !"completed".equals(status.getMigrationState())) {
+            return false;
+        }
+        UserVmVO importedVm = userVmDao.findByUuid(cloudVmId);
+        if (importedVm == null || importedVm.getAccountId() != task.getAccountId()
+                || importedVm.getDataCenterId() != task.getZoneId()
+                || (StringUtils.isNotBlank(task.getTargetVMName())
+                && !StringUtils.equalsAny(task.getTargetVMName(), importedVm.getName(), importedVm.getDisplayName()))) {
+            return false;
+        }
+        if (ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(
+                AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()))
+                && (!status.isStoppedRegistrationComplete() || importedVm.getState() != VirtualMachine.State.Stopped)) {
+            return false;
+        }
+        Date updated = DateUtil.now();
+        task.setVmId(importedVm.getId());
+        task.setState(ImportVmTask.TaskState.Completed);
+        task.setV2kStep(ImportVmTask.V2KStep.Completed.name());
+        task.setDescription("Managed instance import succeeded (vmId=" + cloudVmId + ")");
+        task.setUpdated(updated);
+        if (task.getCreated() != null) {
+            task.setDuration(Duration.between(task.getCreated().toInstant(), updated.toInstant()).toMillis());
+        }
+        return true;
     }
 
     private void updateTaskDescriptionWithN2KStatus(ImportVMTaskResponse response, ImportVMTaskVO task, AblestackN2KStatusAnswer status,
@@ -797,7 +930,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             return;
         }
 
-        if (previousTaskState != ImportVmTask.TaskState.Failed && taskState == ImportVmTask.TaskState.Failed) {
+        if (previousTaskState != ImportVmTask.TaskState.Failed && taskState == ImportVmTask.TaskState.Failed
+                && !ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(
+                        AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()))) {
             cleanupAblestackV2KDomain(task);
         }
 
@@ -814,7 +949,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     private ImportVmTaskStatus normalizeV2KStatus(AblestackV2KStatusAnswer status) {
         return new ImportVmTaskStatus(StringUtils.trimToNull(status.getPhase()), StringUtils.trimToNull(status.getMigrationState()),
                 StringUtils.trimToNull(status.getMigrationStep()), StringUtils.trimToNull(status.getWorkdir()),
-                StringUtils.trimToNull(status.getSyncPhysical()), normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
+                StringUtils.trimToNull(status.getSyncPhysical()), ImportTaskDisplay.normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
                 StringUtils.trimToNull(status.getSyncProgressLabel()), status.getSyncDoneBytes(), status.getSyncTotalBytes(), status.getSyncPercent(),
                 status.getSyncCumulativeDoneBytes(), status.getSyncCumulativeKnownBytes(), status.getSyncCumulativePercent());
     }
@@ -822,7 +957,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     private ImportVmTaskStatus normalizeN2KStatus(AblestackN2KStatusAnswer status) {
         return new ImportVmTaskStatus(StringUtils.trimToNull(status.getPhase()), StringUtils.trimToNull(status.getMigrationState()),
                 StringUtils.trimToNull(status.getMigrationStep()), StringUtils.trimToNull(status.getWorkdir()),
-                StringUtils.trimToNull(status.getSyncPhysical()), normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
+                StringUtils.trimToNull(status.getSyncPhysical()), ImportTaskDisplay.normalizeDisplayStep(status.getDisplayStep(), status.getMigrationStep()),
                 StringUtils.trimToNull(status.getSyncProgressLabel()), status.getSyncDoneBytes(), status.getSyncTotalBytes(), status.getSyncPercent(),
                 status.getSyncCumulativeDoneBytes(), status.getSyncCumulativeKnownBytes(), status.getSyncCumulativePercent());
     }
@@ -947,7 +1082,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         if (response == null || status == null) {
             return;
         }
-        response.setDisplayStep(StringUtils.defaultIfBlank(status.getDisplayStep(), normalizeDisplayStep(status.getMigrationStep(), status.getMigrationStep())));
+        response.setDisplayStep(StringUtils.defaultIfBlank(status.getDisplayStep(), ImportTaskDisplay.normalizeDisplayStep(status.getMigrationStep(), status.getMigrationStep())));
         response.setSyncProgressLabel(status.getSyncProgressLabel());
         response.setSyncDoneBytes(status.getSyncDoneBytes());
         response.setSyncTotalBytes(status.getSyncTotalBytes());
@@ -956,129 +1091,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         response.setSyncCumulativeKnownBytes(status.getSyncCumulativeKnownBytes());
         response.setSyncCumulativePercent(status.getSyncCumulativePercent());
         if (response.getSyncDoneBytes() == null || response.getSyncTotalBytes() == null || response.getSyncPercent() == null) {
-            applySyncPhysicalFallback(response, status.getSyncPhysical());
+            ImportTaskDisplay.applySyncPhysicalFallback(response, status.getSyncPhysical());
         }
-    }
-
-    private void applyStoredSyncProgress(ImportVMTaskResponse response, ImportVMTaskVO task) {
-        if (response == null || task == null || StringUtils.isBlank(task.getStatusJson())) {
-            applySyncPhysicalFallback(response, task != null ? task.getDescription() : null);
-            return;
-        }
-        Map<String, String> payload;
-        try {
-            payload = GsonHelper.getGson().fromJson(task.getStatusJson(), CREDENTIAL_PAYLOAD_TYPE);
-        } catch (RuntimeException e) {
-            applySyncPhysicalFallback(response, task.getDescription());
-            return;
-        }
-        if (payload == null) {
-            return;
-        }
-        response.setDisplayStep(StringUtils.defaultIfBlank(payload.get("displaystep"), response.getDisplayStep()));
-        response.setSyncProgressLabel(payload.get("syncprogresslabel"));
-        response.setSyncDoneBytes(parseLong(payload.get("syncdonebytes")));
-        response.setSyncTotalBytes(parseLong(payload.get("synctotalbytes")));
-        response.setSyncPercent(parseInteger(payload.get("syncpercent")));
-        response.setSyncCumulativeDoneBytes(parseLong(payload.get("synccumulativedonebytes")));
-        response.setSyncCumulativeKnownBytes(parseLong(payload.get("synccumulativeknownbytes")));
-        response.setSyncCumulativePercent(parseInteger(payload.get("synccumulativepercent")));
-        if (response.getSyncDoneBytes() == null || response.getSyncTotalBytes() == null || response.getSyncPercent() == null) {
-            applySyncPhysicalFallback(response, StringUtils.defaultIfBlank(payload.get("syncphysical"), task.getDescription()));
-        }
-    }
-
-    private void applySyncPhysicalFallback(ImportVMTaskResponse response, String syncPhysical) {
-        if (response == null || StringUtils.isBlank(syncPhysical)) {
-            return;
-        }
-        Matcher matcher = Pattern.compile("(?i)([0-9]+(?:\\.[0-9]+)?)\\s*G\\s*/\\s*([0-9]+(?:\\.[0-9]+)?)\\s*G\\s*\\((\\d+)%\\)").matcher(syncPhysical);
-        if (!matcher.find()) {
-            return;
-        }
-        long doneBytes = gibToBytes(matcher.group(1));
-        long totalBytes = gibToBytes(matcher.group(2));
-        Integer percent = parseInteger(matcher.group(3));
-        response.setSyncDoneBytes(doneBytes);
-        response.setSyncTotalBytes(totalBytes);
-        response.setSyncPercent(percent);
-        response.setSyncCumulativeDoneBytes(doneBytes);
-        response.setSyncCumulativeKnownBytes(totalBytes);
-        response.setSyncCumulativePercent(percent);
-    }
-
-    private long gibToBytes(String value) {
-        try {
-            return Math.round(Double.parseDouble(value) * 1024 * 1024 * 1024);
-        } catch (RuntimeException e) {
-            return 0L;
-        }
-    }
-
-    private Long parseLong(String value) {
-        try {
-            return StringUtils.isBlank(value) ? null : Long.parseLong(value);
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private Integer parseInteger(String value) {
-        Long parsed = parseLong(value);
-        return parsed != null ? parsed.intValue() : null;
-    }
-
-    private String resolveDisplayStep(ImportVMTaskVO task) {
-        if (task == null) {
-            return "-";
-        }
-        if (task.getState() == ImportVmTask.TaskState.Completed || StringUtils.equals(task.getV2kStep(), ImportVmTask.V2KStep.Completed.name())) {
-            return "Migration Completed";
-        }
-        return normalizeDisplayStep(task.getMigrationStep(), task.getV2kStep());
-    }
-
-    private String normalizeDisplayStep(String primaryStep, String fallbackStep) {
-        String step = StringUtils.defaultIfBlank(primaryStep, fallbackStep);
-        String normalized = StringUtils.lowerCase(StringUtils.trimToEmpty(step));
-        if (StringUtils.isBlank(normalized) || "-".equals(normalized) || "unknown".equals(normalized)) {
-            return "-";
-        }
-        if (normalized.contains("completed") || normalized.contains("success") || normalized.equals("done")) {
-            return "Migration Completed";
-        }
-        if (normalized.contains("final") && normalized.contains("sync")) {
-            return "Final Sync";
-        }
-        if (normalized.contains("final") && (normalized.contains("snap") || normalized.contains("recovery-point"))) {
-            return "Final Snap";
-        }
-        if (normalized.contains("shutdown")) {
-            return "Guest Shutdown";
-        }
-        if (normalized.contains("incr") && normalized.contains("sync")) {
-            return "Incr Sync";
-        }
-        if (normalized.contains("incr") && (normalized.contains("snap") || normalized.contains("recovery-point"))) {
-            return "Incr Snap";
-        }
-        if (normalized.contains("base") && normalized.contains("sync")) {
-            return "Base Sync";
-        }
-        if (normalized.contains("base") && (normalized.contains("snap") || normalized.contains("recovery-point"))) {
-            return "Base Snap";
-        }
-        if (normalized.contains("initramfs") || normalized.contains("winpe") || normalized.contains("bootstrap")) {
-            return "Initramfs/WinPE";
-        }
-        if (normalized.contains("init") || normalized.contains("preflight") || normalized.contains("inventory")
-                || normalized.contains("prepare")) {
-            return "Init";
-        }
-        if (normalized.contains("cutover") || normalized.contains("define-target") || normalized.contains("cleanup")) {
-            return "Migration Completed";
-        }
-        return step;
     }
 
     private void cleanupAblestackV2KDomain(ImportVMTaskVO task) {

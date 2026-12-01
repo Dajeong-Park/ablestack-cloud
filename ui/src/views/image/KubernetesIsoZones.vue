@@ -23,7 +23,7 @@
     </div>
     <div class="kubernetes-iso-zone-scope"><strong>{{ $t('label.kubernetes.iso.registration.scope') }}</strong>: <kubernetes-iso-scope :resource="resource" /></div>
     <template v-if="observation?.status === 'ready'">
-      <a-table size="small" :columns="columns" :data-source="visibleRows" :pagination="false" :scroll="{ x: 890 }" :row-key="record => record.zoneid" :row-expandable="record => record.downloaddetails?.length > 0">
+      <detail-tab-table size="small" :columns="columns" :data-source="visibleRows" :pagination="false" :scroll="{ x: 890 }" :row-key="record => record.zoneid" :row-expandable="record => record.downloaddetails?.length > 0">
         <template #bodyCell="{ column, record }">
           <kubernetes-iso-scope v-if="column.key === 'zonename'" :resource="{ zoneid: record.zoneid, zonename: record.zonename }" />
           <kubernetes-iso-status v-else-if="column.key === 'availability'" :resource="resource" :observation="rowObservation(record)" compact />
@@ -37,14 +37,14 @@
             <a-table size="small" :columns="storeColumns" :data-source="stores(record,section.role)" :pagination="false" :scroll="{ x: 570 }" :row-key="(row,index) => row.datastoreId || index">
               <template #bodyCell="{ column, record: store }">
                 <keyboard-tooltip v-if="column.key === 'datastore'" :title="store.datastore || '—'" :trigger="['hover','focus']"><span tabindex="0" class="template-cell-value">{{ store.datastore || '—' }}</span></keyboard-tooltip>
-                <template v-else-if="column.key === 'downloadPercent'"><a-progress v-if="isoStorePresentation(store).percent !== null" :percent="isoStorePresentation(store).percent" size="small" :status="isoStorePresentation(store).badge === 'error' ? 'exception' : undefined" /><span v-else>—</span></template>
+                <template v-else-if="column.key === 'downloadPercent'"><a-progress :format="percent => percent + '%'" v-if="isoStorePresentation(store).percent !== null" :percent="isoStorePresentation(store).percent" size="small" :status="isoStorePresentation(store).badge === 'error' ? 'exception' : undefined" /><span v-else>—</span></template>
                 <a-badge v-else-if="column.key === 'downloadState'" :status="isoStorePresentation(store).badge" :text="$t(isoStorePresentation(store).label)" />
               </template>
             </a-table>
           </section>
         </template>
-      </a-table>
-      <div class="template-tab-pagination"><span>{{ $t('label.total') }} {{ filteredRows.length }} {{ $t('label.items') }}</span><a-pagination
+      </detail-tab-table>
+      <div class="template-tab-pagination"><span>{{ $t('label.total') }} {{ filteredRows.length }} {{ $t('label.items') }}</span><detail-tab-pagination
         size="small"
         :current="page"
         :page-size="pageSize"

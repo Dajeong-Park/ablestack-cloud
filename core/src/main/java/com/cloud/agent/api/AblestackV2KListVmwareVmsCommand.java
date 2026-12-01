@@ -17,6 +17,17 @@
 package com.cloud.agent.api;
 
 public class AblestackV2KListVmwareVmsCommand extends Command {
+    private boolean verifySourceTls;
+    private String sourceCertificate;
+
+    public void setSourceTrust(boolean verifyTls, String certificate) {
+        this.verifySourceTls = verifyTls;
+        this.sourceCertificate = certificate;
+    }
+
+    public boolean isVerifySourceTls() { return verifySourceTls; }
+    public String getSourceCertificate() { return sourceCertificate; }
+
 
     private String vcenter;
     private String datacenterName;

@@ -17,6 +17,7 @@
 package org.apache.cloudstack.vm;
 
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.net.NetUtils;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -46,10 +47,44 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class NutanixSourceAdapter implements MigrationSourceAdapter {
+
+    private final javax.net.ssl.SSLSocketFactory sourceTrust;
+
+    public NutanixSourceAdapter() { sourceTrust = null; }
+
+    public NutanixSourceAdapter(String approvedCertificate) {
+        sourceTrust = verifiedTrust(approvedCertificate);
+    }
+
+    private static javax.net.ssl.SSLSocketFactory verifiedTrust(String pem) {
+        try {
+            java.security.KeyStore trust = null;
+            if (pem != null) {
+                trust = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+                trust.load(null);
+                java.security.cert.CertificateFactory factory = java.security.cert.CertificateFactory.getInstance("X.509");
+                int index = 0;
+                for (java.security.cert.Certificate certificate : factory.generateCertificates(
+                        new java.io.ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)))) {
+                    trust.setCertificateEntry("source-" + index++, certificate);
+                }
+                if (index == 0) throw new GeneralSecurityException("Missing certificate");
+            }
+            javax.net.ssl.TrustManagerFactory managers = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            managers.init(trust);
+            SSLContext tls = SSLContext.getInstance("TLS");
+            tls.init(null, managers.getTrustManagers(), null);
+            return tls.getSocketFactory();
+        } catch (GeneralSecurityException | IOException e) {
+            throw new CloudRuntimeException("Invalid source certificate trust configuration", e);
+        }
+    }
 
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 60_000;
@@ -99,7 +134,7 @@ public class NutanixSourceAdapter implements MigrationSourceAdapter {
                     insecure, "{\"kind\":\"vm\",\"length\":100}");
         }
         if (API_V2.equals(sourceApi)) {
-            return executeJsonRequest("GET", endpoint, "/PrismGateway/services/rest/v2.0/vms",
+            return executeJsonRequest("GET", endpoint, "/PrismGateway/services/rest/v2.0/vms/?include_vm_nic_config=true",
                     username, password, insecure, null);
         }
         throw new CloudRuntimeException("Unsupported Nutanix source API: " + sourceApi);
@@ -144,9 +179,17 @@ public class NutanixSourceAdapter implements MigrationSourceAdapter {
         try {
             URL url = new URL(endpoint + path);
             connection = (HttpURLConnection) url.openConnection();
-            if (insecure && connection instanceof HttpsURLConnection) {
-                configureInsecureTls((HttpsURLConnection) connection);
+            if (connection instanceof HttpsURLConnection) {
+                if (insecure) {
+                    configureInsecureTls((HttpsURLConnection) connection);
+                } else if (sourceTrust != null) {
+                    HttpsURLConnection https = (HttpsURLConnection) connection;
+                    https.setSSLSocketFactory(sourceTrust);
+                    // Do not accept hostname mismatches through a verifier installed globally by a different connector.
+                    https.setHostnameVerifier((hostname, session) -> false);
+                }
             }
+            connection.setInstanceFollowRedirects(false);
             connection.setRequestMethod(method);
             connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
             connection.setReadTimeout(READ_TIMEOUT_MS);
@@ -298,14 +341,42 @@ public class NutanixSourceAdapter implements MigrationSourceAdapter {
             JsonObject nicObject = nicElement.getAsJsonObject();
             UnmanagedInstanceTO.Nic nic = new UnmanagedInstanceTO.Nic();
             int index = nics.size();
-            nic.setNicId(StringUtils.defaultIfBlank(firstString(nicObject, "uuid", "extId"), String.valueOf(index)));
-            nic.setMacAddress(firstString(nicObject, "macAddress", "mac_address"));
+            nic.setNicId(StringUtils.defaultIfBlank(firstString(nicObject, "uuid", "extId", "nic_uuid"), String.valueOf(index)));
+            nic.setMacAddress(firstString(nicObject, "macAddress", "mac_address", "backingInfo.macAddress"));
+            nic.setIpAddress(parseNicAddresses(nicObject));
             nic.setNetwork(firstString(nicObject, "networkName", "network_name", "subnetName", "subnet_name"));
             nic.setAdapterType(firstString(nicObject, "adapterType", "adapter_type"));
             nic.setPciSlot(firstString(nicObject, "pciSlot", "pci_slot"));
             nics.add(nic);
         }
         return nics;
+    }
+
+    private List<String> parseNicAddresses(JsonObject nic) {
+        Set<String> addresses = new LinkedHashSet<>();
+        for (String path : Arrays.asList("ip_endpoint_list", "networkInfo.ipv4Info.learnedIpAddresses",
+                "networkInfo.ipv6Info.learnedIpv6Addresses", "ip_addresses")) {
+            JsonArray entries = firstArray(nic, path);
+            if (entries == null) {
+                continue;
+            }
+            for (JsonElement entry : entries) {
+                if (entry.isJsonObject()) {
+                    addNicAddress(addresses, firstString(entry.getAsJsonObject(), "ip", "value"));
+                } else if (entry.isJsonPrimitive() && entry.getAsJsonPrimitive().isString()) {
+                    addNicAddress(addresses, entry.getAsString());
+                }
+            }
+        }
+        addNicAddress(addresses, firstString(nic, "ip_address"));
+        return new ArrayList<>(addresses);
+    }
+
+    private void addNicAddress(Set<String> addresses, String candidate) {
+        String address = StringUtils.trimToNull(candidate);
+        if (NetUtils.isValidIp4(address) || NetUtils.isValidIp6(address)) {
+            addresses.add(StringUtils.lowerCase(address));
+        }
     }
 
     private JsonArray extractVmArray(JsonObject payload) {

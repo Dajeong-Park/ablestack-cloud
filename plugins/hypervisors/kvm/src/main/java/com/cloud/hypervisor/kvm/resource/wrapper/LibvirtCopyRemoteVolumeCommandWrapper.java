@@ -36,13 +36,18 @@ import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
 import org.apache.cloudstack.utils.qemu.QemuImgFile;
 import org.apache.commons.collections.MapUtils;
+import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.libvirt.LibvirtException;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 @ResourceWrapper(handles = CopyRemoteVolumeCommand.class)
 public final class LibvirtCopyRemoteVolumeCommandWrapper extends CommandWrapper<CopyRemoteVolumeCommand, Answer, LibvirtComputingResource> {
@@ -59,12 +64,14 @@ public final class LibvirtCopyRemoteVolumeCommandWrapper extends CommandWrapper<
         String tmpPath = command.getTmpPath();
         KVMStoragePoolManager poolMgr = libvirtComputingResource.getStoragePoolMgr();
         KVMStoragePool pool = poolMgr.getStoragePool(storageFilerTO.getType(), storageFilerTO.getUuid());
-        String dstPath = pool.getLocalPath();
         int timeoutInSecs = command.getWait();
 
         try {
+            if (pool.getType() == Storage.StoragePoolType.RBD) {
+                return copyToRbd(command, libvirtComputingResource, pool);
+            }
             if (STORAGE_POOL_TYPES_SUPPORTED.contains(storageFilerTO.getType())) {
-                String filename = libvirtComputingResource.copyVolume(srcIp, username, password, dstPath, srcFile, tmpPath, timeoutInSecs);
+                String filename = libvirtComputingResource.copyVolume(srcIp, username, password, pool.getLocalPath(), srcFile, tmpPath, timeoutInSecs, command.getSourceSshPort(), command.getSourceHostKey());
                 logger.debug("Volume " + srcFile + " copy successful, copied to file: " + filename);
                 final KVMPhysicalDisk vol = pool.getPhysicalDisk(filename);
                 final String path = vol.getPath();
@@ -77,13 +84,58 @@ public final class LibvirtCopyRemoteVolumeCommandWrapper extends CommandWrapper<
                 long size = KVMPhysicalDisk.getVirtualSizeFromFile(path);
                 return new CopyRemoteVolumeAnswer(command, true, "", filename, size, getVolumeDetails(pool, vol));
             } else {
-                String msg = "Unsupported storage pool type: " + storageFilerTO.getType().toString() + ", only local and NFS pools are supported";
+                String msg = "Unsupported storage pool type: " + storageFilerTO.getType().toString() + ", a file or RBD pool is required";
                 return new Answer(command, false, msg);
             }
         } catch (final Exception e) {
             logger.error("Error while copying volume file from remote host: " + e.getMessage(), e);
             String msg = "Failed to copy volume due to: " + e.getMessage();
             return new Answer(command, false, msg);
+        }
+    }
+
+    private Answer copyToRbd(CopyRemoteVolumeCommand command, LibvirtComputingResource resource, KVMStoragePool pool)
+            throws IOException, LibvirtException, QemuImgException {
+        Path stagingDirectory = Files.createTempDirectory("cloudstack-remote-kvm-");
+        String imageName = null;
+        boolean destinationCreated = false;
+        boolean completed = false;
+        try {
+            // SCP writes a regular file. The RBD pool has no filesystem destination for it.
+            imageName = resource.copyVolume(command.getRemoteIp(), command.getUsername(), command.getPassword(),
+                    stagingDirectory.toString(), command.getSrcFile(), command.getTmpPath(), command.getWait(),
+                    command.getSourceSshPort(), command.getSourceHostKey());
+            QemuImg qemu = new QemuImg(TimeUnit.SECONDS.toMillis(command.getWait()));
+            QemuImgFile source = new QemuImgFile(stagingDirectory.resolve(imageName).toString(), QemuImg.PhysicalDiskFormat.QCOW2);
+            long size = Long.parseLong(qemu.info(source).get(QemuImg.VIRTUAL_SIZE));
+
+            pool.createPhysicalDisk(imageName, QemuImg.PhysicalDiskFormat.RAW, Storage.ProvisioningType.THIN, size, null);
+            destinationCreated = true;
+            String rbdPath = pool.getSourceDir() + "/" + imageName;
+            QemuImgFile destination = new QemuImgFile(KVMPhysicalDisk.RBDStringBuilder(pool, rbdPath), QemuImg.PhysicalDiskFormat.RAW);
+            qemu.setSkipTargetVolumeCreation(true);
+            qemu.convert(source, destination, true);
+
+            KVMPhysicalDisk disk = pool.getPhysicalDisk(imageName);
+            if (disk.getVirtualSize() != size) {
+                throw new CloudRuntimeException("RBD volume capacity does not match the staged disk");
+            }
+            Map<VolumeOnStorageTO.Detail, String> details = Map.of(VolumeOnStorageTO.Detail.FILE_FORMAT, disk.getFormat().toString());
+            completed = true;
+            return new CopyRemoteVolumeAnswer(command, true, "", disk.getName(), disk.getVirtualSize(), details);
+        } finally {
+            if (!FileUtils.deleteQuietly(stagingDirectory.toFile())) {
+                logger.warn("Could not remove temporary remote KVM directory {}", stagingDirectory);
+            }
+            if (destinationCreated && !completed) {
+                try {
+                    if (!pool.deletePhysicalDisk(imageName, Storage.ImageFormat.RAW)) {
+                        logger.warn("Could not remove failed remote KVM volume {} from pool {}", imageName, pool.getUuid());
+                    }
+                } catch (RuntimeException cleanupFailure) {
+                    logger.warn("Could not remove failed remote KVM volume {} from pool {}", imageName, pool.getUuid(), cleanupFailure);
+                }
+            }
         }
     }
 
