@@ -341,6 +341,7 @@ def create_partitions(args):
             leftovers = []
             for entry in reversed(devices):
                 try:
+                    ensure_unused(pf, {entry["identifier"]})
                     remove_device(entry, args.persistent)
                 except (GpuError, OSError) as cleanup:
                     leftovers.append(entry)
