@@ -486,18 +486,26 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             return;
         }
         FtctlDrActionCommand action = (FtctlDrActionCommand) command;
-        if (!continuesExistingRuntime(action.getAction()) || StringUtils.isBlank(action.getRunUuid())) {
+        boolean schedulerControl = action.getAction() == FtctlDrActionCommand.Action.PAUSE_SYNC
+                || action.getAction() == FtctlDrActionCommand.Action.RESUME_SYNC;
+        if (!schedulerControl && (!continuesExistingRuntime(action.getAction()) || StringUtils.isBlank(action.getRunUuid()))) {
             return;
         }
-        FtctlDrStatusCommand status = new FtctlDrStatusCommand(action.getPlanUuid(), action.getRunUuid(),
-                FtctlDrStatusCommand.StatusScope.OPERATION);
+        FtctlDrStatusCommand status = schedulerControl
+                ? new FtctlDrStatusCommand(action.getPlanUuid(), null, FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY)
+                : new FtctlDrStatusCommand(action.getPlanUuid(), action.getRunUuid(), FtctlDrStatusCommand.StatusScope.OPERATION);
         status.setSourceVmUuid(sourceVmUuid(action));
         try {
             DispatchResult owner = dispatch("STATUS", status, new ArrayList<HostVO>(candidates));
-            if (owner.answer instanceof FtctlDrStatusAnswer
-                    && runMatches((FtctlDrStatusAnswer) owner.answer, action.getRunUuid())) {
-                candidates.removeIf(candidate -> candidate.getId() == owner.host.getId());
-                candidates.add(0, owner.host);
+            if (owner.answer instanceof FtctlDrStatusAnswer) {
+                FtctlDrStatusAnswer evidence = (FtctlDrStatusAnswer) owner.answer;
+                boolean matchesOwner = schedulerControl
+                        ? StringUtils.equals(action.getPlanUuid(), evidence.getPlanUuid()) && isHealthyReplication(evidence)
+                        : runMatches(evidence, action.getRunUuid());
+                if (matchesOwner) {
+                    candidates.removeIf(candidate -> candidate.getId() == owner.host.getId());
+                    candidates.add(0, owner.host);
+                }
             }
         } catch (RuntimeException ignored) {
             // Keep the live-placement fallback when no prior runtime is discoverable.

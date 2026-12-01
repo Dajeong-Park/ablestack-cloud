@@ -443,6 +443,38 @@ public class FtctlDrSiteAgentBrokerServiceImplTest {
     }
 
     @Test
+    public void schedulerControlUsesLiveOwnerBeforeCurrentVmHost() throws Exception {
+        HostVO worker = host(41L, "live-scheduler-worker");
+        HostVO current = host(42L, "current-vm-host");
+        eligible(worker, current);
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getHostId()).thenReturn(42L);
+        Mockito.when(userVmDao.findByUuid("source-vm-uuid")).thenReturn(vm);
+
+        FtctlDrActionCommand command = new FtctlDrActionCommand(
+                FtctlDrActionCommand.Action.PAUSE_SYNC, "plan-uuid", "pause-run-uuid");
+        command.setContext(Collections.singletonMap("sourceVmUuid", "source-vm-uuid"));
+        Mockito.when(agentManager.send(Mockito.eq(42L), Mockito.any(FtctlDrStatusCommand.class)))
+                .thenAnswer(invocation -> statusAnswer(invocation.getArgument(1), "NOT_FOUND", "VM moved"));
+        Mockito.when(agentManager.send(Mockito.eq(41L), Mockito.any(FtctlDrStatusCommand.class)))
+                .thenAnswer(invocation -> {
+                    com.cloud.agent.api.FtctlDrStatusAnswer status =
+                            statusAnswer(invocation.getArgument(1), "READY", "live scheduler");
+                    status.setSchedulerPidAlive(true);
+                    status.setSchedulerHealth("HEALTHY");
+                    return status;
+                });
+        Mockito.when(agentManager.send(Mockito.eq(41L), Mockito.any(FtctlDrActionCommand.class)))
+                .thenAnswer(invocation -> new Answer(invocation.getArgument(1), true, "paused"));
+
+        FtctlDrSiteAgentCommandResponse response = brokerService.execute("ACTION", new Gson().toJson(command), null);
+
+        Assert.assertTrue(response.getResult());
+        Assert.assertEquals("live-scheduler-worker", response.getWorkerHostUuid());
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(42L), Mockito.any(FtctlDrActionCommand.class));
+    }
+
+    @Test
     public void mutatingActionIsNeverRetriedOnAnotherWorker() throws Exception {
         HostVO first = host(41L, "first-host");
         HostVO second = host(42L, "second-host");
