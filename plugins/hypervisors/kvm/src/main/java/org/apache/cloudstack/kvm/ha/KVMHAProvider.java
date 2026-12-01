@@ -150,7 +150,10 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
                 throw new IllegalArgumentException("Fencing timeout must be between 2 and 3600 seconds");
             }
             final long deadline = deadlineAfterSeconds(budget - 1);
-            final boolean pcsConfigured = pcsFenceConfigured(host);
+            final String pcsCluster = KVMHAConfig.KvmHAPcsFenceCluster.valueIn(host.getClusterId());
+            final Map<UUID, String> pcsNodes = getPcsFenceNodes(host, pcsCluster);
+            final String pcsTarget = pcsNodes.isEmpty() ? null : pcsNodes.get(UUID.fromString(host.getUuid()));
+            final boolean pcsConfigured = pcsTarget != null && pcsNodes.size() > 1;
             if (outOfBandManagementService.isOutOfBandManagementEnabled(host)) {
                 // Leave time for Pacemaker if both fencing methods are configured.
                 final long ipmiDeadline = pcsConfigured ? deadline - TimeUnit.SECONDS.toNanos(budget / 2) : deadline;
@@ -160,7 +163,7 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
                     return true;
                 }
             }
-            if (pcsConfigured && fenceWithPcs(host, attempt, deadline)) {
+            if (pcsConfigured && fenceWithPcs(host, attempt, deadline, pcsCluster, pcsTarget, pcsNodes)) {
                 return true;
             }
             logger.warn("Host {} remains quarantined: power off was not confirmed", host);
@@ -191,19 +194,21 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
         }
     }
 
-    private boolean pcsFenceConfigured(Host host) {
-        final String cluster = KVMHAConfig.KvmHAPcsFenceCluster.valueIn(host.getClusterId());
+    private Map<UUID, String> getPcsFenceNodes(Host host, String cluster) {
         final String nodeMap = KVMHAConfig.KvmHAPcsFenceNodeMap.valueIn(host.getClusterId());
-        return PcsFenceHostCommand.isValidName(cluster) && nodeMap != null && !nodeMap.isBlank();
+        if (!PcsFenceHostCommand.isValidName(cluster) || nodeMap == null || nodeMap.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return parsePcsNodeMap(nodeMap);
+        } catch (IllegalArgumentException e) {
+            logger.warn("Ignoring invalid Pacemaker node mappings for cluster {}: {}", host.getClusterId(), e.getMessage());
+            return Map.of();
+        }
     }
 
-    private boolean fenceWithPcs(Host host, HAConfig attempt, long deadline) throws InterruptedException {
-        final String cluster = KVMHAConfig.KvmHAPcsFenceCluster.valueIn(host.getClusterId());
-        final Map<UUID, String> nodes = parsePcsNodeMap(KVMHAConfig.KvmHAPcsFenceNodeMap.valueIn(host.getClusterId()));
-        final String targetNode = nodes.get(UUID.fromString(host.getUuid()));
-        if (targetNode == null) {
-            throw new IllegalArgumentException("No Pacemaker node mapping for host " + host.getUuid());
-        }
+    private boolean fenceWithPcs(Host host, HAConfig attempt, long deadline, String cluster, String targetNode,
+            Map<UUID, String> nodes) throws InterruptedException {
         for (long peerId : hostActivityChecker.getNeighbors(host)) {
             final HostVO peer = kvmHostDao.findById(peerId);
             if (peer == null || peerId == host.getId() || peer.getState() != Status.Up
@@ -241,7 +246,7 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
         return false;
     }
 
-    static Map<UUID, String> parsePcsNodeMap(String value) {
+    private Map<UUID, String> parsePcsNodeMap(String value) {
         final Map<UUID, String> nodes = new HashMap<>();
         final Set<String> nodeNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (String mapping : Objects.toString(value, "").split(",", -1)) {
@@ -313,8 +318,9 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
             throw new IllegalArgumentException("Invalid KVM HA power observation configuration");
         }
         final long observationBudget = Math.addExact(Math.multiplyExact(confirmations, timeout), Math.multiplyExact(confirmations - 1, interval));
-        if (observationBudget >= budget - 1) {
-            throw new IllegalArgumentException("Repeated power observations must fit within the HA timeout with a safety margin");
+        // The OFF operation first queries STATUS and needs at least two seconds to send both requests.
+        if (observationBudget >= budget - 2) {
+            throw new IllegalArgumentException("The HA timeout must allow the OFF operation and repeated power observations");
         }
         return new PowerCheckSettings(confirmations, interval, timeout);
     }
