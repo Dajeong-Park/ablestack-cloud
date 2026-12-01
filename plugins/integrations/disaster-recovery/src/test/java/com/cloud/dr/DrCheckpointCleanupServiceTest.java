@@ -263,6 +263,8 @@ public class DrCheckpointCleanupServiceTest {
         service.runAutomatic(plan, policy, 90000);
         JsonObject complete = JsonParser.parseString(ordered.get(0).getDetailsJson()).getAsJsonObject();
         assertEquals("COMPLETED", complete.get("state").getAsString());
+        assertEquals(1, complete.get("failureCount").getAsInt());
+        assertTrue(complete.get("lastFailure").getAsString().contains("temporary storage failure"));
         assertEquals(List.of(60000L, 60000L), sequences);
         assertEquals(1, ordered.size());
     }

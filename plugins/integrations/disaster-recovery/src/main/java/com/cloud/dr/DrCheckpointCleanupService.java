@@ -577,6 +577,9 @@ public class DrCheckpointCleanupService extends ManagerBase {
             attempt.addProperty("sequence", Math.max(now, previous + 1));
             attempt.addProperty("budget", policyNumber(policy, "automaticMaxSets", DEFAULT_MAX_SETS));
             attempt.addProperty("startedAt", now);
+            if (policy.has("operatorId")) {
+                attempt.add("policyOperatorId", policy.get("operatorId"));
+            }
             event = new DrEventVO(AUTO_EVENT, "INFO", "CLOUD");
             event.setPlanId(plan.getId());
         }
@@ -613,6 +616,8 @@ public class DrCheckpointCleanupService extends ManagerBase {
         } catch (RuntimeException e) {
             attempt.addProperty("state", "RETRY");
             attempt.addProperty("reason", e.getMessage());
+            attempt.addProperty("failureCount", policyNumber(attempt, "failureCount", 0) + 1);
+            attempt.addProperty("lastFailure", e.getMessage());
         }
         saveAutomatic(event, attempt);
     }
