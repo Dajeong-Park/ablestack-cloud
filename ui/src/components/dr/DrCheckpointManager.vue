@@ -97,7 +97,15 @@ rowKey="checkpointRef"
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'bytes'">{{ formatBytes(record.logicalBytes) }} / {{ record.allocatedBytes == null ? '측정 불가' : formatBytes(record.allocatedBytes) }}</template>
         <template v-else-if="column.key === 'reason'">{{ (record.protectedReasons || []).join(', ') || (record.state === 'DELETED' ? '정리 완료' : '정리 가능') }}</template>
-        <template v-else-if="column.key === 'disks'"><div v-for="disk in record.disks" :key="disk.device">{{ disk.device }}: {{ disk.locator }}</div></template>
+        <template v-else-if="column.key === 'disks'">
+          <div v-for="disk in record.disks" :key="disk.device">
+            <div>{{ disk.device }}: {{ disk.locator }}</div>
+            <small v-if="disk.copyStats">
+              {{ copyMethodLabel(disk.copyStats.method) }} · 복사 및 검증 {{ disk.copyStats.copyAndVerifyMillis }} ms
+              <span v-if="disk.copyStats.allocatedBytes != null"> · 생성 시 할당량 {{ formatBytes(disk.copyStats.allocatedBytes) }}</span>
+            </small>
+          </div>
+        </template>
       </template>
     </a-table>
     <a-table v-else size="small" :loading="loading" :columns="recordColumns" :dataSource="records" rowKey="id" :pagination="{ pageSize: 10 }">
@@ -373,6 +381,9 @@ export default {
         this.reason = ''
         await this.fetch()
       } catch (e) { this.error = e?.response?.data?.managedrcheckpointsresponse?.errortext || e?.response?.data?.errorresponse?.errortext || e.message || String(e) } finally { this.loading = false }
+    },
+    copyMethodLabel (method) {
+      return { REFLINK: 'Reflink', SPARSE_COPY: '희소 복사', FLATTEN: '독립 이미지 변환' }[method] || method
     },
     formatBytes (value) {
       const gib = Number(value) / 1073741824
