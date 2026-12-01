@@ -3440,8 +3440,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 if (allocated == null || sourceGpuAddresses.isEmpty() || allocated.getGpuDevices() == null || sourceGpuAddresses.size() != allocated.getGpuDevices().size()) {
                     throw new CloudRuntimeException("Could not pair the source and destination GPUs");
                 }
-                List<String> targets = allocated.getGpuDevices().stream().map(device -> device.getBusAddress())
-                        .sorted().collect(Collectors.toList());
+                List<String> targets = new ArrayList<>();
+                for (var device : allocated.getGpuDevices()) {
+                    targets.add(device.getBusAddress());
+                }
+                Collections.sort(targets);
                 Map<String, String> mapping = new HashMap<>();
                 for (int i = 0; i < targets.size(); i++) {
                     mapping.put(sourceGpuAddresses.get(i), targets.get(i));

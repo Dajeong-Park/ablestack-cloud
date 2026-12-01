@@ -1909,9 +1909,12 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
             allHostsPair = searchForServers(kvmVgpu ? null : startIndex, kvmVgpu ? null : pageSize, null, hostType,
                     null, null, null, cluster, null, keyword, null, null, null, null, srcHost.getId());
             if (kvmVgpu) {
-                List<HostVO> compatible = allHostsPair.first().stream()
-                        .filter(host -> gpuService.getLiveGpuMigrationBlocker(vm, srcHost, host, false) == null)
-                        .collect(Collectors.toList());
+                List<HostVO> compatible = new ArrayList<>();
+                for (HostVO host : allHostsPair.first()) {
+                    if (gpuService.getLiveGpuMigrationBlocker(vm, srcHost, host, false) == null) {
+                        compatible.add(host);
+                    }
+                }
                 int first = startIndex == null ? 0 : (int) Math.min(startIndex, compatible.size());
                 int last = pageSize == null || pageSize < 0 ? compatible.size() :
                         (int) Math.min(first + pageSize, compatible.size());
