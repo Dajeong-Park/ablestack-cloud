@@ -54,6 +54,7 @@ import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.DrReplicaVO;
 import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrRunVO;
+import com.cloud.dr.DrRunTargetCompute;
 import com.cloud.dr.DrSyncCycleVO;
 import com.cloud.dr.DrTestSessionVO;
 import com.cloud.dr.DrWorkerPlacementService;
@@ -1586,6 +1587,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         if ("ABLESTACK".equalsIgnoreCase(firstString(profile.getAsJsonObject("target"), "provider"))) {
             request.addProperty("durableCheckpointProtocol", 1);
         }
+        request.remove(DrRunTargetCompute.INPUT);
         profile.add("request", request);
         return GSON.toJson(profile);
     }

@@ -182,7 +182,9 @@ public class DrVmOperationPolicy {
             return false;
         }
         if (DrConstants.RUN_TYPE_TEST_FAILOVER.equals(run.getRunType()) && run.getId() == test.getRunId()) {
-            return operation == Operation.START || operation == Operation.CHANGE_NIC;
+            return operation == Operation.START || operation == Operation.CHANGE_NIC
+                    || (operation == Operation.CHANGE_OFFERING && DrTestSessionState.CLOUD_VM_CREATING.equals(test.getState())
+                    && DrRunTargetCompute.fromRun(run) != null);
         }
         return DrConstants.RUN_TYPE_TEST_CLEANUP.equals(run.getRunType())
                 && Objects.equals(run.getId(), test.getCleanupRunId()) && isCleanupOperation(operation);
@@ -198,8 +200,14 @@ public class DrVmOperationPolicy {
                     && isCleanupOperation(operation);
         }
         if (DrConstants.RUN_TYPE_FAILOVER.equals(run.getRunType())) {
-            if (operation == Operation.START && run.getCompleted() == null) {
-                return true;
+            if (run.getCompleted() == null) {
+                if (operation == Operation.START) {
+                    return true;
+                }
+                if (operation == Operation.CHANGE_OFFERING && DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide())
+                        && DrRunTargetCompute.fromRun(run) != null) {
+                    return true;
+                }
             }
             DrCutoverSessionVO cutover = cutoverSessionDao.findActiveByRunId(run.getId());
             return cutover != null && cutover.getPlanId() == plan.getId()

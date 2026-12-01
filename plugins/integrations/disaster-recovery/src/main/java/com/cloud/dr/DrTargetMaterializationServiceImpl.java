@@ -302,8 +302,13 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     }
 
     private boolean computeMatches(UserVmVO vm, DrRunTargetCompute compute) {
-        ServiceOfferingVO actual = serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId());
-        return actual != null && StringUtils.equals(actual.getUuid(), compute.offeringUuid())
+        ServiceOfferingVO catalog = serviceOfferingDao.findByIdIncludingRemoved(vm.getServiceOfferingId());
+        if (catalog == null || !StringUtils.equals(catalog.getUuid(), compute.offeringUuid())) {
+            return false;
+        }
+        ServiceOfferingVO actual = catalog.isDynamic()
+                ? serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()) : catalog;
+        return actual != null
                 && java.util.Objects.equals(actual.getCpu(), compute.cpuNumber())
                 && java.util.Objects.equals(actual.getSpeed(), compute.cpuSpeed())
                 && java.util.Objects.equals(actual.getRamSize(), compute.memoryMiB());
@@ -575,13 +580,16 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         drTestSessionDao.update(session.getId(), session);
         try {
             normalizeTestVolumePaths(session);
+            AccountVO owner = resolveOwner(drPlanDao.findById(planId));
+            if (session.getTargetVmId() == null) {
+                recoverTestVmOwnership(session, owner);
+            }
             if (session.getTargetVmId() != null) {
                 UserVmVO testVm = userVmDao.findById(session.getTargetVmId());
                 if (testVm != null && testVm.getRemoved() == null) {
                     destroyProtectedVm(planId, cleanupRunId, testVm);
                 }
             }
-            AccountVO owner = resolveOwner(drPlanDao.findById(planId));
             for (DrTestDiskVO disk : drTestDiskDao.listActiveBySessionId(session.getId())) {
                 if (disk.getTargetVolumeId() != null) {
                     VolumeVO volume = volumeDao.findById(disk.getTargetVolumeId());
@@ -610,6 +618,36 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             drTestSessionDao.update(session.getId(), session);
             throw new CloudRuntimeException("Failed to remove Cloud-managed DR test resources: " + e.getMessage(), e);
         }
+    }
+
+    private void recoverTestVmOwnership(DrTestSessionVO session, Account owner) {
+        if (StringUtils.isBlank(session.getUuid())) {
+            return;
+        }
+        List<Long> marked = vmInstanceDetailsDao.findResourceIdsByNameAndValueIn(
+                "dr.test.session.uuid", new Object[]{session.getUuid()});
+        UserVmVO testVm = null;
+        for (Long id : marked) {
+            UserVmVO candidate = userVmDao.findById(id);
+            if (candidate == null || candidate.getRemoved() != null) {
+                continue;
+            }
+            if (testVm != null || candidate.getAccountId() != owner.getId()) {
+                throw new CloudRuntimeException("DR_TEST_VM_OWNERSHIP_MISMATCH: cannot recover an unambiguous test target");
+            }
+            testVm = candidate;
+        }
+        if (testVm != null) {
+            recordTestVm(session, testVm);
+        }
+    }
+
+    private void recordTestVm(DrTestSessionVO session, UserVmVO testVm) {
+        session.setTargetVmId(testVm.getId());
+        session.setTargetVmUuid(testVm.getUuid());
+        session.setTargetVmName(testVm.getDisplayName());
+        session.markUpdated();
+        drTestSessionDao.update(session.getId(), session);
     }
 
     @Override
@@ -834,6 +872,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
             UserVmVO testVm = ensureTestVm(plan, run, session, placement, owner, rootVolume, runtime, networkMode);
+            recordTestVm(session, testVm);
             DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
             if (compute != null) {
                 testVm = applyExistingCompute(plan, run, testVm, compute);
@@ -847,9 +886,6 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             }
             vmInstanceDetailsDao.addDetail(testVm.getId(), "dr.test.vm", "true", false);
             vmInstanceDetailsDao.addDetail(testVm.getId(), "dr.test.session.uuid", session.getUuid(), false);
-            session.setTargetVmId(testVm.getId());
-            session.setTargetVmUuid(testVm.getUuid());
-            session.setTargetVmName(testVm.getDisplayName());
             session.setState(DrTestSessionState.CLOUD_VM_STARTING);
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
