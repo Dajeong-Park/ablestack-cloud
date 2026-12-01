@@ -148,6 +148,7 @@
 </template>
 
 <script>
+import { Empty, Skeleton } from 'ant-design-vue'
 import DrRpoKpi from '@/components/dr/DrRpoKpi.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 
@@ -179,6 +180,8 @@ export default {
   name: 'DrPlanVmTab',
   emits: ['refresh'],
   components: {
+    AEmpty: Empty,
+    ASkeleton: Skeleton,
     DrRpoKpi,
     DrStatusPill
   },
