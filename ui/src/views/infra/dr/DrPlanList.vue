@@ -3775,6 +3775,7 @@ export default {
       }).then(result => {
         if (key !== this.actionRequestKey) return
         this.actionComputeOptions = this.normalizeInventoryOptions(result.targetserviceofferings || [])
+          .map(option => ({ ...option, label: option.name || option.value }))
         if (!this.actionComputeOptions.length) {
           this.actionComputeError = this.$t('message.dr.plan.target.compute.empty')
           return
