@@ -23,8 +23,11 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.FtctlDrActionAnswer;
@@ -37,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 import com.cloud.dr.adapter.ftctl.FtctlDrUnifiedActionAdapter;
 import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.dao.DrPlanDao;
+import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -178,6 +182,89 @@ public class DrCheckpointCleanupServiceTest {
         JsonObject incompleteInventory = service.reconcileUnregistered(event.getUuid(), "inspect", null, null, 71L);
         assertEquals("REMOTE_CLEANUP_UNVERIFIED", incompleteInventory.get("state").getAsString());
         assertEquals(false, incompleteInventory.get("canCleanup").getAsBoolean());
+    }
+
+    @Test
+    public void legacyOrDisabledPolicyDoesNotDispatchAutomaticCleanup() throws Exception {
+        AgentManager agents = mock(AgentManager.class);
+        inject("agents", agents);
+        JsonObject policy = new JsonObject();
+        policy.addProperty("keepCount", 5);
+        service.runAutomatic(plan, policy, 120000);
+        policy.addProperty("automaticCleanup", false);
+        service.runAutomatic(plan, policy, 120000);
+        verifyNoInteractions(agents);
+    }
+
+    @Test
+    public void automaticFailureRetriesTheSameDurableSequenceWithTheOriginalBudget() throws Exception {
+        plan.setAdminState(DrConstants.ADMIN_STATE_ENABLED);
+        plan.setState(DrConstants.PLAN_STATE_READY);
+        plan.setActiveSide("SOURCE");
+        DrRestorePointDao checkpoints = mock(DrRestorePointDao.class);
+        DrRestorePointVO latest = mock(DrRestorePointVO.class);
+        when(latest.getSourceSnapshotRef()).thenReturn("latest");
+        when(checkpoints.findLatestTargetReadyByPlanId(plan.getId())).thenReturn(latest);
+        inject("checkpoints", checkpoints);
+        DrWorkerPlacementService placement = mock(DrWorkerPlacementService.class);
+        when(placement.resolveWorkerHostId(plan, DrWorkerRole.TARGET)).thenReturn(4L);
+        inject("placement", placement);
+        AgentManager agents = mock(AgentManager.class);
+        inject("agents", agents);
+        List<Long> sequences = new ArrayList<>();
+        when(agents.easySend(eq(4L), any(FtctlDrActionCommand.class))).thenAnswer(invocation -> {
+            FtctlDrActionCommand command = invocation.getArgument(1);
+            JsonObject spec = JsonParser.parseString(command.getArtifactSpecJson()).getAsJsonObject();
+            JsonObject receipt = spec.getAsJsonObject("automatic");
+            sequences.add(receipt.get("sequence").getAsLong());
+            assertEquals(2, receipt.get("budget").getAsInt());
+            assertEquals("latest", spec.getAsJsonArray("protectedRefs").get(0).getAsString());
+            assertEquals(0, spec.getAsJsonArray("selected").size());
+            if (sequences.size() == 1) {
+                return new FtctlDrActionAnswer(command, false, "temporary storage failure");
+            }
+            receipt.addProperty("state", "COMPLETED");
+            receipt.add("selected", new JsonArray());
+            JsonObject reply = new JsonObject();
+            reply.addProperty("planUuid", plan.getUuid());
+            reply.add("automaticReceipt", receipt);
+            reply.add("sets", new JsonArray());
+            return new FtctlDrActionAnswer(command, true, null, null, plan.getUuid(), command.getRunUuid(), "ok",
+                    true, "READY", "managed", 100, null, null, null, 0, null, reply.toString());
+        });
+
+        Field id = DrEventVO.class.getDeclaredField("id");
+        id.setAccessible(true);
+        List<DrEventVO> ordered = new ArrayList<>();
+        when(events.findLatestByPlanIdAndEventType(plan.getId(), "DR_CHECKPOINT_AUTO_CLEANUP"))
+                .thenAnswer(invocation -> ordered.isEmpty() ? null : ordered.get(0));
+        when(events.persist(any(DrEventVO.class))).thenAnswer(invocation -> {
+            DrEventVO event = invocation.getArgument(0);
+            id.setLong(event, 21L);
+            ordered.add(event);
+            return event;
+        });
+        when(events.update(eq(21L), any(DrEventVO.class))).thenReturn(true);
+        JsonObject policy = new JsonObject();
+        policy.addProperty("automaticCleanup", true);
+        policy.addProperty("activatedAt", 0L);
+        policy.addProperty("automaticIntervalMinutes", 1);
+        policy.addProperty("automaticMaxSets", 2);
+
+        service.runAutomatic(plan, policy, 59000);
+        verifyNoInteractions(agents);
+        service.runAutomatic(plan, policy, 60000);
+        JsonObject retry = JsonParser.parseString(ordered.get(0).getDetailsJson()).getAsJsonObject();
+        assertEquals("RETRY", retry.get("state").getAsString());
+        assertTrue(retry.get("reason").getAsString().contains("temporary storage failure"));
+        policy.addProperty("automaticMaxSets", 1);
+        service.runAutomatic(plan, policy, 89999);
+        assertEquals(List.of(60000L), sequences);
+        service.runAutomatic(plan, policy, 90000);
+        JsonObject complete = JsonParser.parseString(ordered.get(0).getDetailsJson()).getAsJsonObject();
+        assertEquals("COMPLETED", complete.get("state").getAsString());
+        assertEquals(List.of(60000L, 60000L), sequences);
+        assertEquals(1, ordered.size());
     }
 
     private DrEventVO detachedRecord(JsonObject value) {

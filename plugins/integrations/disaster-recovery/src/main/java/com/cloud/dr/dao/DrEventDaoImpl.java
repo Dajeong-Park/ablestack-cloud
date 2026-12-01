@@ -118,7 +118,7 @@ public class DrEventDaoImpl extends GenericDaoBase<DrEventVO, Long> implements D
         SearchCriteria<DrEventVO> sc = byPlanAndEventTypeSearch.create();
         sc.setParameters("planId", planId);
         sc.setParameters("eventType", eventType);
-        List<DrEventVO> events = listBy(sc, new Filter(DrEventVO.class, "created", false, 0L, 1L));
+        List<DrEventVO> events = listBy(sc, new Filter(DrEventVO.class, "id", false, 0L, 1L));
         return events.isEmpty() ? null : events.get(0);
     }
 }
