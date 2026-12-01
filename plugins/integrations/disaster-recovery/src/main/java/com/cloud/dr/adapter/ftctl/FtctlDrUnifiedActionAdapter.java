@@ -1400,6 +1400,8 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private DrAdapterResult probeAcceptedStatus(DrExecutionContext context, FtctlDrActionCommand.Action action, long hostId) {
         try {
             FtctlDrStatusCommand statusCommand = new FtctlDrStatusCommand(context.getPlan().getUuid(), context.getRun().getUuid());
+            statusCommand.setNutanixDirectSource(
+                    DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection()));
             statusCommand.setWait(10);
             Answer answer = dispatchesOnRemoteSource(context.getPlan(), context.getRun(), action)
                     ? drRemoteAgentClient.execute(context.getPlan(), "STATUS", statusCommand,

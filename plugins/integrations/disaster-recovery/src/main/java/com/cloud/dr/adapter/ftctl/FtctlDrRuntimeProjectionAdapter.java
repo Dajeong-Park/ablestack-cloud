@@ -583,6 +583,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private Answer sendStatusCommand(DrPlanVO plan, DrRunVO run, FtctlDrStatusCommand command, Long localHostId) {
+        command.setNutanixDirectSource(DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection()));
         DrRunVO routingRun = command != null
                 && command.getStatusScope() == FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY
                 && !isTargetRecoveryRun(run) ? null : run;
@@ -1708,15 +1709,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return false;
         }
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
-                && StringUtils.equalsAnyIgnoreCase(snapshot.getEffectiveMode(), "CBT_INCREMENTAL", "NO_CHANGE")) {
-            Long changed = snapshot.getChangedBytes();
-            Long written = snapshot.getTargetWrittenBytes();
-            Long extents = snapshot.getChangedExtentCount();
-            boolean noChange = StringUtils.equalsIgnoreCase(snapshot.getEffectiveMode(), "NO_CHANGE");
-            return Boolean.TRUE.equals(snapshot.getIncrementalVerified())
-                    && "NOT_USED".equals(snapshot.getNbdTeardownState())
-                    && changed != null && changed.equals(written) && extents != null
-                    && (noChange ? changed == 0L && extents == 0L : changed > 0L && extents > 0L);
+                && snapshot.isIncrementalResult()) {
+            return snapshot.hasVerifiedNutanixDirectTransfer();
         }
         if (StringUtils.equalsIgnoreCase(snapshot.getEffectiveMode(), "CBT_INCREMENTAL")
                 && Boolean.TRUE.equals(snapshot.getIncrementalVerified())
