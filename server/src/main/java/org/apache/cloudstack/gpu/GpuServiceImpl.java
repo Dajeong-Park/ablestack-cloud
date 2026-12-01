@@ -22,6 +22,7 @@ import com.cloud.event.ActionEvent;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventVO;
 import com.cloud.event.EventTypes;
+import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.gpu.GpuCardVO;
 import com.cloud.gpu.GpuDeviceVO;
@@ -91,6 +92,7 @@ import com.cloud.agent.api.GetGPUStatsAnswer;
 import com.cloud.agent.api.GetGPUStatsCommand;
 import com.cloud.agent.api.GpuPartitionAnswer;
 import com.cloud.agent.api.GpuPartitionCommand;
+import com.cloud.agent.manager.Commands;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -233,6 +235,10 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                 runHostGpuCommand(host, "enable-sriov", List.of(busAddress));
                 refreshHostGpuInventory(host);
                 details = target + ", prepared successfully";
+            } else if (List.of("boot-enable", "boot-disable", "boot-adopt", "boot-retry")
+                    .contains(StringUtils.defaultString(operation))) {
+                configureGpuBoot(host, operation.substring("boot-".length()), busAddress);
+                details = target + ", boot configuration updated";
             } else {
                 throw new InvalidParameterValueException("Unsupported GPU partition operation");
             }
@@ -245,6 +251,41 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
             ActionEventUtils.onCompletedActionEvent(context.getCallingUserId(), context.getCallingAccountId(), level,
                     eventType, StringUtils.abbreviate(details, 1024), hostId, ApiCommandResourceType.Host.toString(),
                     context.getStartEventId());
+        }
+    }
+
+    private void configureGpuBoot(HostVO host, String operation, String busAddress) {
+        if (List.of("enable", "disable").contains(operation)) {
+            if (!isGpuPciAddress(busAddress)) {
+                throw new InvalidParameterValueException("A physical GPU PCI address is required");
+            }
+            if ("enable".equals(operation)) {
+                checkGpuBootReservation(host, busAddress);
+            }
+            runHostGpuCommand(host, "boot-policy", List.of(operation, gpuAddressKey(busAddress)));
+        } else {
+            runHostGpuCommand(host, "boot-policy", List.of(operation));
+        }
+    }
+
+    private void checkGpuBootReservation(HostVO host, String address) {
+        if (gpuDeviceDao.listByHostId(host.getId()).stream()
+                .anyMatch(device -> device.getParentGpuDeviceId() == null &&
+                        gpuAddressKey(address).equals(gpuAddressKey(device.getBusAddress())) &&
+                        (device.getVmId() != null || device.getState() == GpuDevice.State.Allocated))) {
+            throw new InvalidParameterValueException("The physical GPU is reserved for PCI passthrough");
+        }
+    }
+
+    private void reconcileGpuBoot(HostVO host) {
+        if (host.getHypervisorType() != Hypervisor.HypervisorType.KVM ||
+                host.getResourceState() != ResourceState.Enabled) {
+            return;
+        }
+        try {
+            agentManager.send(host.getId(), new Commands(new GpuPartitionCommand("boot-policy", List.of("reconcile"))), null);
+        } catch (AgentUnavailableException error) {
+            logger.debug("Could not schedule boot-time GPU configuration for host {}", host.getId(), error);
         }
     }
 
@@ -290,6 +331,9 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
             throw new InvalidParameterValueException("Request ID must be a UUID");
         }
 
+        if (persistent) {
+            checkGpuBootReservation(host, busAddress);
+        }
         List<String> arguments = new ArrayList<>(List.of(busAddress, type, profile, count.toString(), id));
         if (persistent) {
             arguments.add("--persistent");
@@ -966,6 +1010,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
             throw new CloudRuntimeException("GPU discovery did not complete on host " + host.getName() + "; inventory was preserved");
         }
         resourceManager.updateGPUDetails(host.getId(), groupDetails);
+        reconcileGpuBoot(host);
 
         // Return the list of GPU devices for the host
         List<GpuDeviceVO> gpuDevices = gpuDeviceDao.listByHostId(hostId);
@@ -1076,6 +1121,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                         }
                     });
                     resourceManager.updateGPUDetails(host.getId(), getGpuGroupDetailsFromGpuDevicesOnHost(host.getId()));
+                    reconcileGpuBoot(host);
                 }
                 List<GpuDeviceVO> registered = indexedGpuInventory(host.getId()).entrySet().stream()
                         .filter(entry -> selection.contains(entry.getKey())).map(Map.Entry::getValue).collect(Collectors.toList());

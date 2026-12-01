@@ -33,8 +33,35 @@
         </a-descriptions>
         <a-alert v-if="operation === 'remove'" type="warning" show-icon :message="$t('message.host.gpu.remove.effect')" />
         <a-alert v-else-if="operation === 'prepare'" type="info" show-icon :message="$t('message.host.gpu.prepare.effect')" />
-        <a-alert v-else-if="readinessMessage" type="info" show-icon :message="readinessMessage" />
+        <a-alert v-else-if="operation !== 'boot' && readinessMessage" type="info" show-icon :message="readinessMessage" />
         <a-alert v-if="failed || (!loading && operation !== 'remove' && !selectedDevice)" type="error" show-icon :message="$t('message.gpu.registration.lookup.failed')" />
+        <template v-if="operation === 'boot' && selectedDevice">
+          <a-descriptions :column="1" size="small" bordered>
+            <a-descriptions-item :label="$t('label.host.gpu.boot.configuration')">
+              {{ $t('label.host.gpu.boot.' + bootPolicy.state) }}
+            </a-descriptions-item>
+            <a-descriptions-item :label="$t('label.host.gpu.boot.current')">
+              {{ $t(bootConfigured ? 'label.yes' : 'label.no') }}
+            </a-descriptions-item>
+            <a-descriptions-item :label="$t('label.host.gpu.boot.result')">
+              {{ $t('label.host.gpu.boot.' + (bootResult?.result || 'unknown')) }}
+            </a-descriptions-item>
+          </a-descriptions>
+          <a-alert v-if="bootPolicy.state === 'conflict'" type="warning" show-icon :message="$t('message.host.gpu.boot.conflict')">
+            <template v-if="bootPolicy.adoptable" #description>
+              {{ $t('message.host.gpu.boot.adopt.preview', { addresses: bootPolicy.existing.join(', ') || '—' }) }}
+            </template>
+          </a-alert>
+          <a-alert v-if="bootPolicy.error || bootResult?.error" type="error" show-icon :message="bootPolicy.error || bootResult.error" />
+          <template v-if="bootPolicy.state !== 'conflict'">
+            <a-checkbox v-model:checked="bootRequested" :disabled="busy || bootRequired || bootReserved">
+              {{ $t('label.host.gpu.boot.restore') }}
+            </a-checkbox>
+            <a-alert v-if="bootRequired" type="info" show-icon :message="$t('message.host.gpu.boot.required')" />
+            <a-alert v-else-if="bootReserved" type="info" show-icon :message="$t('message.host.gpu.boot.reserved')" />
+            <a-alert v-else type="info" show-icon :message="$t('message.host.gpu.boot.effect')" />
+          </template>
+        </template>
         <template v-if="operation === 'capacity'">
           <p>{{ $t('message.host.gpu.profile.counts', { supported: profiles.length, creatable: knownCreatableProfiles, unknown: unknownProfiles }) }}</p>
           <a-table
@@ -90,6 +117,9 @@
       <a-button v-if="operation === 'create' && !completed" type="primary" :loading="busy" :disabled="!canCreate || failed" @click="create">
         {{ $t('label.host.gpu.create.confirm') }}
       </a-button>
+      <a-button v-if="operation === 'boot' && !completed && canApplyBoot" type="primary" :loading="busy" :disabled="loading || failed" @click="applyBoot">
+        {{ $t(bootPolicy.state === 'conflict' ? 'label.host.gpu.boot.adopt' : bootRequested === bootConfigured ? 'label.host.gpu.boot.retry' : 'label.apply') }}
+      </a-button>
       <a-button v-if="operation === 'remove' && !completed" danger type="primary" :loading="busy" :disabled="!canRemove || loading || failed" @click="remove">
         {{ $t('label.gpu.partition.remove') }}
       </a-button>
@@ -125,6 +155,9 @@ export default {
       profileKey: undefined,
       quantity: '1',
       persistent: true,
+      bootPolicy: {},
+      bootRequested: false,
+      persistentVfParents: [],
       previousRequest: null,
       operationMessage: '',
       operationStatus: 'info',
@@ -135,6 +168,7 @@ export default {
     titleKey () {
       return {
         capacity: 'label.host.gpu.capacity.summary',
+        boot: 'label.host.gpu.boot.action',
         prepare: 'label.gpu.partition.prepare',
         create: 'label.gpu.partition.create',
         remove: 'label.gpu.partition.remove'
@@ -145,6 +179,24 @@ export default {
     },
     selectedDevice () {
       return this.devices.find(device => keyFor(device.address) === this.address)
+    },
+    bootConfigured () {
+      return !!this.bootPolicy.targets?.includes(this.address)
+    },
+    bootRequired () {
+      return this.persistentVfParents.includes(this.address)
+    },
+    bootReserved () {
+      const current = this.inventory.find(record => record.id === this.target?.id)
+      return !this.bootConfigured && (current?.state === 'Allocated' || !!current?.virtualmachineid)
+    },
+    bootResult () {
+      return this.bootPolicy.boot?.devices?.[this.address]
+    },
+    canApplyBoot () {
+      if (!this.selectedDevice?.can_enable_sriov) return false
+      if (this.bootPolicy.state === 'conflict') return this.bootPolicy.adoptable
+      return !!this.bootPolicy.state && !this.bootReserved
     },
     canPrepare () {
       return this.selectedDevice?.can_enable_sriov && !this.selectedDevice.sriov_enabled
@@ -227,6 +279,8 @@ export default {
       this.target = target
       this.profileKey = undefined
       this.quantity = '1'
+      this.bootPolicy = {}
+      this.bootRequested = false
       this.completed = false
       this.failed = false
       this.operationMessage = ''
@@ -254,6 +308,9 @@ export default {
         const snapshot = JSON.parse(caps.gethostgpucapabilitiesresponse.hostgpucapabilities.capabilities)
         this.devices = snapshot.devices || []
         this.managed = snapshot.managed_partitions || []
+        this.bootPolicy = snapshot.boot_policy || {}
+        this.persistentVfParents = snapshot.persistent_vf_parents || []
+        this.bootRequested = this.bootConfigured
         this.inventory = inventory.listgpudevicesresponse.gpudevice || []
       } catch (error) {
         if (request !== this.revision) return
@@ -281,6 +338,17 @@ export default {
         this.previousRequest = { signature, id: uuid() }
       }
       this.submit({ ...values, requestid: this.previousRequest.id })
+    },
+    applyBoot () {
+      if (!this.canApplyBoot) return
+      const values = { operation: 'boot-retry' }
+      if (this.bootPolicy.state === 'conflict') {
+        values.operation = 'boot-adopt'
+      } else if (this.bootRequested !== this.bootConfigured) {
+        values.operation = this.bootRequested ? 'boot-enable' : 'boot-disable'
+        values.busaddress = this.address
+      }
+      this.submit(values)
     },
     remove () {
       if (this.canRemove) this.submit({ operation: 'remove', deviceid: this.target.id })

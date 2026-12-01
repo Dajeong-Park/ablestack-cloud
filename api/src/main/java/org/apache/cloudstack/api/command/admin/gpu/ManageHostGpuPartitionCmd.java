@@ -30,14 +30,14 @@ import org.apache.cloudstack.api.response.GpuDeviceResponse;
 import org.apache.cloudstack.api.response.HostResponse;
 import org.apache.cloudstack.api.response.SuccessResponse;
 
-@APICommand(name = "manageHostGpuPartition", description = "Creates or removes managed vGPU partitions on a KVM host",
+@APICommand(name = "manageHostGpuPartition", description = "Manages vGPU partitions and boot-time GPU VF restoration on a KVM host",
         responseObject = SuccessResponse.class, since = "4.23.0",
         requestHasSensitiveInfo = false, responseHasSensitiveInfo = false, authorized = {RoleType.Admin})
 public class ManageHostGpuPartitionCmd extends BaseAsyncCmd {
     @Parameter(name = ApiConstants.HOST_ID, type = CommandType.UUID, entityType = HostResponse.class,
             required = true, description = "KVM host ID")
     private Long hostId;
-    @Parameter(name = "operation", type = CommandType.STRING, required = true, description = "prepare, create or remove")
+    @Parameter(name = "operation", type = CommandType.STRING, required = true, description = "prepare, create, remove, boot-enable, boot-disable, boot-adopt or boot-retry")
     private String operation;
     @Parameter(name = ApiConstants.BUS_ADDRESS, type = CommandType.STRING, description = "Parent physical GPU PCI address")
     private String busAddress;
@@ -68,7 +68,7 @@ public class ManageHostGpuPartitionCmd extends BaseAsyncCmd {
     }
 
     public static String eventType(String operation) {
-        if ("prepare".equals(operation)) {
+        if ("prepare".equals(operation) || (operation != null && operation.startsWith("boot-"))) {
             return EventTypes.EVENT_GPU_DEVICE_EDIT;
         }
         return "remove".equals(operation) ? EventTypes.EVENT_GPU_DEVICE_DELETE : EventTypes.EVENT_GPU_DEVICE_CREATE;

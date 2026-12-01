@@ -33,6 +33,8 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 
+import gpu_boot
+
 
 PCI = Path("/sys/bus/pci/devices")
 MDEVS = Path("/sys/bus/mdev/devices")
@@ -203,8 +205,7 @@ def capabilities(device):
         "iommu_group": group,
         "sriov_total": total,
         "sriov_enabled": enabled,
-        "can_enable_sriov": bool(total and group and read(device / "vendor") == "0x10de" and
-                                 driver == "nvidia" and os.access(NVIDIA_SRIOV, os.X_OK)),
+        "can_enable_sriov": boot_eligible(device),
         "modes": modes,
         "mdev_profiles": profiles,
         "vfio_profiles": vfio,
@@ -222,6 +223,64 @@ def gpu_devices():
             yield device
 
 
+def boot_eligible(device):
+    return bool(number(device / "sriov_totalvfs") and linked_name(device / "iommu_group") and
+                read(device / "vendor") == "0x10de" and linked_name(device / "driver") == "nvidia" and
+                os.access(NVIDIA_SRIOV, os.X_OK))
+
+
+def boot_identity(device):
+    # The supported adapter reports an immutable device identity, independent of PCI enumeration.
+    identity = invoke("nvidia-smi", "-i", device.name, "--query-gpu=uuid",
+                      "--format=csv,noheader", timeout=5).strip()
+    if not re.fullmatch(r"GPU-[a-f0-9-]{36}", identity, re.IGNORECASE):
+        raise GpuError(f"{device.name}: no stable GPU identity reported by the initialization adapter")
+    return identity.lower()
+
+
+def persistent_vf_parents(exclude=None):
+    parents = set()
+    for path in REQUESTS.glob("*.json"):
+        record = json.loads(path.read_text())
+        target, mode, _, _, persistent = record["parameters"]
+        if mode == "mdev" and persistent and any(
+            entry["identifier"] != exclude and entry["parent"] != target for entry in record["devices"]
+        ):
+            parents.add(address(target))
+    return parents
+
+
+def boot_definition_parents(exclude=None):
+    if not Path("/etc/mdevctl.d").is_dir():
+        return set()
+    return {
+        fields[1] for line in invoke("mdevctl", "list", "--defined", timeout=5).splitlines()
+        if len(fields := line.split()) >= 4 and fields[3] == "auto" and fields[0] != exclude
+    }
+
+
+def boot_required_parents(physical, exclude=None):
+    required = persistent_vf_parents(exclude)
+    if physical:
+        definitions = boot_definition_parents(exclude)
+        required.update(device.name for device in physical if any(vf.name in definitions for vf in functions(device)))
+    return required
+
+
+def apply_boot_policy(operation, target=None, exclude=None):
+    eligible = {device.name: device for device in gpu_devices() if boot_eligible(device)}
+    target = address(target) if target else None
+    if operation == "enable" and target in eligible:
+        ensure_unused(eligible[target], {target})
+    previous = gpu_boot.configuration()
+    planned = previous["targets"] if previous else {}
+    retained = [device for bdf, device in eligible.items() if bdf in planned or bdf == target]
+    try:
+        gpu_boot.apply(invoke, address, eligible, boot_identity, boot_required_parents(retained, exclude), operation, target)
+    except RuntimeError as error:
+        raise GpuError(str(error)) from error
+
+
 def inspect():
     services = {}
     for service in ("mold-agent", "libvirtd", "virtqemud"):
@@ -229,11 +288,18 @@ def inspect():
             services[service] = invoke("systemctl", "show", "--value", "-p", "ActiveState", service).strip()
         except GpuError:
             services[service] = "unknown"
+    physical = list(gpu_devices())
+    try:
+        required = boot_required_parents([device for device in physical if boot_eligible(device)])
+    except GpuError:
+        required = persistent_vf_parents()
     return {
         "kernel": platform.release(),
         "os": read(Path("/etc/os-release")),
         "services": services,
-        "devices": [capabilities(device) for device in gpu_devices()],
+        "boot_policy": gpu_boot.snapshot(invoke, address),
+        "persistent_vf_parents": sorted(required),
+        "devices": [capabilities(device) for device in physical],
         "managed_partitions": [entry for path in REQUESTS.glob("*.json")
                                for entry in json.loads(path.read_text())["devices"] if active_device(entry)],
     }
@@ -330,6 +396,35 @@ def wait_for_boot_libvirt(timeout=60, pause=2):
 
 
 def configured_devices(path):
+    policy = gpu_boot.configuration(path)
+    if policy is not None:
+        results = {}
+        try:
+            if policy["targets"]:
+                wait_for_boot_libvirt()
+        except GpuError as error:
+            results = {target: {"result": "failed", "stage": "libvirt", "error": str(error)}
+                       for target in policy["targets"]}
+            gpu_boot.record_boot(results)
+            raise
+        errors = []
+        for target, identity in policy["targets"].items():
+            device = (PCI / address(target)).resolve()
+            stage = "identify"
+            try:
+                if device not in gpu_devices() or not boot_eligible(device) or boot_identity(device) != identity:
+                    raise GpuError(f"{target}: GPU identity or adapter no longer matches the boot policy")
+                stage = "enable-vfs"
+                enable(target)
+                results[target] = {"result": "success", "vfs": number(device / "sriov_numvfs"), "identity": identity}
+            except (GpuError, OSError, ValueError) as error:
+                results[target] = {"result": "failed", "stage": stage, "error": str(error)}
+                errors.append(str(error))
+        gpu_boot.record_boot(results)
+        if errors:
+            raise GpuError("; ".join(errors))
+        return
+
     # Validate the complete list before touching the first device.
     devices = dict.fromkeys(
         address(line) for raw in path.read_text().splitlines()
@@ -456,6 +551,8 @@ def create_partitions(args):
                 devices.append(entry)
                 write_request(path, {"parameters": signature, "devices": devices})
                 create_device(entry, args.persistent)
+            if args.persistent and any(entry["parent"] != target for entry in devices):
+                apply_boot_policy("sync")
         except (GpuError, OSError) as original:
             leftovers = []
             for entry in reversed(devices):
@@ -485,7 +582,15 @@ def remove_partition(identifier):
                 if entry not in current["devices"]:
                     return
                 ensure_unused((PCI / target).resolve(), {identifier})
-                remove_device(entry, persistent)
+                update_boot = persistent and entry["mode"] == "mdev" and entry["parent"] != target
+                if update_boot:
+                    apply_boot_policy("sync", exclude=identifier)
+                try:
+                    remove_device(entry, persistent)
+                except (GpuError, OSError):
+                    if update_boot:
+                        apply_boot_policy("sync")
+                    raise
                 current["devices"].remove(entry)
                 write_request(path, current)
             return
@@ -546,6 +651,9 @@ def main():
     commands.add_parser("migration-fingerprint").add_argument("identifiers", nargs="+")
     commands.add_parser("enable-sriov").add_argument("address")
     commands.add_parser("enable-configured").add_argument("config", type=Path)
+    boot = commands.add_parser("boot-policy")
+    boot.add_argument("operation", choices=("reconcile", "enable", "disable", "adopt", "retry"))
+    boot.add_argument("target", nargs="?")
     create = commands.add_parser("create-partitions")
     create.add_argument("address")
     create.add_argument("mode", choices=("mdev", "vendor-vfio"))
@@ -568,12 +676,27 @@ def main():
             print("{}")
         elif args.command == "enable-configured":
             configured_devices(args.config)
+        elif args.command == "boot-policy":
+            if bool(args.target) != (args.operation in ("enable", "disable")):
+                raise GpuError("A physical GPU address is required only when changing a GPU's boot policy")
+            with device_lock("boot-policy"):
+                try:
+                    apply_boot_policy(args.operation, args.target)
+                except (GpuError, OSError, ValueError, KeyError, TypeError) as error:
+                    if not args.target:
+                        gpu_boot.record_configuration(str(error))
+                    raise
+                if not args.target:
+                    gpu_boot.record_configuration()
+            print(json.dumps(gpu_boot.snapshot(invoke, address)))
         elif args.command == "create-partitions":
-            print(json.dumps(create_partitions(args)))
+            with device_lock("boot-policy"):
+                print(json.dumps(create_partitions(args)))
         else:
-            remove_partition(args.identifier)
+            with device_lock("boot-policy"):
+                remove_partition(args.identifier)
             print("{}")
-    except (GpuError, OSError, ValueError, ET.ParseError) as error:
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError, ET.ParseError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

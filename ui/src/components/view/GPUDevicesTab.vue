@@ -78,6 +78,9 @@
           <small v-if="physicalGpu(record)?.sriov_total" class="host-gpu-device-meta">
             {{ $t('label.gpu.partition.vfs') }} {{ physicalGpu(record).sriov_enabled }} / {{ physicalGpu(record).sriov_total }}
           </small>
+          <small v-if="physicalGpu(record)?.sriov_total && hostCapabilities.boot_policy" class="host-gpu-device-meta">
+            {{ $t('label.host.gpu.boot.configuration') }} · {{ gpuBootText(record) }}
+          </small>
           <a-button
             v-if="record.state === 'Error' && gpuActionAllowed('discoverGpuDevices') && gpuActionAllowed('getHostGpuCapabilities')"
             size="small"
@@ -534,6 +537,16 @@ export default {
       if (this.isVirtualGpu(record)) return undefined
       return this.hostCapabilities.devices?.find(device => keyFor(device.address) === keyFor(record.busaddress))
     },
+    gpuBootText (record) {
+      const policy = this.hostCapabilities.boot_policy
+      const address = keyFor(record.busaddress)
+      if (['conflict', 'failed'].includes(policy.state)) return this.$t('label.host.gpu.boot.' + policy.state)
+      if (!this.physicalGpu(record)?.can_enable_sriov) return this.$t('label.host.gpu.boot.unsupported')
+      if (!policy.targets?.includes(address)) {
+        return this.$t('label.host.gpu.boot.' + (policy.state === 'configured' ? 'excluded' : policy.state))
+      }
+      return this.$t('label.host.gpu.boot.' + (policy.boot?.devices?.[address]?.result || 'unknown'))
+    },
     protectedDevice (record) {
       return !!record.virtualmachineid || record.state === 'Allocated' ||
         !!record.children?.some(child => this.protectedDevice(child))
@@ -551,6 +564,9 @@ export default {
         }
         if (canPartition) {
           actions.push({ key: 'create', label: 'label.gpu.partition.create' })
+          if (physical.sriov_total && this.hostCapabilities.boot_policy) {
+            actions.push({ key: 'boot', label: 'label.host.gpu.boot.action' })
+          }
         }
       }
       if (this.gpuActionAllowed('updateGpuDevice')) {
@@ -573,7 +589,7 @@ export default {
     openHostRowAction (key, record) {
       const action = this.hostRowActions(record).find(item => item.key === key)
       if (!action || action.disabled) return
-      if (['capacity', 'prepare', 'create', 'remove'].includes(key)) {
+      if (['capacity', 'prepare', 'create', 'remove', 'boot'].includes(key)) {
         this.$emit('host-operation', key, record)
       } else if (key === 'updateGpuDevice') {
         this.showUpdateGpuDeviceModal(record)
