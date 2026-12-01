@@ -22,18 +22,29 @@ package com.cloud.agent.api;
 import java.util.regex.Pattern;
 
 public class PcsFenceHostCommand extends Command {
+    public enum Action {
+        FENCE,
+        UNFENCE
+    }
+
     private static final Pattern NAME = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}");
 
     private final String clusterName;
     private final String targetNode;
     private final String executorNode;
     private final long expiresAtMillis;
+    private final Action action;
 
     public PcsFenceHostCommand(String clusterName, String targetNode, String executorNode, long expiresAtMillis) {
+        this(clusterName, targetNode, executorNode, expiresAtMillis, Action.FENCE);
+    }
+
+    public PcsFenceHostCommand(String clusterName, String targetNode, String executorNode, long expiresAtMillis, Action action) {
         this.clusterName = clusterName;
         this.targetNode = targetNode;
         this.executorNode = executorNode;
         this.expiresAtMillis = expiresAtMillis;
+        this.action = action == null ? Action.FENCE : action;
     }
 
     public static boolean isValidName(String name) {
@@ -54,6 +65,10 @@ public class PcsFenceHostCommand extends Command {
 
     public long getExpiresAtMillis() {
         return expiresAtMillis;
+    }
+
+    public Action getAction() {
+        return action == null ? Action.FENCE : action;
     }
 
     @Override

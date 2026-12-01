@@ -74,13 +74,18 @@ public final class LibvirtPcsFenceHostCommandWrapper extends CommandWrapper<PcsF
         if (timeoutSeconds < 1 || Thread.currentThread().isInterrupted()) {
             return new Answer(command, false, "Pacemaker fencing request expired");
         }
-        // --fence requests off. Zero tolerance requires a new result instead of a recent history entry.
-        final ProcessResult result = run.apply(List.of("/usr/sbin/stonith_admin", "--fence=" + command.getTargetNode(),
+        final boolean unfence = command.getAction() == PcsFenceHostCommand.Action.UNFENCE;
+        final String actionArg = (unfence ? "--unfence=" : "--fence=") + command.getTargetNode();
+        // Zero tolerance requires a new result instead of a recent history entry.
+        final ProcessResult result = run.apply(List.of("/usr/sbin/stonith_admin", actionArg,
                 "--timeout=" + timeoutSeconds, "--tolerance=0"), Duration.millis(remainingMillis));
         if (!result.isSuccess() || remainingMillis(command) <= 0 || Thread.currentThread().isInterrupted()) {
-            return new Answer(command, false, "Pacemaker did not confirm the requested power-off");
+            return new Answer(command, false,
+                    unfence ? "Pacemaker did not confirm the requested power-on"
+                            : "Pacemaker did not confirm the requested power-off");
         }
-        return new Answer(command, true, "Pacemaker confirmed power-off for " + command.getTargetNode());
+        return new Answer(command, true,
+                (unfence ? "Pacemaker confirmed power-on for " : "Pacemaker confirmed power-off for ") + command.getTargetNode());
     }
 
     private ProcessResult runProbe(PcsFenceHostCommand command, BiFunction<List<String>, Duration, ProcessResult> run, List<String> args) {

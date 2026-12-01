@@ -204,4 +204,15 @@ public abstract class HAAbstractHostProvider extends AdapterBase implements HAPr
         alertManager.sendAlert(AlertService.AlertType.ALERT_TYPE_HA_ACTION, host.getDataCenterId(), host.getPodId(), subject, body);
     }
 
+    protected void sendPowerOnFailureAlert(final Host host, final String reason) {
+        final String subject = String.format("HA post-fence power-on failed for host id=%d, in dc id=%d",
+                host.getId(), host.getDataCenterId());
+        final String detail = reason == null || reason.isBlank() ? "unknown error" : reason;
+        final String body = String.format(
+                "HA fencing and VM recovery registration completed for host id=%d, uuid=%s in datacenter id=%d, "
+                        + "but automatic power-on failed (%s). The host remains powered off in Maintenance mode.",
+                host.getId(), host.getUuid(), host.getDataCenterId(), detail);
+        alertManager.sendAlert(AlertService.AlertType.ALERT_TYPE_HA_ACTION, host.getDataCenterId(), host.getPodId(), subject, body);
+    }
+
 }

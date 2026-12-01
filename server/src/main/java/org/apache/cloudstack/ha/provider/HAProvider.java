@@ -80,6 +80,10 @@ public interface HAProvider<R extends HAResource> extends Adapter {
 
     void fenceSubResources(R r);
 
+    /** Best-effort host power-on after fencing and VM recovery registration complete. */
+    default void powerOnAfterFence(R r) {
+    }
+
     void enableMaintenance(R r);
 
     void sendAlert(R r, HAConfig.HAState nextState);

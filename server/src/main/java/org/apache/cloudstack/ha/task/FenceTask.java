@@ -75,6 +75,11 @@ public class FenceTask extends BaseHATask {
             final HAConfig haConfig = getHaConfig();
             getHaManager().disableHA(haConfig.getResourceId(), haConfig.getResourceType());
             getHaProvider().sendAlert(getResource(), HAConfig.HAState.Fencing);
+            try {
+                getHaProvider().powerOnAfterFence(getResource());
+            } catch (RuntimeException ex) {
+                logger.warn("Post-fence power-on failed for {}; host remains off in Maintenance", getResource(), ex);
+            }
         }
     }
 }

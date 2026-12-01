@@ -176,6 +176,86 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
         }
     }
 
+    @Override
+    public void powerOnAfterFence(final Host host) {
+        if (host == null) {
+            return;
+        }
+        HostVO currentHost = null;
+        try {
+            currentHost = requireMaintenanceForPowerOn(host);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.warn("Interrupted before post-fence power-on for {}", host, e);
+            safeSendPowerOnFailureAlert(host, e.getMessage());
+            return;
+        } catch (Exception e) {
+            logger.warn("Skipping post-fence power-on for {}: {}", host, e.getMessage());
+            return;
+        }
+
+        String failureReason = "no power-on method configured";
+        try {
+            final long rawBudget = getFenceTimeout(currentHost);
+            final long budget = (rawBudget >= 2 && rawBudget <= 3600) ? rawBudget : 60L;
+            final long deadline = deadlineAfterSeconds(budget - 1);
+            final String pcsCluster = KVMHAConfig.KvmHAPcsFenceCluster.valueIn(currentHost.getClusterId());
+            final Map<UUID, String> pcsNodes = getPcsFenceNodes(currentHost, pcsCluster);
+            final String pcsTarget = pcsNodes.isEmpty() ? null : pcsNodes.get(UUID.fromString(currentHost.getUuid()));
+            final boolean pcsConfigured = pcsTarget != null && pcsNodes.size() > 1;
+
+            if (outOfBandManagementService.isOutOfBandManagementEnabled(currentHost)) {
+                final long ipmiDeadline = pcsConfigured ? deadline - TimeUnit.SECONDS.toNanos(budget / 2) : deadline;
+                if (powerOnWithIpmi(currentHost, ipmiDeadline)) {
+                    logger.info("Requested IPMI power-on for {} after fencing and VM recovery registration; Maintenance remains enabled", currentHost);
+                    return;
+                }
+                failureReason = "IPMI power-on failed";
+            }
+            if (pcsConfigured) {
+                final HostVO targetHost = currentHost;
+                if (executePcsAction(targetHost, deadline, pcsCluster, pcsTarget, pcsNodes,
+                        PcsFenceHostCommand.Action.UNFENCE, () -> requireMaintenanceForPowerOn(targetHost))) {
+                    logger.info("Verified Pacemaker power-on for {} (node {}) after fencing; Maintenance remains enabled",
+                            currentHost, pcsTarget);
+                    return;
+                }
+                failureReason = outOfBandManagementService.isOutOfBandManagementEnabled(currentHost)
+                        ? "IPMI and Pacemaker power-on failed"
+                        : "Pacemaker power-on failed";
+            }
+            logger.warn("Unable to power on {} after fencing ({}); host remains powered off in Maintenance", currentHost, failureReason);
+            safeSendPowerOnFailureAlert(currentHost, failureReason);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            logger.warn("Interrupted during post-fence power-on for {}; host remains powered off in Maintenance", currentHost, e);
+            safeSendPowerOnFailureAlert(currentHost, "interrupted during power-on");
+        } catch (Exception e) {
+            logger.warn("Post-fence power-on failed for {}; host remains powered off in Maintenance", currentHost, e);
+            safeSendPowerOnFailureAlert(currentHost, e.getMessage());
+        }
+    }
+
+    private boolean powerOnWithIpmi(Host host, long deadline) throws InterruptedException {
+        try {
+            requireMaintenanceForPowerOn(host);
+            final long timeout = Math.min(10L, remainingSeconds(deadline));
+            if (timeout < 2) {
+                logger.warn("Insufficient budget to request IPMI power-on for {}", host);
+                return false;
+            }
+            final OutOfBandManagementResponse response = outOfBandManagementService.executePowerOperation(host, PowerOperation.ON, timeout);
+            checkInterrupted();
+            return response != null && Boolean.TRUE.equals(response.getSuccess()) && nanoTime() < deadline;
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            checkInterrupted();
+            logger.warn("IPMI power-on failed for {}: {}", host, e.getMessage());
+            return false;
+        }
+    }
+
     private boolean fenceWithIpmi(Host host, long deadline) throws InterruptedException {
         try {
             final long budget = remainingSeconds(deadline);
@@ -209,6 +289,13 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
 
     private boolean fenceWithPcs(Host host, HAConfig attempt, long deadline, String cluster, String targetNode,
             Map<UUID, String> nodes) throws InterruptedException {
+        return executePcsAction(host, deadline, cluster, targetNode, nodes,
+                PcsFenceHostCommand.Action.FENCE, () -> requireCurrentFence(host, attempt));
+    }
+
+    private boolean executePcsAction(Host host, long deadline, String cluster, String targetNode,
+            Map<UUID, String> nodes, PcsFenceHostCommand.Action action, FenceGuard guard) throws InterruptedException {
+        final String actionLabel = action == PcsFenceHostCommand.Action.UNFENCE ? "power-on" : "fencing";
         for (long peerId : hostActivityChecker.getNeighbors(host)) {
             final HostVO peer = kvmHostDao.findById(peerId);
             if (peer == null || peerId == host.getId() || peer.getState() != Status.Up
@@ -219,13 +306,13 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
             if (executorNode == null) {
                 continue;
             }
-            requireCurrentFence(host, attempt);
+            guard.verify();
             final long remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadline - nanoTime());
             if (remainingMillis < 2000) {
                 return false;
             }
             final PcsFenceHostCommand command = new PcsFenceHostCommand(cluster, targetNode, executorNode,
-                    System.currentTimeMillis() + remainingMillis);
+                    System.currentTimeMillis() + remainingMillis, action);
             final Answer answer;
             try {
                 answer = hostActivityChecker.sendProbe(peerId, command, deadline);
@@ -233,17 +320,41 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
                 throw e;
             } catch (Exception e) {
                 checkInterrupted();
-                logger.warn("Pacemaker fencing request for {} via {} failed: {}", host, peer, e.getMessage());
+                logger.warn("Pacemaker {} request for {} via {} failed: {}", actionLabel, host, peer, e.getMessage());
                 continue;
             }
-            requireCurrentFence(host, attempt);
+            guard.verify();
             if (answer != null && answer.getResult() && nanoTime() < deadline) {
-                logger.info("Verified Pacemaker power-off for {} (node {}, via {}); Maintenance remains enabled", host, targetNode, peer);
+                logger.info("Verified Pacemaker {} for {} (node {}, via {}); Maintenance remains enabled", actionLabel, host, targetNode, peer);
                 return true;
             }
-            logger.warn("Pacemaker did not confirm fencing for {} via {}: {}", host, peer, answer == null ? "no response" : answer.getDetails());
+            logger.warn("Pacemaker did not confirm {} for {} via {}: {}", actionLabel, host, peer, answer == null ? "no response" : answer.getDetails());
         }
         return false;
+    }
+
+    @FunctionalInterface
+    private interface FenceGuard {
+        void verify() throws InterruptedException;
+    }
+
+    private HostVO requireMaintenanceForPowerOn(Host host) throws InterruptedException {
+        checkInterrupted();
+        final HostVO currentHost = kvmHostDao.findById(host.getId());
+        if (currentHost == null || currentHost.getRemoved() != null
+                || !Objects.equals(host.getUuid(), currentHost.getUuid())
+                || currentHost.getResourceState() != ResourceState.Maintenance) {
+            throw new IllegalStateException("Host must remain in Maintenance before post-fence power-on");
+        }
+        return currentHost;
+    }
+
+    private void safeSendPowerOnFailureAlert(Host host, String reason) {
+        try {
+            sendPowerOnFailureAlert(host, reason);
+        } catch (RuntimeException e) {
+            logger.warn("Unable to send post-fence power-on failure alert for {}", host, e);
+        }
     }
 
     private Map<UUID, String> parsePcsNodeMap(String value) {
