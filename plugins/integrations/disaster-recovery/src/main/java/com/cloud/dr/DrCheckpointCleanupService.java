@@ -178,7 +178,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
             boolean retiring = "retire".equals(action);
             JsonArray workers = record.has("workers") ? record.getAsJsonArray("workers") : new JsonArray();
             boolean allRetired = workers.size() > 0 && !hasValue(record, "workerInventory", "UNVERIFIED");
-            boolean anyUnverified = workers.size() == 0;
+            boolean anyUnverified = !allRetired;
             Long target = null;
             for (JsonElement item : workers) {
                 JsonObject worker = item.getAsJsonObject();

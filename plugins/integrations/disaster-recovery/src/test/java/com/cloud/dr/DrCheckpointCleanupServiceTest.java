@@ -152,7 +152,7 @@ public class DrCheckpointCleanupServiceTest {
                         true, "RELEASED", "detached-plan-retired", 100, null, null, null, 0, null, "{}");
             }
             JsonObject spec = JsonParser.parseString(command.getArtifactSpecJson()).getAsJsonObject();
-            assertTrue(spec.get("detached").getAsBoolean());
+            assertEquals(!record.has("workerInventory"), spec.get("detached").getAsBoolean());
             if (!spec.getAsJsonArray("selected").isEmpty()) {
                 return new FtctlDrActionAnswer(command, false, "one disk still pending");
             }
@@ -171,6 +171,13 @@ public class DrCheckpointCleanupServiceTest {
         JsonObject value = service.reconcileUnregistered(event.getUuid(), "cleanup", selection, "test", 71L);
         assertEquals("PARTIAL", value.get("state").getAsString());
         assertTrue(value.get("canCleanup").getAsBoolean());
+
+        record.addProperty("workerInventory", "UNVERIFIED");
+        value.addProperty("workerInventory", "UNVERIFIED");
+        event.setDetailsJson(value.toString());
+        JsonObject incompleteInventory = service.reconcileUnregistered(event.getUuid(), "inspect", null, null, 71L);
+        assertEquals("REMOTE_CLEANUP_UNVERIFIED", incompleteInventory.get("state").getAsString());
+        assertEquals(false, incompleteInventory.get("canCleanup").getAsBoolean());
     }
 
     private DrEventVO detachedRecord(JsonObject value) {
