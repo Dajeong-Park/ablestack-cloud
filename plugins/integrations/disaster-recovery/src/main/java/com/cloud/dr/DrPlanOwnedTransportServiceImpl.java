@@ -241,9 +241,9 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
             JsonObject status = parseObject(((FtctlDrActionAnswer) answer).getStatusJson());
             boolean reverseReleaseAck = releasedPlanUuid != null && "2".equals(firstString(status, "ownershipProtocol"))
                     && releasedPlanUuid.equals(firstString(status, "exportAuthorityScope"))
-                    && REVERSE.equals(firstString(status, "exportDirection"))
-                    && "STOPPED".equals(firstString(status, "state"));
-            if (("1".equals(firstString(status, "ownershipProtocol")) || reverseReleaseAck)
+                    && REVERSE.equals(firstString(status, "exportDirection"));
+            boolean stopped = releasedPlanUuid == null || "STOPPED".equals(firstString(status, "state"));
+            if (stopped && ("1".equals(firstString(status, "ownershipProtocol")) || reverseReleaseAck)
                     && Long.toString(generation).equals(firstString(status, "exportGeneration"))) {
                 return;
             }
