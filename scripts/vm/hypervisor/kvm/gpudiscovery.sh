@@ -390,6 +390,13 @@
 
 set -euo pipefail
 
+for executable in lspci virsh xmlstarlet; do
+	if ! command -v "$executable" >/dev/null 2>&1; then
+		printf 'GPU discovery requires %s\n' "$executable" >&2
+		exit 1
+	fi
+done
+
 # === Utility Functions ===
 
 # Escape a string for JSON
@@ -940,6 +947,10 @@ for LINE in "${LINES[@]}"; do
 			if [[ "$VENDOR_ID" == "10de" ]]; then
 				# For NVIDIA GPUs, check current vGPU type
 				current_vgpu_type=$(get_current_vgpu_type "$VF_PATH")
+				if [[ -f "$VF_PATH/nvidia/current_vgpu_type" && "$current_vgpu_type" == "0" ]]; then
+					# An unconfigured vendor VF is a slot for creating a profile.
+					continue
+				fi
 				if [[ "$current_vgpu_type" != "0" ]]; then
 					# nvidia_vgpu_profiles is keyed by the canonical full
 					# "dddd:bb:ss.f" form, so widen PCI_ADDR (which may be

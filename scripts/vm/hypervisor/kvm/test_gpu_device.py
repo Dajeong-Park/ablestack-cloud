@@ -127,7 +127,9 @@ class GpuReadinessTest(unittest.TestCase):
         driver.mkdir()
         current = driver / "current_vgpu_type"
         current.write_text("0")
-        (driver / "creatable_vgpu_types").write_text("Any profile 42\nOther profile\t117\n")
+        (driver / "creatable_vgpu_types").write_text(
+            "ID    : vGPU Name\n42    : Any profile\nOther profile\t117\n0: Invalid profile\n210 : \n"
+        )
         profiles = list(gpu.vfio_profiles(vf))
         self.assertEqual(["42", "117"], [value["type"] for value in profiles])
         part = {"mode": "vendor-vfio", "parent": vf.name, "identifier": vf.name, "type": "117"}

@@ -24,6 +24,15 @@ under the License.
 1. 장치 제조사의 지원표에서 하이퍼바이저 OS, 커널, libvirt/QEMU, 물리 GPU, 호스트·게스트 드라이버와 사용하려는 모드의 조합을 확인한다. 같은 GPU에 전체 PCI 패스스루와 vGPU를 동시에 구성하지 않는다.
 2. 호스트의 VM을 다른 검증된 호스트로 옮기거나 정지한다. 서버 펌웨어에서 CPU 가상화, IOMMU와 Above 4G MMIO를 준비하고, SR-IOV 방식이면 SR-IOV도 켠다. iDRAC/Redfish 변경을 적용하는 경우 물리 호스트를 확인하고 한 대씩 재부팅한다. 부팅 후 커널이 대상 GPU의 IOMMU 그룹을 제공하는지 확인한다.
 3. 장치 제조사의 승인된 설치 패키지를 준비한다. NVIDIA vGPU의 EL 계열 KVM 호스트에는 해당 OS·커널용 **NVIDIA Virtual GPU Manager** RPM을 설치한다. 의존 모듈을 만드는 설치 방식이면 실행 커널과 일치하는 헤더 및 빌드 도구를 먼저 설치한다. ABLESTACK의 패키지 관리자가 `aspm`인 환경에서는 현장 패키지 절차를 따른다. Secure Boot 환경은 서명된 드라이버 또는 승인된 서명 키를 사용한다. 설치 프로그램이 요구한 경우 호스트를 재부팅한다. [NVIDIA Virtual GPU Manager 설치](https://docs.nvidia.com/vgpu/19.0/grid-vgpu-user-guide/installing-configuring-grid-vgpu.html) · [NVIDIA 지원 플랫폼](https://docs.nvidia.com/vgpu/19.0/product-support-matrix/red-hat-el-kvm.html)
+   NVIDIA 배포 패키지가 DKMS를 사용하는 Ubuntu KVM 예시는 다음과 같다. EL 계열에서는 해당 커널용 Virtual GPU Manager RPM을 준비하고 환경에서 사용하는 패키지 관리자로 설치한다.
+
+   ```bash
+   sudo apt install linux-headers-$(uname -r) dkms
+   sudo apt install ./nvidia-vgpu-host.deb  # 실제 호스트 패키지 파일 이름으로 바꾼다
+   # EL 계열의 예
+   sudo dnf install ./nvidia-vgpu-host.rpm  # 실제 호스트 패키지 파일 이름으로 바꾼다
+   ```
+
 4. NVIDIA 호스트 예시에서 아래 명령으로 드라이버, 매니저, 커널 및 관리 도구 상태를 함께 확인한다. 제조사 서비스가 소켓을 열기 전에 VF 초기화를 앞당기면 드라이버 잠금 오류가 날 수 있다. 부팅 설정을 사용할 때는 제조사 매니저와 libvirt 소켓을 먼저, 승인된 PF의 VF 준비를 다음, 영구 mdev 복원을 마지막에 배치한다.
 
 ```bash
@@ -72,7 +81,10 @@ sudo python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.p
 | --- | --- | --- |
 | SR-IOV + mdev | 호스트 GPU 화면에서 선택한 PF를 VF 0개에서 16개로 준비하고 `GRID A100-20C`를 생성했다. 오퍼링과 VM을 UI에서 생성했고, API의 장치 UUID와 libvirt의 mdev UUID가 일치했다. | Rocky Linux 게스트에서 NVIDIA 580.173.02, 20GiB 장치 및 실제 CUDA 카운터 1–119를 확인했다. DLS와 통신한 뒤 서버가 Compute Server 풀 없음으로 라이선스 요청을 거부했다. 라이선스가 적용된 vGPU 검증은 대기 중이다. |
 | 전체 PCI 패스스루 | GPU의 `passthrough` 프로필로 Mold에서 VM을 시작했다. 호스트의 물리 PCI 주소와 libvirt `hostdev`를 대조했다. | NVIDIA 580.173.02가 A100 40GiB를 인식했다. MIG가 꺼진 장치에서 CUDA 카운터가 1–132까지 일치했다. MIG가 켜진 장치에서는 `cuInit`이 `CUDA_ERROR_NO_DEVICE`를 반환했다. 두 카드의 기존 MIG 상태를 보존했다. |
+| 벤더별 VFIO | 테스트 물리 호스트를 iDRAC의 1회 ISO 부팅으로 Ubuntu 24.04.5 KVM에서 켰다. 커널은 `6.8.0-151-generic`, libvirt는 `10.0.0`, NVIDIA Virtual GPU Manager는 `580.159.01`이었다. 유휴 PF의 VF 16개를 준비하고 드라이버가 제공한 프로필을 한 VF에 설정했다. Mold 검색 스크립트가 같은 VF 주소와 프로필을 반환했다. | libvirt의 실제 테스트 VM에서 NVIDIA PCI 장치가 보였다. 실행 중에는 제거가 거부됐고 VM 종료 후 제거 시 드라이버와 Mold 검색에서 프로필이 사라졌다. 이 시험은 별도 Ubuntu 호스트의 장치 연결을 확인했으며, 기존 EL9 테스트 클러스터에서는 Mold UI의 mdev 및 물리 GPU 작업을 검증했다. |
 
 - 테스트 호스트의 기존 드라이버는 580.159.01이었다. 호스트 재부팅 검증에서는 선택한 PF의 VF 16개가 먼저 준비됐으며, 영구 mdev 네 개가 같은 UUID로 복원됐다. 상세 부팅 순서는 [구현 계획](implementation-plan.ko.md)과 #2066의 PR 검증 기록을 참조한다.
 - 사용 중인 vGPU는 UI에서 제거 버튼이 비활성화됐고, VM 정지 후에도 할당을 유지했다. 동일 요청 ID의 동시 제출 중 한 건이 장치를 만들고 다른 요청은 잠금 오류로 종료됐다. 완료 결과를 놓친 상황에서 같은 ID로 재요청했을 때 성공했으며 추가 장치가 생기지 않았다. 예약 장치에 대한 직접 제거는 거부됐고, 미할당 테스트 장치는 Mold에서 제거했다. 용량 초과 요청은 별도 장치를 남기지 않았다.
 - 인수 과정의 테스트 오퍼링과 VM만 사용했다. 운영 이미지에는 손대지 않았으며, 게스트 드라이버가 준비된 별도 이미지의 복사본을 정지된 테스트 루트 볼륨에 적용했다. 관리 서버와 KVM 에이전트는 이 Epic에 필요한 산출물만 반영했다.
+
+- 벤더별 VFIO 드라이버가 실제로 반환한 `ID : 이름` 형식을 처리하도록 프로필 파싱을 보완했다. 장치 프로필을 설정하기 전의 VF는 할당 가능한 장치로 표시하지 않는다. KVM 에이전트 패키지에 `pciutils`와 `xmlstarlet` 요구사항을 명시했고, 검색 도구가 없으면 누락된 도구를 알리고 검색을 실패로 반환한다. 실행 중 OS에서 커널을 바꾼 첫 시험은 `RmInitAdapter failed`로 끝났고 iDRAC에서 전원을 끈 후 다시 켠 1회 부팅에서 검증을 마쳤다.

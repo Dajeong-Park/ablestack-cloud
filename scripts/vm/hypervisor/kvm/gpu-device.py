@@ -245,9 +245,15 @@ def vfio_profiles(device):
     if read(state) != "0":
         return
     for line in read(device / "nvidia" / "creatable_vgpu_types").splitlines():
-        parts = line.rsplit(None, 1)
-        if len(parts) == 2 and parts[1].isdecimal() and int(parts[1]) > 0:
-            yield {"type": parts[1], "name": parts[0].strip(), "available": 1}
+        identifier, delimiter, name = line.partition(":")
+        if not delimiter or not identifier.strip().isdecimal():
+            fields = line.rsplit(None, 1)
+            if len(fields) != 2:
+                continue
+            name, identifier = fields
+        identifier, name = identifier.strip(), name.strip()
+        if name and identifier.isdecimal() and int(identifier) > 0:
+            yield {"type": identifier, "name": name, "available": 1}
 
 
 def available_targets(parent, mode, type_id):
