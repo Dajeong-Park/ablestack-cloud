@@ -39,6 +39,22 @@ under the License.
 | 5 · P1 | [#2070 GPU/vGPU 실장비 인수 검증과 운영 문서](https://github.com/ablecloud-team/ablestack-cloud/issues/2070) | #2069 | 드라이버 설치부터 검색, UI 생성, VM 배포, 게스트 드라이버·CUDA·라이선스, 반환과 재부팅 복구 |
 | 6 · P2 | [#2071 Mold vGPU 라이브 마이그레이션](https://github.com/ablecloud-team/ablestack-cloud/issues/2071) | #2070 | 호스트 후보 검사, `UserVmManagerImpl`, `VirtualMachineManagerImpl`, `LibvirtMigrateCommandWrapper` |
 
+## #2066 호스트 준비 기준과 검증 순서
+
+### 실장비 조회 기준
+
+- 2026-12-01에 테스트 KVM 호스트 3대와 iDRAC을 OS의 DMI UUID·서비스 태그 및 로컬 IPMI 관리 주소로 교차 확인했다. 세 호스트 모두 Dell PowerEdge R740, BIOS 2.25.0, iDRAC 7.00.00.183이었다.
+- 세 호스트에서 BIOS의 `ProcVirtualization`, `SriovGlobalEnable`, `MmioAbove4Gb`가 활성화돼 있었다. 펌웨어에 예약된 설정 변경이 없었으며, 조회한 작업은 모두 완료 상태였다. Linux에서도 `DMAR: IOMMU enabled`와 대상 GPU의 IOMMU 그룹을 확인했다. 각 호스트의 두 GPU는 NVIDIA 드라이버 580.159.01에 연결됐고, 각 PF의 VF는 0/16이었다.
+- 테스트 호스트의 `/etc/systemd/system/nvidia-sriov.service`는 로컬 설치 유닛이다. 패키지가 제공하는 `sriov-manage`를 전체 GPU 대상으로 호출하며, systemd가 NVIDIA 매니저 서비스를 시작했다고 판단한 뒤 실행된다. 세 호스트 모두 `Cannot obtain unbindLock`이 매니저 내부의 시작 완료 로그보다 약 0.39–0.45초 빨랐다. 이미 확인한 유휴 PF의 부팅 후 재시도는 성공했다. 매니저 내부 준비가 끝나기 전 VF 활성화가 시작되는 가능성을 우선 재현하며, 잠금 점유 주체는 별도로 확인한다.
+- [Dell R740 BIOS 설정](https://www.dell.com/support/manuals/en-sr/poweredge-r740/r740_bios_ism_pub/processor-settings-details?guid=guid-ac6a729a-e608-44b1-affc-e024f94b28c9&lang=en-us) · [Dell의 SR-IOV 및 MMIO 설정](https://www.dell.com/support/manuals/en-us/poweredge-r740xd/idrac_3.15.15.15_lc_ug/integrated-devices-screen?guid=guid-bc35c8ef-1c24-496c-bf82-a913265dd9f9&lang=en-us) · [NVIDIA KVM VF 준비 절차](https://docs.nvidia.com/vgpu/19.0/grid-vgpu-user-guide/installing-configuring-grid-vgpu.html#preparing-the-virtual-function-for-an-nvidia-vgpu-that-supports-sr-iov-on-a-linux-with-kvm-hypervisor)
+
+### 구현 경계와 인수 검증
+
+1. `gpudiscovery.sh`와 KVM 에이전트의 GPU 조회를 시작점으로 사용한다. 공통 조회는 PF 식별자, 커널 드라이버, IOMMU 그룹, VF 현재/최대 수량, 재확인된 장치·프로필 정보를 사용한다. 드라이버 미로드, IOMMU 미준비, VF 미활성, 지원 미확인 및 조회 실패를 각각 식별한다. 특정 BMC 시스템·모델명·PCI 주소나 Intel 부팅 플래그를 호스트 준비의 공통 판정 조건으로 삼지 않는다.
+2. 벤더별 초기화 단계는 지원하는 드라이버의 준비를 직접 확인하고, 실제 호스트 상태를 다시 읽어 완료를 판정한다. NVIDIA 경로에서 대상 PF가 유휴인지 확인하고 벤더 도구로 해당 PF만 활성화한다. 일시적인 잠금 실패에는 시간과 횟수에 상한을 둔 재시도를 적용한다. 기존 VM이나 다른 PF의 동작을 확인하면서 동시에 접근하는 GPU 조회와 초기화의 영향을 계측한다. SR-IOV 없는 mdev와 미지원 조합은 별도 입력으로 검증한다.
+3. 부팅 검증은 유지보수 상태의 테스트 호스트 한 대에서 진행한다. 매니저 준비, VF 활성화, 영구 mdev 복구, 에이전트 인벤토리 반영 순서와 시간을 기록한다. 이전 mdev UUID와 VM 할당이 유지되는지, 연결 실패·잠금·재시도 소진 시 이유가 명확한지 확인한다. 공유 스토리지 서비스와 다른 호스트의 상태도 전후 대조한다.
+4. 펌웨어 변경이 필요한 환경에서는 운영 절차에서 iDRAC/Redfish 또는 IPMI로 물리 호스트 식별과 현재·예약 값을 먼저 확인한다. 영향 범위 확인 후 한 대씩 적용하고, 재부팅 뒤 BIOS 값과 OS의 IOMMU/VF 상태를 다시 확인한다. 제품의 장치 검색·할당은 BMC 연결이나 계정에 의존하지 않고 OS/에이전트 조회로 동작한다. 테스트 클러스터의 현재 펌웨어 기준값은 조회로 확정했다.
+
 ## 검증 기준
 
 - 호스트와 관리 서버에서 검색 성공·부분 응답·실패를 구별하고 새 상태를 원본 장치 및 VM 할당과 대조한다. 생성·제거는 정상·동시 요청·타임아웃·부분 실패를 확인한다.
