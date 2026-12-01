@@ -317,8 +317,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             throw new InvalidParameterValueException("DR_TARGET_COMPUTE_REQUIRES_STOPPED_VM");
         }
         ServiceOfferingVO current = serviceOfferingDao.findByIdIncludingRemoved(vm.getServiceOfferingId());
-        if (current == null || !java.util.Objects.equals(current.getDiskOfferingId(), requested.getDiskOfferingId())) {
-            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_ROOT_DISK_OFFERING_CHANGE: select compute with the same disk offering");
+        if (current == null || (!java.util.Objects.equals(current.getDiskOfferingId(), requested.getDiskOfferingId())
+                && (current.getDiskOfferingStrictness() || UserVmManager.AllowDiskOfferingChangeDuringScaleVm.valueIn(vm.getDataCenterId())))) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_ROOT_DISK_OFFERING_CHANGE: the recovery may not change the protected root disk offering");
         }
     }
 
@@ -365,6 +366,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             throw new CloudRuntimeException("DR plan was removed before target power-on");
         }
         DrRunVO run = drRunDao != null ? drRunDao.findById(runId) : null;
+        if (run != null && run.getPlanId() != plan.getId()) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_PLAN_MISMATCH");
+        }
         DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
         List<DrReplicaVO> replicas = drReplicaDao.listActiveByPlanId(planId);
         DrReplicaVO targetReplica = replicas.stream().filter(replica -> replica.getTargetVmId() != null)
