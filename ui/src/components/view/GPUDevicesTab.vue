@@ -17,10 +17,14 @@
 
 <template>
   <div :class="{ 'host-gpu-devices': resourceType === 'Host' }">
-    <resource-table-toolbar v-if="resourceType === 'Host'" :loading="listRefreshing > 0" @refresh="refresh">
+    <resource-table-toolbar v-if="resourceType === 'Host'" :refreshable="false">
       <slot name="actions" />
-      <template v-if="selectionActions.length" #actions>
-        <a-dropdown placement="bottomRight" :trigger="['click']" :disabled="!hasSelectedDevices">
+      <template #actions>
+        <a-button :loading="listRefreshing > 0" @click="refresh">
+          <template #icon><reload-outlined /></template>
+          {{ $t('label.host.gpu.inventory.refresh') }}
+        </a-button>
+        <a-dropdown v-if="selectionActions.length" placement="bottomRight" :trigger="['click']" :disabled="!hasSelectedDevices">
           <a-button
             ref="selectionActionsTrigger"
             :disabled="!hasSelectedDevices"
@@ -65,7 +69,7 @@
         <template v-if="column.key === 'hostdevice'">
           <span>{{ isVirtualGpu(record) ? (record.vgpuprofilename || record.gpucardname) : record.gpucardname }}</span>
           <small class="host-gpu-device-meta">
-            {{ $t(isVirtualGpu(record) ? 'label.vgpu' : 'label.gpu.partition.physical') }}
+            {{ $t(isVirtualGpu(record) ? 'label.host.gpu.virtual.kind' : 'label.gpu.partition.physical') }}
             · {{ record.busaddress }}
           </small>
         </template>
@@ -389,7 +393,7 @@ import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { getAPI, postAPI } from '@/api'
 import { genericCompare } from '@/utils/sort.js'
 import Status from '@/components/widgets/Status'
-import { DownOutlined, EditOutlined, DeleteOutlined, PlayCircleOutlined, PauseCircleOutlined } from '@ant-design/icons-vue'
+import { DownOutlined, ReloadOutlined, EditOutlined, DeleteOutlined, PlayCircleOutlined, PauseCircleOutlined } from '@ant-design/icons-vue'
 
 const keyFor = address => address?.toLowerCase().replace(/^([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$/, '0000:$1')
 
@@ -425,6 +429,7 @@ export default {
     MoldDialogActions,
     Status,
     DownOutlined,
+    ReloadOutlined,
     EditOutlined,
     DeleteOutlined,
     PlayCircleOutlined,
@@ -435,6 +440,7 @@ export default {
     hostCapabilities: { type: Object, default: () => ({}) },
     hostUsage: { type: Object, default: () => ({}) },
     usageEnabled: Boolean,
+    usageFailed: Boolean,
     resource: {
       type: Object,
       required: true
@@ -601,6 +607,7 @@ export default {
     usageState (record) {
       if (record.state === 'Error') return 'unavailable'
       const reading = this.hostUsage[record.id]
+      if (this.usageFailed && reading?.status !== 'inactive') return reading?.metrics ? 'stale' : 'failed'
       if (reading?.status === 'available' && !Number.isFinite(reading.metrics?.utilizationPercent)) {
         return reading.metrics?.utilizationStatus || 'pending'
       }
@@ -763,7 +770,7 @@ export default {
     updateColumns () {
       if (this.resourceType === 'Host') {
         this.columns = [
-          { key: 'hostdevice', title: this.$t('label.gpu.devices'), width: 245 },
+          { key: 'hostdevice', title: this.$t('label.host.gpu.device'), width: 245 },
           { key: 'hoststatus', title: this.$t('label.state'), width: 170 },
           { key: 'virtualmachinename', title: this.$t('label.virtualmachine'), width: 150 }
         ]

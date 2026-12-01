@@ -38,9 +38,10 @@
       </dl>
       <div class="gpu-usage-trend-heading">
         <strong>{{ $t('label.host.gpu.usage.trend') }}</strong>
+        <label for="host-gpu-usage-range">{{ $t('label.host.gpu.usage.range') }}</label>
         <a-select
+          id="host-gpu-usage-range"
           v-model:value="minutes"
-          :aria-label="$t('label.host.gpu.usage.range')"
           :options="[5, 15].map(value => ({ value, label: $t('label.host.gpu.usage.minutes', { count: value }) }))" />
       </div>
       <div v-if="points.length" class="gpu-usage-trend">

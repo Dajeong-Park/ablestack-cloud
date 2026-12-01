@@ -52,14 +52,26 @@
         </template>
         <a-form v-if="operation === 'create'" layout="vertical">
           <a-form-item :label="$t('label.vgpu.profile')" html-for="mold-gpu-profile">
-            <a-select id="mold-gpu-profile" v-model:value="profileKey" :options="profileOptions" :disabled="!profiles.length || busy" @change="count = 1" />
+            <a-select id="mold-gpu-profile" v-model:value="profileKey" :options="profileOptions" :disabled="!profiles.length || busy" @change="quantity = '1'" />
           </a-form-item>
           <a-descriptions v-if="profile" :column="1" size="small">
             <a-descriptions-item :label="$t('label.host.gpu.capacity.creatable')">{{ capacityLabel(profile) }}</a-descriptions-item>
             <a-descriptions-item :label="$t('label.host.gpu.capacity.allocatable')">{{ registeredFree(profile) }}</a-descriptions-item>
           </a-descriptions>
-          <a-form-item :label="$t('label.gpu.partition.count')" html-for="mold-gpu-count">
-            <a-input-number id="mold-gpu-count" v-model:value="count" :min="1" :max="profile?.additional_capacity ?? undefined" :precision="0" :disabled="!profile || busy" />
+          <a-form-item
+            :label="$t('label.gpu.partition.count')"
+            html-for="mold-gpu-count"
+            :validate-status="quantityError ? 'error' : undefined"
+            :help="quantityError || undefined">
+            <a-input
+              id="mold-gpu-count"
+              v-model:value="quantity"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              step="1"
+              :max="profile?.additional_capacity ?? undefined"
+              :disabled="!profile || busy" />
           </a-form-item>
           <a-checkbox v-if="profile?.mode === 'mdev'" v-model:checked="persistent" :disabled="busy">
             {{ $t('label.gpu.partition.persistent') }}
@@ -111,7 +123,7 @@ export default {
       operation: 'capacity',
       target: null,
       profileKey: undefined,
-      count: 1,
+      quantity: '1',
       persistent: true,
       previousRequest: null,
       operationMessage: '',
@@ -181,10 +193,19 @@ export default {
     profile () {
       return this.profiles.find(p => p.key === this.profileKey)
     },
+    count () {
+      return /^\d+$/.test(this.quantity) ? Number(this.quantity) : NaN
+    },
+    quantityError () {
+      if (!this.profile) return ''
+      if (!Number.isSafeInteger(this.count) || this.count < 1) return this.$t('message.host.gpu.quantity.invalid')
+      const maximum = this.profile.additional_capacity
+      return maximum != null && this.count > maximum
+        ? this.$t('message.host.gpu.quantity.over.limit', { count: maximum })
+        : ''
+    },
     canCreate () {
-      return !!this.selectedDevice && this.canUseProfile(this.profile) &&
-        Number.isInteger(this.count) && this.count > 0 &&
-        (this.profile.additional_capacity == null || this.count <= this.profile.additional_capacity) &&
+      return !!this.selectedDevice && this.canUseProfile(this.profile) && !this.quantityError &&
         !this.loading && !this.busy
     }
   },
@@ -205,7 +226,7 @@ export default {
       this.operation = operation
       this.target = target
       this.profileKey = undefined
-      this.count = 1
+      this.quantity = '1'
       this.completed = false
       this.failed = false
       this.operationMessage = ''

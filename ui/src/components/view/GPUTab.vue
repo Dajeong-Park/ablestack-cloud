@@ -25,6 +25,7 @@
         :loading="loading"
         :host-capabilities="hostCapabilities"
         :host-usage="hostUsage"
+        :usage-failed="usageFailed"
         :usage-enabled="canReadUsage"
         @refresh="refresh(true)"
         @inspect-gpu="openGpuRegistration"
@@ -35,7 +36,7 @@
             {{ $t('label.gpu.registration') }}
           </a-button>
           <a-dropdown v-if="canRegisterGpu" :trigger="['click']">
-            <a-button>{{ $t('label.advanced') }} <down-outlined /></a-button>
+            <a-button>{{ $t('label.host.gpu.advanced') }} <down-outlined /></a-button>
             <template #overlay>
               <a-menu @click="$refs.gpuRegistration.open(undefined, true)">
                 <a-menu-item key="manual">{{ $t('label.host.gpu.register.manual') }}</a-menu-item>

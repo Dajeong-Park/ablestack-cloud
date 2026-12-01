@@ -13939,5 +13939,11 @@
   "message.host.gpu.usage.unavailable": "The host did not return usage for this device.",
   "message.host.gpu.usage.failed": "Host usage could not be collected. Refresh again shortly.",
   "message.host.gpu.usage.stale": "The latest collection failed. Showing the last available sample.",
-  "message.host.gpu.usage.no.history": "There are no utilization samples in this time range."
+  "message.host.gpu.usage.no.history": "There are no utilization samples in this time range.",
+  "message.host.gpu.quantity.invalid": "Enter a whole number of 1 or more.",
+  "message.host.gpu.quantity.over.limit": "Enter a quantity of {count} or fewer.",
+  "label.host.gpu.advanced": "Advanced",
+  "label.host.gpu.inventory.refresh": "Refresh device list",
+  "label.host.gpu.device": "Device",
+  "label.host.gpu.virtual.kind": "vGPU"
 }
