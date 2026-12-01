@@ -108,23 +108,26 @@ function waitForDrJobObject (jobId, command, options = {}) {
   const intervalMs = options.intervalMs || 1000
   const timeoutMs = options.timeoutMs || 120000
   const startedAt = Date.now()
-  const poll = () => getAPI('queryAsyncJobResult', { jobId }).then(response => {
-    const result = response?.queryasyncjobresultresponse || {}
-    if (result.jobstatus === 1) {
-      return extractDrJobObject(result.jobresult, command)
-    }
-    if (result.jobstatus === 2) {
-      throw buildDrJobError(result, jobId, command)
-    }
-    if (Date.now() - startedAt >= timeoutMs) {
-      const error = new Error('Async job timed out')
-      error.jobid = jobId
-      error.command = command
-      error.retryable = true
-      throw error
-    }
-    return sleep(intervalMs).then(poll)
-  })
+  const poll = () => {
+    if (options.isCurrent && !options.isCurrent()) return Promise.resolve(null)
+    return getAPI('queryAsyncJobResult', { jobId }).then(response => {
+      const result = response?.queryasyncjobresultresponse || {}
+      if (result.jobstatus === 1) {
+        return extractDrJobObject(result.jobresult, command)
+      }
+      if (result.jobstatus === 2) {
+        throw buildDrJobError(result, jobId, command)
+      }
+      if (Date.now() - startedAt >= timeoutMs) {
+        const error = new Error('Async job timed out')
+        error.jobid = jobId
+        error.command = command
+        error.retryable = true
+        throw error
+      }
+      return sleep(intervalMs).then(poll)
+    })
+  }
   return poll()
 }
 
@@ -183,8 +186,9 @@ export function discoverDrSiteInventory (params = {}) {
   return postAndWaitForDrObject('discoverDrSiteInventory', params)
 }
 
-export function discoverDrPlanInventory (params = {}) {
-  return postAndWaitForDrObject('discoverDrPlanInventory', params).then(inventory => {
+export function discoverDrPlanInventory (params = {}, options = {}) {
+  return postAndWaitForDrObject('discoverDrPlanInventory', params, options).then(inventory => {
+    if (options.isCurrent && !options.isCurrent()) return null
     if (!inventory?.sourcesiteid || !inventory?.targetsiteid) {
       const error = new Error('DR plan inventory response is missing')
       error.code = 'DR_PLAN_INVENTORY_RESULT_MISSING'
@@ -285,7 +289,7 @@ export function listDrRunSteps (params = {}) {
 }
 
 export function listDrEvents (params = {}) {
-  return getAPI('listDrEvents', params).then(response => extractDrList(response, 'listDrEvents'))
+  return getAPI('listDrEvents', params, { preserveOnFailure: true }).then(response => extractDrList(response, 'listDrEvents'))
 }
 
 export function listDrReplicas (params = {}) {

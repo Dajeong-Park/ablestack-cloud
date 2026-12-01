@@ -26,6 +26,8 @@
 </template>
 
 <script>
+import { drNumericValue } from '@/utils/dr/displayValue'
+
 export default {
   name: 'DrRpoKpi',
   props: {
@@ -56,12 +58,10 @@ export default {
   },
   computed: {
     numericSeconds () {
-      const value = Number(this.seconds)
-      return Number.isFinite(value) ? value : null
+      return drNumericValue(this.seconds)
     },
     numericTargetSeconds () {
-      const value = Number(this.targetSeconds)
-      return Number.isFinite(value) ? value : null
+      return drNumericValue(this.targetSeconds)
     },
     breached () {
       const status = String(this.status || '').toUpperCase()
@@ -95,7 +95,7 @@ export default {
   methods: {
     formatSeconds (seconds) {
       if (seconds === null || seconds === undefined || seconds < 0) {
-        return '-'
+        return this.$t('label.dr.value.unmeasured')
       }
       if (seconds < 60) {
         return `${Math.round(seconds)}s`

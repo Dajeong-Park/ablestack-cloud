@@ -23,15 +23,17 @@
         <span v-if="listLastUpdated">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(new Date(listLastUpdated).toISOString()) }) }}</span>
       </template>
     </a-alert>
-    <div class="cross-dr-tab-toolbar">
-      <a-button size="small" :loading="loading || !!listRefreshing" @click="fetchData">
+    <div class="detail-tab-toolbar">
+      <a-button :loading="loading || !!listRefreshing" @click="fetchData">
         <template #icon><ReloadOutlined /></template>
         {{ $t(loadError ? 'label.retry' : 'label.refresh') }}
       </a-button>
     </div>
-    <a-table
+    <mold-list-table
+      detail-tab
+      :show-selection="false"
       v-if="!loadError || listLastUpdated"
-      size="small"
+      size="middle"
       :scroll="{ x: 'max-content' }"
       :columns="columns"
       :dataSource="restorePoints"
@@ -39,17 +41,21 @@
       :pagination="{ pageSize: 10 }">
       <template #bodyCell="{ column, text }">
         <template v-if="column.key === 'state'">
-          <dr-status-pill :status="text" />
+          <dr-status-pill v-if="hasDrValue(text)" :status="text" />
+          <span v-else>{{ $t('label.dr.value.unreported') }}</span>
         </template>
         <template v-else-if="column.key === 'targetreadyrposeconds' || column.key === 'sourcerposeconds'">
-          {{ text === undefined || text === null ? '-' : text + ' s' }}
+          {{ hasDrValue(text) ? text + ' s' : $t('label.dr.value.unmeasured') }}
         </template>
+        <template v-else>{{ hasDrValue(text) ? text : $t('label.dr.value.unreported') }}</template>
       </template>
-    </a-table>
+    </mold-list-table>
   </a-spin>
 </template>
 
 <script>
+import MoldListTable from '@/components/view/MoldListTable.vue'
+import { hasDrValue } from '@/utils/dr/displayValue'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import { listDrRestorePoints } from '@/api/dr'
@@ -58,6 +64,7 @@ export default {
   mixins: [listRefreshMixin(['fetchData'])],
   name: 'DrRestorePointsTab',
   components: {
+    MoldListTable,
     DrStatusPill
   },
   props: {
@@ -100,6 +107,7 @@ export default {
     this.fetchData()
   },
   methods: {
+    hasDrValue,
     fetchData () {
       const listRequest = this.listRequestToken('fetchData')
       if (!this.planId || !('listDrRestorePoints' in this.$store.getters.apis)) {

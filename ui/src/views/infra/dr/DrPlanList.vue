@@ -68,7 +68,7 @@
           </a-col>
           <a-col class="breadcrumb-toolbar-actions">
             <dr-resource-action-menu
-              v-if="detailId && detailPlan.id"
+              v-if="detailId && detailPlan.id && detailActionsReady"
               :actions="planActions"
               :resource="detailPlan"
               show-disabled-reasons
@@ -118,88 +118,96 @@
       show-icon
       :message="$t('message.dr.api.unavailable')" />
     <template v-else-if="detailId">
-      <resource-layout viewport-scroll>
-        <template #left>
-          <dr-resource-info-card
-            viewport-scroll
-            resourceType="plan"
-            :resource="detailPlan"
-            :title="detailPlan.name || detailPlan.id || '-'"
-            :tags="planInfoTags"
-            :summaryFields="planSummaryFields"
-            :loading="loading"
-            @contextmenu="openPlanContextMenu" />
-        </template>
+      <div class="workspace-detail cross-dr-resource-detail">
+        <resource-layout viewport-scroll>
+          <template #left>
+            <dr-resource-info-card
+              viewport-scroll
+              resourceType="plan"
+              :resource="detailPlan"
+              :title="detailPlan.name || detailPlan.id || '-'"
+              :tags="planInfoTags"
+              :summaryFields="planSummaryFields"
+              :loading="loading"
+              @contextmenu="openPlanContextMenu" />
+          </template>
 
-        <template #right>
-          <a-card
-            class="spin-content resource-content-card"
-            :loading="loading"
-            :bordered="true"
-            style="width: 100%"
-            @contextmenu.stop.prevent="openPlanContextMenu($event, detailPlan)">
-            <a-alert
-              v-if="detailLoadWarning"
-              type="warning"
-              show-icon
-              class="cross-dr-detail-warning"
-              :message="$t('message.dr.plan.detail.fallback')">
-              <template #description>
-                <p>{{ detailLoadWarning }}</p>
-                <p v-if="detailLastLoaded">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(detailLastLoaded) }) }}</p>
-                <a-button size="small" :loading="detailRefreshing" @click="fetchDetail">{{ $t('label.retry') }}</a-button>
-              </template>
-            </a-alert>
-            <a-tabs
-              class="workspace-tabset"
-              v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
-              :tabPosition="resourceTabPosition"
-              :style="{ width: '100%', marginTop: resourceTabPosition === 'top' ? '-12px' : '0' }"
-              :activeKey="activeTab"
-              :animated="false"
-              @change="changeTab">
-              <a-tab-pane key="details" :tab="$t('label.details')">
-                <dr-plan-topology-tab
-                  v-if="detailPlan.id"
-                  :plan="detailPlan"
-                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
-                  :targetSite="siteById[detailPlan.targetsiteid] || {}" />
-                <dr-plan-overview
-                  v-if="detailPlan.id"
-                  :plan="detailPlan"
-                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
-                  :targetSite="siteById[detailPlan.targetsiteid] || {}"
-                  :currentRun="currentRun"
-                  :showProtectionSummary="false" />
-              </a-tab-pane>
-              <a-tab-pane key="protection" :tab="$t('label.dr.protection.info')">
-                <dr-protection-info-tab
-                  v-if="detailPlan.id"
-                  :plan="detailPlan"
-                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
-                  :targetSite="siteById[detailPlan.targetsiteid] || {}"
-                  :currentRun="currentRun"
-                  :latestOperationRun="latestOperationRun"
-                  :currentSyncCycle="currentSyncCycle"
-                  :latestCompletedSyncCycle="latestCompletedSyncCycle"
-                  :currentProtectionRuntime="currentProtectionRuntime"
-                  :failbackSession="protectionSnapshot.failbackSession || {}"
-                  :replicas="protectionSnapshot.replicas || []"
-                  :latestCompletedCheckpoint="protectionSnapshot.latestCompletedCheckpoint || {}"
-                  :generated="protectionView.generated || ''"
-                  :projectionState="protectionView.projectionstate || ''"
-                  :lastError="protectionView.lasterror || ''" />
-              </a-tab-pane>
-              <a-tab-pane key="history" :tab="$t('label.dr.history')">
-                <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" :refreshKey="operationHistoryRefreshKey" />
-              </a-tab-pane>
-              <a-tab-pane key="events" :tab="$t('label.events')">
-                <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />
-              </a-tab-pane>
-            </a-tabs>
-          </a-card>
-        </template>
-      </resource-layout>
+          <template #right>
+            <a-card
+              class="spin-content resource-content-card"
+              :loading="loading && !breadcrumbResource.id"
+              :bordered="true"
+              style="width: 100%"
+              @contextmenu.stop.prevent="openPlanContextMenu($event, detailPlan)">
+              <a-alert
+                v-if="detailLoadWarning"
+                type="warning"
+                show-icon
+                class="cross-dr-detail-warning"
+                :message="$t('message.dr.plan.detail.fallback')">
+                <template #description>
+                  <p>{{ detailLoadWarning }}</p>
+                  <p v-if="detailLastLoaded">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(detailLastLoaded) }) }}</p>
+                  <a-button size="small" :loading="detailRefreshing" @click="fetchDetail">{{ $t('label.retry') }}</a-button>
+                </template>
+              </a-alert>
+              <a-tabs
+                class="workspace-tabset resource-detail-tabset cross-dr-detail-tabs"
+                v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
+                :tabPosition="resourceTabPosition"
+                :activeKey="activeTab"
+                :animated="false"
+                @change="changeTab">
+                <a-tab-pane key="details" :tab="$t('label.details')">
+                  <section
+                    v-if="detailPlan.sourcesiteid || detailPlan.targetsiteid"
+                    class="dr-standard-detail-row cross-dr-detail-topology"
+                    aria-labelledby="dr-plan-topology-label">
+                    <strong id="dr-plan-topology-label">{{ $t('label.dr.detail.topology') }}</strong>
+                    <dr-plan-topology-tab
+                      :plan="detailPlan"
+                      :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                      :targetSite="siteById[detailPlan.targetsiteid] || {}" />
+                  </section>
+                  <dr-plan-overview
+                    v-if="detailPlan.id"
+                    :plan="detailPlan"
+                    :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                    :targetSite="siteById[detailPlan.targetsiteid] || {}"
+                    :currentRun="currentRun"
+                    :showProtectionSummary="false" />
+                </a-tab-pane>
+                <a-tab-pane key="protection" :tab="$t('label.dr.protection.info')">
+                  <dr-protection-info-tab
+                    v-if="detailPlan.id && detailProtectionLoaded"
+                    :plan="detailPlan"
+                    :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                    :targetSite="siteById[detailPlan.targetsiteid] || {}"
+                    :currentRun="currentRun"
+                    :latestOperationRun="latestOperationRun"
+                    :currentSyncCycle="currentSyncCycle"
+                    :latestCompletedSyncCycle="latestCompletedSyncCycle"
+                    :currentProtectionRuntime="currentProtectionRuntime"
+                    :failbackSession="protectionSnapshot.failbackSession || {}"
+                    :replicas="protectionSnapshot.replicas || []"
+                    :latestCompletedCheckpoint="protectionSnapshot.latestCompletedCheckpoint || {}"
+                    :checkpointStatusKnown="Boolean(protectionSnapshot.version)"
+                    :generated="protectionView.generated || ''"
+                    :projectionState="protectionView.projectionstate || ''"
+                    :lastError="protectionView.lasterror || ''" />
+                  <a-skeleton v-else-if="detailRefreshing" active />
+                </a-tab-pane>
+                <a-tab-pane key="history" :tab="$t('label.dr.history')">
+                  <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" :refreshKey="operationHistoryRefreshKey" />
+                </a-tab-pane>
+                <a-tab-pane key="events" :tab="$t('label.events')">
+                  <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />
+                </a-tab-pane>
+              </a-tabs>
+            </a-card>
+          </template>
+        </resource-layout>
+      </div>
     </template>
 
     <template v-else>
@@ -1296,6 +1304,7 @@
 
 <script>
 import scrollActivity, { tabScrollSelector } from '@/utils/scrollActivity'
+import { drNumericValue } from '@/utils/dr/displayValue'
 import MoldListTable from '@/components/view/MoldListTable'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrCheckpointManager from '@/components/dr/DrCheckpointManager.vue'
@@ -1371,6 +1380,11 @@ export default {
       listLastLoaded: '',
       detailLastLoaded: '',
       detailRequest: 0,
+      detailActionsReady: false,
+      detailProtectionLoaded: false,
+      planRunsRead: null,
+      siteCatalogRead: null,
+      inventoryRead: null,
       detailRefreshing: false,
       detailRuns: [],
       protectionView: {},
@@ -2032,6 +2046,8 @@ export default {
         this.protectionView = {}
         this.protectionSnapshot = {}
         this.detailLastLoaded = ''
+        this.detailActionsReady = false
+        this.detailProtectionLoaded = false
         this.detailRefreshing = false
         this.detailLoadWarning = ''
         this.operationHistoryRefreshKey = 0
@@ -2062,6 +2078,9 @@ export default {
       this.diskMappingRows = updateAutoGeneratedDiskNames(this.diskMappingRows, previousValue, value)
     }
   },
+  provide () {
+    return { resourceViewportEnabled: () => Boolean(this.detailId), readDrPlanRuns: this.readPlanRuns }
+  },
   created () {
     if (!this.detailId) this.applyListLocation(drPlanListQuery(this.$route.query))
     this.fetchData()
@@ -2071,6 +2090,7 @@ export default {
   },
   beforeUnmount () {
     this.detailRequest++
+    this.sourceWorkloadRequest++
     this.stopRuntimePolling()
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     if (this.sourceWorkloadSearchTimer) {
@@ -2172,15 +2192,37 @@ export default {
         return this.fetchList()
       }
     },
+    drReadScope () {
+      const { getters, state } = this.$store
+      return [
+        getters.userInfo?.id, getters.userInfo?.domainid, getters.userInfo?.roleid,
+        getters.project?.id, state.user?.token, this.$route.query.projectid
+      ]
+    },
+    readPlanRuns (params) {
+      const key = JSON.stringify([this.drReadScope(), params])
+      if (this.planRunsRead?.key === key) return this.planRunsRead.promise
+      const promise = listDrRuns(params).finally(() => {
+        if (this.planRunsRead?.promise === promise) this.planRunsRead = null
+      })
+      this.planRunsRead = { key, promise }
+      return promise
+    },
     fetchSites () {
-      const path = this.$route.path
       if (!('listDrSites' in this.$store.getters.apis)) {
         this.sites = []
         return Promise.resolve()
       }
-      return listDrSites().then(result => {
-        if (this.$route.path === path) this.sites = result.items || []
+      const keyForLocation = () => JSON.stringify([this.drReadScope(), this.$route.path])
+      const key = keyForLocation()
+      if (this.siteCatalogRead?.key === key) return this.siteCatalogRead.promise
+      const promise = listDrSites().then(result => {
+        if (keyForLocation() === key) this.sites = result.items || []
+      }).finally(() => {
+        if (this.siteCatalogRead?.promise === promise) this.siteCatalogRead = null
       })
+      this.siteCatalogRead = { key, promise }
+      return promise
     },
     changeSourceSite () {
       this.refreshDirectionFromSites()
@@ -2304,11 +2346,16 @@ export default {
       if (!force && this.sourceWorkloadLoadedKey === inventoryKey) {
         return Promise.resolve()
       }
+      if (this.inventoryRead?.key === inventoryKey && this.inventoryRead.request === this.sourceWorkloadRequest) {
+        return this.inventoryRead.promise
+      }
       const request = ++this.sourceWorkloadRequest
-      const isCurrent = () => request === this.sourceWorkloadRequest && inventoryKey === this.sourceWorkloadInventoryKey()
+      const scope = JSON.stringify(this.drReadScope())
+      const isCurrent = () => request === this.sourceWorkloadRequest && inventoryKey === this.sourceWorkloadInventoryKey() &&
+        scope === JSON.stringify(this.drReadScope())
       this.sourceWorkloadLoading = true
       this.sourceWorkloadMessage = ''
-      return discoverDrPlanInventory({
+      const promise = discoverDrPlanInventory({
         sourcesiteid: this.createForm.sourcesiteid,
         targetsiteid: this.createForm.targetsiteid,
         sourcevmid: this.createForm.sourcevmid || undefined,
@@ -2317,7 +2364,7 @@ export default {
         includeplacement: true,
         includedisks: !!(this.createForm.sourcevmid || this.createForm.sourceexternalref),
         includenetworks: true
-      }).then(result => {
+      }, { isCurrent }).then(result => {
         if (!isCurrent()) return
         this.createForm.direction = result.direction || this.createForm.direction
         this.sourceWorkloadOptions = this.normalizeSourceWorkloads(result.sourceworkloads || [])
@@ -2358,8 +2405,11 @@ export default {
           ? discoveryFailed
           : error?.response?.data?.errorresponse?.errortext || error?.message || discoveryFailed
       }).finally(() => {
+        if (this.inventoryRead?.promise === promise) this.inventoryRead = null
         if (request === this.sourceWorkloadRequest) this.sourceWorkloadLoading = false
       })
+      this.inventoryRead = { key: inventoryKey, request, promise }
+      return promise
     },
     normalizeSourceWorkloads (workloads) {
       return (Array.isArray(workloads) ? workloads : [workloads]).filter(Boolean).map((workload, index) => {
@@ -2848,17 +2898,25 @@ export default {
       const planId = this.detailId
       if (!planId) return
       const request = ++this.detailRequest
-      const current = () => this.detailId === planId && this.detailRequest === request
+      const scope = JSON.stringify(this.drReadScope())
+      const current = () => this.detailId === planId && this.detailRequest === request && scope === JSON.stringify(this.drReadScope())
       const errors = []
       const apis = this.$store.getters.apis
       const read = task => task.catch(error => {
         errors.push(this.errorMessage(error))
         return null
       })
+      const planRead = read(getDrPlan(planId)).then(plan => {
+        if (current() && plan?.id && !this.detailPlan.id) {
+          this.detailPlan = plan
+          this.loading = false
+        }
+        return plan
+      })
       const [livePlan, view, runs] = await Promise.all([
-        read(getDrPlan(planId)),
+        planRead,
         'getDrProtectionView' in apis ? read(getDrProtectionView(planId)) : null,
-        'listDrRuns' in apis ? read(listDrRuns({ planid: planId })) : null
+        'listDrRuns' in apis ? planRead.then(() => current() ? read(this.readPlanRuns({ planid: planId })) : null) : null
       ])
       if (!current()) return
       const snapshotValue = view?.snapshot
@@ -2873,10 +2931,12 @@ export default {
       if (view && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
         errors.push(this.$t('message.dr.protection.view.invalid'))
       }
+      let currentProjectionIsAuthoritative = false
       if (view && snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
         this.protectionView = view
         const snapshotVersion = Number(snapshot.version || view?.snapshotversion || 0)
         const authoritativeProjection = snapshotVersion >= 4
+        currentProjectionIsAuthoritative = authoritativeProjection && Boolean(snapshot.planProjection)
         const cachedPlan = this.normalizeCachedRecord(
           authoritativeProjection ? snapshot.planProjection : snapshot.plan)
         this.applyCachedPlan(cachedPlan, { authoritative: authoritativeProjection })
@@ -2947,6 +3007,8 @@ export default {
         if (!current()) return
       }
       this.detailLoadWarning = [...new Set(errors)].join(' · ')
+      this.detailProtectionLoaded = true
+      this.detailActionsReady = Boolean(livePlan?.id || (currentProjectionIsAuthoritative && this.detailPlan.id))
       if (errors.length === 0 && this.detailPlan.id) this.detailLastLoaded = new Date().toISOString()
       this.loading = false
     },
@@ -3075,7 +3137,7 @@ export default {
     requestProtectionRefresh () {
       const planId = this.detailId
       const refreshHistory = () => {
-        if (planId && this.detailId === planId) this.operationHistoryRefreshKey++
+        if (planId && this.detailId === planId && this.activeTab === 'history') this.operationHistoryRefreshKey++
       }
       if (!planId || !('refreshDrProtectionView' in this.$store.getters.apis)) {
         return Promise.resolve(this.fetchDetail()).finally(refreshHistory)
@@ -3519,9 +3581,7 @@ export default {
     },
     runPlanAction (action, plan) {
       const target = plan || action.resource || this.contextMenuPlan || this.detailPlan
-      if (!target?.id) {
-        return
-      }
+      if (!target?.id || (target.id === this.detailId && !this.detailActionsReady)) return
       if (action.api === 'updateDrPlan') {
         this.openEditModal(target)
         return
@@ -3970,6 +4030,7 @@ export default {
       })
     },
     openPlanContextMenu (event, plan) {
+      if (this.detailId && !this.detailActionsReady) return
       if (!plan?.id) {
         return
       }
@@ -4318,8 +4379,8 @@ export default {
       return (a, b) => this.normalizeText(a[field]).localeCompare(this.normalizeText(b[field]))
     },
     formatSeconds (seconds) {
-      const value = Number(seconds)
-      if (!Number.isFinite(value)) {
+      const value = drNumericValue(seconds)
+      if (value === null) {
         return '-'
       }
       if (value < 60) {

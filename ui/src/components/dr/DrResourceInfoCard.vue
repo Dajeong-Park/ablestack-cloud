@@ -119,6 +119,7 @@
 </template>
 
 <script>
+import { hasDrField } from '@/utils/dr/displayValue'
 import scrollActivity from '@/utils/scrollActivity'
 import CopyLabel from '@/components/widgets/CopyLabel'
 import TooltipButton from '@/components/widgets/TooltipButton'
@@ -169,7 +170,7 @@ export default {
       return this.tags.filter(tag => tag && tag.visible !== false && tag.label)
     },
     visibleSummaryFields () {
-      return this.summaryFields.filter(field => field && field.visible !== false)
+      return this.summaryFields.filter(hasDrField)
     }
   },
   methods: {
@@ -177,10 +178,7 @@ export default {
       return String(field.copyResource || field.value || '')
     },
     formatValue (value) {
-      if (value === undefined || value === null || value === '') {
-        return '-'
-      }
-      return value
+      return typeof value === 'boolean' ? this.$t(value ? 'label.yes' : 'label.no') : value
     },
     valueLabel (field) {
       return String(this.formatValue(field.value))

@@ -18,11 +18,11 @@
 -->
 <template>
   <div class="cross-dr-protection-info">
-    <div class="cross-dr-tab-toolbar">
-      <span class="cross-dr-protection-info__cache">
-        {{ $t('label.dr.protection.view.generated') }}: {{ generated || '-' }}
+    <div v-if="hasDrValue(generated) || hasDrValue(projectionState)" class="cross-dr-tab-toolbar">
+      <span v-if="hasDrValue(generated)" class="cross-dr-protection-info__cache">
+        {{ $t('label.dr.protection.view.generated') }}: {{ generated }}
       </span>
-      <dr-status-pill :status="projectionState || 'UNKNOWN'" />
+      <dr-status-pill v-if="hasDrValue(projectionState)" :status="projectionState" />
     </div>
 
     <a-alert
@@ -58,8 +58,8 @@
       show-icon
       :message="$t('message.dr.projection.integrity.failed')"
       :description="$t('message.dr.projection.integrity.failed.detail', {
-        code: plan.projectionintegritycode || '-',
-        sequence: plan.projectionintegritysequence || '-'
+        code: valueOrUnreported(plan.projectionintegritycode),
+        sequence: valueOrUnreported(plan.projectionintegritysequence)
       })" />
 
     <a-alert
@@ -90,6 +90,8 @@
         :targetSite="targetSite"
         :currentRun="currentRun"
         :runtime="currentProtectionRuntime"
+        :latestCheckpoint="latestCompletedCheckpoint"
+        :checkpointStatusKnown="checkpointStatusKnown"
         :showDetails="false"
         :showProtectionSummary="true" />
     </section>
@@ -97,17 +99,17 @@
     <section v-if="hasTestCheckpointEvidence" class="cross-dr-protection-info__section">
       <h3>{{ $t('label.dr.test.checkpoint.validation') }}</h3>
       <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.test.checkpoint.sequence')">
-          {{ currentProtectionRuntime.testcheckpointsequence || '-' }}
+        <a-descriptions-item v-if="hasDrValue(currentProtectionRuntime.testcheckpointsequence)" :label="$t('label.dr.test.checkpoint.sequence')">
+          {{ currentProtectionRuntime.testcheckpointsequence }}
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.test.checkpoint.lease')">
-          <dr-status-pill :status="currentProtectionRuntime.checkpointleasestate || 'PENDING'" />
+        <a-descriptions-item v-if="hasDrValue(currentProtectionRuntime.checkpointleasestate)" :label="$t('label.dr.test.checkpoint.lease')">
+          <dr-status-pill :status="currentProtectionRuntime.checkpointleasestate" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.test.checkpoint.seal')">
-          <dr-status-pill :status="currentProtectionRuntime.testcheckpointsealstate || 'PENDING'" />
+        <a-descriptions-item v-if="hasDrValue(currentProtectionRuntime.testcheckpointsealstate)" :label="$t('label.dr.test.checkpoint.seal')">
+          <dr-status-pill :status="currentProtectionRuntime.testcheckpointsealstate" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.test.checkpoint.integrity')">
-          <dr-status-pill :status="currentProtectionRuntime.testcheckpointintegritystate || 'PENDING'" />
+        <a-descriptions-item v-if="hasDrValue(currentProtectionRuntime.testcheckpointintegritystate)" :label="$t('label.dr.test.checkpoint.integrity')">
+          <dr-status-pill :status="currentProtectionRuntime.testcheckpointintegritystate" />
         </a-descriptions-item>
       </a-descriptions>
     </section>
@@ -115,26 +117,26 @@
     <section v-if="hasCutoverState" class="cross-dr-protection-info__section">
       <h3>{{ $t('label.dr.cutover.authority') }}</h3>
       <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.operating.side')">
-          <dr-status-pill :status="protectionPlan.operatingside || protectionPlan.activeside || 'SOURCE'" />
+        <a-descriptions-item v-if="operatingSide" :label="$t('label.dr.operating.side')">
+          <dr-status-pill :status="operatingSide" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.protection.phase')">
-          <dr-status-pill :status="protectionPlan.protectionphase || 'UNKNOWN'" />
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.protectionphase)" :label="$t('label.dr.protection.phase')">
+          <dr-status-pill :status="protectionPlan.protectionphase" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.cloud.promotion.state')">
-          <dr-status-pill :status="protectionPlan.cloudpromotionstate || 'PENDING'" />
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.cloudpromotionstate)" :label="$t('label.dr.cloud.promotion.state')">
+          <dr-status-pill :status="protectionPlan.cloudpromotionstate" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.engine.ack.state')">
-          <dr-status-pill :status="protectionPlan.engineackstate || 'PENDING'" />
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.engineackstate)" :label="$t('label.dr.engine.ack.state')">
+          <dr-status-pill :status="protectionPlan.engineackstate" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.cutover.commit.state')">
-          <dr-status-pill :status="protectionPlan.cutovercommitstate || 'NOT_SUBMITTED'" />
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.cutovercommitstate)" :label="$t('label.dr.cutover.commit.state')">
+          <dr-status-pill :status="protectionPlan.cutovercommitstate" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.boot.validation.state')">
-          <dr-status-pill :status="protectionPlan.cutoverbootvalidationstate || 'PENDING'" />
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.cutoverbootvalidationstate)" :label="$t('label.dr.boot.validation.state')">
+          <dr-status-pill :status="protectionPlan.cutoverbootvalidationstate" />
         </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.cutover.completed.at')">
-          {{ protectionPlan.cutovercompletedat || '-' }}
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.cutovercompletedat)" :label="$t('label.dr.cutover.completed.at')">
+          {{ protectionPlan.cutovercompletedat }}
         </a-descriptions-item>
       </a-descriptions>
     </section>
@@ -148,98 +150,6 @@
         show-icon
         :message="$t('message.dr.terminal.publication.pending')"
         :description="$t('message.dr.terminal.publication.pending.detail')" />
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.failback.phase')">
-          <dr-status-pill :status="failbackSession.state" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.acceptance.state')">
-          <dr-status-pill :status="failbackSession.acceptancestate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item v-if="hasFailbackFailureMetadata" :label="$t('label.dr.failback.failure.phase')">
-          {{ failbackSession.failurephase || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item v-if="hasFailbackFailureMetadata" :label="$t('label.dr.failback.failed.component')">
-          {{ failbackSession.failedcomponent || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item v-if="hasFailbackFailureMetadata" :label="$t('label.dr.failback.driver.exit.code')">
-          {{ failbackSession.driverexitcode === undefined || failbackSession.driverexitcode === null ? '-' : failbackSession.driverexitcode }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.worker.alive')">
-          {{ failbackSession.workerpidalive === true ? $t('label.yes') : failbackSession.workerpidalive === false ? $t('label.no') : '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.baseline.file.state')">
-          <dr-status-pill :status="failbackSession.baselinefilestate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.checkpoint')">
-          {{ failbackSession.checkpointsequence || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.replication.direction')">
-          {{ failbackSession.replicationdirection || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.provider.pair')">
-          {{ failbackSession.providerpair || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.baseline.generation')">
-          {{ failbackSession.baselinegeneration || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.baseline.state')">
-          <dr-status-pill :status="failbackSession.baselinestate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.tracker.state')">
-          <dr-status-pill :status="failbackSession.trackerstate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.writer.state')">
-          <dr-status-pill :status="failbackSession.writerstate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.target.write.verified')">
-          {{ failbackSession.targetwritten === true && failbackSession.writeverified === true ? $t('label.yes') : $t('label.no') }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.guest.compatibility.state')">
-          <dr-status-pill :status="failbackSession.guestcompatibilitystate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.target.power')">
-          <dr-status-pill :status="failbackSession.targetpowerstate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.source.power')">
-          <dr-status-pill :status="failbackSession.sourcepowerstate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.boot.validation.state')">
-          <dr-status-pill :status="failbackSession.bootvalidationstate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.engine.ack.state')">
-          <dr-status-pill :status="failbackSession.engineackstate || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.post.checkpoint')">
-          {{ failbackSession.postfailbackcheckpointsequence || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.protection.resume.state')">
-          <dr-status-pill :status="failbackProtectionResumeState" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.required.post.checkpoint')">
-          {{ failbackSession.requiredpostfailbackcheckpointsequence || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.protection.resume.verified.at')">
-          {{ failbackSession.protectionresumeverifiedat || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.commit.outcome')">
-          <dr-status-pill :status="failbackSession.commitoutcome || 'PENDING'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.scheduler.generation')">
-          {{ generationPair(failbackSession.schedulergeneration, failbackSession.schedulerackgeneration) }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.scheduler.state')">
-          <dr-status-pill :status="failbackSession.schedulerstate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.rollback.state')">
-          <dr-status-pill :status="failbackSession.rollbackstate || 'NONE'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.failback.commit.verified.at')">
-          {{ failbackSession.commitverifiedat || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.completed')">
-          {{ failbackSession.completedat || '-' }}
-        </a-descriptions-item>
-      </a-descriptions>
       <a-alert
         v-if="canonicalFailbackFailure"
         class="cross-dr-terminal-alert"
@@ -247,195 +157,192 @@
         show-icon
         :message="canonicalFailbackFailure.code"
         :description="canonicalFailbackFailure.message" />
+      <div v-if="hasFailbackFailureMetadata" class="cross-dr-failback-group">
+        <h4>{{ $t('label.dr.failback.group.diagnostics') }}</h4>
+        <a-descriptions size="small" :column="2" bordered>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.failurephase) && hasFailbackFailureMetadata" :label="$t('label.dr.failback.failure.phase')">
+            {{ failbackSession.failurephase }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.failedcomponent) && hasFailbackFailureMetadata" :label="$t('label.dr.failback.failed.component')">
+            {{ failbackSession.failedcomponent }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.driverexitcode) && hasFailbackFailureMetadata" :label="$t('label.dr.failback.driver.exit.code')">
+            {{ failbackSession.driverexitcode }}
+          </a-descriptions-item>
+        </a-descriptions>
+      </div>
+      <div class="cross-dr-failback-group">
+        <h4>{{ $t('label.dr.failback.group.baseline') }}</h4>
+        <a-descriptions size="small" :column="2" bordered>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.state)" :label="$t('label.dr.failback.phase')">
+            <dr-status-pill :status="failbackSession.state" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.acceptancestate)" :label="$t('label.dr.failback.acceptance.state')">
+            <dr-status-pill :status="failbackSession.acceptancestate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.workerpidalive)" :label="$t('label.dr.failback.worker.alive')">
+            {{ failbackSession.workerpidalive ? $t('label.yes') : $t('label.no') }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.baselinefilestate)" :label="$t('label.dr.failback.baseline.file.state')">
+            <dr-status-pill :status="failbackSession.baselinefilestate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.checkpointsequence)" :label="$t('label.dr.failback.checkpoint')">
+            {{ failbackSession.checkpointsequence }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.replicationdirection)" :label="$t('label.dr.replication.direction')">
+            {{ failbackSession.replicationdirection }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.providerpair)" :label="$t('label.dr.provider.pair')">
+            {{ failbackSession.providerpair }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.baselinegeneration)" :label="$t('label.dr.baseline.generation')">
+            {{ failbackSession.baselinegeneration }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.baselinestate)" :label="$t('label.dr.baseline.state')">
+            <dr-status-pill :status="failbackSession.baselinestate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.trackerstate)" :label="$t('label.dr.tracker.state')">
+            <dr-status-pill :status="failbackSession.trackerstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.writerstate)" :label="$t('label.dr.writer.state')">
+            <dr-status-pill :status="failbackSession.writerstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.targetwritten) && hasDrValue(failbackSession.writeverified)" :label="$t('label.dr.target.write.verified')">
+            {{ failbackSession.targetwritten === true && failbackSession.writeverified === true ? $t('label.yes') : $t('label.no') }}
+          </a-descriptions-item>
+        </a-descriptions>
+      </div>
+      <div v-if="hasFailbackBootEvidence" class="cross-dr-failback-group">
+        <h4>{{ $t('label.dr.failback.group.boot') }}</h4>
+        <a-descriptions size="small" :column="2" bordered>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.guestcompatibilitystate)" :label="$t('label.dr.guest.compatibility.state')">
+            <dr-status-pill :status="failbackSession.guestcompatibilitystate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.targetpowerstate)" :label="$t('label.dr.failback.target.power')">
+            <dr-status-pill :status="failbackSession.targetpowerstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.sourcepowerstate)" :label="$t('label.dr.failback.source.power')">
+            <dr-status-pill :status="failbackSession.sourcepowerstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.bootvalidationstate)" :label="$t('label.dr.boot.validation.state')">
+            <dr-status-pill :status="failbackSession.bootvalidationstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.engineackstate)" :label="$t('label.dr.engine.ack.state')">
+            <dr-status-pill :status="failbackSession.engineackstate" />
+          </a-descriptions-item>
+        </a-descriptions>
+      </div>
+      <div v-if="hasFailbackCommitEvidence" class="cross-dr-failback-group">
+        <h4>{{ $t('label.dr.failback.group.commit') }}</h4>
+        <a-descriptions size="small" :column="2" bordered>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.postfailbackcheckpointsequence)" :label="$t('label.dr.failback.post.checkpoint')">
+            {{ failbackSession.postfailbackcheckpointsequence }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackProtectionResumeState)" :label="$t('label.dr.failback.protection.resume.state')">
+            <dr-status-pill :status="failbackProtectionResumeState" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.requiredpostfailbackcheckpointsequence)" :label="$t('label.dr.failback.required.post.checkpoint')">
+            {{ failbackSession.requiredpostfailbackcheckpointsequence }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.protectionresumeverifiedat)" :label="$t('label.dr.failback.protection.resume.verified.at')">
+            {{ failbackSession.protectionresumeverifiedat }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.commitoutcome)" :label="$t('label.dr.failback.commit.outcome')">
+            <dr-status-pill :status="failbackSession.commitoutcome" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(generationPair(failbackSession.schedulergeneration, failbackSession.schedulerackgeneration))" :label="$t('label.dr.failback.scheduler.generation')">
+            {{ generationPair(failbackSession.schedulergeneration, failbackSession.schedulerackgeneration) }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.schedulerstate)" :label="$t('label.dr.failback.scheduler.state')">
+            <dr-status-pill :status="failbackSession.schedulerstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.rollbackstate)" :label="$t('label.dr.failback.rollback.state')">
+            <dr-status-pill :status="failbackSession.rollbackstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.commitverifiedat)" :label="$t('label.dr.failback.commit.verified.at')">
+            {{ failbackSession.commitverifiedat }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(failbackSession.completedat)" :label="$t('label.completed')">
+            {{ failbackSession.completedat }}
+          </a-descriptions-item>
+        </a-descriptions>
+      </div>
     </section>
 
-    <section class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.replication.activity') }}</h3>
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.state')">
-          <dr-status-pill :status="replicationActivityState" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.current.cycle')">
-          {{ activeCycleLabel }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.requested.mode')">
-          {{ displaySyncCycle.requestedmode || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.effective.mode')">
-          {{ displaySyncCycle.effectivemode || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.changed.bytes')">
-          {{ formatBytes(displaySyncCycle.changedbytes) }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.worker.liveness')">
-          <dr-status-pill :status="displayWorkerLiveness" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.transfer.payload.bytes')">
-          {{ formatBytes(displayTransferPayloadBytes) }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.latest.completed.cycle')">
-          {{ latestCompletedCycleSequence }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.freshness.state')">
-          <dr-status-pill :status="protectionPlan.freshnessstate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.last.target.durable')">
-          {{ protectionPlan.lasttargetdurableat || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.scheduler.next.run.at')">
-          {{ protectionPlan.schedulernextrunat || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.scheduler.execution.budget')">
-          {{ formatSeconds(protectionPlan.schedulerexecutionbudgetseconds) }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.scheduler.cycle.wall.duration')">
-          {{ formatSeconds(protectionPlan.schedulercyclewalldurationseconds) }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.teardown.state')">
-          <dr-status-pill :status="currentNbdTeardownState" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.quarantined.devices')">
-          {{ currentProtectionRuntime.nbdquarantineddevicecount || 0 }}
-        </a-descriptions-item>
-      </a-descriptions>
-    </section>
+    <div class="cross-dr-protection-pair">
+      <section class="cross-dr-protection-info__section">
+        <h3>{{ $t('label.dr.replication.activity') }}</h3>
+        <a-descriptions size="small" :column="2" bordered>
+          <a-descriptions-item v-if="hasDrValue(replicationActivityState)" :label="$t('label.state')">
+            <dr-status-pill :status="replicationActivityState" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(activeCycleLabel)" :label="$t('label.dr.current.cycle')">
+            {{ activeCycleLabel }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(displaySyncCycle.requestedmode)" :label="$t('label.dr.requested.mode')">
+            {{ displaySyncCycle.requestedmode }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(displaySyncCycle.effectivemode)" :label="$t('label.dr.effective.mode')">
+            {{ displaySyncCycle.effectivemode }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(formatBytes(displaySyncCycle.changedbytes))" :label="$t('label.dr.changed.bytes')">
+            {{ formatBytes(displaySyncCycle.changedbytes) }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(displayWorkerLiveness)" :label="$t('label.dr.worker.liveness')">
+            <dr-status-pill :status="displayWorkerLiveness" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(formatBytes(displayTransferPayloadBytes))" :label="$t('label.dr.transfer.payload.bytes')">
+            {{ formatBytes(displayTransferPayloadBytes) }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(latestCompletedCycleSequence)" :label="$t('label.dr.latest.completed.cycle')">
+            {{ latestCompletedCycleSequence }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(protectionPlan.freshnessstate)" :label="$t('label.dr.freshness.state')">
+            <dr-status-pill :status="protectionPlan.freshnessstate" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(protectionPlan.lasttargetdurableat)" :label="$t('label.dr.last.target.durable')">
+            {{ protectionPlan.lasttargetdurableat }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(protectionPlan.schedulernextrunat)" :label="$t('label.dr.scheduler.next.run.at')">
+            {{ protectionPlan.schedulernextrunat }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(formatSeconds(protectionPlan.schedulerexecutionbudgetseconds))" :label="$t('label.dr.scheduler.execution.budget')">
+            {{ formatSeconds(protectionPlan.schedulerexecutionbudgetseconds) }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(formatSeconds(protectionPlan.schedulercyclewalldurationseconds))" :label="$t('label.dr.scheduler.cycle.wall.duration')">
+            {{ formatSeconds(protectionPlan.schedulercyclewalldurationseconds) }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(currentNbdTeardownState)" :label="$t('label.dr.nbd.teardown.state')">
+            <dr-status-pill :status="currentNbdTeardownState" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(currentProtectionRuntime.nbdquarantineddevicecount)" :label="$t('label.dr.nbd.quarantined.devices')">
+            {{ currentProtectionRuntime.nbdquarantineddevicecount }}
+          </a-descriptions-item>
+        </a-descriptions>
+      </section>
+      <section class="cross-dr-protection-info__section">
+        <h3>{{ $t('label.dr.latest.durable.checkpoint') }}</h3>
+        <a-descriptions v-if="latestCompletedCheckpoint && latestCompletedCheckpoint.id" size="small" :column="2" bordered>
+          <a-descriptions-item v-if="hasDrValue(latestCompletedCheckpoint.checkpointsequence)" :label="$t('label.dr.engine.checkpoint.sequence')">
+            {{ latestCompletedCheckpoint.checkpointsequence }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(latestCompletedCheckpoint.state)" :label="$t('label.state')">
+            <dr-status-pill :status="latestCompletedCheckpoint.state" />
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(latestCompletedCheckpoint.sourcecreated)" :label="$t('label.dr.last.source.checkpoint')">
+            {{ latestCompletedCheckpoint.sourcecreated }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="hasDrValue(latestCompletedCheckpoint.targetreadyat)" :label="$t('label.dr.last.target.durable')">
+            {{ latestCompletedCheckpoint.targetreadyat }}
+          </a-descriptions-item>
+        </a-descriptions>
+        <a-empty v-else :description="$t(checkpointStatusKnown ? 'message.dr.no.completed.checkpoint' : 'label.dr.value.unreported')" />
+      </section>
+    </div>
 
-    <section v-if="hasNbdTeardownEvidence" class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.nbd.teardown') }}</h3>
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.nbd.teardown.state')">
-          <dr-status-pill :status="latestCompletedSyncCycle.nbdteardownstate || currentNbdTeardownState" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.teardown.duration')">
-          {{ formatDuration(latestCompletedSyncCycle.nbdteardowndurationms) }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.source.devices')">
-          {{ latestCompletedSyncCycle.nbdsourcedevicecount ?? '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.target.devices')">
-          {{ latestCompletedSyncCycle.nbdtargetdevicecount ?? '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.teardown.completed.at')">
-          {{ latestCompletedSyncCycle.nbdteardowncompletedat || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.nbd.teardown.error')">
-          {{ latestCompletedSyncCycle.nbdteardownerrorcode || (!placementRecoveryActive && currentProtectionRuntime.nbdteardownerrorcode) || '-' }}
-        </a-descriptions-item>
-      </a-descriptions>
-    </section>
-
-    <section class="cross-dr-protection-info__section">
+    <section v-if="plan.sourcesiteid || plan.targetsiteid" class="cross-dr-protection-info__section">
       <h3>{{ $t('label.dr.protection.topology') }}</h3>
       <dr-topology :plan="plan" :sourceSite="sourceSite" :targetSite="targetSite" />
-    </section>
-
-    <section class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.control.coordination') }}</h3>
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.control.protocol')">
-          {{ protectionPlan.runtimecontrolprotocolversion || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.control.readiness')">
-          <dr-status-pill :status="runtimeControlReady ? 'READY' : 'NOT_READY'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.control.state')">
-          <dr-status-pill :status="protectionPlan.runtimecontrolstate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.replication.cycle.state')">
-          <dr-status-pill :status="protectionPlan.runtimecyclestate || protectionPlan.currentcyclestate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.control.generation')">
-          {{ protectionPlan.runtimecontrolgeneration || '-' }} / {{ protectionPlan.runtimecontrolackgeneration || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.transition.state')">
-          <dr-status-pill :status="protectionPlan.runtimetransitionstate || 'IDLE'" />
-        </a-descriptions-item>
-      </a-descriptions>
-    </section>
-
-    <section v-if="hasCycleCommitState" class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.cycle.commit') }}</h3>
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.data.commit.state')">
-          <dr-status-pill :status="cycleCommitState" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.cycle.retry.mode')">
-          {{ cycleRetryMode }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.data.copied')">
-          <dr-status-pill :status="cycleDataCopied ? 'READY' : 'NOT_READY'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.metadata.committed')">
-          <dr-status-pill :status="cycleMetadataCommitted ? 'READY' : 'NOT_READY'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.target.durable')">
-          <dr-status-pill :status="cycleTargetDurable ? 'READY' : 'NOT_READY'" />
-        </a-descriptions-item>
-        <a-descriptions-item v-if="cycleFailedComponent" :label="$t('label.dr.failed.component')">
-          {{ cycleFailedComponent }}
-        </a-descriptions-item>
-      </a-descriptions>
-    </section>
-
-    <section v-if="hasSourceSnapshotState" class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.source.snapshot.lifecycle') }}</h3>
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.state')">
-          <dr-status-pill :status="plan.runtimesourcesnapshotlifecyclestate || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.source.snapshot.cleanup.required')">
-          <dr-status-pill :status="plan.runtimesourcesnapshotcleanuprequired ? 'REQUIRED' : 'CLEAN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.source.snapshot.active.reference')">
-          {{ plan.runtimesourcesnapshotrefpresent ? plan.runtimesourcesnapshotname : '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.source.snapshot.last.reference')">
-          {{ plan.runtimesourcesnapshotlastref || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.source.snapshot.cleaned.at')">
-          {{ formatEpoch(plan.runtimesourcesnapshotcleanedatepochms) }}
-        </a-descriptions-item>
-      </a-descriptions>
-    </section>
-
-    <section class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.reverse.evidence') }}</h3>
-      <a-descriptions size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.reverse.origin.checkpoint')">
-          {{ protectionPlan.reverseorigincheckpointsequence || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.reverse.origin.ref')">
-          {{ protectionPlan.reverseorigincheckpointref || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.reverse.verification.method')">
-          {{ protectionPlan.reverseverificationmethod || $t('label.dr.evidence.unavailable') }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.reverse.readback')">
-          {{ protectionPlan.reversereadbackverified === true ? $t('label.yes') : protectionPlan.reversereadbackverified === false ? $t('label.dr.readback.not.performed') : $t('label.dr.evidence.unavailable') }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.reverse.readback.bytes')">
-          {{ protectionPlan.reversereadbackverifiedbytes == null ? '-' : protectionPlan.reversereadbackverifiedbytes }}
-        </a-descriptions-item>
-      </a-descriptions>
-    </section>
-
-    <section class="cross-dr-protection-info__section">
-      <h3>{{ $t('label.dr.latest.durable.checkpoint') }}</h3>
-      <a-descriptions v-if="latestCompletedCheckpoint && latestCompletedCheckpoint.id" size="small" :column="2" bordered>
-        <a-descriptions-item :label="$t('label.dr.engine.checkpoint.sequence')">
-          {{ latestCompletedCheckpoint.checkpointsequence || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.state')">
-          <dr-status-pill :status="latestCompletedCheckpoint.state || 'UNKNOWN'" />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.last.source.checkpoint')">
-          {{ latestCompletedCheckpoint.sourcecreated || '-' }}
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('label.dr.last.target.durable')">
-          {{ latestCompletedCheckpoint.targetreadyat || '-' }}
-        </a-descriptions-item>
-      </a-descriptions>
-      <a-empty v-else :description="$t('message.dr.no.completed.checkpoint')" />
     </section>
 
     <section class="cross-dr-protection-info__section">
@@ -445,21 +352,139 @@
         :columns="columns"
         :dataSource="replicas"
         :rowKey="record => record.uuid || record.id"
+        :scroll="{ x: 520 }"
         :pagination="false">
         <template #bodyCell="{ column, record, text }">
           <template v-if="column.key === 'state' || column.key === 'powerstate'">
-            <dr-status-pill :status="text || 'UNKNOWN'" />
+            <dr-status-pill v-if="hasDrValue(text)" :status="text" />
+            <span v-else>{{ $t('label.dr.value.unreported') }}</span>
           </template>
           <template v-else-if="column.key === 'targetvmname'">
-            {{ text || record.targetexternalref || '-' }}
+            {{ valueOrUnreported(text || record.targetexternalref) }}
           </template>
+          <template v-else>{{ valueOrUnreported(text) }}</template>
         </template>
       </a-table>
     </section>
+
+    <details v-if="hasControlEvidence" class="cross-dr-diagnostic">
+      <summary>{{ $t('label.dr.control.coordination') }}</summary>
+      <a-descriptions size="small" :column="2" bordered>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.runtimecontrolprotocolversion)" :label="$t('label.dr.control.protocol')">
+          {{ protectionPlan.runtimecontrolprotocolversion }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.runtimecontrolprotocolversion) && hasDrValue(protectionPlan.runtimecontrolgeneration) && hasDrValue(protectionPlan.runtimecontrolackgeneration)" :label="$t('label.dr.control.readiness')">
+          <dr-status-pill :status="runtimeControlReady ? 'READY' : 'NOT_READY'" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.runtimecontrolstate)" :label="$t('label.dr.control.state')">
+          <dr-status-pill :status="protectionPlan.runtimecontrolstate" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.runtimecyclestate || protectionPlan.currentcyclestate)" :label="$t('label.dr.replication.cycle.state')">
+          <dr-status-pill :status="protectionPlan.runtimecyclestate || protectionPlan.currentcyclestate" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(generationPair(protectionPlan.runtimecontrolgeneration, protectionPlan.runtimecontrolackgeneration))" :label="$t('label.dr.control.generation')">
+          {{ generationPair(protectionPlan.runtimecontrolgeneration, protectionPlan.runtimecontrolackgeneration) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.runtimetransitionstate)" :label="$t('label.dr.transition.state')">
+          <dr-status-pill :status="protectionPlan.runtimetransitionstate" />
+        </a-descriptions-item>
+      </a-descriptions>
+    </details>
+
+    <details v-if="hasCycleCommitState" class="cross-dr-diagnostic">
+      <summary>{{ $t('label.dr.cycle.commit') }}</summary>
+      <a-descriptions size="small" :column="2" bordered>
+        <a-descriptions-item v-if="hasDrValue(cycleCommitState)" :label="$t('label.dr.data.commit.state')">
+          <dr-status-pill :status="cycleCommitState" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(cycleRetryMode)" :label="$t('label.dr.cycle.retry.mode')">
+          {{ cycleRetryMode }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(plan.datacopied) || completedCycleDurable" :label="$t('label.dr.data.copied')">
+          <dr-status-pill :status="cycleDataCopied ? 'READY' : 'NOT_READY'" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(plan.metadatacommitted) || completedCycleDurable" :label="$t('label.dr.metadata.committed')">
+          <dr-status-pill :status="cycleMetadataCommitted ? 'READY' : 'NOT_READY'" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(plan.targetdurable) || completedCycleDurable" :label="$t('label.dr.target.durable')">
+          <dr-status-pill :status="cycleTargetDurable ? 'READY' : 'NOT_READY'" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(cycleFailedComponent)" :label="$t('label.dr.failed.component')">
+          {{ cycleFailedComponent }}
+        </a-descriptions-item>
+      </a-descriptions>
+    </details>
+
+    <details v-if="hasSourceSnapshotState" class="cross-dr-diagnostic">
+      <summary>{{ $t('label.dr.source.snapshot.lifecycle') }}</summary>
+      <a-descriptions size="small" :column="2" bordered>
+        <a-descriptions-item v-if="hasDrValue(plan.runtimesourcesnapshotlifecyclestate)" :label="$t('label.state')">
+          <dr-status-pill :status="plan.runtimesourcesnapshotlifecyclestate" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(plan.runtimesourcesnapshotcleanuprequired)" :label="$t('label.dr.source.snapshot.cleanup.required')">
+          <dr-status-pill :status="plan.runtimesourcesnapshotcleanuprequired ? 'REQUIRED' : 'CLEAN'" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="plan.runtimesourcesnapshotrefpresent && hasDrValue(plan.runtimesourcesnapshotname)" :label="$t('label.dr.source.snapshot.active.reference')">
+          {{ plan.runtimesourcesnapshotname }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(plan.runtimesourcesnapshotlastref)" :label="$t('label.dr.source.snapshot.last.reference')">
+          {{ plan.runtimesourcesnapshotlastref }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(formatEpoch(plan.runtimesourcesnapshotcleanedatepochms))" :label="$t('label.dr.source.snapshot.cleaned.at')">
+          {{ formatEpoch(plan.runtimesourcesnapshotcleanedatepochms) }}
+        </a-descriptions-item>
+      </a-descriptions>
+    </details>
+
+    <details v-if="hasNbdTeardownEvidence" class="cross-dr-diagnostic">
+      <summary>{{ $t('label.dr.nbd.teardown') }}</summary>
+      <a-descriptions size="small" :column="2" bordered>
+        <a-descriptions-item :label="$t('label.dr.nbd.teardown.state')">
+          <dr-status-pill :status="latestCompletedSyncCycle.nbdteardownstate || currentNbdTeardownState" />
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(formatDuration(latestCompletedSyncCycle.nbdteardowndurationms))" :label="$t('label.dr.nbd.teardown.duration')">
+          {{ formatDuration(latestCompletedSyncCycle.nbdteardowndurationms) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(latestCompletedSyncCycle.nbdsourcedevicecount)" :label="$t('label.dr.nbd.source.devices')">
+          {{ latestCompletedSyncCycle.nbdsourcedevicecount }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(latestCompletedSyncCycle.nbdtargetdevicecount)" :label="$t('label.dr.nbd.target.devices')">
+          {{ latestCompletedSyncCycle.nbdtargetdevicecount }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(latestCompletedSyncCycle.nbdteardowncompletedat)" :label="$t('label.dr.nbd.teardown.completed.at')">
+          {{ latestCompletedSyncCycle.nbdteardowncompletedat }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="nbdTeardownError" :label="$t('label.dr.nbd.teardown.error')">
+          {{ nbdTeardownError }}
+        </a-descriptions-item>
+      </a-descriptions>
+    </details>
+
+    <details v-if="hasReverseEvidence" class="cross-dr-diagnostic">
+      <summary>{{ $t('label.dr.reverse.evidence') }}</summary>
+      <a-descriptions size="small" :column="2" bordered>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.reverseorigincheckpointsequence)" :label="$t('label.dr.reverse.origin.checkpoint')">
+          {{ protectionPlan.reverseorigincheckpointsequence }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.reverseorigincheckpointref)" :label="$t('label.dr.reverse.origin.ref')">
+          {{ protectionPlan.reverseorigincheckpointref }}
+        </a-descriptions-item>
+        <a-descriptions-item :label="$t('label.dr.reverse.verification.method')">
+          {{ protectionPlan.reverseverificationmethod || $t('label.dr.evidence.unavailable') }}
+        </a-descriptions-item>
+        <a-descriptions-item :label="$t('label.dr.reverse.readback')">
+          {{ protectionPlan.reversereadbackverified === true ? $t('label.yes') : protectionPlan.reversereadbackverified === false ? $t('label.dr.readback.not.performed') : $t('label.dr.evidence.unavailable') }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="hasDrValue(protectionPlan.reversereadbackverifiedbytes)" :label="$t('label.dr.reverse.readback.bytes')">
+          {{ protectionPlan.reversereadbackverifiedbytes }}
+        </a-descriptions-item>
+      </a-descriptions>
+    </details>
   </div>
 </template>
 
 <script>
+import { drNumericValue, hasDrValue, resolveDrOperatingSide } from '@/utils/dr/displayValue'
 import DrPlanOverview from '@/views/infra/dr/DrPlanOverview.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import DrTopology from '@/components/dr/DrTopology.vue'
@@ -479,6 +504,7 @@ export default {
     currentProtectionRuntime: { type: Object, default: () => ({}) },
     failbackSession: { type: Object, default: () => ({}) },
     replicas: { type: Array, default: () => [] },
+    checkpointStatusKnown: { type: Boolean, default: true },
     latestCompletedCheckpoint: { type: Object, default: () => ({}) },
     generated: { type: String, default: '' },
     projectionState: { type: String, default: '' },
@@ -497,6 +523,24 @@ export default {
     }
   },
   computed: {
+    hasControlEvidence () {
+      return ['runtimecontrolprotocolversion', 'runtimecontrolstate', 'runtimecyclestate', 'currentcyclestate',
+        'runtimecontrolgeneration', 'runtimecontrolackgeneration', 'runtimetransitionstate']
+        .some(key => hasDrValue(this.protectionPlan[key]))
+    },
+    hasReverseEvidence () {
+      return ['reverseorigincheckpointsequence', 'reverseorigincheckpointref', 'reverseverificationmethod',
+        'reversereadbackverified', 'reversereadbackverifiedbytes'].some(key => hasDrValue(this.protectionPlan[key]))
+    },
+    hasFailbackBootEvidence () {
+      return ['guestcompatibilitystate', 'targetpowerstate', 'sourcepowerstate', 'bootvalidationstate',
+        'engineackstate'].some(key => hasDrValue(this.failbackSession[key]))
+    },
+    hasFailbackCommitEvidence () {
+      return ['postfailbackcheckpointsequence', 'protectionresumeverifiedat', 'protectionresumerequestedat',
+        'requiredpostfailbackcheckpointsequence', 'commitoutcome', 'schedulergeneration', 'schedulerackgeneration',
+        'schedulerstate', 'rollbackstate', 'commitverifiedat', 'completedat'].some(key => hasDrValue(this.failbackSession[key]))
+    },
     initialSyncPending () {
       return String(this.plan.state || '').toUpperCase() === 'NEW' &&
         !this.currentRun.id &&
@@ -533,7 +577,7 @@ export default {
     failbackProtectionResumeState () {
       if (this.failbackSession.protectionresumeverifiedat) return 'READY'
       if (this.failbackSession.protectionresumerequestedat) return 'VERIFYING'
-      return 'PENDING'
+      return ''
     },
     failbackTerminalSucceeded () {
       return String(this.failbackSession.state || '').toUpperCase() === 'COMPLETED' &&
@@ -573,6 +617,9 @@ export default {
       }
       return null
     },
+    operatingSide () {
+      return resolveDrOperatingSide(this.protectionPlan)
+    },
     hasCutoverState () {
       return Boolean(this.protectionPlan.currentcutoversessionid ||
         String(this.protectionPlan.authorityside || this.protectionPlan.operatingside ||
@@ -581,18 +628,19 @@ export default {
     replicationActivityState () {
       if (this.placementRecoveryActive) return 'WAITING_SOURCE'
       if (this.currentRun && this.currentRun.id) {
-        return this.currentRun.state || 'RUNNING'
+        return this.currentRun.state
       }
       if (this.currentSyncCycle && this.currentSyncCycle.id) {
-        return this.currentSyncCycle.state || 'RUNNING'
+        return this.currentSyncCycle.state
       }
-      return this.currentProtectionRuntime.replicationactivity || 'IDLE'
+      return this.currentProtectionRuntime.replicationactivity
     },
     activeCycleLabel () {
       if (!this.currentSyncCycle || !this.currentSyncCycle.id) {
         return '-'
       }
-      return `#${this.currentSyncCycle.sequence || '-'} / ${this.currentSyncCycle.state || 'UNKNOWN'}`
+      const { sequence, state } = this.currentSyncCycle
+      return [hasDrValue(sequence) ? '#' + sequence : null, state].filter(hasDrValue).join(' / ')
     },
     hasActiveSyncCycle () {
       return !this.placementRecoveryActive && Boolean(this.currentSyncCycle && this.currentSyncCycle.id)
@@ -601,8 +649,7 @@ export default {
       return this.hasActiveSyncCycle ? this.currentSyncCycle : (this.latestCompletedSyncCycle || {})
     },
     latestCompletedCycleSequence () {
-      return this.latestCompletedSyncCycle.canonicalsequence ||
-        this.latestCompletedSyncCycle.sequence || '-'
+      return this.latestCompletedSyncCycle.canonicalsequence ?? this.latestCompletedSyncCycle.sequence
     },
     displayTransferPayloadBytes () {
       if (this.hasActiveSyncCycle) {
@@ -614,15 +661,14 @@ export default {
     },
     displayWorkerLiveness () {
       if (this.placementRecoveryActive) return 'WAITING_SOURCE'
-      if (!this.hasActiveSyncCycle && !this.currentRun.id) return 'IDLE'
       return this.currentProtectionRuntime.workerlivenessstate ||
-        this.currentRun.workerlivenessstate || 'UNKNOWN'
+        this.currentRun.workerlivenessstate
     },
     runtimeControlReady () {
-      const protocol = Number(this.protectionPlan.runtimecontrolprotocolversion)
-      const generation = Number(this.protectionPlan.runtimecontrolgeneration)
-      const acknowledged = Number(this.protectionPlan.runtimecontrolackgeneration)
-      return protocol >= 2 && Number.isFinite(generation) && Number.isFinite(acknowledged) && acknowledged >= generation
+      const protocol = drNumericValue(this.protectionPlan.runtimecontrolprotocolversion)
+      const generation = drNumericValue(this.protectionPlan.runtimecontrolgeneration)
+      const acknowledged = drNumericValue(this.protectionPlan.runtimecontrolackgeneration)
+      return protocol >= 2 && generation !== null && acknowledged !== null && acknowledged >= generation
     },
     hasCycleCommitState () {
       return Boolean(this.displaySyncCycle.id || this.plan.datacommitstate ||
@@ -720,21 +766,27 @@ export default {
       }
       return this.lastError
     },
+    nbdTeardownError () {
+      return [this.latestCompletedSyncCycle.nbdteardownerrorcode,
+        !this.placementRecoveryActive ? this.currentProtectionRuntime.nbdteardownerrorcode : null].find(hasDrValue)
+    },
     hasNbdTeardownEvidence () {
       return Boolean(this.currentProtectionRuntime.nbdteardownstate ||
         this.latestCompletedSyncCycle.nbdteardownstate)
     }
   },
   methods: {
+    hasDrValue,
+    valueOrUnreported (value) {
+      return hasDrValue(value) ? value : this.$t('label.dr.value.unreported')
+    },
     generationPair (generation, acknowledgedGeneration) {
-      const requested = generation === null || generation === undefined ? '-' : generation
-      const acknowledged = acknowledgedGeneration === null || acknowledgedGeneration === undefined
-        ? '-' : acknowledgedGeneration
-      return `${requested} / ${acknowledged}`
+      if (![generation, acknowledgedGeneration].some(hasDrValue)) return ''
+      return [generation, acknowledgedGeneration].map(this.valueOrUnreported).join(' / ')
     },
     formatBytes (value) {
-      const numeric = Number(value)
-      if (!Number.isFinite(numeric) || numeric < 0) return '-'
+      const numeric = drNumericValue(value)
+      if (numeric === null) return '-'
       if (numeric < 1024) return `${numeric} B`
       const units = ['KiB', 'MiB', 'GiB', 'TiB']
       let size = numeric
@@ -746,19 +798,19 @@ export default {
       return `${size.toFixed(size >= 10 ? 1 : 2)} ${units[unit]}`
     },
     formatEpoch (value) {
-      const numeric = Number(value)
-      if (!Number.isFinite(numeric) || numeric <= 0) return '-'
+      const numeric = drNumericValue(value)
+      if (numeric === null || numeric === 0) return '-'
       return new Date(numeric).toLocaleString()
     },
     formatDuration (value) {
-      const numeric = Number(value)
-      if (!Number.isFinite(numeric) || numeric < 0) return '-'
+      const numeric = drNumericValue(value)
+      if (numeric === null) return '-'
       if (numeric < 1000) return `${numeric} ms`
       return `${(numeric / 1000).toFixed(numeric < 10000 ? 2 : 1)} s`
     },
     formatSeconds (value) {
-      const numeric = Number(value)
-      if (!Number.isFinite(numeric) || numeric < 0) return '-'
+      const numeric = drNumericValue(value)
+      if (numeric === null) return '-'
       if (numeric < 60) return `${Math.round(numeric)}s`
       if (numeric < 3600) return `${Math.round(numeric / 60)}m`
       return `${Math.round(numeric / 3600)}h`

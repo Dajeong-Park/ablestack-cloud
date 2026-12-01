@@ -23,31 +23,6 @@
       :resource="plan"
       :fields="detailFields" />
 
-    <div v-if="showProtectionSummary" class="cross-dr-overview__kpis">
-      <div class="cross-dr-kpi">
-        <div class="cross-dr-kpi__label">{{ $t('label.state') }}</div>
-        <div class="cross-dr-kpi__status"><dr-status-pill :status="effectiveState" /></div>
-        <div class="cross-dr-kpi__meta">{{ plan.adminstate || '-' }}</div>
-      </div>
-      <dr-rpo-kpi
-        :label="rpoLabel"
-        :seconds="rpoPresentation.seconds"
-        :targetSeconds="plan.rposeconds"
-        :evaluationMode="rpoPresentation.mode"
-        :asOf="rpoPresentation.asOf"
-        :status="rpoPresentation.status" />
-      <div class="cross-dr-kpi">
-        <div class="cross-dr-kpi__label">{{ $t('label.dr.target.ready.at') }}</div>
-        <div class="cross-dr-kpi__value cross-dr-kpi__value--small">{{ plan.targetreadyat || '-' }}</div>
-        <div class="cross-dr-kpi__meta">{{ $t('label.dr.rto') }}: {{ formatSeconds(plan.rtoseconds) }}</div>
-      </div>
-      <div class="cross-dr-kpi">
-        <div class="cross-dr-kpi__label">{{ $t('label.dr.engine') }}</div>
-        <div class="cross-dr-kpi__value cross-dr-kpi__value--small">{{ plan.enginetype || '-' }}</div>
-        <div class="cross-dr-kpi__meta">{{ plan.enginebindingtype || '-' }} / {{ plan.enginebindingid || '-' }}</div>
-      </div>
-    </div>
-
     <a-alert
       v-if="showProtectionSummary && testCleanupState"
       :type="testCleanupAlertType"
@@ -78,6 +53,35 @@
       :message="$t('message.dr.replication.paused.by.operator')"
       :description="$t('message.dr.replication.paused.rpo')" />
 
+    <div v-if="showProtectionSummary" class="cross-dr-overview__kpis">
+      <div class="cross-dr-kpi">
+        <div class="cross-dr-kpi__label">{{ $t('label.state') }}</div>
+        <div class="cross-dr-kpi__status"><dr-status-pill :status="effectiveState" /></div>
+        <div v-if="hasDrValue(plan.adminstate)" class="cross-dr-kpi__meta">{{ plan.adminstate }}</div>
+      </div>
+      <div class="cross-dr-kpi">
+        <div class="cross-dr-kpi__label">{{ $t('label.dr.operating.side') }}</div>
+        <div v-if="hasDrValue(operatingSide)" class="cross-dr-kpi__status"><dr-status-pill :status="operatingSide" /></div>
+        <div v-else class="cross-dr-kpi__value cross-dr-kpi__value--small">{{ $t('label.dr.value.unreported') }}</div>
+      </div>
+      <dr-rpo-kpi
+        :label="rpoLabel"
+        :seconds="rpoPresentation.seconds"
+        :targetSeconds="plan.rposeconds"
+        :evaluationMode="rpoPresentation.mode"
+        :asOf="rpoPresentation.asOf"
+        :status="rpoPresentation.status" />
+      <div class="cross-dr-kpi">
+        <div class="cross-dr-kpi__label">{{ $t('label.dr.latest.durable.checkpoint') }}</div>
+        <div class="cross-dr-kpi__value cross-dr-kpi__value--small">{{ checkpointSummary }}</div>
+        <div v-if="hasDrValue(latestCheckpoint.targetreadyat)" class="cross-dr-kpi__meta">{{ latestCheckpoint.targetreadyat }}</div>
+      </div>
+    </div>
+
+    <div v-if="showProtectionSummary && protectionConfiguration.length" class="cross-dr-overview__configuration">
+      <span v-for="item in protectionConfiguration" :key="item.label"><strong>{{ $t(item.label) }}</strong> {{ item.value }}</span>
+    </div>
+
     <dr-run-progress v-if="showProtectionSummary && isActiveRun(currentRun)" :run="currentRun" :runtime="runtime" />
   </div>
 </template>
@@ -96,6 +100,7 @@ import {
   resolveDrRpoPresentation,
   resolveDrTestCleanupState
 } from '@/utils/dr/planState'
+import { drNumericValue, hasDrValue, resolveDrOperatingSide } from '@/utils/dr/displayValue'
 import { mixinDevice } from '@/utils/mixin.js'
 
 export default {
@@ -128,6 +133,8 @@ export default {
       type: Object,
       default: () => ({})
     },
+    latestCheckpoint: { type: Object, default: () => ({}) },
+    checkpointStatusKnown: { type: Boolean, default: true },
     showDetails: {
       type: Boolean,
       default: true
@@ -138,6 +145,24 @@ export default {
     }
   },
   computed: {
+    operatingSide () {
+      return resolveDrOperatingSide(this.plan)
+    },
+    checkpointSummary () {
+      if (!this.latestCheckpoint.id) return this.$t(this.checkpointStatusKnown ? 'message.dr.no.completed.checkpoint' : 'label.dr.value.unreported')
+      const { checkpointsequence, state } = this.latestCheckpoint
+      return [hasDrValue(checkpointsequence) ? '#' + checkpointsequence : null, state].filter(hasDrValue).join(' · ') ||
+        this.latestCheckpoint.id
+    },
+    protectionConfiguration () {
+      const binding = [this.plan.enginebindingtype, this.plan.enginebindingid].filter(hasDrValue).join(' / ')
+      return [
+        { label: 'label.dr.engine', value: this.plan.enginetype },
+        { label: 'label.dr.detail.engine.binding', value: binding },
+        { label: 'label.dr.target.ready.at', value: this.plan.targetreadyat },
+        { label: 'label.dr.rto', value: this.formatSeconds(this.plan.rtoseconds) }
+      ].filter(item => hasDrValue(item.value))
+    },
     detailFields () {
       const sourceVm = this.plan.sourcevmid || this.plan.sourceexternalref
       return [
@@ -156,14 +181,11 @@ export default {
           value: sourceVm,
           route: this.plan.sourcevmid ? { path: '/vm/' + this.plan.sourcevmid, query: { tab: 'drplans' } } : null
         },
-        { key: 'workerPlacement', label: this.$t('label.dr.worker.placement'), value: this.$t('label.dr.worker.placement.automatic') },
         { key: 'targetMaterializationState', label: this.$t('label.dr.target.materialization.state'), value: this.plan.targetmaterializationstate },
         { key: 'targetMaterializationMessage', label: this.$t('label.dr.target.materialization.message'), value: this.plan.targetmaterializationmessage },
         { key: 'targetMaterialized', label: this.$t('label.dr.target.materialized'), value: this.booleanLabel(this.plan.targetmaterialized) },
         { key: 'targetVmPresent', label: this.$t('label.dr.target.vm.present'), value: this.booleanLabel(this.plan.targetvmpresent) },
         { key: 'restorePointPresent', label: this.$t('label.dr.restore.point.present'), value: this.booleanLabel(this.plan.restorepointpresent) },
-        { key: 'sourceDiskMapPath', label: this.$t('label.dr.source.disk.map'), value: this.plan.sourcediskmappath || this.currentRun.sourcediskmappath },
-        { key: 'targetDiskMapPath', label: this.$t('label.dr.target.disk.map'), value: this.plan.targetdiskmappath || this.currentRun.targetdiskmappath },
         { key: 'targetDiskInvalidCount', label: this.$t('label.dr.target.disk.invalid.count'), value: this.firstDefined(this.plan.targetdiskinvalidcount, this.currentRun.targetdiskinvalidcount) },
         { key: 'runtimeCbtLifecycleState', label: this.$t('label.dr.cbt.status'), value: this.cbtStateLabel(this.firstDefined(this.plan.runtimecbtlifecyclestate, this.currentRun.runtimecbtlifecyclestate)) },
         { key: 'runtimeCbtDiskId', label: this.$t('label.dr.cbt.disk.id'), value: this.plan.runtimecbtdiskid || this.currentRun.runtimecbtdiskid },
@@ -307,6 +329,7 @@ export default {
     }
   },
   methods: {
+    hasDrValue,
     isActiveRun (run) {
       return isActiveDrRun(run)
     },
@@ -319,8 +342,8 @@ export default {
       }[direction] || direction || '-'
     },
     formatSeconds (seconds) {
-      const value = Number(seconds)
-      if (!Number.isFinite(value)) {
+      const value = drNumericValue(seconds)
+      if (value === null) {
         return '-'
       }
       if (value < 60) {

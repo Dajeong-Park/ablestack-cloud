@@ -1212,3 +1212,133 @@ body.dark-mode .cross-dr-group-run-panel .cross-dr-group-table .ant-table-tbody 
     flex-direction: column;
   }
 }
+
+
+/* Keep DR detail panels in the shared resource work area below the breadcrumb. */
+.cross-dr-resource-detail > .resource-layout-viewport {
+  min-block-size: 0;
+}
+
+.cross-dr-detail-tabs {
+  inline-size: 100%;
+}
+
+.cross-dr-detail-tabs.ant-tabs-left > .ant-tabs-nav {
+  inline-size: 113px;
+  flex: none;
+}
+
+.cross-dr-detail-tabs.ant-tabs-left > .ant-tabs-nav .ant-tabs-tab {
+  box-sizing: border-box;
+  padding-inline: 8px 12px;
+}
+
+.cross-dr-detail-tabs > .ant-tabs-content-holder {
+  min-inline-size: 0;
+}
+
+.cross-dr-resource-detail .detail-tab-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-end: 16px;
+}
+
+.cross-dr-resource-detail .detail-tab-notice {
+  margin-block-end: 12px;
+}
+
+.cross-dr-detail-topology {
+  padding-block: 12px;
+  border-block-end: 1px solid var(--cross-dr-border);
+}
+
+.cross-dr-detail-topology > strong {
+  display: block;
+  margin-block-end: 8px;
+}
+
+@media (max-width: 991px) {
+  .mold-workspace > .cross-dr-resource-detail,
+  .mold-workspace .cross-dr-resource-detail > .resource-layout-viewport,
+  .mold-workspace .cross-dr-resource-detail .dr-standard-info-card,
+  .mold-workspace .cross-dr-resource-detail .dr-standard-info-card > .ant-card-body,
+  .mold-workspace .cross-dr-resource-detail .dr-standard-info-card .card-body,
+  .mold-workspace .cross-dr-resource-detail .resource-content-card,
+  .mold-workspace .cross-dr-resource-detail .resource-content-card > .ant-card-body,
+  .mold-workspace .cross-dr-resource-detail .cross-dr-detail-tabs {
+    flex: none;
+  }
+
+  .mold-workspace .cross-dr-resource-detail > .resource-layout-viewport > .ant-row,
+  .mold-workspace .cross-dr-resource-detail > .resource-layout-viewport > .ant-row > .ant-col {
+    block-size: auto;
+  }
+
+  .mold-workspace .cross-dr-resource-detail .cross-dr-detail-tabs > .ant-tabs-content-holder,
+  .cross-dr-standard-page .cross-dr-resource-detail .dr-standard-info-card .card-content {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+
+  .mold-workspace .cross-dr-resource-detail .detail-tab-table .ant-table-content {
+    flex-basis: auto;
+    max-block-size: none;
+  }
+}
+
+.cross-dr-protection-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.cross-dr-protection-pair > section {
+  flex: 1 1 310px;
+  min-inline-size: 0;
+}
+
+.cross-dr-diagnostic {
+  min-inline-size: 0;
+  border: 1px solid var(--cross-dr-border, #d9d9d9);
+  border-radius: 6px;
+}
+
+.cross-dr-diagnostic > summary {
+  padding: 10px 12px;
+  color: var(--cross-dr-text, rgba(0, 0, 0, 0.85));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cross-dr-diagnostic > .ant-descriptions {
+  margin: 0 12px 12px;
+}
+
+.cross-dr-failback-group + .cross-dr-failback-group {
+  margin-top: 12px;
+}
+
+.cross-dr-failback-group h4 {
+  color: inherit;
+  font-weight: 600;
+}
+
+.cross-dr-overview__configuration {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  overflow-wrap: anywhere;
+}
+
+.cross-dr-events .detail-tab-pagination {
+  margin-top: 12px;
+}
+
+@media (max-width: 767px) {
+  .cross-dr-protection-info .ant-descriptions-item-label,
+  .cross-dr-protection-info .ant-descriptions-item-content {
+    word-break: break-word;
+  }
+}
