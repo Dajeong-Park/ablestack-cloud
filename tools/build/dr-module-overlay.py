@@ -370,7 +370,7 @@ def verify_baseline(args, expected, protected, static_hashes):
                 f"CONCURRENT_STATIC_CHANGE {rel}")
 
 
-def apply(args, manifest, payload, static, protected):
+def apply(args, manifest, payload, static, protected, credentials):
     backup = args.stage / "backup"
     baseline_sha = manifest["baseline_sha256"]
     static_hashes = {name: digest(args.webapp / name) if (args.webapp / name).exists() else None
@@ -419,8 +419,6 @@ def apply(args, manifest, payload, static, protected):
         wait_management(args.client, args.timeout)
         check_start_log(args.log, offset, cursor)
         role = ROLES[manifest["role"]]
-        credentials = json.loads(read_operator(25))
-        require(set(credentials) == {"username", "password", "domain"}, "Invalid API credentials envelope")
         verify_runtime_api(args.client, role, credentials)
         record(args.stage, "API_VERIFIED", apis=role["registered"])
         print("CHECK_MOLD_UI " + manifest["role"], flush=True)
@@ -484,7 +482,11 @@ def remote(args):
         management_http(args.client)
         print(f"PREFLIGHT_OK {manifest['role']} {expected}", flush=True)
         if args.apply:
-            apply(args, manifest, payload, static, protected)
+            credentials = json.loads(read_operator(25))
+            require(isinstance(credentials, dict) and set(credentials) == {"username", "password", "domain"}
+                    and all(isinstance(value, str) and value for value in credentials.values()),
+                    "Invalid API credentials envelope")
+            apply(args, manifest, payload, static, protected, credentials)
 
 
 def operator(args):

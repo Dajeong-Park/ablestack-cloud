@@ -130,12 +130,11 @@ class DrModuleOverlayTest(unittest.TestCase):
         with patch.object(overlay, "command"), patch.object(overlay, "wait_management"), \
                 patch.object(overlay, "check_start_log"), patch.object(overlay, "journal_cursor"), \
                 patch.object(overlay, "verify_runtime_api"), contextlib.redirect_stdout(io.StringIO()), \
-                patch.object(overlay, "read_operator", side_effect=[
-                    '{"username": "fixture", "password": "fixture", "domain": "/"}', "FAIL",
-                ]):
+                patch.object(overlay, "read_operator", return_value="FAIL"):
             with self.assertRaisesRegex(RuntimeError, "Mold UI verification failed"):
                 overlay.apply(args, manifest, {"Changed.class": patch_class}, {"index.html": patch_index},
-                              overlay.protected_webapp(webapp))
+                              overlay.protected_webapp(webapp),
+                              {"username": "fixture", "password": "fixture", "domain": "/"})
         self.assertEqual(overlay.digest(jar), original_hash)
         self.assertEqual(index.read_text(), "original page")
         self.assertTrue((webapp / "config.json").is_symlink())
