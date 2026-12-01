@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
@@ -96,10 +97,10 @@ public class DrVolumeOperationPolicy {
                 return;
             }
             List<Long> volumeIds = release ? volumeDetailsDao.findDetails(key, DrVolumeOperationGuard.SOURCE_PROTECTION_HELD, false)
-                    .stream().map(detail -> detail.getResourceId()).toList()
+                    .stream().map(detail -> detail.getResourceId()).collect(Collectors.toList())
                     : volumeDao.findByInstance(vm.getId()).stream()
                             .filter(volume -> volume.getRemoved() == null && volume.getState() == Volume.State.Ready)
-                            .map(VolumeVO::getId).toList();
+                            .map(VolumeVO::getId).collect(Collectors.toList());
             if (!release && volumeIds.isEmpty()) {
                 if (required) {
                     throw new InvalidParameterValueException("DR_SOURCE_VOLUME_IDENTITY_INVALID: source disks must be ready");
@@ -134,7 +135,7 @@ public class DrVolumeOperationPolicy {
     }
 
     public List<Long> vmVolumeIds(long vmId) {
-        return volumeDao.findByInstance(vmId).stream().map(VolumeVO::getId).toList();
+        return volumeDao.findByInstance(vmId).stream().map(VolumeVO::getId).collect(Collectors.toList());
     }
 
     public void check(long volumeId, Long requestedVmId, Operation operation, CleanupGrant grant) {
