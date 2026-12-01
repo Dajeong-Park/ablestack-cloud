@@ -4244,6 +4244,12 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         session.setErrorMessage(message);
         session.markUpdated();
         drCutoverSessionDao.update(session.getId(), session);
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            markPlanProjectionFailed(plan, errorCode, message);
+            persistRunProjectionEvent(plan, run, "DR_FAILOVER_PREPARATION_ABORTED", DrConstants.EVENT_SEVERITY_WARN,
+                    "Nutanix target is stopped and further replication is held pending recovery", session.getDetailsJson());
+            return true;
+        }
         restoreSourceAuthorityAfterFailoverAbort(plan);
         persistRunProjectionEvent(plan, run, "DR_FAILOVER_PREPARATION_ABORTED", DrConstants.EVENT_SEVERITY_WARN,
                 "Failover preparation failed before target promotion; FTCTL resumed source protection", session.getDetailsJson());

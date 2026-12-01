@@ -327,7 +327,10 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
                         && !StringUtils.equalsIgnoreCase(planRuntime.getReconciliationState(), "TERMINAL"));
         DrProtectionAuthoritySnapshot authority = ftctlDrPlan && drProtectionAuthorityService != null
                 ? drProtectionAuthorityService.getAuthority(planId) : null;
-        boolean normalCutoverReady = !ftctlDrPlan || (authority != null && authority.isNormalCutoverReady());
+        boolean nutanixPlan = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
+        boolean retryFencedNutanixCutover = nutanixPlan && sourceAuthority && hasVerifiedPreviousNutanixFence(plan);
+        boolean normalCutoverReady = !ftctlDrPlan || retryFencedNutanixCutover
+                || (authority != null && authority.isNormalCutoverReady());
         boolean committedTargetAuthority = !ftctlDrPlan || hasCommittedTargetAuthority(plan);
         DrCurrentAuthorityProjection currentAuthority = ftctlDrPlan && drCurrentAuthorityResolver != null
                 ? drCurrentAuthorityResolver.resolve(plan) : null;
@@ -368,8 +371,12 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         eligibility.put("releaseProtection", enabled && !activeRun && hasEngine && ftctlDrPlan && ftctlDrControlReady && ftctlDrReleaseReady);
         eligibility.put("migrationOnly", vmwarePhase1 || v2kPlan);
         eligibility.put("cancelRun", activeRun);
-        boolean nutanixPlan = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
         if (nutanixPlan) {
+            if (retryFencedNutanixCutover) {
+                eligibility.put("sync", false);
+                eligibility.put("recoverSync", false);
+                eligibility.put("resumeSync", false);
+            }
             eligibility.put("failback", false);
             eligibility.put("reprotect", false);
             if (testRunning) {
@@ -445,6 +452,22 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         }
         return new DrPlanActionEvaluation(eligibility,
                 ACTION_AVAILABILITY_EVALUATOR.evaluate(eligibility, context));
+    }
+
+    private boolean hasVerifiedPreviousNutanixFence(DrPlanVO plan) {
+        if (drCutoverSessionDao == null) {
+            return false;
+        }
+        DrCutoverSessionVO session = drCutoverSessionDao.findLatestActiveByPlanId(plan.getId());
+        if (session == null || !StringUtils.equalsIgnoreCase(session.getMode(), "planned")
+                || !StringUtils.equalsIgnoreCase(session.getSourceFenceState(), "VERIFIED")
+                || !StringUtils.equalsIgnoreCase(session.getSourcePowerState(), "POWERED_OFF")
+                || StringUtils.equalsIgnoreCase(session.getTargetPowerState(), "POWERED_ON")) {
+            return false;
+        }
+        DrRunVO failed = drRunDao.findById(session.getRunId());
+        return failed != null && failed.getPlanId() == plan.getId()
+                && StringUtils.equalsAnyIgnoreCase(failed.getState(), DrConstants.RUN_STATE_FAILED, DrConstants.RUN_STATE_CANCELED);
     }
 
     // A persistent scheduler is expected to survive a completed control Run.

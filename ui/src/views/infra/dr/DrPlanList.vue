@@ -1075,7 +1075,7 @@
           <a-form-item :label="$t('label.dr.test.network.mode')">
             <a-select v-model:value="actionForm.networkmode">
               <a-select-option value="ISOLATED_NETWORK">{{ $t('label.dr.test.network.isolated') }}</a-select-option>
-              <a-select-option value="PRODUCTION_NETWORK">{{ $t('label.dr.test.network.production') }}</a-select-option>
+              <a-select-option v-if="!actionForm.sourceindependent" value="PRODUCTION_NETWORK">{{ $t('label.dr.test.network.production') }}</a-select-option>
               <a-select-option value="NIC_DISABLED">{{ $t('label.dr.test.network.none') }}</a-select-option>
             </a-select>
           </a-form-item>
