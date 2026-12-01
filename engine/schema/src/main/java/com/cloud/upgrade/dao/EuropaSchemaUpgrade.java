@@ -150,7 +150,7 @@ public final class EuropaSchemaUpgrade {
         }
         return input;
     }
-  
+
     public static void migrateAsyncJobResult(Connection conn) {
         try {
             final String collation;
