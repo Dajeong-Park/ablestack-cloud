@@ -107,6 +107,56 @@ class GpuReadinessTest(unittest.TestCase):
         enable.assert_not_called()
 
 
+    def test_boot_configuration_waits_for_libvirt_before_enabling_either_pf(self):
+        config = self.directory / "requested"
+        config.write_text("3b:00.0\nd8:00.0\n")
+        elapsed = [0]
+        enabled = []
+
+        def sleep(delay):
+            elapsed[0] += delay
+
+        def probe(*args, **kwargs):
+            self.assertEqual(("virsh", "--connect", "qemu:///system", "list", "--name"), args)
+            if elapsed[0] < 14:
+                raise gpu.GpuError("libvirt socket is not ready")
+
+        def enable(bdf):
+            enabled.append((bdf, elapsed[0]))
+
+        with patch.object(gpu, "invoke", side_effect=probe), patch.object(gpu, "enable", side_effect=enable), \
+                patch.object(gpu.time, "monotonic", side_effect=lambda: elapsed[0]), \
+                patch.object(gpu.time, "sleep", side_effect=sleep):
+            gpu.configured_devices(config)
+
+        self.assertEqual([("0000:3b:00.0", 14), ("0000:d8:00.0", 14)], enabled)
+
+    def test_boot_libvirt_timeout_does_not_initialize_any_pf(self):
+        config = self.directory / "requested"
+        config.write_text("3b:00.0\nd8:00.0\n")
+        elapsed = [0]
+
+        def sleep(delay):
+            elapsed[0] += delay
+
+        with patch.object(gpu, "invoke", side_effect=gpu.GpuError("socket unavailable")), \
+                patch.object(gpu, "enable") as enable, \
+                patch.object(gpu.time, "monotonic", side_effect=lambda: elapsed[0]), \
+                patch.object(gpu.time, "sleep", side_effect=sleep):
+            with self.assertRaisesRegex(gpu.GpuError, "libvirt was not ready after 60 seconds"):
+                gpu.configured_devices(config)
+
+        self.assertEqual(60, elapsed[0])
+        enable.assert_not_called()
+
+    def test_empty_boot_configuration_does_not_wait_for_libvirt(self):
+        config = self.directory / "requested"
+        config.write_text("# Keep physical passthrough mode.\n")
+        with patch.object(gpu, "invoke") as invoke, patch.object(gpu, "enable") as enable:
+            gpu.configured_devices(config)
+        invoke.assert_not_called()
+        enable.assert_not_called()
+
     def test_retries_do_not_create_another_partition(self):
         pf = self.pci("0001:81:00.0", "0x038000")
         (pf / "iommu_group").symlink_to(self.directory / "20")

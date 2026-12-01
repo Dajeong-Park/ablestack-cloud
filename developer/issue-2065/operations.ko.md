@@ -69,7 +69,7 @@ sudo systemctl is-enabled nvidia-sriov.service
 sudo systemctl show nvidia-sriov.service -p ExecStart -p After -p Before -p DropInPaths
 ```
 
-기존 부팅 서비스가 비활성화되어 있으면 승인된 설정을 확인한 뒤 `sudo systemctl enable nvidia-sriov.service`로 다음 부팅에 적용한다. 해당 호스트가 사용하는 libvirt 서비스 또는 소켓의 활성화 상태를 확인한다. 드라이버 업데이트나 재부팅이 필요한 경우 클러스터의 호스트를 한 대씩 작업한다. 부팅 후 서비스 성공, 선택한 PF의 VF 수, 활성 mdev UUID와 Mold 할당을 대조한다.
+기존 부팅 서비스가 비활성화되어 있으면 승인된 설정을 확인한 뒤 `sudo systemctl enable nvidia-sriov.service`로 다음 부팅에 적용한다. 해당 호스트가 사용하는 libvirt 서비스 또는 소켓의 활성화 상태를 확인한다. 대상 PF가 있으면 부팅 도구가 libvirt의 VM 목록 조회가 응답할 때까지 최대 60초간 기다린 뒤 초기화를 시작한다. 준비 시간이 초과되면 어느 PF도 변경하지 않고 서비스 로그에 실패를 남긴다. 드라이버 업데이트나 재부팅이 필요한 경우 클러스터의 호스트를 한 대씩 작업한다. 부팅 후 서비스 성공, 선택한 PF의 VF 수, 활성 mdev UUID와 Mold 할당을 대조한다.
 
 ## 2. Mold에서 장치와 오퍼링 준비
 

@@ -311,12 +311,32 @@ def enable(bdf):
         nvidia_enable(device)
 
 
+def wait_for_boot_libvirt(timeout=60, pause=2):
+    deadline = time.monotonic() + timeout
+    waiting = False
+    while True:
+        remaining = max(0.01, deadline - time.monotonic())
+        try:
+            invoke("virsh", "--connect", "qemu:///system", "list", "--name", timeout=min(5, remaining))
+            return
+        except GpuError as error:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GpuError(f"libvirt was not ready after {timeout} seconds: {error}") from error
+            if not waiting:
+                print("Waiting for libvirt before enabling boot-time GPU VFs", file=sys.stderr)
+                waiting = True
+            time.sleep(min(pause, remaining))
+
+
 def configured_devices(path):
     # Validate the complete list before touching the first device.
     devices = dict.fromkeys(
         address(line) for raw in path.read_text().splitlines()
         if (line := raw.split("#", 1)[0].strip())
     )
+    if devices:
+        wait_for_boot_libvirt()
     errors = []
     for bdf in devices:
         try:
