@@ -54,6 +54,23 @@ sudo python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.p
 | SR-IOV + mdev | 지원되는 PF의 VF를 먼저 활성화한다. 드라이버가 각 VF에 mdev 프로필을 보고한다. | mdev UUID |
 | 벤더별 VFIO | 선택한 드라이버가 VF의 현재/지원 프로필을 제공해야 한다. 해당 OS·드라이버 조합의 별도 실장비 인수 뒤 운영에 활성화한다. | VF PCI 주소 |
 
+### NVIDIA VF 부팅 설정
+
+호스트에 설치돼 있는 `nvidia-sriov.service`의 실행 순서와 현재 VF 구성을 확인한다. `/etc/cloudstack/agent/gpu-sriov.conf`에 부팅 때 VF를 활성화할 물리 GPU PCI 주소를 한 줄에 하나씩 작성한다. 전체 GPU 패스스루 전용 호스트는 빈 목록을 사용한다. Mold UI에서 활성화한 VF를 부팅 후에도 사용할 경우 해당 물리 GPU 주소를 목록에 추가한다. 기존 vGPU를 복구할 때는 활성 장치와 Mold 할당을 대조하고, 같은 VF에 자동 시작 정의가 여러 개 있으면 현재 할당과 libvirt 참조를 대조한다. 참조가 없는 충돌 정의는 백업하고 `mdevctl modify --uuid <UUID> --parent <VF 주소> --manual`로 자동 시작만 끈다.
+
+RPM과 DEB의 공통 패키지는 아래 템플릿을 호스트의 KVM 스크립트 디렉터리에 제공한다. 이 템플릿은 로컬 `nvidia-sriov.service`가 있는 NVIDIA 호스트에서 사용한다. 패키지 설치만으로 부팅 서비스를 생성하거나 PF 목록을 설정하지 않는다. 기존 유닛과 drop-in, PF 목록을 백업한 뒤 승인된 호스트에서 명시적으로 적용한다.
+
+```bash
+sudo install -D -m 0644 \
+  /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/nvidia-sriov-mold.conf \
+  /etc/systemd/system/nvidia-sriov.service.d/10-mold-gpu.conf
+sudo systemctl daemon-reload
+sudo systemctl is-enabled nvidia-sriov.service
+sudo systemctl show nvidia-sriov.service -p ExecStart -p After -p Before -p DropInPaths
+```
+
+기존 부팅 서비스가 비활성화되어 있으면 승인된 설정을 확인한 뒤 `sudo systemctl enable nvidia-sriov.service`로 다음 부팅에 적용한다. 해당 호스트가 사용하는 libvirt 서비스 또는 소켓의 활성화 상태를 확인한다. 드라이버 업데이트나 재부팅이 필요한 경우 클러스터의 호스트를 한 대씩 작업한다. 부팅 후 서비스 성공, 선택한 PF의 VF 수, 활성 mdev UUID와 Mold 할당을 대조한다.
+
 ## 2. Mold에서 장치와 오퍼링 준비
 
 1. **인프라스트럭쳐 → 호스트 → 호스트 상세 → GPU**에서 **검색한 장치 등록**을 열고 호스트 검색 결과에서 등록할 장치를 선택한다. 주소를 알고 있으면 **고급 → 주소·UUID로 장치 등록**을 사용해 호스트와 대조한다. 검토 화면에서 선택한 장치를 등록한다. GPU 탭이 열리면 호스트 검색 미리보기를 시작하며, 최근 20초 동안의 결과를 재사용한다. **호스트 다시 검색**으로 현재 상태를 확인할 수 있다.
