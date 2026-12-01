@@ -85,6 +85,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -913,6 +914,50 @@ public class GpuServiceImplTest {
             gpuService.addGpuDevicesToHost(mockHost, newDevices);
             verify(gpuDeviceDao).update(eq(GPU_DEVICE_ID_LONG), any(GpuDeviceVO.class));
         }
+    }
+
+    @Test
+    public void testGpuDiscoveryKeepsDestinationReservationBeforeAndDuringMigration() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running, VirtualMachine.State.Migrating);
+        when(vmInstanceDao.findById(VM_ID)).thenReturn(vm);
+        GpuDeviceVO device = inventoryDiscoveryWithoutDomain();
+        assertEquals(VM_ID, device.getVmId());
+        assertEquals(GpuDevice.State.Allocated, device.getState());
+        device = inventoryDiscoveryWithoutDomain();
+        assertEquals(VM_ID, device.getVmId());
+        assertEquals(GpuDevice.State.Allocated, device.getState());
+    }
+
+    @Test
+    public void testGpuDiscoveryReleasesReservationOfRemovedVm() {
+        GpuDeviceVO device = inventoryDiscoveryWithoutDomain();
+        assertNull(device.getVmId());
+        assertEquals(GpuDevice.State.Free, device.getState());
+    }
+
+    private GpuDeviceVO inventoryDiscoveryWithoutDomain() {
+        VgpuTypesInfo deviceInfo = mock(VgpuTypesInfo.class);
+        when(deviceInfo.getBusAddress()).thenReturn(GPU_BUS_ADDRESS);
+        when(deviceInfo.getDeviceId()).thenReturn(GPU_DEVICE_ID);
+        when(deviceInfo.getVendorId()).thenReturn(GPU_VENDOR_ID);
+        when(deviceInfo.getModelName()).thenReturn(TEST_PROFILE_NAME);
+        when(deviceInfo.isPassthroughEnabled()).thenReturn(true);
+        when(deviceInfo.getDeviceType()).thenReturn(GpuDevice.DeviceType.MDEV);
+
+        GpuDeviceVO device = new GpuDeviceVO(GPU_CARD_ID, VGPU_PROFILE_ID, GPU_BUS_ADDRESS, HOST_ID, null, null, null);
+        device.setVmId(VM_ID);
+        device.setState(GpuDevice.State.Allocated);
+        when(gpuDeviceDao.listByHostId(HOST_ID)).thenReturn(List.of(device));
+        when(gpuCardDao.findByVendorIdAndDeviceId(GPU_VENDOR_ID, GPU_DEVICE_ID)).thenReturn(mockGpuCard);
+        when(vgpuProfileDao.findByNameAndCardId(TEST_PROFILE_NAME, GPU_CARD_ID)).thenReturn(mockVgpuProfile);
+        try (MockedStatic<GlobalLock> ignored = Mockito.mockStatic(GlobalLock.class)) {
+            GlobalLock lock = mock(GlobalLock.class);
+            when(GlobalLock.getInternLock("add-gpu-devices-to-host-" + HOST_ID)).thenReturn(lock);
+            when(lock.lock(30)).thenReturn(true);
+            gpuService.addGpuDevicesToHost(mockHost, List.of(deviceInfo));
+        }
+        return device;
     }
 
     @Test

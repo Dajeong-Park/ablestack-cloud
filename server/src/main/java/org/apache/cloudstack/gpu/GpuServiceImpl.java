@@ -1286,7 +1286,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                             if (existingDevice.getPciRoot() == null) {
                                 existingDevice.setPciRoot(deviceInfo.getPciRoot());
                             }
-                            setStateAndVmName(deviceInfo, existingDevice, parentGpuDevice);
+                            setStateAndVmName(deviceInfo, existingDevice);
                             gpuDeviceDao.update(existingDevice.getId(), existingDevice);
                             checkAndUpdateParentGpuDeviceState(existingDevice.getParentGpuDeviceId());
                         }
@@ -1417,7 +1417,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         gpuDevice.setType(deviceInfo.getDeviceType());
         gpuDevice.setBusAddress(deviceInfo.getBusAddress());
         gpuDevice.setCardId(card.getId());
-        setStateAndVmName(deviceInfo, gpuDevice, parentGpuDevice);
+        setStateAndVmName(deviceInfo, gpuDevice);
         if (!deviceInfo.isPassthroughEnabled()) {
             gpuDevice.setType(GpuDevice.DeviceType.VGPUOnly);
         }
@@ -1427,7 +1427,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         logger.info("Added new GPU device {} to host {}", gpuDevice, host);
     }
 
-    private void setStateAndVmName(VgpuTypesInfo deviceInfo, GpuDeviceVO device, GpuDeviceVO parentGpuDevice) {
+    private void setStateAndVmName(VgpuTypesInfo deviceInfo, GpuDeviceVO device) {
         if (StringUtils.isNotBlank(deviceInfo.getVmName())) {
             VMInstanceVO vm = vmInstanceDao.findVMByInstanceName(deviceInfo.getVmName());
             if (vm != null) {
@@ -1438,22 +1438,28 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                 logger.warn("VM with name {} not found for GPU device {}. Setting state to Error.",
                         deviceInfo.getVmName(), device);
             }
-        } else {
-            // If no VM name is provided, it's possible that the device is allocated to a stopped VM or not allocated at all.
-            if (device.getVmId() == null && !device.getState().equals(GpuDevice.State.PartiallyAllocated)) {
-                device.setState(GpuDevice.State.Free);
-            } else {
-                VMInstanceVO vm = vmInstanceDao.findById(device.getVmId());
-                if (vm != null && vm.getState().equals(VirtualMachine.State.Stopped) && !GpuDetachOnStop.valueIn(vm.getDomainId())) {
-                    device.setState(GpuDevice.State.Allocated);
-                } else {
-                    logger.warn("VM with ID {} not found for GPU device {}. Allocated to a removed VM. Setting state to Free.",
-                            device.getVmId(), device);
-                    device.setState(GpuDevice.State.Free);
-                    device.setVmId(null);
-                }
-            }
+            return;
         }
+        Long vmId = device.getVmId();
+        if (vmId == null) {
+            if (device.getState() != GpuDevice.State.PartiallyAllocated) {
+                device.setState(GpuDevice.State.Free);
+            }
+            return;
+        }
+
+        // The destination can be reserved before a domain exists on that host. Keep the
+        // reservation until the VM operation releases it, even while the VM still shows Running.
+        VMInstanceVO vm = vmInstanceDao.findById(vmId);
+        VirtualMachine.State state = vm == null ? null : vm.getState();
+        if (vm != null && state != VirtualMachine.State.Destroyed && state != VirtualMachine.State.Expunging &&
+                (state != VirtualMachine.State.Stopped || !GpuDetachOnStop.valueIn(vm.getDomainId()))) {
+            device.setState(GpuDevice.State.Allocated);
+            return;
+        }
+        logger.debug("Releasing GPU device {} for VM {} based on its lifecycle state", device, vmId);
+        device.setState(GpuDevice.State.Free);
+        device.setVmId(null);
     }
 
     private boolean updateGpuDeviceManagedState(List<Long> gpuDeviceIds, GpuDevice.ManagedState managedState) {
