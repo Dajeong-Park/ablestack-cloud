@@ -1240,35 +1240,44 @@ WHERE alias.id <> canonical.keep_id;
 
 DROP TEMPORARY TABLE `cloud`.`dr_sync_cycle_canonical`;
 
-SET @dr_cycle_drop_plan_sequence = IF(
-  EXISTS (SELECT 1 FROM information_schema.STATISTICS
-          WHERE TABLE_SCHEMA='cloud' AND TABLE_NAME='dr_sync_cycle'
-            AND INDEX_NAME='i_dr_sync_cycle__plan_sequence'),
-  'ALTER TABLE `cloud`.`dr_sync_cycle` DROP INDEX `i_dr_sync_cycle__plan_sequence`', 'SELECT 1');
-PREPARE stmt FROM @dr_cycle_drop_plan_sequence; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-
+-- Add replacements before dropping legacy indexes. The no-op returns no result set.
 SET @dr_cycle_add_plan_sequence = IF(
   EXISTS (SELECT 1 FROM information_schema.STATISTICS
           WHERE TABLE_SCHEMA='cloud' AND TABLE_NAME='dr_sync_cycle'
             AND INDEX_NAME='uk_dr_sync_cycle__plan_sequence'),
-  'SELECT 1',
+  'DO 0',
   'ALTER TABLE `cloud`.`dr_sync_cycle` ADD UNIQUE KEY `uk_dr_sync_cycle__plan_sequence` (`plan_id`,`sequence`)');
-PREPARE stmt FROM @dr_cycle_add_plan_sequence; EXECUTE stmt; DEALLOCATE PREPARE stmt;
-
-SET @dr_cycle_drop_plan_run_sequence = IF(
-  EXISTS (SELECT 1 FROM information_schema.STATISTICS
-          WHERE TABLE_SCHEMA='cloud' AND TABLE_NAME='dr_sync_cycle'
-            AND INDEX_NAME='uk_dr_sync_cycle__plan_run_sequence'),
-  'ALTER TABLE `cloud`.`dr_sync_cycle` DROP INDEX `uk_dr_sync_cycle__plan_run_sequence`', 'SELECT 1');
-PREPARE stmt FROM @dr_cycle_drop_plan_run_sequence; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+PREPARE stmt FROM @dr_cycle_add_plan_sequence;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 SET @dr_cycle_add_plan_run_sequence = IF(
   EXISTS (SELECT 1 FROM information_schema.STATISTICS
           WHERE TABLE_SCHEMA='cloud' AND TABLE_NAME='dr_sync_cycle'
             AND INDEX_NAME='i_dr_sync_cycle__plan_run_sequence'),
-  'SELECT 1',
+  'DO 0',
   'ALTER TABLE `cloud`.`dr_sync_cycle` ADD KEY `i_dr_sync_cycle__plan_run_sequence` (`plan_id`,`engine_run_uuid`,`sequence`)');
-PREPARE stmt FROM @dr_cycle_add_plan_run_sequence; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+PREPARE stmt FROM @dr_cycle_add_plan_run_sequence;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @dr_cycle_drop_plan_sequence = IF(
+  EXISTS (SELECT 1 FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA='cloud' AND TABLE_NAME='dr_sync_cycle'
+            AND INDEX_NAME='i_dr_sync_cycle__plan_sequence'),
+  'ALTER TABLE `cloud`.`dr_sync_cycle` DROP INDEX `i_dr_sync_cycle__plan_sequence`', 'DO 0');
+PREPARE stmt FROM @dr_cycle_drop_plan_sequence;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @dr_cycle_drop_plan_run_sequence = IF(
+  EXISTS (SELECT 1 FROM information_schema.STATISTICS
+          WHERE TABLE_SCHEMA='cloud' AND TABLE_NAME='dr_sync_cycle'
+            AND INDEX_NAME='uk_dr_sync_cycle__plan_run_sequence'),
+  'ALTER TABLE `cloud`.`dr_sync_cycle` DROP INDEX `uk_dr_sync_cycle__plan_run_sequence`', 'DO 0');
+PREPARE stmt FROM @dr_cycle_drop_plan_run_sequence;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- BEGIN Storage Service runtime in-place upgrade (#911)
 CREATE TABLE IF NOT EXISTS `cloud`.`storage_service_runtime_bundle` (
