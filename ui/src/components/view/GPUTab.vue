@@ -217,12 +217,20 @@ export default {
 
       this.discoveringGpuDevices = true
       try {
-        await getAPI('discoverGpuDevices', { id }, { preserveOnFailure: true })
+        const result = await getAPI('discoverGpuDevices', { id }, { preserveOnFailure: true })
         if (this.resource.id !== id) return
-        this.$notification.success({
-          message: this.$t('label.success'),
-          description: this.$t('message.success.discover.gpu.devices')
-        })
+        const devices = result?.discovergpudevicesresponse?.gpudevice || []
+        if (devices.every(device => device.state === 'Error')) {
+          this.$notification.info({
+            message: this.$t('label.gpu.devices'),
+            description: this.$t('message.no.current.gpu.devices')
+          })
+        } else {
+          this.$notification.success({
+            message: this.$t('label.success'),
+            description: this.$t('message.success.discover.gpu.devices')
+          })
+        }
         this.refresh()
       } catch (error) {
         this.$notifyError(error)

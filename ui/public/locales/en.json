@@ -7315,6 +7315,7 @@
   "message.success.delete.gpu.devices": "Successfully deleted GPU device(s)",
   "message.success.delete.vpn.gateway": "Successfully deleted VPN gateway",
   "message.success.discover.gpu.devices": "Successfully discovered GPU devices",
+  "message.no.current.gpu.devices": "Discovery completed. No GPU devices were detected in a usable state.",
   "message.import.vm.task.submitted": "VM import task has been submitted.",
   "message.success.manage.gpu.devices": "Successfully managed GPU device(s)",
   "message.success.register.extension": "Successfully registered Extension",

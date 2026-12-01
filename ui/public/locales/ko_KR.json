@@ -7897,6 +7897,7 @@
   "message.success.delete.gpu.devices": "GPU 장치가 성공적으로 삭제되었습니다.",
   "message.success.delete.vpn.gateway": "VPN 게이트웨이가 성공적으로 삭제되었습니다.",
   "message.success.discover.gpu.devices": "GPU 장치가 성공적으로 검색되었습니다.",
+  "message.no.current.gpu.devices": "검색이 완료됐습니다. 사용 가능한 상태의 GPU 장치가 없습니다.",
   "message.import.vm.task.submitted": "VM 가져오기 작업을 등록했습니다.",
   "message.success.manage.gpu.devices": "GPU 장치가 성공적으로 관리되었습니다.",
   "message.success.register.extension": "확장 등록 성공",

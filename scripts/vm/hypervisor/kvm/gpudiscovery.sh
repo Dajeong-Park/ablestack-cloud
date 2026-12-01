@@ -694,12 +694,12 @@ get_pci_root() {
 declare -A pci_to_vm mdev_to_vm
 
 # Gather all VM names (including inactive)
-mapfile -t VMS < <(virsh list --all --name | grep -v '^$')
+vm_inventory=$(virsh list --all --name)
+mapfile -t VMS <<< "$vm_inventory"
 for VM in "${VMS[@]}"; do
-	# Skip if dumpxml fails
-	if ! xml=$(virsh dumpxml "$VM" 2>/dev/null); then
-		continue
-	fi
+	[[ -n "$VM" ]] || continue
+	xml=$(virsh dumpxml "$VM")
+	printf '%s' "$xml" | xmlstarlet val --well-formed - >/dev/null
 
 	# -- PCI hostdevs: use xmlstarlet to extract the full domain:bus:slot.func
 	# for all PCI host devices. libvirt's <address> element may omit the domain
@@ -823,7 +823,8 @@ parse_nvidia_vgpu_profiles
 # (short "bb:ss.f" form) and includes the domain prefix only for devices on
 # non-zero PCI segments (multi-IIO servers, some ARM systems). The helpers
 # below (parse_pci_address, normalize_pci_address) accept both formats.
-mapfile -t LINES < <(lspci -nnm)
+pci_inventory=$(LC_ALL=C lspci -nnm)
+mapfile -t LINES <<< "$pci_inventory"
 
 echo '{ "gpus": ['
 
@@ -850,7 +851,12 @@ for LINE in "${LINES[@]}"; do
 	fi
 
 	# Only process PCI classes - 3D controller, Processing accelerators, Display controller
-	if [[ ! "$PCI_CLASS" =~ (3D\ controller|Processing\ accelerators|Display\ controller) ]]; then
+	if [[ ! "$PCI_CLASS" =~ (3D\ controller|Processing\ accelerators|Display\ controller|VGA\ compatible\ controller) ]]; then
+		continue
+	fi
+
+	if [[ -r "/sys/bus/pci/devices/$SYSFS_ADDR/boot_vga" ]] &&
+		[[ $(<"/sys/bus/pci/devices/$SYSFS_ADDR/boot_vga") == 1 ]]; then
 		continue
 	fi
 

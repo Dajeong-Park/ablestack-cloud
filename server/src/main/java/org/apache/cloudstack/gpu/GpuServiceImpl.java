@@ -74,7 +74,6 @@ import org.apache.cloudstack.api.response.VgpuProfileResponse;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
@@ -680,7 +679,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     }
 
     protected void checkAndUpdateParentGpuDeviceState(GpuDeviceVO parentDevice) {
-        if (parentDevice != null) {
+        if (parentDevice != null && GpuDevice.DeviceType.VGPUOnly.equals(parentDevice.getType())) {
             List<GpuDeviceVO> childDevices = gpuDeviceDao.listByParentGpuDeviceId(parentDevice.getId());
             GpuDevice.State finalState = GpuDevice.State.Free;
             for (GpuDeviceVO childDevice : childDevices) {
@@ -737,9 +736,10 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         // Get GPU stats on the host and update GPU details
         // getGPUStatistics() fetches the stats
         HashMap<String, HashMap<String, VgpuTypesInfo>> groupDetails = resourceManager.getGPUStatistics(host);
-        if (!MapUtils.isEmpty(groupDetails)) {
-            resourceManager.updateGPUDetails(host.getId(), groupDetails);
+        if (groupDetails == null) {
+            throw new CloudRuntimeException("GPU discovery did not complete on host " + host.getName() + "; inventory was preserved");
         }
+        resourceManager.updateGPUDetails(host.getId(), groupDetails);
 
         // Return the list of GPU devices for the host
         List<GpuDeviceVO> gpuDevices = gpuDeviceDao.listByHostId(hostId);

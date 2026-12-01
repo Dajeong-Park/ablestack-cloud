@@ -742,6 +742,26 @@ public class GpuServiceImplTest {
         verify(resourceManager).getGPUStatistics(mockHost);
     }
 
+    @Test(expected = com.cloud.utils.exception.CloudRuntimeException.class)
+    public void testDiscoverGpuDevices_UnavailableSnapshot() {
+        DiscoverGpuDevicesCmd cmd = mock(DiscoverGpuDevicesCmd.class);
+        when(cmd.getId()).thenReturn(HOST_ID);
+        when(hostDao.findById(HOST_ID)).thenReturn(mockHost);
+        when(resourceManager.getGPUStatistics(mockHost)).thenReturn(null);
+        gpuService.discoverGpuDevices(cmd);
+    }
+
+    @Test
+    public void testPassthroughParentDoesNotInheritMissingChildError() {
+        GpuDeviceVO parent = mock(GpuDeviceVO.class);
+        when(parent.getType()).thenReturn(GpuDevice.DeviceType.PCI);
+
+        gpuService.checkAndUpdateParentGpuDeviceState(parent);
+
+        verify(gpuDeviceDao, never()).listByParentGpuDeviceId(any());
+        verify(parent, never()).setState(any());
+    }
+
     @Test(expected = InvalidParameterValueException.class)
     public void testDiscoverGpuDevices_HostNotFound() {
         DiscoverGpuDevicesCmd cmd = mock(DiscoverGpuDevicesCmd.class);
@@ -1264,6 +1284,7 @@ public class GpuServiceImplTest {
     public void testCheckAndUpdateParentGpuDeviceState_ValidParentId() {
         Long parentDeviceId = PARENT_GPU_DEVICE_ID;
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(parentDeviceId);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1290,6 +1311,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_NoChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.PartiallyAllocated);
 
@@ -1306,6 +1328,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_AllFreeChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.PartiallyAllocated);
 
@@ -1330,6 +1353,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_SomeAllocatedChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1361,6 +1385,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_ErrorChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1392,6 +1417,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_AllAllocatedChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1416,6 +1442,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_NoStateChange() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1439,6 +1466,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_MultipleErrorStates() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.PartiallyAllocated);
 
@@ -1465,6 +1493,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_ErrorTakesPriority() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
