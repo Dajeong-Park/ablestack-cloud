@@ -203,6 +203,13 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
                 selected.getDataCenterId(), HypervisorType.KVM)) {
             hosts.add(host.getId());
         }
+        boolean release = StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_RELEASE);
+        JsonObject stopProfile = parseObject(ownershipProfile(profileJson, generation));
+        if (release) {
+            JsonObject intent = objectAt(stopProfile, "request");
+            intent.addProperty("actionIntent", DrConstants.RUN_TYPE_RELEASE);
+            intent.addProperty("releaseExportAuthorityScope", plan.getUuid());
+        }
         hosts.add(selected.getId());
         hosts = new TreeSet<>(exportOwnershipStore.rememberHosts(plan.getId(), hosts));
         for (Long hostId : hosts) {
@@ -212,8 +219,8 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
                         + hostId + " requires verified fencing before export transfer");
             }
             FtctlDrActionCommand stop = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_STOP,
-                    "target", host.getUuid(), ownershipProfile(profileJson, generation));
-            requireOwnership(agentManager.easySend(hostId, stop), generation, hostId);
+                    "target", host.getUuid(), GSON.toJson(stopProfile));
+            requireOwnership(agentManager.easySend(hostId, stop), generation, hostId, release ? plan.getUuid() : null);
         }
         // Only after every writer is drained may a real cutover seal its reverse baseline.
         if (checkpointSequence != null) {
@@ -225,10 +232,18 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
     }
 
     private void requireOwnership(Answer answer, long generation, long hostId) {
+        requireOwnership(answer, generation, hostId, null);
+    }
+
+    private void requireOwnership(Answer answer, long generation, long hostId, String releasedPlanUuid) {
         requireNoWriteFenceError(answer);
         if (answer instanceof FtctlDrActionAnswer && answer.getResult()) {
             JsonObject status = parseObject(((FtctlDrActionAnswer) answer).getStatusJson());
-            if ("1".equals(firstString(status, "ownershipProtocol"))
+            boolean reverseReleaseAck = releasedPlanUuid != null && "2".equals(firstString(status, "ownershipProtocol"))
+                    && releasedPlanUuid.equals(firstString(status, "exportAuthorityScope"))
+                    && REVERSE.equals(firstString(status, "exportDirection"))
+                    && "STOPPED".equals(firstString(status, "state"));
+            if (("1".equals(firstString(status, "ownershipProtocol")) || reverseReleaseAck)
                     && Long.toString(generation).equals(firstString(status, "exportGeneration"))) {
                 return;
             }

@@ -585,6 +585,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             return;
         }
         if (action == FtctlDrActionCommand.Action.RELEASE) {
+            if (DrConstants.PLAN_STATE_READY.equals(plan.getState()) && DrConstants.AUTHORITY_SIDE_TARGET.equals(plan.getActiveSide())) {
+                drPlanOwnedTransportService.stopReverseTargetExport(plan, context.getRun());
+            }
             drPlanOwnedTransportService.stopForwardTargetExport(plan, context.getRun(),
                     sourceCommand.getProfileJson(), null);
             return;
