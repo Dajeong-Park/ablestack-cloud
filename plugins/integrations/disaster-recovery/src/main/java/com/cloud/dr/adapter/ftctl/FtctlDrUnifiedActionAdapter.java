@@ -874,6 +874,11 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrRunVO run = context.getRun();
         JsonObject request = requestJson(run);
         JsonObject redactedRequest = redactJson(request).getAsJsonObject();
+        if (action == FtctlDrActionCommand.Action.RELEASE) {
+            redactedRequest.addProperty("releaseAuthoritySide",
+                    StringUtils.equalsIgnoreCase(plan.getActiveSide(), DrConstants.AUTHORITY_SIDE_TARGET)
+                            ? DrConstants.AUTHORITY_SIDE_TARGET : DrConstants.AUTHORITY_SIDE_SOURCE);
+        }
         if (action == FtctlDrActionCommand.Action.TEST_PREPARE
                 || action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP) {
             redactedRequest.addProperty("sourceSchedulerRestoreManagedByCloud", true);
