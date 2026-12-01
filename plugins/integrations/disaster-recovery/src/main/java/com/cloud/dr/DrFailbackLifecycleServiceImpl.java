@@ -877,9 +877,13 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     boolean isCanceledFailbackPendingCompensation(DrRunVO run, DrFailbackSessionVO session) {
         return run != null && session != null
                 && StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_FAILBACK)
-                && StringUtils.equalsAnyIgnoreCase(run.getState(),
-                        DrConstants.RUN_STATE_CANCEL_REQUESTED, DrConstants.RUN_STATE_CANCELED)
+                && isCancellationRequested(run)
                 && !isTerminal(session.getState());
+    }
+
+    private boolean isCancellationRequested(DrRunVO run) {
+        return StringUtils.equalsAnyIgnoreCase(run.getState(),
+                DrConstants.RUN_STATE_CANCEL_REQUESTED, DrConstants.RUN_STATE_CANCELED);
     }
 
     @Override
@@ -1404,11 +1408,14 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             @Override
             public Void doInTransaction(TransactionStatus status) {
                 Date now = new Date();
-                DrFailbackSessionVO currentSession = drFailbackSessionDao.findById(sessionId);
-                DrRunVO currentRun = drRunDao.findById(runId);
+                DrFailbackSessionVO currentSession = drFailbackSessionDao.lockRow(sessionId, true);
+                DrRunVO currentRun = drRunDao.lockRow(runId, true);
                 DrPlanVO currentPlan = drPlanDao.findById(planId);
                 if (currentSession == null || currentRun == null || currentPlan == null) {
                     throw new CloudRuntimeException("Failback failure convergence records are incomplete");
+                }
+                if (isCancellationRequested(currentRun)) {
+                    return null;
                 }
                 currentSession.setState("FAILED");
                 currentSession.setFailurePhase(failurePhase);
@@ -1716,11 +1723,11 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     }
 
     boolean requiresRolledBackFailureConvergence(DrFailbackSessionVO session, DrRunVO run) {
-        if (session == null || run == null) {
+        if (session == null || run == null || isCancellationRequested(run)) {
             return false;
         }
         boolean runTerminal = StringUtils.equalsAnyIgnoreCase(run.getState(),
-                DrConstants.RUN_STATE_SUCCEEDED, DrConstants.RUN_STATE_FAILED, DrConstants.RUN_STATE_CANCELED);
+                DrConstants.RUN_STATE_SUCCEEDED, DrConstants.RUN_STATE_FAILED);
         boolean sessionTerminal = StringUtils.equalsAnyIgnoreCase(session.getState(), "COMPLETED", "FAILED", "ABORTED");
         if (sessionTerminal && !runTerminal) {
             return !StringUtils.equalsIgnoreCase(session.getState(), "COMPLETED");

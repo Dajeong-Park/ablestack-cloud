@@ -376,6 +376,21 @@ public class DrFailbackLifecycleServiceImplTest {
     }
 
     @Test
+    public void canceledFailbackDoesNotConvergeToFailureAfterTargetRecovery() {
+        session.setState("ABORTED");
+        session.setRollbackState("COMPLETED");
+        session.setCommitOutcome("ROLLED_BACK");
+        run.setState(DrConstants.RUN_STATE_CANCEL_REQUESTED);
+
+        Assert.assertFalse(service.requiresRolledBackFailureConvergence(session, run));
+
+        run.setState(DrConstants.RUN_STATE_CANCELED);
+        run.setCompleted(new java.util.Date());
+        run.setTerminalAuthoritative(true);
+        Assert.assertFalse(service.requiresRolledBackFailureConvergence(session, run));
+    }
+
+    @Test
     public void failbackRuntimeOwnedByOlderRunIsIgnored() {
         JsonObject runtime = runtime("ACKNOWLEDGED");
         runtime.addProperty("run_uuid", "older-failback-run");
