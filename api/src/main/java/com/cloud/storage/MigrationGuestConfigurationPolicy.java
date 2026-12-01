@@ -57,9 +57,16 @@ public final class MigrationGuestConfigurationPolicy {
 
     public static String hash(JsonObject unsigned) {
         try {
-            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(canonical(unsigned).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        } catch (java.security.NoSuchAlgorithmException impossible) {throw new IllegalStateException(impossible);}
+            byte[] bytes = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(canonical(unsigned).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder out = new StringBuilder(bytes.length * 2);
+            for (byte b : bytes) {
+                out.append(String.format("%02x", b & 0xff));
+            }
+            return out.toString();
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private static boolean frozenHashMatches(JsonObject value) {
