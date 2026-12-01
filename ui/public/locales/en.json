@@ -8559,6 +8559,7 @@
   "label.dr.latest.completed.cycle": "Latest completed replication cycle",
   "label.dr.latest.durable.checkpoint": "Latest durable recovery checkpoint",
   "label.dr.engine.checkpoint.sequence": "Engine checkpoint sequence",
+  "label.dr.checkpoint.management": "Manage checkpoints",
   "label.dr.checkpoint.sequence": "Sequence",
   "label.dr.sync.history": "Synchronization history",
   "label.dr.effective.mode": "Effective mode",

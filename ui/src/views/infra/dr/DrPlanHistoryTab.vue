@@ -18,14 +18,16 @@
 -->
 <template>
   <div class="cross-dr-history">
-    <a-radio-group :value="mode" @update:value="changeMode" button-style="solid" size="small" class="cross-dr-history__mode">
-      <a-radio-button value="checkpoints">{{ $t('label.dr.sync.history') }}</a-radio-button>
-      <a-radio-button v-if="hasRestorePoints" value="restorepoints">{{ $t('label.dr.restore.points') }}</a-radio-button>
-      <a-radio-button value="operations">{{ $t('label.dr.operation.history') }}</a-radio-button>
-    </a-radio-group>
-    <dr-sync-checkpoints-tab v-if="mode === 'checkpoints'" :planId="planId" :refreshKey="refreshKey" />
-    <dr-restore-points-tab v-else-if="mode === 'restorepoints'" :planId="planId" :refreshKey="refreshKey" />
-    <dr-runs-tab v-else :planId="planId" :refreshKey="refreshKey" />
+    <component v-if="mode !== 'operations' || planReady" :is="historyComponent" :planId="planId" :refreshKey="refreshKey">
+      <template #filters>
+        <a-select
+          class="cross-dr-history__filter"
+          :value="mode"
+          :options="modes"
+          :aria-label="$t('label.dr.history')"
+          @change="changeMode" />
+      </template>
+    </component>
   </div>
 </template>
 
@@ -39,9 +41,24 @@ export default {
   components: { DrRestorePointsTab, DrRunsTab, DrSyncCheckpointsTab },
   props: {
     planId: { type: String, required: true },
+    planReady: Boolean,
     refreshKey: { type: Number, default: 0 }
   },
   computed: {
+    modes () {
+      return [
+        { value: 'checkpoints', label: this.$t('label.dr.sync.history') },
+        ...(this.hasRestorePoints ? [{ value: 'restorepoints', label: this.$t('label.dr.restore.points') }] : []),
+        { value: 'operations', label: this.$t('label.dr.operation.history') }
+      ]
+    },
+    historyComponent () {
+      return {
+        checkpoints: 'DrSyncCheckpointsTab',
+        restorepoints: 'DrRestorePointsTab',
+        operations: 'DrRunsTab'
+      }[this.mode]
+    },
     hasRestorePoints () {
       return 'listDrRestorePoints' in this.$store.getters.apis
     },
@@ -64,15 +81,55 @@ export default {
 }
 </script>
 
-<style lang="less">
-.cross-dr-history {
-  display: grid;
-  gap: 12px;
+<style>
+.cross-dr-resource-detail .cross-dr-history .detail-tab-toolbar {
+  flex-wrap: nowrap;
+  margin-block-end: 20px;
 }
 
-.cross-dr-history__mode {
-  justify-self: start;
-  display: flex;
-  flex-wrap: wrap;
+.cross-dr-history .detail-tab-toolbar > .ant-btn {
+  flex: none;
+}
+
+.cross-dr-history__filter {
+  flex: 0 1 152px;
+  min-inline-size: 0;
+}
+
+@media (max-width: 575px) {
+  .cross-dr-history .cross-dr-checkpoint-action > .cross-dr-checkpoint-action__label {
+    display: none;
+  }
+}
+
+/* Let the page scroll vertically at narrow widths while the table owns horizontal overflow. */
+@media (max-width: 991px) {
+  .cross-dr-resource-detail .cross-dr-detail-tabs:has(.ant-tabs-tabpane-active .cross-dr-history) {
+    flex: none;
+    overflow: visible;
+  }
+
+  .cross-dr-resource-detail .cross-dr-detail-tabs:has(.ant-tabs-tabpane-active .cross-dr-history) > .ant-tabs-content-holder {
+    flex: none;
+    overflow: visible;
+  }
+
+  .cross-dr-resource-detail .cross-dr-detail-tabs.ant-tabs-left:has(.ant-tabs-tabpane-active .cross-dr-history) > .ant-tabs-content-holder {
+    flex: 1 1 0;
+  }
+
+  .cross-dr-resource-detail .cross-dr-detail-tabs:has(.ant-tabs-tabpane-active .cross-dr-history) > .ant-tabs-content-holder > .ant-tabs-content {
+    block-size: auto;
+  }
+
+  .cross-dr-resource-detail .cross-dr-detail-tabs:has(.ant-tabs-tabpane-active .cross-dr-history)
+    :is(.ant-tabs-tabpane-active, .cross-dr-history, .cross-dr-history > div, .cross-dr-history .mold-list-table,
+      .cross-dr-history .detail-tab-table, .cross-dr-history .detail-tab-table :is(.ant-table-wrapper,
+        .ant-spin-nested-loading, .ant-spin-container, .ant-table, .ant-table-container, .ant-table-content)) {
+    display: block;
+    flex: none;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
 }
 </style>

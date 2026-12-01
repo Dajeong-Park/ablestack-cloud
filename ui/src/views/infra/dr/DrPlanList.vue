@@ -135,7 +135,7 @@
           <template #right>
             <a-card
               class="spin-content resource-content-card"
-              :loading="loading && !breadcrumbResource.id"
+              :loading="loading && !breadcrumbResource.id && activeTab !== 'history'"
               :bordered="true"
               style="width: 100%"
               @contextmenu.stop.prevent="openPlanContextMenu($event, detailPlan)">
@@ -198,7 +198,11 @@
                   <a-skeleton v-else-if="detailRefreshing" active />
                 </a-tab-pane>
                 <a-tab-pane key="history" :tab="$t('label.dr.history')">
-                  <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" :refreshKey="operationHistoryRefreshKey" />
+                  <dr-plan-history-tab
+                    :key="detailId"
+                    :planId="detailId"
+                    :planReady="Boolean(detailPlan.id)"
+                    :refreshKey="operationHistoryRefreshKey" />
                 </a-tab-pane>
                 <a-tab-pane key="events" :tab="$t('label.events')">
                   <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />

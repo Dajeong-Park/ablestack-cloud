@@ -8592,6 +8592,7 @@
   "label.dr.latest.completed.cycle": "마지막 완료 복제 주기",
   "label.dr.latest.durable.checkpoint": "최신 내구성 복구 체크포인트",
   "label.dr.engine.checkpoint.sequence": "엔진 체크포인트 순번",
+  "label.dr.checkpoint.management": "체크포인트 관리",
   "label.dr.checkpoint.sequence": "순번",
   "label.dr.sync.history": "동기화 이력",
   "label.dr.effective.mode": "실제 복제 방식",

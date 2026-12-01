@@ -17,23 +17,25 @@
   under the License.
 -->
 <template>
-  <a-spin :spinning="loading">
-    <a-alert v-if="loadError" type="warning" show-icon class="cross-dr-detail-warning" :message="loadError">
+  <div>
+    <div class="detail-tab-toolbar">
+      <a-button :loading="loading || !!listRefreshing" @click="fetchData">
+        <template #icon><ReloadOutlined /></template>
+        {{ $t('label.refresh') }}
+      </a-button>
+      <slot name="filters" />
+    </div>
+    <a-alert v-if="loadError" type="warning" show-icon class="detail-tab-notice" :message="loadError">
       <template #description>
         <span v-if="listLastUpdated">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(new Date(listLastUpdated).toISOString()) }) }}</span>
       </template>
     </a-alert>
-    <div class="detail-tab-toolbar">
-      <a-button :loading="loading || !!listRefreshing" @click="fetchData">
-        <template #icon><ReloadOutlined /></template>
-        {{ $t(loadError ? 'label.retry' : 'label.refresh') }}
-      </a-button>
-    </div>
     <mold-list-table
       detail-tab
       :show-selection="false"
       v-if="!loadError || listLastUpdated"
       size="middle"
+      :loading="loading"
       :scroll="{ x: 'max-content' }"
       :columns="columns"
       :dataSource="restorePoints"
@@ -50,11 +52,12 @@
         <template v-else>{{ hasDrValue(text) ? text : $t('label.dr.value.unreported') }}</template>
       </template>
     </mold-list-table>
-  </a-spin>
+  </div>
 </template>
 
 <script>
 import MoldListTable from '@/components/view/MoldListTable.vue'
+import { DR_CHECKPOINT_SEQUENCE_COLUMN } from '@/utils/dr/historyColumns'
 import { hasDrValue } from '@/utils/dr/displayValue'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
@@ -80,7 +83,7 @@ export default {
       loadError: '',
       restorePoints: [],
       columns: [
-        { key: 'checkpointsequence', title: this.$t('label.dr.checkpoint.sequence'), dataIndex: 'checkpointsequence' },
+        { ...DR_CHECKPOINT_SEQUENCE_COLUMN, title: this.$t('label.dr.checkpoint.sequence') },
         { key: 'id', title: this.$t('label.id'), dataIndex: 'id' },
         { key: 'state', title: this.$t('label.state'), dataIndex: 'state' },
         { key: 'restorepointtype', title: this.$t('label.dr.restore.point.type'), dataIndex: 'restorepointtype' },

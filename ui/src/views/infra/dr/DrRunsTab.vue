@@ -17,23 +17,25 @@
   under the License.
 -->
 <template>
-  <a-spin :spinning="loading">
-    <a-alert v-if="loadError" type="warning" show-icon class="cross-dr-detail-warning" :message="loadError">
+  <div>
+    <div class="detail-tab-toolbar">
+      <a-button :loading="loading || !!listRefreshing" @click="fetchData">
+        <template #icon><ReloadOutlined /></template>
+        {{ $t('label.refresh') }}
+      </a-button>
+      <slot name="filters" />
+    </div>
+    <a-alert v-if="loadError" type="warning" show-icon class="detail-tab-notice" :message="loadError">
       <template #description>
         <span v-if="listLastUpdated">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(new Date(listLastUpdated).toISOString()) }) }}</span>
       </template>
     </a-alert>
-    <div class="detail-tab-toolbar">
-      <a-button :loading="loading || !!listRefreshing" @click="fetchData">
-        <template #icon><ReloadOutlined /></template>
-        {{ $t(loadError ? 'label.retry' : 'label.refresh') }}
-      </a-button>
-    </div>
     <mold-list-table
       detail-tab
       :show-selection="false"
       v-if="!loadError || listLastUpdated"
       size="middle"
+      :loading="loading"
       :columns="columns"
       :scroll="{ x: 'max-content' }"
       :dataSource="runs"
@@ -64,7 +66,7 @@
         <template v-else>{{ reported(text) }}</template>
       </template>
     </mold-list-table>
-  </a-spin>
+  </div>
 </template>
 
 <script>

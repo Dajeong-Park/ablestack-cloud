@@ -21,9 +21,18 @@ under the License.
 <template>
   <div>
   <template v-if="'manageDrCheckpoints' in $store.getters.apis">
-    <a-tooltip v-if="toolbar" title="미정리 자원">
+    <a-tooltip v-if="toolbar && !planId" title="미정리 자원">
       <a-button shape="circle" class="action-button-item" aria-label="미정리 자원" @click="open">
         <template #icon><FolderOpenOutlined /></template>
+      </a-button>
+    </a-tooltip>
+    <a-tooltip v-else-if="toolbar" :title="$t('label.dr.checkpoint.management')">
+      <a-button
+        class="cross-dr-checkpoint-action"
+        :aria-label="$t('label.dr.checkpoint.management')"
+        @click="open">
+        <template #icon><FolderOpenOutlined /></template>
+        <span class="cross-dr-checkpoint-action__label">{{ $t('label.dr.checkpoint.management') }}</span>
       </a-button>
     </a-tooltip>
     <a-button v-else size="small" @click="open">

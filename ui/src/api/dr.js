@@ -297,11 +297,11 @@ export function listDrReplicas (params = {}) {
 }
 
 export function listDrRestorePoints (params = {}) {
-  return getAPI('listDrRestorePoints', params).then(response => extractDrList(response, 'listDrRestorePoints'))
+  return getAPI('listDrRestorePoints', params, { preserveOnFailure: true }).then(response => extractDrList(response, 'listDrRestorePoints'))
 }
 
 export function listDrSyncCheckpoints (params = {}) {
-  return getAPI('listDrSyncCheckpoints', params).then(response => extractDrList(response, 'listDrSyncCheckpoints'))
+  return getAPI('listDrSyncCheckpoints', params, { preserveOnFailure: true }).then(response => extractDrList(response, 'listDrSyncCheckpoints'))
 }
 
 export function normalizeAcceptedDrRun (run = {}) {
