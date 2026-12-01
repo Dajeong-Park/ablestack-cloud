@@ -146,6 +146,9 @@
     <bean id="alertManagerImpl" class="com.cloud.alert.AlertManagerImpl" />
 
     <bean id="vmCloneBatchManager" class="com.cloud.vm.VmCloneBatchManager" />
+    <bean id="importWorkspaceHistory" class="org.apache.cloudstack.vm.ImportWorkspaceHistory" />
+    <bean id="importWorkspaceOperations" class="org.apache.cloudstack.vm.ImportWorkspaceOperations" />
+    <bean id="migrationSourceProfiles" class="org.apache.cloudstack.vm.MigrationSourceProfiles" />
     <bean id="autoScaleCreationRequestManager" class="com.cloud.network.as.AutoScaleCreationRequestManager" />
 
     <bean id="autoScaleManagerImpl" class="com.cloud.network.as.AutoScaleManagerImpl" />
@@ -276,6 +279,9 @@
     <bean id="networkHelper"
         class="com.cloud.network.router.NetworkHelperImpl" />
 
+    <bean id="routerPublicMacManager"
+        class="com.cloud.network.router.RouterPublicMacManager" />
+
     <bean id="vpcNetworkHelper"
         class="com.cloud.network.router.VpcNetworkHelperImpl" />
 
@@ -316,6 +322,8 @@
     <bean id="lBHealthCheckManagerImpl" class="com.cloud.network.lb.LBHealthCheckManagerImpl" />
 
     <bean id="volumeAllocationManager" class="com.cloud.storage.VolumeAllocationManagerImpl" />
+    <bean id="migrationGuestConfigurationManager" class="com.cloud.storage.MigrationGuestConfigurationManagerImpl" />
+    <bean id="migrationDiskControllerManager" class="com.cloud.storage.MigrationDiskControllerManagerImpl" />
 
     <bean id="volumeApiServiceImpl" class="com.cloud.storage.VolumeApiServiceImpl">
         <property name="storagePoolAllocators"
@@ -393,6 +401,9 @@
     <bean id="backupDeletionService" class="org.apache.cloudstack.backup.BackupDeletionServiceImpl" />
     <bean id="thirdPartyBackupVolumeService" class="org.apache.cloudstack.backup.ThirdPartyBackupVolumeServiceImpl" />
     <bean id="netBackupRestoreCoordinator" class="org.apache.cloudstack.backup.NetBackupRestoreCoordinator" />
+    <bean id="netBackupHostConfigurationService" class="org.apache.cloudstack.backup.NetBackupHostConfigurationServiceImpl" />
+    <bean id="netBackupScheduleModeGuard" class="org.apache.cloudstack.backup.NetBackupScheduleModeGuard" />
+  <bean id="netBackupHookTimeoutService" class="org.apache.cloudstack.backup.NetBackupHookTimeoutService" />
 
     <bean id="backupRepositoryService" class="org.apache.cloudstack.backup.BackupRepositoryServiceImpl" />
 
@@ -437,6 +448,9 @@
 
     <bean id="BGPServiceImpl" class="com.cloud.bgp.BGPServiceImpl" />
 
+    <bean id="sharedFSCapacityService" class="org.apache.cloudstack.storage.sharedfs.SharedFSCapacityService" />
+
+    <bean id="sharedFSComputeCoordinator" class="org.apache.cloudstack.storage.sharedfs.SharedFSComputeCoordinator" />
     <bean id="sharedFSServiceImpl" class="org.apache.cloudstack.storage.sharedfs.SharedFSServiceImpl">
         <property name="sharedFSProviders" value="#{sharedFSProvidersRegistry.registered}" />
     </bean>
@@ -454,6 +468,7 @@
 
     <bean id="storageServiceGuestCommandDispatcher" class="org.apache.cloudstack.storage.dataservice.StorageServiceGuestCommandDispatcherImpl" />
     <bean id="storageServiceRuntimeHostDispatcher" class="org.apache.cloudstack.storage.dataservice.StorageServiceRuntimeHostDispatcherImpl" />
+    <bean id="storageServiceRuntimeCatalogManager" class="org.apache.cloudstack.storage.dataservice.StorageServiceRuntimeCatalogManagerImpl" />
     <bean id="storageServiceRuntimeUpgradeManager" class="org.apache.cloudstack.storage.dataservice.StorageServiceRuntimeUpgradeManagerImpl" />
     <bean id="storageServiceManagerImpl" class="org.apache.cloudstack.storage.dataservice.StorageServiceManagerImpl" />
     <bean id="internalBackupServiceImpl" class="org.apache.cloudstack.backup.InternalBackupServiceImpl" >

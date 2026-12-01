@@ -233,7 +233,9 @@ export default {
           data[x] = this.values[x]
         }
       }
-      this.$emit('select-multi-disk-offering', data)
+      const offeringNames = new Map(this.diskOfferings.map(offering => [offering.id, offering.name]))
+      const labels = Object.fromEntries(Object.entries(data).map(([disk, offering]) => [disk, offeringNames.get(offering)]))
+      this.$emit('select-multi-disk-offering', data, labels)
     }
   }
 }

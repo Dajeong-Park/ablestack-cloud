@@ -31,14 +31,14 @@ const context = () => ({ resetSelection: jest.fn(), clearAutoRefresh: jest.fn(),
 
 test('does not refetch bucket metadata for its own browser path normalization or folder query', () => {
   const vm = context()
-  Autogen.watch.$route.call(vm, route('A', { tab: 'browser', browserPath: '' }), route('A', { tab: 'browser' }))
-  Autogen.watch.$route.call(vm, route('A', { tab: 'browser', browserPath: 'folder/' }), route('A', { tab: 'browser', browserPath: '' }))
+  Autogen.watch.$route.handler.call(vm, route('A', { tab: 'browser', browserPath: '' }), route('A', { tab: 'browser' }))
+  Autogen.watch.$route.handler.call(vm, route('A', { tab: 'browser', browserPath: 'folder/' }), route('A', { tab: 'browser', browserPath: '' }))
   expect(vm.fetchData).not.toHaveBeenCalled()
 })
 
 test('fetches fresh bucket metadata when a browser URL changes bucket id', () => {
   const vm = context()
-  Autogen.watch.$route.call(vm, route('B', { tab: 'browser' }), route('A', { tab: 'browser' }))
+  Autogen.watch.$route.handler.call(vm, route('B', { tab: 'browser' }), route('A', { tab: 'browser' }))
   expect(vm.resetSelection).toHaveBeenCalledTimes(1)
   expect(vm.fetchData).toHaveBeenCalledTimes(1)
   expect(vm.scheduleAutoRefresh).toHaveBeenCalledTimes(1)
@@ -47,7 +47,7 @@ test('fetches fresh bucket metadata when a browser URL changes bucket id', () =>
 
 test('preserves normal detail navigation metadata refresh', () => {
   const vm = context()
-  Autogen.watch.$route.call(vm, route('A', { tab: 'details' }), route('A', { tab: 'browser' }))
+  Autogen.watch.$route.handler.call(vm, route('A', { tab: 'details' }), route('A', { tab: 'browser' }))
   expect(vm.fetchData).toHaveBeenCalledTimes(1)
 })
 
@@ -125,20 +125,21 @@ describe.each([['progress', BulkActionProgress]])('bucket bulk %s dialog', (_, c
 
 describe('actual Autogen bucket group confirmation', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../../src/views/AutogenView.vue'), 'utf8')
-  const marker = source.indexOf(':width="isBucketGroupDelete ?')
-  const start = source.lastIndexOf('<component', marker)
-  const end = source.indexOf('      >', marker) + '      >'.length
-  const opening = source.slice(start, end).replace(/\s+v-else(?=\s|>)/, '')
+  const marker = source.search(/:width="[^"]*isBucketGroupDelete/)
+  const start = source.lastIndexOf('<', marker)
+  const readOpening = offset => source.slice(offset).match(/^<(?:[^"'<>]|"[^"]*"|'[^']*')*>/)[0]
+  const opening = readOpening(start).replace(/\s+v-else(?=\s|>)/, '')
+  const end = start + readOpening(start).length
   const tableStart = source.indexOf('<a-table', end)
-  const tableEnd = source.indexOf('\n              >', tableStart) + '\n              >'.length
-  const table = source.slice(tableStart, tableEnd)
+  const table = readOpening(tableStart)
+  const closing = '</' + opening.match(/^<([A-Za-z][\w-]*)/)[1] + '>'
   const Modal = { name: 'ActualGenericDialogProbe', props: ['width', 'size'], render () { return Vue.h('section', this.$slots.default?.()) } }
   const Table = { name: 'ActualGenericTableProbe', props: ['scroll'], render () { return Vue.h('div') } }
   const Host = {
-    data: () => ({ isStorageUi: false, currentAction: { api: 'deleteBucket', invokedAsGroupAction: true }, showAction: true, modalWidth: '50vw', actionLoading: false, selectedRowKeys: ['fixture'], selectedItems: [{ id: 'fixture' }], chosenColumns: [] }),
+    data: () => ({ isStorageUi: false, isGuestNetworkDelete: false, currentAction: { api: 'deleteBucket', invokedAsGroupAction: true }, showAction: true, modalWidth: '50vw', actionLoading: false, selectedRowKeys: ['fixture'], selectedItems: [{ id: 'fixture' }], chosenColumns: [] }),
     computed: { isBucketGroupDelete: Autogen.computed.isBucketGroupDelete },
     methods: { getOkProps: () => ({}), getCancelProps: () => ({}), cancelAction () {} },
-    render: compileTemplate(opening + table + '</a-table></component>')
+    render: compileTemplate(opening + table + '</a-table>' + closing)
   }
   test.each(['/buckets', '/vm'])('actual generic popup bindings follow %s scope', routePath => {
     const view = mount(Host, { global: { mocks: { $route: { path: routePath, meta: {} } }, stubs: { MoldDialog: Modal, 'a-modal': Modal, 'a-table': Table } } })

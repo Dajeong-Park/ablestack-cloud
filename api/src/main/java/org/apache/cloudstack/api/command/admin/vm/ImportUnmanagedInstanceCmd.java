@@ -26,7 +26,7 @@ import javax.inject.Inject;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
-import org.apache.cloudstack.api.BaseAsyncCmd;
+import org.apache.cloudstack.api.ImportWorkspaceCommand;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ServerApiException;
@@ -63,7 +63,7 @@ import com.cloud.vm.VmDetailConstants;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.14.0")
-public class ImportUnmanagedInstanceCmd extends BaseAsyncCmd {
+public class ImportUnmanagedInstanceCmd extends ImportWorkspaceCommand {
 
     @Inject
     public VmImportService vmImportService;

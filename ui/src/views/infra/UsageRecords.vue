@@ -16,19 +16,16 @@
 // under the License.
 
 <template>
-  <a-affix :offsetTop="this.$store.getters.shutdownTriggered ? 103 : 78">
-    <a-card class="breadcrumb-card">
-      <a-row>
-        <a-col
-          :span="device === 'mobile' ? 24 : 12"
-          style="padding-left: 12px; margin-top: 10px"
-        >
+  <div class="mold-workspace">
+  <div class="content-breadcrumb">
+    <a-card class="breadcrumb-card breadcrumb-toolbar">
+      <a-row class="breadcrumb-toolbar-row">
+        <a-col class="breadcrumb-toolbar-path">
           <breadcrumb :resource="resource">
             <template #end>
               <a-tooltip placement="bottom">
                 <template #title>{{ $t('label.refresh') }}</template>
                 <a-button
-                  style="margin-top: 4px"
                   :loading="serverMetricsLoading"
                   shape="round"
                   size="small"
@@ -43,36 +40,28 @@
             </template>
           </breadcrumb>
         </a-col>
-        <a-col
-          :span="device === 'mobile' ? 24 : 12"
-          :style="device === 'mobile' ? { float: 'right', 'margin-top': '12px', 'margin-bottom': '-6px', display: 'table' } : { float: 'right', display: 'table', 'margin-top': '6px' }"
-        >
-          <a-row justify="end">
-            <a-col>
-              <tooltip-button
-                v-if="'generateUsageRecords' in $store.getters.apis"
-                type="primary"
-                icon="hdd-outlined"
-                :tooltip="$t('label.usage.records.generate')"
-                @onClick="generateModal = true"
-              />
-            </a-col>&nbsp;&nbsp;
-            <a-col>
-              <tooltip-button
-                v-if="'removeRawUsageRecords' in $store.getters.apis"
-                type="danger"
-                icon="delete-outlined"
-                :tooltip="$t('label.usage.records.purge')"
-                @onClick="() => purgeModal = true"
-              />
-            </a-col>
-          </a-row>
+        <a-col class="breadcrumb-toolbar-actions">
+          <a-button
+            v-if="'generateUsageRecords' in $store.getters.apis"
+            type="primary"
+            shape="round"
+            @click="generateModal = true">
+            <template #icon><hdd-outlined /></template>
+            {{ $t('label.usage.records.generate') }}
+          </a-button>
+          <tooltip-button
+            v-if="'removeRawUsageRecords' in $store.getters.apis"
+            shape="circle"
+            danger
+            icon="delete-outlined"
+            :tooltip="$t('label.usage.records.purge')"
+            @onClick="purgeModal = true" />
         </a-col>
       </a-row>
     </a-card>
-  </a-affix>
+  </div>
   <a-col>
-    <a-card size="small" :loading="serverMetricsLoading" v-if="'listUsageServerMetrics' in $store.getters.apis">
+    <a-card class="usage-records-metrics" size="small" :loading="serverMetricsLoading" v-if="'listUsageServerMetrics' in $store.getters.apis">
       <a-row justify="space-around">
         <a-card-grid style="width: 30%; text-align: center; font-size: small;">
           <a-statistic
@@ -106,7 +95,7 @@
   </a-col>
   <a-row justify="space-between">
     <a-col :span="24">
-      <a-card>
+      <a-card class="usage-records-filters">
         <a-form
           :ref="formRef"
           :model="form"
@@ -244,12 +233,16 @@
       </a-card>
     </a-col>
   </a-row>
-  <a-row justify="space-around">
-    <a-col :span="24">
+  <a-row justify="space-around" class="workspace-main">
+    <a-col :span="24" class="workspace-list">
       <list-view
+        viewport-scroll
+        :viewport-scope="page + ':' + pageSize"
         :loading="tableLoading"
         :columns="columns"
+        :table-scroll="{ x: tableWidth }"
         :items="usageRecords"
+        :usage-type-map="usageTypeMap"
         :columnKeys="columnKeys"
         :selectedColumns="selectedColumnKeys"
         ref="listview"
@@ -258,6 +251,8 @@
         @refresh="this.fetchData"
       />
       <a-pagination
+        class="usage-list-pagination"
+        size="small"
         :current="page"
         :pageSize="pageSize"
         :total="totalUsageRecords"
@@ -267,8 +262,11 @@
         :pageSizeOptions="['20', '50', '100']"
         @change="handleTableChange"
         :showSizeChanger="true"
-        :showQuickJumper="true"
+        :showQuickJumper="totalUsageRecords > 0"
       >
+        <template #buildOptionText="{ value }">
+          <span>{{ value }} / {{ $t('label.page') }}</span>
+        </template>
       </a-pagination>
     </a-col>
   </a-row>
@@ -356,6 +354,7 @@
   >
     <pre style="text-align: start; white-space: break-spaces;">{{ JSON.stringify(recordView, null, 2) }}</pre>
   </a-modal>
+  </div>
 </template>
 
 <script>
@@ -377,6 +376,18 @@ import InfiniteScrollSelect from '@/components/widgets/InfiniteScrollSelect.vue'
 
 dayjs.extend(relativeTime)
 dayjs.extend(utc)
+
+const usageColumnWidths = {
+  account: 88,
+  domain: 80,
+  usageType: 120,
+  usageid: 112,
+  startdate: 148,
+  enddate: 148,
+  rawusage: 110,
+  description: 178,
+  usageActions: 86
+}
 
 export default {
   name: 'UsageRecords',
@@ -452,6 +463,9 @@ export default {
     this.updateColumns()
   },
   computed: {
+    tableWidth () {
+      return this.columns.reduce((width, column) => width + column.width, 0)
+    },
     domainsApiParams () {
       return {
         listall: true
@@ -697,7 +711,6 @@ export default {
         if (!this.selectedColumnKeys.includes(columnKey)) continue
         var title
         var dataIndex = columnKey
-        var resizable = true
         switch (columnKey) {
           case 'templateid':
             title = this.$t('label.templatename')
@@ -722,13 +735,15 @@ export default {
           key: columnKey,
           title: title,
           dataIndex: dataIndex,
-          resizable: resizable
+          width: usageColumnWidths[columnKey] || 140,
+          resizable: true
         })
       }
       this.columns.push({
         key: 'usageActions',
         title: this.$t('label.view'),
         dataIndex: 'usageActions',
+        width: usageColumnWidths.usageActions,
         resizable: false
       })
       if (this.columns.length > 0) {
@@ -851,5 +866,32 @@ export default {
   margin-right: -24px;
   margin-top: -16px;
   margin-bottom: 12px;
+}
+.usage-list-pagination {
+  margin: 10px 0;
+}
+</style>
+
+<style lang="less">
+body.dark-mode .usage-records-metrics .ant-card-meta-description {
+  color: var(--ui-text-secondary);
+}
+
+body.dark-mode .usage-records-metrics .ant-card-grid:not(.ant-card-grid-hoverable:hover) {
+  box-shadow:
+    1px 0 0 var(--ui-border),
+    0 1px 0 var(--ui-border),
+    1px 1px 0 var(--ui-border),
+    1px 0 0 var(--ui-border) inset,
+    0 1px 0 var(--ui-border) inset;
+}
+
+body.dark-mode .usage-records-filters {
+  .ant-select:not(.ant-select-disabled) .ant-select-selection-placeholder,
+  .ant-input:not(:disabled)::placeholder,
+  .ant-picker-input > input:not(:disabled)::placeholder {
+    color: var(--ui-text-muted);
+    opacity: 1;
+  }
 }
 </style>

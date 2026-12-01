@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { discoverOptional } from '@/utils/optionalDiscovery'
+import { discoverOptional, hasDiscoveryApi } from '@/utils/optionalDiscovery'
+import { toApiMetadata, toCachedApiMetadata } from '@/utils/apiMetadata'
 import { resetWallBannerDismissal } from '@/utils/wallAvailability'
 import Cookies from 'js-cookie'
 import message from 'ant-design-vue/es/message'
@@ -57,6 +58,8 @@ import {
 const user = {
   state: {
     discoveryGeneration: 0,
+    securityGroupDiscoveryId: 0,
+    securityGroupAvailability: 'checking',
     token: '',
     name: '',
     avatar: '',
@@ -90,6 +93,9 @@ const user = {
   },
 
   mutations: {
+    ADVANCE_DISCOVERY: (state) => {
+      state.discoveryGeneration += 1
+    },
     RESET_DISCOVERY: (state) => {
       state.discoveryGeneration += 1
       state.apis = {}
@@ -98,7 +104,7 @@ const user = {
       state.isLdapEnabled = false
       state.cloudian = {}
       state.zones = {}
-      state.showSecurityGroups = false
+      state.securityGroupAvailability = 'checking'
       state.customHypervisorName = 'Custom'
       state.defaultListViewPageSize = 20
       for (const key of [APIS, ZONES, SHOW_SECURTIY_GROUPS]) vueProps.$localStorage.remove(key)
@@ -128,8 +134,14 @@ const user = {
       state.info = info
     },
     SET_APIS: (state, apis) => {
+      try {
+        vueProps.$localStorage.set(APIS, toCachedApiMetadata(apis))
+      } catch (error) {
+        // A failed cache write must not restore permissions from the old scope
+        // on reload. Keep the freshly discovered permissions in memory only.
+        vueProps.$localStorage.remove(APIS)
+      }
       state.apis = apis
-      vueProps.$localStorage.set(APIS, apis)
     },
     SET_FEATURES: (state, features) => {
       state.features = features
@@ -151,9 +163,12 @@ const user = {
       state.zones = zones
       vueProps.$localStorage.set(ZONES, zones)
     },
-    SET_SHOW_SECURITY_GROUPS: (state, show) => {
-      state.showSecurityGroups = show
-      vueProps.$localStorage.set(SHOW_SECURTIY_GROUPS, show)
+    BEGIN_SECURITY_GROUP_DISCOVERY: (state) => {
+      state.securityGroupDiscoveryId++
+      state.securityGroupAvailability = 'checking'
+    },
+    SET_SECURITY_GROUP_AVAILABILITY: (state, availability) => {
+      state.securityGroupAvailability = availability
     },
     SET_DOMAIN_STORE (state, domainStore) {
       state.domainStore = domainStore
@@ -363,17 +378,16 @@ const user = {
       commit = (...args) => { if (current()) originalCommit(...args) }
       return new Promise((resolve, reject) => {
         const cachedApis = switchDomain ? {} : vueProps.$localStorage.get(APIS, {})
-        const cachedZones = vueProps.$localStorage.get(ZONES, [])
         const cachedTimezoneOffset = vueProps.$localStorage.get(TIMEZONE_OFFSET, 0.0)
         const cachedUseBrowserTimezone = vueProps.$localStorage.get(USE_BROWSER_TIMEZONE, true)
         const cachedCustomColumns = vueProps.$localStorage.get(CUSTOM_COLUMNS, {})
         const domainStore = vueProps.$localStorage.get(DOMAIN_STORE, {})
-        const cachedShowSecurityGroups = vueProps.$localStorage.get(SHOW_SECURTIY_GROUPS, false)
         const darkMode = vueProps.$localStorage.get(DARK_MODE, false)
         const msId = vueProps.$localStorage.get(MS_ID, false) || Cookies.get('managementserverid') || ''
         const latestVersion = vueProps.$localStorage.get(LATEST_CS_VERSION, { version: '', fetchedTs: 0 })
         const hasAuth = Object.keys(cachedApis).length > 0
         let themePermissions = Promise.resolve(cachedApis)
+        let zonesRequest
 
         commit('SET_DOMAIN_STORE', domainStore)
         commit('SET_DARK_MODE', darkMode)
@@ -381,13 +395,14 @@ const user = {
 
         const loadFeatures = async (apis) => {
           if (!current()) return
-          const response = await discoverOptional(apis, 'listCapabilities')
+          const capabilities = discoverOptional(apis, 'listCapabilities')
+          store.dispatch('DiscoverSecurityGroups', { apis, zones: zonesRequest, capabilities })
+          const response = await capabilities
           if (!current()) return
           const result = response?.listcapabilitiesresponse?.capability || {}
           commit('SET_FEATURES', result)
           commit('SET_DEFAULT_LISTVIEW_PAGE_SIZE', result.defaultuipagesize || 20)
           commit('SET_CUSTOM_HYPERVISOR_NAME', result.customhypervisordisplayname || 'Custom')
-          commit('SET_SHOW_SECURITY_GROUPS', !!result.securitygroupsenabled)
           // Optional integrations must not delay login or route creation.
           Promise.all([
             ['listHSMProfiles', { listall: true }, json => {
@@ -395,9 +410,6 @@ const user = {
             }],
             ['listConfigurations', { name: 'backup.framework.provider.plugin' }, json => {
               commit('SET_FEATURES', { ...state.features, backupProviderPlugins: json.listconfigurationsresponse?.configuration?.[0]?.value || '' })
-            }],
-            ['listNetworkServiceProviders', { name: 'SecurityGroupProvider', state: 'Enabled' }, json => {
-              commit('SET_SHOW_SECURITY_GROUPS', json.listnetworkserviceprovidersresponse?.count > 0)
             }],
             ['listLdapConfigurations', {}, json => {
               commit('SET_LDAP', json.ldapconfigurationresponse?.count > 0)
@@ -413,6 +425,26 @@ const user = {
         }
 
         // This block is to enforce password change for first time login after admin resets password
+        const loadOptionalContext = apis => {
+          if (!current()) return
+          // A catalog-only role need not read infrastructure or networks to log in.
+          // Clear old owner data before optionally discovering the current grants.
+          commit('SET_ZONES', [])
+          zonesRequest = discoverOptional(apis, 'listZones', { ignoreproject: true })
+          zonesRequest.then(json => {
+            if (current() && json) commit('SET_ZONES', json.listzonesresponse?.zone || [])
+          })
+          for (const [api, params, responseKey, key, title, path] of [
+            ['listNetworks', { restartrequired: true, forvpc: false }, 'listnetworksresponse', 'NETWORK_RESTART_REQUIRED', 'label.network.restart.required', '/guestnetwork/'],
+            ['listVPCs', { restartrequired: true }, 'listvpcsresponse', 'VPC_RESTART_REQUIRED', 'label.vpc.restart.required', '/vpc/']
+          ]) {
+            discoverOptional(apis, api, params).then(json => {
+              if (!current() || !(json?.[responseKey]?.count > 0)) return
+              store.dispatch('AddHeaderNotice', { key, title: i18n.global.t(title), path, query: { restartrequired: true }, status: 'done', timestamp: new Date() })
+            })
+          }
+        }
+
         const isPwdChangeRequired = vueProps.$localStorage.get(PASSWORD_CHANGE_REQUIRED)
         commit('SET_PASSWORD_CHANGE_REQUIRED', isPwdChangeRequired)
         if (isPwdChangeRequired) {
@@ -421,22 +453,29 @@ const user = {
         }
 
         if (hasAuth) {
-          console.log('Login detected, using cached APIs')
-          commit('SET_ZONES', cachedZones)
-          commit('SET_SHOW_SECURITY_GROUPS', cachedShowSecurityGroups)
-          commit('SET_APIS', cachedApis)
+          console.log('Login detected, revalidating API permissions')
+          commit('SET_ZONES', [])
           commit('SET_TIMEZONE_OFFSET', cachedTimezoneOffset)
           commit('SET_USE_BROWSER_TIMEZONE', cachedUseBrowserTimezone)
           commit('SET_CUSTOM_COLUMNS', cachedCustomColumns)
           commit('SET_MS_ID', msId)
 
           // Ensuring we get the user info so that store.getters.user is never empty when the page is freshly loaded
-          getAPI('listUsers', { id: Cookies.get('userid'), listall: true }).then(response => {
+          // Cached metadata omits response schemas. Revalidate the current
+          // scope on reload instead of treating an old cache as authorization.
+          themePermissions = getAPI('listApis').then(response => {
+            if (!current()) return {}
+            const apis = toApiMetadata(response.listapisresponse.api)
+            commit('SET_APIS', apis)
+            loadOptionalContext(apis)
+            return apis
+          })
+          Promise.all([themePermissions, getAPI('listUsers', { id: Cookies.get('userid'), listall: true })]).then(([apis, response]) => {
             const result = response.listusersresponse.user[0]
             commit('SET_INFO', result)
             commit('SET_NAME', result.firstname + ' ' + result.lastname)
-            loadFeatures(cachedApis).then(() => {
-              resolve(current() ? cachedApis : {})
+            loadFeatures(apis).then(() => {
+              resolve(current() ? apis : {})
             })
           }).catch(error => {
             reject(error)
@@ -446,37 +485,19 @@ const user = {
           // in-memory login flag. Discover through the authenticated API so the
           // promise always resolves or rejects; never leave the router pending.
           const hide = message.loading(i18n.global.t('message.discovering.feature'), 0)
-          getAPI('listZones').then(json => {
-            const zones = json.listzonesresponse.zone || []
-            commit('SET_ZONES', zones)
-          }).catch(error => {
-            reject(error)
-          })
           themePermissions = getAPI('listApis').then(response => {
             if (!current()) { hide(); resolve({}); return }
-            const apis = {}
-            const apiList = response.listapisresponse.api
-            for (var idx = 0; idx < apiList.length; idx++) {
-              const api = apiList[idx]
-              const apiName = api.name
-              apis[apiName] = {
-                params: api.params,
-                // response: api.response,
-                isasync: api.isasync,
-                since: api.since,
-                description: api.description
-              }
-            }
+            const apis = toApiMetadata(response.listapisresponse.api)
             commit('SET_APIS', apis)
+            loadOptionalContext(apis)
             loadFeatures(apis).then(() => {
               resolve(current() ? apis : {})
               if (!current()) { hide(); return }
-              store.dispatch('GenerateRoutes', { apis }).then(() => {
-                if (!current()) return
-                store.getters.addRouters.map(route => {
-                  router.addRoute(route)
+              if (switchDomain) {
+                store.dispatch('GenerateRoutes', { apis }).then(() => {
+                  if (current()) store.getters.addRouters.forEach(route => router.addRoute(route))
                 })
-              })
+              }
               hide()
               message.success(i18n.global.t('message.sussess.discovering.feature'))
             })
@@ -485,36 +506,6 @@ const user = {
             reject(error)
             return {}
           })
-
-          getAPI('listNetworks', { restartrequired: true, forvpc: false }).then(response => {
-            if (!current()) return
-            if (response.listnetworksresponse.count > 0) {
-              store.dispatch('AddHeaderNotice', {
-                key: 'NETWORK_RESTART_REQUIRED',
-                title: i18n.global.t('label.network.restart.required'),
-                description: i18n.global.t('message.network.restart.required'),
-                path: '/guestnetwork/',
-                query: { restartrequired: true, forvpc: false },
-                status: 'done',
-                timestamp: new Date()
-              })
-            }
-          }).catch(ignored => {})
-
-          getAPI('listVPCs', { restartrequired: true }).then(response => {
-            if (!current()) return
-            if (response.listvpcsresponse.count > 0) {
-              store.dispatch('AddHeaderNotice', {
-                key: 'VPC_RESTART_REQUIRED',
-                title: i18n.global.t('label.vpc.restart.required'),
-                description: i18n.global.t('message.vpc.restart.required'),
-                path: '/vpc/',
-                query: { restartrequired: true },
-                status: 'done',
-                timestamp: new Date()
-              })
-            }
-          }).catch(ignored => {})
         }
 
         getAPI('listUsers', { id: Cookies.get('userid'), showicon: true }).then(response => {
@@ -612,30 +603,64 @@ const user = {
       })
       commit('SET_HEADER_NOTICES', noticeArray)
     },
-    ProjectView ({ commit }, projectid) {
-      return new Promise((resolve, reject) => {
-        getAPI('listApis', { projectid: projectid }).then(response => {
-          const apis = {}
-          const apiList = response.listapisresponse.api
-          for (var idx = 0; idx < apiList.length; idx++) {
-            const api = apiList[idx]
-            const apiName = api.name
-            apis[apiName] = {
-              params: api.params,
-              response: api.response
-            }
-          }
-          commit('SET_APIS', apis)
-          resolve(apis)
-          store.dispatch('GenerateRoutes', { apis }).then(() => {
-            store.getters.addRouters.map(route => {
-              router.addRoute(route)
-            })
-          })
-        }).catch(error => {
-          reject(error)
-        })
-      })
+    async DiscoverSecurityGroups ({ commit, state }, { apis = state.apis, projectid = state.project?.id, zones, capabilities } = {}) {
+      commit('BEGIN_SECURITY_GROUP_DISCOVERY')
+      const generation = state.discoveryGeneration
+      const discoveryId = state.securityGroupDiscoveryId
+      const current = () => state.discoveryGeneration === generation && state.securityGroupDiscoveryId === discoveryId
+      if (!hasDiscoveryApi(apis, 'listSecurityGroups')) {
+        commit('SET_SECURITY_GROUP_AVAILABILITY', 'forbidden')
+        return
+      }
+
+      const withoutProject = { ignoreproject: true }
+      const enabled = value => value === true || value === 'true'
+      const sources = [
+        ['listCapabilities', withoutProject, 'listcapabilitiesresponse', body => enabled(body.capability?.securitygroupsenabled), capabilities],
+        ['listZones', withoutProject, 'listzonesresponse', body => (body.zone || []).some(zone => enabled(zone.securitygroupsenabled)), zones],
+        ['listNetworkServiceProviders', { ...withoutProject, name: 'SecurityGroupProvider', state: 'Enabled' }, 'listnetworkserviceprovidersresponse',
+          body => (body.networkserviceprovider || []).some(provider => provider.name === 'SecurityGroupProvider' && provider.state === 'Enabled')],
+        ['listNetworks', { ...withoutProject, projectid: projectid || undefined, supportedservices: 'SecurityGroup', type: 'Shared' }, 'listnetworksresponse',
+          body => (body.network || []).some(network => enabled(network.securitygroupenabled))]
+      ].filter(([api]) => hasDiscoveryApi(apis, api))
+
+      const results = await Promise.all(sources.map(async ([api, params, key, hasSupport, pending]) => {
+        const response = await (pending || discoverOptional(apis, api, params))
+        const body = response?.[key]
+        if (!body || body.errorcode) return 'failed'
+        try {
+          if (!hasSupport(body)) return 'unavailable'
+          if (current()) commit('SET_SECURITY_GROUP_AVAILABILITY', 'available')
+          return 'available'
+        } catch (_) {
+          return 'failed'
+        }
+      }))
+      if (current() && !results.includes('available')) {
+        commit('SET_SECURITY_GROUP_AVAILABILITY', results.includes('failed') ? 'failed' : 'unavailable')
+      }
+    },
+    async ProjectView ({ commit, state, dispatch }, projectid) {
+      commit('ADVANCE_DISCOVERY')
+      commit('BEGIN_SECURITY_GROUP_DISCOVERY')
+      const generation = state.discoveryGeneration
+      const previousApis = state.apis
+      try {
+        const response = await getAPI('listApis', { projectid: projectid, ignoreproject: true })
+        if (state.discoveryGeneration !== generation) throw new Error('Project discovery scope changed')
+        const apis = toApiMetadata(response.listapisresponse.api)
+        commit('SET_APIS', apis)
+        await dispatch('GenerateRoutes', { apis })
+        if (state.discoveryGeneration !== generation) throw new Error('Project discovery scope changed')
+        store.getters.addRouters.forEach(route => router.addRoute(route))
+        dispatch('DiscoverSecurityGroups', { apis, projectid: projectid || null })
+        return apis
+      } catch (error) {
+        if (state.discoveryGeneration === generation) {
+          dispatch('DiscoverSecurityGroups', { apis: previousApis, projectid: state.project?.id })
+        }
+        throw error
+      }
     },
     async RefreshFeatures ({ commit, state }) {
       const generation = state.discoveryGeneration

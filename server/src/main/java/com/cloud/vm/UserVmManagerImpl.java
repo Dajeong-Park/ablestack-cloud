@@ -174,6 +174,9 @@ import org.apache.cloudstack.query.QueryService;
 import org.apache.cloudstack.reservation.dao.ReservationDao;
 import org.apache.cloudstack.resourcelimit.Reserver;
 import org.apache.cloudstack.snapshot.SnapshotHelper;
+import org.apache.cloudstack.storage.sharedfs.SharedFS;
+import org.apache.cloudstack.storage.sharedfs.SharedFSVO;
+import org.apache.cloudstack.storage.sharedfs.dao.SharedFSDao;
 import org.apache.cloudstack.storage.command.DeleteCommand;
 import org.apache.cloudstack.storage.command.DettachCommand;
 import org.apache.cloudstack.storage.command.FlattenSharedMountPointCommand;
@@ -472,6 +475,7 @@ import com.google.gson.reflect.TypeToken;
 public class UserVmManagerImpl extends ManagerBase implements UserVmManager, VirtualMachineGuru, Configurable, VmWorkJobHandler {
     @Inject private VmCloneBatchManager cloneBatches;
     @Inject private com.cloud.storage.VolumeAllocationService allocationService;
+    @Inject private org.apache.cloudstack.storage.volume.VolumeImportUnmanageService volumeImportAllocationService;
 
     public static final String VM_WORK_JOB_HANDLER = UserVmManagerImpl.class.getSimpleName();
     private final VmWorkJobHandlerProxy fastCloneJobHandler = new VmWorkJobHandlerProxy(this);
@@ -650,6 +654,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private NetworkDao _networkDao;
     @Inject
     private NicDao _nicDao;
+    @Inject
+    private SharedFSDao sharedFSDao;
     @Inject
     private RulesManager _rulesMgr;
     @Inject
@@ -1000,6 +1006,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
     }
 
+    // A STATIC SharedFS owns its default NIC address. Generic L2 discovery can
+    // report an alias and must never replace this explicit primary identity.
+    protected boolean isStaticSharedFsPrimaryNic(final NicVO nic) {
+        if (nic == null || !nic.isDefaultNic()) {
+            return false;
+        }
+        final SharedFSVO sharedFS = sharedFSDao.findByVm(nic.getInstanceId());
+        return sharedFS != null && Objects.equals(sharedFS.getVmId(), nic.getInstanceId())
+                && sharedFS.getNetworkMode() == SharedFS.NetworkMode.STATIC;
+    }
+
     private class VmIpAddrFetchThread extends ManagedContextRunnable {
         long nicId;
         long vmId;
@@ -1028,8 +1045,22 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
             NicVO nic = _nicDao.findById(nicId);
             try {
+                if (isStaticSharedFsPrimaryNic(nic)) {
+                    decrementCount = false;
+                    vmIdCountMap.remove(nicId);
+                    logger.debug("Preserving STATIC SharedFS primary IPv4 for VM [{}] NIC [{}]; skipping generic IP discovery", vmId, nicId);
+                    return;
+                }
                 logger.debug("Trying IP retrieval for Instance [ID: {}, UUID: {}, name: {}], NIC {}", vmId, vmUuid, vmName, nic);
                 Answer answer = _agentMgr.send(hostId, cmd);
+                // Recheck ownership after the agent call: the policy may have
+                // become STATIC while the discovery response was in flight.
+                if (isStaticSharedFsPrimaryNic(_nicDao.findById(nicId))) {
+                    decrementCount = false;
+                    vmIdCountMap.remove(nicId);
+                    logger.debug("Preserving STATIC SharedFS primary IPv4 for VM [{}] NIC [{}]; discarding delayed IP discovery", vmId, nicId);
+                    return;
+                }
                 if (answer.getResult()) {
                     String vmIp = answer.getDetails();
                     if (vmIp == null) {
@@ -1834,6 +1865,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         DataCenterVO dc = _dcDao.findById(vmInstance.getDataCenterId());
         validateVmZoneTypeForAddNic(vmInstance, dc);
 
+        validatePvlanNetworkSupport(network, vmInstance.getHypervisorType(), vmInstance.getHostId());
+
         //ensure network belongs in zone
         if (network.getDataCenterId() != vmInstance.getDataCenterId()) {
             throw new CloudRuntimeException(String.format("%s is in zone: %s but %s is in zone: %s",
@@ -1898,6 +1931,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             if (original == null) { throw new CloudRuntimeException("Unable to roll back newly added NIC", cleanupError); }
             original.addSuppressed(cleanupError);
         }
+    }
+
+    protected void validatePvlanNetworkSupport(NetworkVO network, HypervisorType hypervisor, Long hostId) {
+        if (hypervisor != HypervisorType.KVM || network.getBroadcastDomainType() != com.cloud.network.Networks.BroadcastDomainType.Pvlan) {
+            return;
+        }
+        com.cloud.network.NetworkServiceImpl.validateKvmPvlanSupport(_hostDao, network.getDataCenterId(),
+                _networkModel.getNetworkTag(HypervisorType.KVM, network), hostId);
     }
 
     private void validateVmZoneTypeForAddNic(UserVmVO vmInstance, DataCenter dc) {
@@ -2464,6 +2505,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     vm, Hypervisor.HypervisorType.External.name());
             throw new InvalidParameterValueException(String.format("Operation not supported for instance: %s",
                     vm.getName()));
+        }
+        if (vm instanceof UserVmVO && SHAREDFSVM.equals(((UserVmVO)vm).getUserVmType())) {
+            throw new InvalidParameterValueException("Use the SharedFS compute operation to change this VM's offering");
         }
         CallContext.current().setEventDetails("Vm Id: " + vm.getUuid());
 
@@ -3033,7 +3077,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 List<NicVO> nics = _nicDao.listByNetworkId(network.getId());
 
                 for (NicVO nic : nics) {
-                    if (nic.getIPv4Address() == null) {
+                    if (nic.getIPv4Address() == null && !isStaticSharedFsPrimaryNic(nic)) {
                         long nicId = nic.getId();
                         long vmId = nic.getInstanceId();
                         VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
@@ -3069,7 +3113,6 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             return false;
         }
         try {
-
             backupManager.checkAndRemoveBackupOfferingBeforeExpunge(vm);
 
             // Keep autoscale membership until expunge and resource cleanup succeed.
@@ -3583,6 +3626,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Boolean isDynamicallyScalable = cmd.isDynamicallyScalable();
         String hostName = cmd.getHostName();
         Map<String,String> details = cmd.getDetails();
+        if (details != null
+                && details.keySet().stream()
+                        .anyMatch(key -> (key.startsWith("migration.disk.controller.")||key.startsWith("migration.guest.config."))))
+            throw new InvalidParameterValueException(
+                    "Migration controller policy is immutable; create a new migration");
+        if (cmd.isCleanupDetails()
+                && vmInstanceDetailsDao.listDetailsKeyPairs(cmd.getId()).keySet().stream()
+                        .anyMatch(key -> (key.startsWith("migration.disk.controller.")||key.startsWith("migration.guest.config."))))
+            throw new InvalidParameterValueException(
+                    "Migration controller evidence cannot be removed");
         List<Long> securityGroupIdList = getSecurityGroupIdList(cmd);
         boolean cleanupDetails = cmd.isCleanupDetails();
         String extraConfig = cmd.getExtraConfig();
@@ -3707,7 +3760,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
                 // ensure details marked as non-displayable are maintained, regardless of admin or not
                 for (final VMInstanceDetailVO existingDetail : existingDetails) {
-                    if (!existingDetail.isDisplay() || isExtraConfig(existingDetail.getName())) {
+                    if (!existingDetail.isDisplay()
+                            || isExtraConfig(existingDetail.getName())
+                            || (existingDetail.getName().startsWith("migration.disk.controller.")||existingDetail.getName().startsWith("migration.guest.config."))) {
                         details.put(existingDetail.getName(), existingDetail.getValue());
                     }
                 }
@@ -4125,7 +4180,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (tpmDetail != null){
             additonalParams.put(VirtualMachineProfile.Param.TpmVersion, tpmDetail.getValue());
         }
-        return startVirtualMachine(cmd.getId(), cmd.getPodId(), cmd.getClusterId(), cmd.getHostId(), additonalParams, cmd.getDeploymentPlanner()).first();
+        UserVm started = startVirtualMachine(cmd.getId(), cmd.getPodId(), cmd.getClusterId(), cmd.getHostId(), additonalParams, cmd.getDeploymentPlanner()).first();
+        recordImportedAllocationStarted(started.getId());
+        return started;
     }
 
     @Override
@@ -4188,7 +4245,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             final List<NicVO> nics = _nicDao.listByVmId(vmId);
             for (NicVO nic : nics) {
                 Network network = _networkModel.getNetwork(nic.getNetworkId());
-                if (GuestType.L2.equals(network.getGuestType()) || _networkModel.isSharedNetworkWithoutServices(network.getId())) {
+                if ((GuestType.L2.equals(network.getGuestType()) || _networkModel.isSharedNetworkWithoutServices(network.getId()))
+                        && !isStaticSharedFsPrimaryNic(nic)) {
                     logger.debug("Adding Instance " +vmId +" NIC ID "+ nic.getId() +" into vmIdCountMap as part of Instance " +
                             "reboot for Instance IP fetch ");
                     vmIdCountMap.put(nic.getId(), new VmAndCountDetails(nic.getInstanceId(), VmIpFetchTrialMax.value()));
@@ -4886,6 +4944,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             hypervisorType = template.getHypervisorType();
         }
 
+        // Reject unsupported PVLANs before allocating a VM, disk, or NIC. The
+        // selected agent repeats the check before creating an interface.
+        for (NetworkVO network : networkList) {
+            _accountMgr.checkAccess(owner, AccessType.UseEntry, false, network);
+            validatePvlanNetworkSupport(network, hypervisorType, null);
+        }
+
         long accountId = owner.getId();
 
         assert !(requestedIps != null && (defaultIps.getIp4Address() != null || defaultIps.getIp6Address() != null)) : "requestedIp list and defaultNetworkIp should never be specified together";
@@ -4940,12 +5005,20 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             rootDiskOfferingId = overrideDiskOfferingId;
         }
 
-        DiskOfferingVO rootDiskOffering = _diskOfferingDao.findById(rootDiskOfferingId);
-        validateAllocationOffering(rootDiskOffering, zone);
+        DiskOfferingVO rootDiskOffering = importedRootOffering(_diskOfferingDao.findById(rootDiskOfferingId), owner, customParameters);
+        if (!isAllocationImportRoot(customParameters)) validateAllocationOffering(rootDiskOffering, zone);
         if (volume != null || snapshot != null) {
-            com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(allocationDetailsDao.listDetailsKeyPairs(rootDiskOffering.getId()), "existing root or snapshot restore");
+            if (!isAllocationImportRoot(customParameters)) {
+                com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(allocationDetailsDao.listDetailsKeyPairs(rootDiskOffering.getId()), "existing root or snapshot restore");
+            }
             Long sourceId = volume != null ? volume.getId() : snapshot.getVolumeId();
-            com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(volumeDetailsDao.listDetailsKeyPairs(sourceId), "existing root or snapshot restore");
+            Map<String, String> sourceAllocation = volumeDetailsDao.listDetailsKeyPairs(sourceId);
+            if (volume == null || !isAllocationImportRoot(customParameters) || sourceAllocation == null || !sourceAllocation.containsKey(com.cloud.storage.VolumeAllocationImport.REQUEST_ID)) {
+                com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(sourceAllocation, "existing root or snapshot restore");
+            } else {
+                if (volumeImportAllocationService == null) throw new CloudRuntimeException("ALLOCATION_IMPORT_UNSUPPORTED");
+                volumeImportAllocationService.verifyAllocationForAssembly(sourceId);
+            }
         }
         if (rootDiskKmsKeyId != null) {
             com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(allocationDetailsDao.listDetailsKeyPairs(rootDiskOffering.getId()), "encrypted root");
@@ -5176,6 +5249,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 }
             }
 
+            if (TemplateType.SHAREDFS.equals(template.getTemplateType()) && !SHAREDFSVM.equals(vmType)) {
+                throw new InvalidParameterValueException("This template can only be used to deploy a SharedFS VM");
+            }
             if (TemplateType.SYSTEM.equals(template.getTemplateType()) && !CKS_NODE.equals(vmType) &&
                     !SHAREDFSVM.equals(vmType) && !_itMgr.isBlankInstance(template)) {
                 throw new InvalidParameterValueException(String.format("Unable to use system template %s to deploy a user vm", template));
@@ -5692,6 +5768,28 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         vm.setUserVmType(vmType);
         _vmDao.persist(vm);
         for (String key : customParameters.keySet()) {
+            if(key.startsWith(com.cloud.storage.MigrationGuestConfigurationPolicy.PREFIX)) {
+                if(!key.equals(com.cloud.storage.MigrationGuestConfigurationPolicy.PLAN)||hypervisorType!=HypervisorType.KVM||customParameters.get("volumeId")==null||CallContext.current().getCallingAccount().getType()!=Account.Type.ADMIN)throw new InvalidParameterValueException("GUEST_CONFIG_RESERVED_DETAILS");
+                var guestPlan=com.cloud.storage.MigrationGuestConfigurationPolicy.parse(customParameters.get(key));
+                com.cloud.storage.MigrationDiskControllerPolicy.chunks(key,com.cloud.storage.MigrationGuestConfigurationPolicy.canonical(guestPlan)).forEach(vm::setDetail);continue;
+            }
+            if (key.startsWith("migration.disk.controller.")) {
+                if (!key.equals(com.cloud.storage.MigrationDiskControllerPolicy.PLAN)
+                        || hypervisorType != HypervisorType.KVM
+                        || customParameters.get("volumeId") == null
+                        || CallContext.current().getCallingAccount().getType()
+                                != Account.Type.ADMIN)
+                    throw new InvalidParameterValueException("DISK_CONTROLLER_RESERVED_DETAILS");
+                var plan =
+                        com.cloud.storage.MigrationDiskControllerPolicy.parse(
+                                customParameters.get(key));
+                com.cloud.storage.MigrationDiskControllerPolicy.chunks(
+                                key,
+                                com.cloud.storage.MigrationDiskControllerPolicy.canonical(plan))
+                        .forEach(vm::setDetail);
+                continue;
+            }
+
             // BIOS was explicitly passed as the boot type, so honour it
             if (key.equalsIgnoreCase(ApiConstants.BootType.BIOS.toString())) {
                 vm.details.remove(ApiConstants.BootType.UEFI.toString());
@@ -5745,6 +5843,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (customParameters.containsKey(VmDetailConstants.NAME_ON_HYPERVISOR)) {
             hiddenDetails.add(VmDetailConstants.NAME_ON_HYPERVISOR);
         }
+        for (String protectedKey : vm.details.keySet())
+            if ((protectedKey.startsWith("migration.disk.controller.")||protectedKey.startsWith("migration.guest.config.")))
+                hiddenDetails.add(protectedKey);
         _vmDao.saveDetails(vm, hiddenDetails);
         if (!isImport) {
             logger.debug("Allocating in the DB for vm");
@@ -6504,7 +6605,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 final List<NicVO> nics = _nicDao.listByVmId(vm.getId());
                 for (NicVO nic : nics) {
                     Network network = _networkModel.getNetwork(nic.getNetworkId());
-                    if (GuestType.L2.equals(network.getGuestType()) || _networkModel.isSharedNetworkWithoutServices(network.getId())) {
+                    if ((GuestType.L2.equals(network.getGuestType()) || _networkModel.isSharedNetworkWithoutServices(network.getId()))
+                        && !isStaticSharedFsPrimaryNic(nic)) {
                         vmIdCountMap.put(nic.getId(), new VmAndCountDetails(nic.getInstanceId(), VmIpFetchTrialMax.value()));
                     }
                 }
@@ -6623,9 +6725,68 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return startVirtualMachine(vmId, podId, clusterId, hostId, additionalParams, deploymentPlannerToUse, isExplicitHost, false);
     }
 
+    @Inject private com.cloud.storage.MigrationDiskControllerService migrationDiskControllerService;
+    @Inject private com.cloud.storage.MigrationGuestConfigurationService migrationGuestConfigurationService;
+
+    private boolean isAllocationImportRoot(Map<String, String> details) {
+        if (details == null || details.get("volumeId") == null || volumeDetailsDao == null) return false;
+        long volumeId;
+        try { volumeId = Long.parseLong(details.get("volumeId")); }
+        catch (NumberFormatException invalid) { throw new InvalidParameterValueException("Invalid imported volume identity"); }
+        return volumeDetailsDao.findDetail(volumeId, com.cloud.storage.VolumeAllocationImport.REQUEST_ID) != null;
+    }
+
+    private DiskOfferingVO importedRootOffering(DiskOfferingVO proposed, Account owner, Map<String, String> details) {
+        if (!isAllocationImportRoot(details)) return proposed;
+        VolumeVO imported = _volsDao.findById(Long.parseLong(details.get("volumeId")));
+        if (imported == null || imported.getAccountId() != owner.getId() || imported.getState() != Volume.State.Ready || imported.getInstanceId() != null) {
+            throw new InvalidParameterValueException("ALLOCATION_POLICY_MISMATCH: imported root ownership/state differs");
+        }
+        Map<String, String> source = com.cloud.storage.VolumeAllocationPolicy.validateStored(volumeDetailsDao.listDetailsKeyPairs(imported.getId()));
+        Map<String, String> target = com.cloud.storage.VolumeAllocationPolicy.validateStored(allocationDetailsDao.listDetailsKeyPairs(proposed.getId()));
+        if (source.isEmpty() || (!target.isEmpty() && !target.equals(source))) {
+            throw new InvalidParameterValueException("ALLOCATION_POLICY_MISMATCH: service offering cannot overwrite imported root intent");
+        }
+        if (volumeImportAllocationService == null) throw new CloudRuntimeException("ALLOCATION_IMPORT_UNSUPPORTED");
+        volumeImportAllocationService.verifyAllocationForAssembly(imported.getId());
+        DiskOfferingVO offering = _diskOfferingDao.findById(imported.getDiskOfferingId());
+        if (offering == null || offering.getState() != DiskOffering.State.Active) throw new InvalidParameterValueException("Imported root offering is unavailable");
+        return offering;
+    }
+
+    private boolean hasImportedAllocation(long vmId) {
+        List<VolumeVO> volumes = _volsDao.findByInstance(vmId);
+        if (volumes == null || volumeDetailsDao == null) return false;
+        return volumes.stream().anyMatch(volume -> volumeDetailsDao.findDetail(volume.getId(), com.cloud.storage.VolumeAllocationImport.REQUEST_ID) != null);
+    }
+
+    private void verifyImportedAllocationBeforeStart(long vmId) {
+        if (!hasImportedAllocation(vmId)) return;
+        if (volumeImportAllocationService == null) throw new CloudRuntimeException("ALLOCATION_IMPORT_UNSUPPORTED: verification service unavailable");
+        volumeImportAllocationService.verifyAllocationBeforeStart(vmId);
+    }
+
+    private void recordImportedAllocationStarted(long vmId) {
+        if (!hasImportedAllocation(vmId)) return;
+        if (volumeImportAllocationService == null) throw new CloudRuntimeException("ALLOCATION_EVIDENCE_REQUIRED: verification service unavailable");
+        volumeImportAllocationService.recordAllocationStarted(vmId);
+    }
+
     private Pair<UserVmVO, Map<VirtualMachineProfile.Param, Object>> startVirtualMachineUnchecked(UserVmVO vm, VMTemplateVO template, Long podId,
             Long clusterId, Long hostId, @NotNull Map<VirtualMachineProfile.Param, Object> additionalParams, String deploymentPlannerToUse,
             boolean isExplicitHost, boolean isRootAdmin, boolean quickRestore) throws ResourceUnavailableException, InsufficientCapacityException {
+
+        if (vmInstanceDetailsDao.listDetailsKeyPairs(vm.getId()).keySet().stream()
+                .anyMatch(key -> (key.startsWith("migration.disk.controller.")||key.startsWith("migration.guest.config.")))) {
+            if (migrationDiskControllerService == null)
+                throw new CloudRuntimeException("DISK_CONTROLLER_SERVICE_UNAVAILABLE");
+            migrationDiskControllerService.beforeStart(vm.getId());
+        }
+        if(vmInstanceDetailsDao.listDetailsKeyPairs(vm.getId()).keySet().stream().anyMatch(key->key.startsWith(com.cloud.storage.MigrationGuestConfigurationPolicy.PREFIX))) {
+            if(migrationGuestConfigurationService==null)throw new CloudRuntimeException("GUEST_CONFIG_SERVICE_UNAVAILABLE");
+            migrationGuestConfigurationService.beforeStart(vm.getId());
+        }
+        verifyImportedAllocationBeforeStart(vm.getId());
 
         // check if vm is disaster recovery cluster vm enabled
         final boolean disasterRecoveryEnabled = Boolean.parseBoolean(_configDao.getValue("cloud.dr.service.enabled"));
@@ -7145,6 +7306,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             return vm;
         }
 
+        validateVmExpungeAllowed(vm);
+
         if (!(vm.getState() == State.Destroyed || vm.getState() == State.Expunging || vm.getState() == State.Error)) {
             CloudRuntimeException ex = new CloudRuntimeException("Please destroy vm with specified vmId before expunge");
             ex.addProxyObject(String.valueOf(vmId), "vmId");
@@ -7172,6 +7335,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw ex;
         }
 
+    }
+
+    private void validateVmExpungeAllowed(UserVmVO vm) {
+        if (vm.getRemoved() == null && vm.isDeleteProtection()) {
+            throw new InvalidParameterValueException(String.format(
+                    "Instance [id = %s, name = %s] has delete protection enabled and cannot be expunged.",
+                    vm.getUuid(), vm.getName()));
+        }
     }
 
     @Override
@@ -9844,6 +10015,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return restoreVMInternal(caller, vm, null, null, false, null);
     }
 
+    // A removed source image cannot be reinstalled, but its metadata is still needed
+    // to validate/account a replacement before any root disk is detached.
+    protected VMTemplateVO getCurrentTemplateForRestore(UserVmVO vm) {
+        VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vm.getTemplateId());
+        if (template == null) {
+            throw new InvalidParameterValueException("Cannot restore VM because original template metadata is unavailable");
+        }
+        return template;
+    }
+
     private VMTemplateVO getRestoreVirtualMachineTemplate(Account caller, Long newTemplateId, List<VolumeVO> rootVols, UserVmVO vm) {
         VMTemplateVO template = null;
         if (CollectionUtils.isNotEmpty(rootVols)) {
@@ -9916,7 +10097,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (rootDiskOfferingId != null) {
             com.cloud.storage.VolumeAllocationPolicy.requireLegacyExecution(allocationDetailsDao.listDetailsKeyPairs(rootDiskOfferingId));
         }
-        VMTemplateVO currentTemplate = _templateDao.findById(vm.getTemplateId());
+        VMTemplateVO currentTemplate = getCurrentTemplateForRestore(vm);
         List<VolumeVO> rootVols = _volsDao.findByInstanceAndType(vmId, Volume.Type.ROOT);
         if (rootVols.isEmpty()) {
             InvalidParameterValueException ex = new InvalidParameterValueException("Can not find root volume for VM " + vm.getUuid());
@@ -10195,6 +10376,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
      * @throws InvalidParameterValueException if restore is not possible
      */
     private void checkRestoreVmFromTemplate(UserVmVO vm, VMTemplateVO template, List<VolumeVO> rootVolumes, DiskOffering newDiskOffering, Map<String,String> details, List<Reserver> reservations) throws ResourceAllocationException {
+        if (TemplateType.SHAREDFS.equals(template.getTemplateType()) && !SHAREDFSVM.equals(vm.getUserVmType())) {
+            throw new InvalidParameterValueException("This template can only be used to restore a SharedFS VM");
+        }
         TemplateDataStoreVO tmplStore;
         if (!template.isDirectDownload()) {
             tmplStore = _templateStoreDao.findByTemplateZoneReady(template.getId(), vm.getDataCenterId());
@@ -11506,7 +11690,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             additionalParams.put(VirtualMachineProfile.Param.VmPassword, cmd.getPassword());
         }
 
-        return startVirtualMachine(vmId, podId, clusterId, hostId, diskOfferingMap, additionalParams, cmd.getDeploymentPlanner());
+        UserVm started = startVirtualMachine(vmId, podId, clusterId, hostId, diskOfferingMap, additionalParams, cmd.getDeploymentPlanner());
+        recordImportedAllocationStarted(started.getId());
+        return started;
     }
 
     @Override

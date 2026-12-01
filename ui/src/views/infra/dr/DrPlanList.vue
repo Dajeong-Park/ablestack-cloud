@@ -17,21 +17,16 @@
   under the License.
 -->
 <template>
-  <div class="cross-dr-page cross-dr-standard-page">
+  <div class="cross-dr-page cross-dr-standard-page mold-workspace">
     <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
-    <a-affix
-      :key="'affix-' + showSearchFilters"
-      :offsetTop="this.$store.getters.maintenanceInitiated || this.$store.getters.shutdownTriggered ? 103 : 78">
-      <a-card class="breadcrumb-card" style="z-index: 10">
-        <a-row>
-          <a-col
-            :span="device === 'mobile' ? 24 : 12"
-            style="padding-left: 12px; margin-top: 10px">
+    <div class="content-breadcrumb">
+      <a-card class="breadcrumb-card breadcrumb-toolbar" style="z-index: 10">
+        <a-row class="breadcrumb-toolbar-row">
+          <a-col class="breadcrumb-toolbar-path">
             <breadcrumb :resource="breadcrumbResource">
               <template #end>
                 <a-button
                   :loading="loading || protectionRefreshing"
-                  style="margin-bottom: 5px"
                   shape="round"
                   size="small"
                   @click="detailId ? requestProtectionRefresh() : fetchData()">
@@ -46,7 +41,7 @@
                     v-if="!detailId"
                     :placeholder="$t('label.filterby')"
                     :value="filterValue"
-                    style="min-width: 100px; margin-left: 10px; margin-bottom: 5px"
+                    class="breadcrumb-display-filter"
                     size="small"
                     showSearch
                     optionFilterProp="label"
@@ -69,32 +64,16 @@
               </template>
             </breadcrumb>
           </a-col>
-          <a-col
-            :span="device === 'mobile' ? 24 : 12"
-            :style="!detailId ? { display: 'flex', alignItems: 'center', flexWrap: 'wrap', rowGap: '8px', marginTop: device === 'mobile' ? '12px' : '6px' } : (device === 'mobile' ? { float: 'right', 'margin-top': '12px', 'margin-bottom': '-6px', display: 'table' } : { float: 'right', display: 'table', 'margin-top': '6px' })">
+          <a-col class="breadcrumb-toolbar-actions">
             <dr-resource-action-menu
               v-if="detailId && detailPlan.id"
               :actions="planActions"
               :resource="detailPlan"
               :triggerStyle="{ float: device === 'mobile' ? 'left' : 'right' }"
               @exec-action="runPlanAction" />
-            <span
-              v-if="!detailId && selectedRowKeys.length > 0 && 'startDrProtectionGroupAction' in $store.getters.apis"
-              class="row-action-button"
-              :style="{ 'margin-right': '10px', display: 'inline-flex' }">
-              <a-button
-                type="primary"
-                shape="round"
-                class="action-button-item"
-                :style="{ 'margin-left': '5px' }"
-                @click="openGroupModal">
-                <ApartmentOutlined class="action-button-item__icon" />
-                <span>{{ $t('label.dr.protection.group.action') }}</span>
-              </a-button>
-            </span>
             <action-button
-              v-else-if="!detailId && 'createDrPlan' in $store.getters.apis"
-              :style="{ 'margin-right': '10px', display: 'inline-flex' }"
+              breadcrumb-toolbar
+              v-if="!detailId && 'createDrPlan' in $store.getters.apis"
               :loading="loading"
               :actions="createPlanActions"
               :selectedRowKeys="selectedRowKeys"
@@ -102,13 +81,17 @@
               :dataView="false"
               :resource="{}"
               @exec-action="openCreateModal" />
+            <a-tooltip v-if="!detailId && selectedRowKeys.length > 1 && 'startDrProtectionGroupAction' in $store.getters.apis" :title="$t('label.dr.protection.group.action')">
+              <a-button shape="circle" :aria-label="$t('label.dr.protection.group.action')" @click="openGroupModal">
+                <template #icon><ApartmentOutlined /></template>
+              </a-button>
+            </a-tooltip>
             <dr-checkpoint-manager
               v-if="!detailId"
-              toolbar
-              style="display: inline-flex; flex-shrink: 0; margin-right: 10px" />
+              toolbar />
             <search-view
               v-if="!detailId"
-              style="flex: 1 1 180px; width: auto; min-width: 0"
+              class="breadcrumb-toolbar-search"
               :searchFilters="searchFilters"
               :searchParams="searchParams"
               apiName="listDrPlans"
@@ -124,7 +107,7 @@
             @removeFilter="removeFilter" />
         </a-row>
       </a-card>
-    </a-affix>
+    </div>
 
     <a-alert
       v-if="!hasListApi"
@@ -140,9 +123,10 @@
       :description="listLoadWarning" />
 
     <template v-else-if="detailId">
-      <resource-layout>
+      <resource-layout viewport-scroll>
         <template #left>
           <dr-resource-info-card
+            viewport-scroll
             resourceType="plan"
             :resource="detailPlan"
             :title="detailPlan.name || detailPlan.id || '-'"
@@ -154,7 +138,7 @@
 
         <template #right>
           <a-card
-            class="spin-content"
+            class="spin-content resource-content-card"
             :loading="loading"
             :bordered="true"
             style="width: 100%"
@@ -167,6 +151,8 @@
               :message="$t('message.dr.plan.detail.fallback')"
               :description="detailLoadWarning" />
             <a-tabs
+              class="workspace-tabset"
+              v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
               :tabPosition="resourceTabPosition"
               :style="{ width: '100%', marginTop: resourceTabPosition === 'top' ? '-12px' : '0' }"
               :activeKey="activeTab"
@@ -212,7 +198,7 @@
     </template>
 
     <template v-else>
-      <div class="row-element" @contextmenu="openListContextMenu">
+      <div class="row-element workspace-list">
         <section v-if="trackedGroupRun.id" class="cross-dr-group-run-panel">
           <div class="cross-dr-group-run-panel__header">
             <div>
@@ -275,7 +261,9 @@
             </a-table-column>
           </a-table>
         </section>
-        <a-table
+        <mold-list-table
+          viewport-scroll
+          :scope="normalizedPage + ':' + pageSize + ':' + $route.fullPath"
           class="cross-dr-standard-table"
           size="middle"
           :columns="tableColumns"
@@ -283,7 +271,10 @@
           :rowKey="record => record.id"
           :loading="loading"
           :pagination="false"
-          :rowSelection="listRowSelection">
+          :rowSelection="listRowSelection"
+          :multiple="'startDrProtectionGroupAction' in $store.getters.apis"
+          external-context
+          @row-context="openListContextMenu">
           <template #customFilterDropdown>
             <div style="padding: 8px" class="filter-dropdown">
               <a-menu>
@@ -325,7 +316,7 @@
               </span>
             </template>
           </template>
-        </a-table>
+        </mold-list-table>
         <a-pagination
           class="row-element"
           style="margin-top: 10px"
@@ -338,7 +329,7 @@
           @change="changePage"
           @showSizeChange="changePageSize"
           showSizeChanger
-          showQuickJumper>
+          :showQuickJumper="listTotal > 0">
           <template #buildOptionText="props">
             <span>{{ props.value }} / {{ $t('label.page') }}</span>
           </template>
@@ -1188,6 +1179,8 @@
 </template>
 
 <script>
+import scrollActivity, { tabScrollSelector } from '@/utils/scrollActivity'
+import MoldListTable from '@/components/view/MoldListTable'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrCheckpointManager from '@/components/dr/DrCheckpointManager.vue'
 import { h } from 'vue'
@@ -1219,7 +1212,9 @@ import { ApartmentOutlined, BranchesOutlined, ClockCircleOutlined, DesktopOutlin
 
 export default {
   name: 'DrPlanList',
+  directives: { scrollActivity },
   components: {
+    MoldListTable,
     DrCheckpointManager,
     ActionButton,
     Breadcrumb,
@@ -1353,6 +1348,7 @@ export default {
     }
   },
   computed: {
+    tabScrollSelector () { return tabScrollSelector },
     targetSizingFields () {
       if (!this.directionUsesKvmTarget || !this.createForm.targetcomputeref) return []
       const compute = this.findOptionByValue(this.targetComputeOptions, this.createForm.targetcomputeref)
@@ -3641,21 +3637,13 @@ export default {
       this.contextMenuPosition = { x: event.clientX, y: event.clientY }
       this.contextMenuVisible = true
     },
-    openListContextMenu (event) {
-      const rowElement = event.target.closest('tr.ant-table-row')
-      if (!rowElement) {
-        this.closeContextMenu()
-        return
-      }
-      if (this.selectedRowKeys.length > 1) {
+    openListContextMenu ({ event, record, keys, position }) {
+      if (keys.length > 1) {
         this.openMultiplePlanContextMenu(event)
-        return
+      } else {
+        this.openPlanContextMenu(event, record)
       }
-      const rowKey = rowElement.getAttribute('data-row-key')
-      const plan = this.pagedPlans.find(item => String(item.id) === String(rowKey))
-      if (plan) {
-        this.openPlanContextMenu(event, plan)
-      }
+      this.contextMenuPosition = position
     },
     runContextMenuAction (action, plan) {
       if (action?.contextAction === 'openProtectionGroup') {

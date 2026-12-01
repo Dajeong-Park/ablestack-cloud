@@ -17,6 +17,7 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import com.cloud.agent.api.AblestackN2KConvertInstanceCommand;
+import com.cloud.agent.api.AblestackSourceGuestCredentials;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.NfsTO;
@@ -39,6 +40,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @ResourceWrapper(handles = AblestackN2KConvertInstanceCommand.class)
@@ -110,6 +112,10 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
             return new Answer(cmd, false, "ablestack_n2k run currently supports sourceApi=v3 for Cloud-managed execution");
         }
 
+        if (cmd.isResume() && !Files.isRegularFile(Path.of(cmd.getWorkdir(), "manifest.json"))) {
+            return new Answer(cmd, false, "Cannot resume ablestack_n2k without its existing migration manifest");
+        }
+
         final long timeout = (long) cmd.getWait() * 1000;
         final KVMStoragePoolManager storagePoolMgr = serverResource.getStoragePoolMgr();
         final KVMStoragePool targetStoragePool = getTargetStoragePool(cmd.getTargetStorageLocation(), storagePoolMgr);
@@ -122,9 +128,8 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
             Path cloudCredentialFile = createN2KCloudCredentialFile(cmd, targetProvider);
             Script script = new Script("ablestack_n2k", timeout, logger);
             script.add("--workdir", cmd.getWorkdir());
-            if (cmd.isResume()) {
-                script.add("--resume");
-            }
+            // The CLI's global --resume only prints a plan. Run resumes completed
+            // steps from the existing manifest when given the same work directory.
             script.add("run");
             if (background) {
                 script.add("--background");
@@ -134,7 +139,10 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
             script.add("--cred-file", credentialFile.toString());
             script.add("--insecure", cmd.isInsecure() ? "1" : "0");
             script.add("--split", StringUtils.defaultIfBlank(cmd.getSplitMode(), "phase1"));
-            script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            script.add("--shutdown", cmd.isRegistrationOnly() && cmd.isKeepSourceVmRunning() ? "none" : DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            if (cmd.isRegistrationOnly()) {
+                script.add("--mold-register-only");
+            }
             script.add("--source-api", "v3");
             if (cmd.getRetentionSeconds() != null && cmd.getRetentionSeconds() > 0) {
                 script.add("--retention-seconds", String.valueOf(cmd.getRetentionSeconds()));
@@ -150,7 +158,7 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
                 script.add("--target-map-json", cmd.getTargetMapJson());
             }
             if (StringUtils.equals(targetProvider, CLOUD_TARGET_PROVIDER)) {
-                script.add(cmd.isStartTargetVm() ? "--start" : "--apply");
+                script.add(!cmd.isRegistrationOnly() && cmd.isStartTargetVm() ? "--start" : "--apply");
                 script.add("--cloud-cred-file", cloudCredentialFile.toString());
                 addIfNotBlank(script, "--cloud-zone-id", cmd.getCloudZoneId());
                 addIfNotBlank(script, "--cloud-service-offering-id", cmd.getCloudServiceOfferingId());
@@ -168,7 +176,11 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
 
             String logPrefix = String.format("(%s) ablestack_n2k run progress", cmd.getVmName());
             OutputInterpreter outputLogger = new CapturingLineByLineOutputLogger(logPrefix);
-            String result = script.execute(outputLogger);
+            AblestackSourceGuestCredentials guestCredentials = cmd.getSourceGuestCredentials();
+            Map<String, String> environment = guestCredentials == null ? new java.util.HashMap<>()
+                    : new java.util.HashMap<>(guestCredentials.toEnvironment("N2K"));
+            applySourceCertificate(cmd.getSourceCertificate(), cmd.getWorkdir(), environment);
+            String result = environment.isEmpty() ? script.execute(outputLogger) : script.execute(outputLogger, environment);
             int exitValue = script.getExitValue();
             if (exitValue != 0) {
                 return new Answer(cmd, false, StringUtils.defaultIfBlank(result,
@@ -282,4 +294,15 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
         }
     }
 
+
+    private void applySourceCertificate(String pem, String workdir, Map<String, String> environment) throws IOException {
+        if (pem == null) return;
+        Path certificate = Path.of(workdir, "source-ca.pem");
+        Files.writeString(certificate, pem);
+        Files.setPosixFilePermissions(certificate, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        environment.put("GOVC_TLS_CA_CERTS", certificate.toString());
+        environment.put("SSL_CERT_FILE", certificate.toString());
+        environment.put("REQUESTS_CA_BUNDLE", certificate.toString());
+        environment.put("CURL_CA_BUNDLE", certificate.toString());
+    }
 }

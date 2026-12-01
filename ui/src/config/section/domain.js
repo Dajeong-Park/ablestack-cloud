@@ -65,18 +65,13 @@ export default {
       component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
     },
     {
-      name: 'limits',
-      show: (record, route, user) => { return ['Admin', 'DomainAdmin'].includes(user.roletype) },
-      component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceCountUsage.vue')))
-    },
-    {
       name: 'limits.configure',
-      show: (record, route, user) => { return ['Admin'].includes(user.roletype) || (['DomainAdmin'].includes(user.roletype) && record.id !== user.domainid) },
+      show: (record, route, user) => ['Admin', 'DomainAdmin'].includes(user.roletype),
       component: shallowRef(defineAsyncComponent(() => import('@/components/view/ResourceLimitTab.vue')))
     },
     {
       name: 'settings',
-      component: shallowRef(defineAsyncComponent(() => import('@/components/view/SettingsTab.vue'))),
+      component: shallowRef(defineAsyncComponent(() => import('@/views/setting/ScopedSettingsTab.vue'))),
       show: () => { return 'listConfigurations' in store.getters.apis }
     },
     {
@@ -113,14 +108,26 @@ export default {
       dataView: true,
       args: (record) => {
         var fields = ['networkdomain']
-        if (record.name !== 'ROOT') {
+        if (record.level > 0) {
           fields.unshift('name')
         }
         return fields
       },
       show: (record, store) => {
         return ['Admin'].includes(store.userInfo.roletype) ||
-          ['DomainAdmin'].includes(store.userInfo.roletype) && record.domainid !== store.userInfo.domainid
+          ['DomainAdmin'].includes(store.userInfo.roletype) && record.id !== store.userInfo.domainid
+      }
+    },
+    {
+      api: 'moveDomain',
+      icon: 'BranchesOutlined',
+      label: 'label.domain.move',
+      listView: true,
+      dataView: true,
+      show: (record, store) => record.level > 0 && store.userInfo.roletype === 'Admin',
+      args: ['domainid', 'parentdomainid'],
+      mapping: {
+        domainid: { value: record => record.id }
       }
     },
     {
@@ -144,13 +151,16 @@ export default {
       docHelp: 'adminguide/accounts.html#using-an-ldap-server-for-user-authentication',
       listView: true,
       dataView: true,
+      show: record => record.domainLdap?.configured === true && record.domainLdap.linked === false,
       args: ['type', 'domainid', 'ldapdomain', 'accounttype', 'admin'],
       mapping: {
         type: {
-          options: ['GROUP', 'OU']
+          options: ['GROUP', 'OU'],
+          labels: ['label.domain.ldap.group', 'label.domain.ldap.ou']
         },
         accounttype: {
-          options: ['0', '2']
+          options: ['0', '2'],
+          labels: ['label.user', 'label.domain.ldap.domainadmin']
         },
         domainid: {
           value: (record) => { return record.id }
@@ -161,6 +171,7 @@ export default {
       api: 'unlinkDomainFromLdap',
       icon: 'ArrowsAltOutlined',
       label: 'label.unlink.domain.from.ldap',
+      show: record => record.domainLdap?.linked === true,
       docHelp: 'adminguide/accounts.html#using-an-ldap-server-for-user-authentication',
       listView: true,
       dataView: true,
@@ -178,8 +189,8 @@ export default {
       listView: true,
       dataView: true,
       show: (record, store) => {
-        return ['Admin'].includes(store.userInfo.roletype) && record.level !== 0 ||
-          ['DomainAdmin'].includes(store.userInfo.roletype) && record.domainid !== store.userInfo.domainid
+        return record.level > 0 && (['Admin'].includes(store.userInfo.roletype) ||
+          ['DomainAdmin'].includes(store.userInfo.roletype) && record.id !== store.userInfo.domainid)
       },
       args: ['cleanup']
     }

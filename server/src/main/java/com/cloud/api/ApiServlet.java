@@ -90,6 +90,7 @@ public class ApiServlet extends HttpServlet {
     public static final Pattern GET_REQUEST_COMMANDS = Pattern.compile("^(get|list|query|find)(\\w+)+$");
     private static final HashSet<String> POST_REQUESTS_TO_DISABLE_LOGGING = new HashSet<>(Set.of(
             "login",
+            "createhsmprofile",
             "oauthlogin",
             "createaccount",
             "createuser",
@@ -238,11 +239,14 @@ public class ApiServlet extends HttpServlet {
         // logging the request start and end in management log for easy debugging
         String reqStr = "";
         boolean bucketCredentialCommand = command != null && BUCKET_CREDENTIAL_COMMANDS.contains(command.toLowerCase(java.util.Locale.ROOT));
-        String cleanQueryString = bucketCredentialCommand ? command : StringUtils.cleanString(req.getQueryString());
-        if (bucketCredentialCommand) {
+        String cleanQueryString = safeQueryForLog(command, req.getQueryString());
+        boolean migrationCredentialCommand = isMigrationCredentialCommand(command);
+        boolean hasGuestPassword = params.keySet().stream().anyMatch("sourceguestpassword"::equalsIgnoreCase);
+        boolean guestCredentialInQuery = migrationCredentialCommand && hasGuestPassword && hasGuestCredentialsInQuery(req.getQueryString());
+        if (bucketCredentialCommand || (migrationCredentialCommand && hasGuestPassword)) {
             resp.setHeader("Cache-Control", "no-store, private, max-age=0");
             resp.setHeader("Pragma", "no-cache");
-            if (!"POST".equalsIgnoreCase(req.getMethod())) {
+            if (!"POST".equalsIgnoreCase(req.getMethod()) || guestCredentialInQuery) {
                 String type = params.containsKey(ApiConstants.RESPONSE) ? (String)params.get(ApiConstants.RESPONSE)[0] : responseType;
                 String error = apiServer.getSerializedApiError(new ServerApiException(ApiErrorCode.BAD_REQUEST, "Use POST for credential operations"), params, type);
                 HttpUtils.writeHttpResponse(resp, error, HttpServletResponse.SC_BAD_REQUEST, type, ApiServer.JSONContentType.value());
@@ -252,7 +256,7 @@ public class ApiServlet extends HttpServlet {
         if (LOGGER.isDebugEnabled()) {
             reqStr = auditTrailSb.toString() + " " + cleanQueryString;
             if (req.getMethod().equalsIgnoreCase("POST") && org.apache.commons.lang3.StringUtils.isNotBlank(command)) {
-                if (!bucketCredentialCommand && !POST_REQUESTS_TO_DISABLE_LOGGING.contains(command.toLowerCase()) && !reqParams.containsKey(ApiConstants.USER_DATA)) {
+                if (!bucketCredentialCommand && !migrationCredentialCommand && !POST_REQUESTS_TO_DISABLE_LOGGING.contains(command.toLowerCase()) && !reqParams.containsKey(ApiConstants.USER_DATA)) {
                     String cleanParamsString = getCleanParamsString(reqParams);
                     if (org.apache.commons.lang3.StringUtils.isNotBlank(cleanParamsString)) {
                         reqStr += "\n" + cleanParamsString;
@@ -761,6 +765,36 @@ public class ApiServlet extends HttpServlet {
         return null;
     }
 
+    private static boolean hasGuestCredentialsInQuery(String query) {
+        if (query == null) {
+            return false;
+        }
+        for (String part : query.split("&")) {
+            String key = part.split("=", 2)[0];
+            try {
+                if ("sourceguestpassword".equalsIgnoreCase(java.net.URLDecoder.decode(key, java.nio.charset.StandardCharsets.UTF_8))) {
+                    return true;
+                }
+            } catch (IllegalArgumentException e) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isMigrationCredentialCommand(String command) {
+        return "importUnmanagedInstanceForAblestackV2K".equalsIgnoreCase(command)
+                || "importUnmanagedInstanceForAblestackN2K".equalsIgnoreCase(command);
+    }
+
+    static String safeQueryForLog(String command, String query) {
+        if (command != null && ("createHSMProfile".equalsIgnoreCase(command) || isMigrationCredentialCommand(command)
+                || BUCKET_CREDENTIAL_COMMANDS.contains(command.toLowerCase(java.util.Locale.ROOT)))) {
+            return command;
+        }
+        return StringUtils.cleanString(query);
+    }
+
     private String getCleanParamsString(Map<String, String[]> reqParams) {
         if (MapUtils.isEmpty(reqParams)) {
             return "";
@@ -775,7 +809,8 @@ public class ApiServlet extends HttpServlet {
             cleanParamsString.append(reqParam.getKey());
             cleanParamsString.append("=");
 
-            if (reqParam.getKey().toLowerCase().contains("password")
+            if (ApiSensitiveParamUtils.isSensitiveParameter(reqParam.getKey())
+                    || reqParam.getKey().toLowerCase().contains("password")
                     || reqParam.getKey().toLowerCase().contains("privatekey")
                     || reqParam.getKey().toLowerCase().contains("accesskey")
                     || reqParam.getKey().toLowerCase().contains("secretkey")) {

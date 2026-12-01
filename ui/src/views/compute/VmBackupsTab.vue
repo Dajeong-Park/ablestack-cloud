@@ -31,7 +31,7 @@
     </a-alert>
     <a-alert v-if="listRefreshFailed" class="backup-alert" type="warning" show-icon :message="$t('message.list.refresh.stale')" />
     <a-alert v-if="pending || unknown" class="backup-alert" :type="unknown ? 'warning' : 'info'" show-icon :message="$t(unknown ? 'message.job.result.unknown' : 'message.vmbackup.busy')" />
-    <a-table :columns="columns" :data-source="rows" row-key="id" :loading="loading" :pagination="false" :scroll="{ x: 900 }" size="small">
+    <detail-tab-table :columns="columns" :data-source="rows" row-key="id" :loading="loading" :pagination="false" :scroll="{ x: 900 }" size="small">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'name'"><router-link :to="'/backup/' + record.id">{{ record.name || record.id }}</router-link><small v-if="provider(record) === 'kboss'" class="backup-secondary">{{ $t('label.compressionstatus') }}: {{ record.compressionstatus || '—' }} · {{ $t('label.validationstatus') }}: {{ record.validationstatus || '—' }}</small></template>
         <template v-else-if="column.key === 'status'"><backup-progress :record="record" :statusText="record.status" @capabilities-change="record.capabilities = $event" @cancellation-change="record.backupcancellationpending = $event" @restore-finished="record.restoreoperationpending = false; record.restorejobstate = $event" /></template>
@@ -48,8 +48,8 @@
           </div>
         </template>
       </template>
-    </a-table>
-    <a-pagination v-model:current="page" v-model:pageSize="pageSize" :total="total" :show-size-changer="true" class="backup-pagination" @change="fetchData" />
+    </detail-tab-table>
+    <detail-tab-pagination v-model:current="page" v-model:pageSize="pageSize" :total="total" :show-size-changer="true" class="backup-pagination" @change="fetchData" />
     <a-modal :visible="!!selected" :title="$t(selectedAction.label || '')" :footer="null" :width="modalWidth" :mask-closable="false" @cancel="closeAction">
       <div v-if="selected" class="backup-dialog">
         <component v-if="selectedAction.component" :is="modalComponent" :resource="selected" @close-action="closeAction" @refresh="refresh" />
@@ -86,7 +86,7 @@ import { isAblestackOriginalVmUnavailable, isKbossBackupProvider } from '@/utils
 import BackupProgress from '@/components/view/BackupProgress'
 
 const vmApis = ['createBackup', 'assignVirtualMachineToBackupOffering', 'removeVirtualMachineFromBackupOffering', 'createBackupSchedule', 'finishBackupChain']
-const rowApis = ['restoreVolumeFromBackupAndAttachToVM', 'createVMFromBackup', 'deleteBackup', 'cancelBackupStagingJob', 'getBackupStagingInfo']
+const rowApis = ['restoreVolumeFromBackupAndAttachToVM', 'createVMFromBackup', 'deleteBackup', 'cancelBackupStagingJob', 'getBackupImageInfo', 'getBackupStagingInfo']
 const activeStates = ['Allocated', 'Queued', 'BackingUp', 'ReadyForImageTransfer', 'FinalizingImageTransfer', 'Restoring']
 export default {
   name: 'VmBackupsTab',
@@ -101,7 +101,7 @@ export default {
     supportsQuickRestore () { return isKbossBackupProvider({ provider: this.provider(this.selected) }) },
     selectedAction () { return this.definition(this.actionApi) || {} },
     modalComponent () { return unref(this.selectedAction.component) },
-    modalWidth () { return this.actionApi === 'createVMFromBackup' ? '90%' : this.actionApi === 'getBackupStagingInfo' ? 1200 : 680 },
+    modalWidth () { return this.actionApi === 'createVMFromBackup' ? '90%' : ['getBackupImageInfo', 'getBackupStagingInfo'].includes(this.actionApi) ? 1200 : 680 },
     settings () { return vmApis.filter(api => api !== 'createBackup' && this.visible(api)).map(this.definition) },
     columns () { return ['name', 'status', 'size', 'type', 'created', 'actions'].map(key => ({ key, dataIndex: key, title: this.$t(key === 'size' ? 'label.vmbackup.sizes' : key === 'type' ? 'label.vmbackup.types' : 'label.' + key), ...(key === 'actions' ? { width: 165, fixed: 'right' } : {}) })) }
   },
@@ -130,7 +130,7 @@ export default {
       return !!action && this.allowed(api) && (!action.show || !!action.show(this.context(row), this.$store.getters))
     },
     disabled (api, row = this.resource) {
-      if (['cancelBackupStagingJob', 'getBackupStagingInfo'].includes(api)) return !this.visible(api, row) || this.opening || this.submitting
+      if (['cancelBackupStagingJob', 'getBackupImageInfo', 'getBackupStagingInfo'].includes(api)) return !this.visible(api, row) || this.opening || this.submitting
       if (['restoreBackup', 'restoreVolumeFromBackupAndAttachToVM', 'createVMFromBackup'].includes(api) && row.restoreavailable === false) return true
       const action = this.definition(api)
       return !this.visible(api, row) || this.opening || this.submitting || this.pending || this.unknown || this.rows.some(item => activeStates.includes(item.status)) || this.resource.hostcontrolstate === 'Offline' || !!action?.disabled?.(this.context(row), this.$store.getters, [])

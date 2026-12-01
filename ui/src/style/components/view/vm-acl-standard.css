@@ -1,0 +1,46 @@
+/* Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file for ownership.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * http://www.apache.org/licenses/LICENSE-2.0
+ */
+
+.vm-acl-standard :deep(.ant-tabs-tab-active > .ant-tabs-tab-btn) {
+  color: var(--ui-link) !important;
+}
+
+.vm-acl-standard :deep(.ant-tabs-tab-btn:focus-visible),
+.acl-page :deep(.acl-resource a:focus-visible) {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+.acl-page .breadcrumb-card :deep(.breadcrumb-toolbar-row) {
+  min-block-size: 32px;
+}
+
+.vpn-user-selection-count { white-space: nowrap; }
+
+.acl-page :deep(.acl-resource .ant-col),
+.acl-page :deep(.acl-resource .ant-tabs-content-holder),
+.acl-page :deep(.acl-resource .ant-tabs-tabpane),
+.acl-page :deep(.acl-resource .card-content) { min-width: 0; }
+.acl-page :deep(.acl-resource .resource-details__name .name),
+.acl-page :deep(.acl-resource .resource-detail-item__details),
+.acl-page :deep(.acl-resource .acl-details-id) { overflow-wrap: anywhere; }
+.acl-page :deep(.acl-resource .tags:has(.acl-scope-value)),
+.acl-page :deep(.acl-resource .acl-details-id) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.acl-action-context {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-bg-elevated);
+}
+.acl-action-context dd { margin: 0; overflow-wrap: anywhere; }

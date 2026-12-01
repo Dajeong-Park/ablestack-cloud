@@ -82,6 +82,7 @@ function generateRouterMap (section) {
           icon: child.icon,
           docHelp: vueProps.$applyDocHelpMappings(child.docHelp),
           permission: child.permission,
+          permissionAny: child.permissionAny,
           resourceType: child.resourceType,
           filters: child.filters,
           defaultFilter: child.defaultFilter,
@@ -109,6 +110,7 @@ function generateRouterMap (section) {
               icon: child.icon,
               docHelp: vueProps.$applyDocHelpMappings(child.docHelp),
               permission: child.permission,
+              permissionAny: child.permissionAny,
               resourceType: child.resourceType,
               params: child.params ? child.params : {},
               details: child.details,
@@ -123,7 +125,7 @@ function generateRouterMap (section) {
       }
       if (child.actions) {
         child.actions.forEach(function (action) {
-          if (!action.component || !action.api) {
+          if (!action.component || !action.api || action.popupOnly) {
             return
           }
           map.children.push({
@@ -282,7 +284,7 @@ export function asyncRouterMap () {
     ]
   },
   {
-    path: '/:catchAll(.*)', redirect: '/dashboard', hidden: true
+    path: '/:catchAll(.*)', name: 'authenticated-fallback', redirect: '/dashboard', hidden: true
   }]
 
   const plugins = vueProps.$config.plugins

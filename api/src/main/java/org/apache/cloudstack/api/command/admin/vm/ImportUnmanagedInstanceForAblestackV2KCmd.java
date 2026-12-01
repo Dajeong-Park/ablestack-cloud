@@ -38,9 +38,30 @@ import org.apache.commons.lang3.StringUtils;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.19.0")
-public class ImportUnmanagedInstanceForAblestackV2KCmd extends ImportVmCmd {
+public class ImportUnmanagedInstanceForAblestackV2KCmd extends AblestackMigrationImportCmd {
+
+    @Override
+    public String getCredentialProvider() { return "vmware"; }
 
     private static final String DEFAULT_SPLIT_MODE = "phase1";
+    public static final String GUEST_CONFIGURATION_MODE = "guestconfigurationmode";
+    public static final String KEEP_SOURCE_VM_RUNNING = "keepsourcevmrunning";
+
+    @Parameter(name = GUEST_CONFIGURATION_MODE, type = CommandType.STRING,
+            description = "Guest configuration mode: preserve (default), or registeronly to register a stopped VM without guest verification")
+    private String guestConfigurationMode;
+
+    public String getGuestConfigurationMode() {
+        return guestConfigurationMode;
+    }
+
+    @Parameter(name = KEEP_SOURCE_VM_RUNNING, type = CommandType.BOOLEAN,
+            description = "Keep the VMware source power state unchanged when importing a disk snapshot in registeronly mode")
+    private Boolean keepSourceVmRunning;
+
+    public Boolean getKeepSourceVmRunning() {
+        return keepSourceVmRunning;
+    }
 
     @Parameter(name = "split",
             type = CommandType.STRING,

@@ -24,6 +24,8 @@ import {
   ACCESS_TOKEN
 } from '@/store/mutation-types'
 
+const webhookSecretResponseApis = new Set(['listWebhooks', 'createWebhook', 'updateWebhook'])
+
 const getAPICommandsRegex = /^(get|list|query|find)\w+$/i
 const additionalGetAPICommandsList = [
   'isaccountallowedtocreateofferingswithtags',
@@ -46,8 +48,9 @@ function hasSessionKey () {
   return !!getSessionKey()
 }
 
-export function getAPI (command, args = {}, { optionalDiscovery = false, timeout, backgroundJob = false, preserveOnFailure = false } = {}) {
+export function getAPI (command, args = {}, { optionalDiscovery = false, timeout, backgroundJob = false, preserveOnFailure = false, signal, readScope } = {}) {
   args.command = command
+  if (webhookSecretResponseApis.has(command)) args.redactsecretkey = true
   args.response = 'json'
 
   const sessionkey = getSessionKey()
@@ -63,6 +66,8 @@ export function getAPI (command, args = {}, { optionalDiscovery = false, timeout
     method: 'GET',
     ...(optionalDiscovery ? { optionalDiscovery: true, timeout: 15000 } : {}),
     ...(timeout ? { timeout } : {}),
+    ...(signal ? { signal } : {}),
+    ...(readScope ? { readScope } : {}),
     ...(backgroundJob ? { backgroundJob: true } : {}),
     ...(preserveOnFailure || command === 'listVMSnapshot' ? { preserveOnFailure: true } : {})
   })
@@ -77,11 +82,12 @@ export function appendApiData (params, data = {}) {
   return params
 }
 
-export function postAPI (command, data = {}, { preserveOnFailure = false, timeout, backgroundJob = false } = {}) {
+export function postAPI (command, data = {}, { preserveOnFailure = false, timeout, backgroundJob = false, readScope } = {}) {
   const params = new URLSearchParams()
   params.append('command', command)
   params.append('response', 'json')
   appendApiData(params, data)
+  if (webhookSecretResponseApis.has(command)) params.set('redactsecretkey', 'true')
 
   const sessionkey = getSessionKey()
   if (sessionkey && !params.has('sessionkey')) {
@@ -90,6 +96,7 @@ export function postAPI (command, data = {}, { preserveOnFailure = false, timeou
   return axios({
     url: '/',
     method: 'POST',
+    ...(readScope ? { readScope } : {}),
     ...(timeout ? { timeout } : {}),
     ...(backgroundJob ? { backgroundJob: true } : {}),
     ...((preserveOnFailure || ['createVMSnapshot', 'revertToVMSnapshot', 'deleteVMSnapshot', 'createSnapshotFromVMSnapshot'].includes(command) ||

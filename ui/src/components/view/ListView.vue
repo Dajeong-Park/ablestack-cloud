@@ -16,23 +16,35 @@
 // under the License.
 
 <template>
-  <div class="list-view-table-wrapper" :class="{ 'autoscale-list': $route.name === 'autoscalevmgroup', 'snapshot-list-table': $route.name === 'snapshot', 'snapshot-policy-list-table': $route.name === 'snapshotpolicy' }" @contextmenu="handleGlobalContextMenu">
+  <div
+    ref="tableViewport"
+    class="list-view-table-wrapper"
+    v-scroll-activity="scrollInViewport && { selector: tableScrollSelector, label: scrollRegionLabel || $t($route.meta?.title || 'label.items'), scope: viewportScope ?? detailTabScope }"
+    :class="{ 'kms-table': kmsTable, 'autoscale-list': $route.name === 'autoscalevmgroup', 'snapshot-list-table': $route.name === 'snapshot', 'snapshot-policy-list-table': $route.name === 'snapshotpolicy', 'kubernetes-iso-list-table': isKubernetesIsoMainList, 'usage-records-list-table': isUsageList, 'vm-list-table': isVmMainList, 'mold-list-table': standardTable, 'workspace-table': scrollInViewport, 'detail-tab-table': detailTab && scrollInViewport }"
+    :tabindex="scrollRegionLabel && !scrollInViewport ? 0 : undefined"
+    :role="scrollRegionLabel && !scrollInViewport ? 'region' : undefined"
+    :aria-label="scrollInViewport ? undefined : scrollRegionLabel"
+    @keydown="scrollWideTable"
+    @contextmenu="handleGlobalContextMenu">
     <a-table
       size="middle"
       :loading="loading"
-      :locale="emptyText ? { emptyText } : undefined"
-      :columns="isOrderUpdatable() ? columns : columns.filter(x => x.dataIndex !== 'order')"
+      :columns="tableColumns"
       :dataSource="items"
-      :scroll="tableScroll || ($route.name === 'snapshot' ? { x: 1400 } : ['autoscalevmgroup', 'affinitygroup'].includes($route.name) ? { x: 980 } : undefined)"
+      :tableLayout="standardTable || isIsoMainList || $route.meta?.name === 'ldapsetting' || scrollRegionLabel ? 'fixed' : undefined"
+      :scroll="standardTable ? standardTableScroll : vmTableScroll || kmsTableScroll || tableScroll || systemOfferingTableScroll || kubernetesIsoTableScroll || isoTableScroll || templateTableScroll || (isRuntimeCatalogList ? { x: 850 } : $route.name === 'snapshot' ? { x: 1400 } : ['autoscalevmgroup', 'affinitygroup'].includes($route.name) ? { x: 980 } : undefined)"
       :rowKey="listRowKey"
       :pagination="false"
-      :rowSelection="explicitlyAllowRowSelection || enableGroupAction() || $route.name === 'event' ? {selectedRowKeys: selectedRowKeys, onChange: onSelectChange, getCheckboxProps: record => ({ disabled: selectionDisabled(record) }), columnWidth: 30} : null"
+      :rowSelection="tableSelection"
       :rowClassName="getRowClassName"
-      :customRow="snapshotRowEvents"
+      :customRow="rowEvents"
       @change="handleTableChange"
       @resizeColumn="handleResizeColumn"
       :style="{ 'overflow-y': this.$route.name === 'usage' ? 'hidden' : 'auto' }"
     >
+    <template v-if="emptyText" #emptyText>
+      <Empty :description="emptyText" :image="emptyTableImage" />
+    </template>
     <template #customFilterDropdown>
       <div
         style="padding: 8px"
@@ -53,8 +65,91 @@
         </a-menu>
       </div>
     </template>
+    <template v-if="standardTable || isIsoMainList || isKubernetesIsoMainList || kmsTable || isUsageList" #headerCell="{ column }">
+      <a-popover v-if="isKubernetesIsoMainList && column.key === 'filtercolumn'" :visible="columnPickerVisible" @update:visible="columnPickerVisibility" trigger="click" placement="bottomRight">
+        <template #content>
+          <div ref="columnPickerContent" @vue:mounted="columnPickerContentMounted" class="kubernetes-iso-column-picker" role="group" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker">
+            <a-checkbox v-for="key in columnKeys" :key="getColumnKey(key)" :checked="selectedColumns.includes(getColumnKey(key))" @change="updateSelectedColumns(key)">{{ $t('label.' + String(getColumnTitle(key)).toLowerCase()) }}</a-checkbox>
+          </div>
+        </template>
+        <a-button ref="columnPickerTrigger" type="text" size="small" class="kubernetes-iso-columns-trigger" :aria-expanded="columnPickerVisible" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker"><filter-outlined /></a-button>
+      </a-popover>
+      <keyboard-tooltip v-else-if="isKubernetesIsoMainList && typeof column.title === 'string' && column.title" :title="column.title"><span tabindex="0" class="kubernetes-iso-header-text">{{ column.title }}</span></keyboard-tooltip>
+      <TableOverflowText v-else-if="isUsageList || (kmsTable && column.key !== 'filtercolumn')" :text="column.title" />
+      <TableOverflowText v-else-if="isVmMainList && typeof column.title === 'string' && column.title" :text="column.title" />
+      <a-tooltip v-else-if="isIsoMainList && column.sorter" :title="$t('message.iso.search.sort.page')" :trigger="['hover', 'focus']"><span tabindex="0">{{ column.title }}</span></a-tooltip>
+      <TableOverflowText v-else-if="standardTable && typeof column.title === 'string' && column.title" :text="column.title" />
+      <span v-else>{{ column.title }}</span>
+    </template>
     <template #bodyCell="{ column, text, record }">
-      <span v-if="$route.name === 'snapshot' && column.key === 'copy'">{{ $t(record.copy?.role === 'Primary' ? 'label.primary.storage' : record.copy?.role === 'Image' ? 'label.secondary.storage' : 'label.unknown') }}</span>
+      <span v-if="isVmMainList && column.key === 'displayname'" class="vm-list-name">
+        <span class="vm-list-name-icon">
+          <resource-icon v-if="record.icon && record.icon.base64image" :image="record.icon.base64image" size="2x" />
+          <os-logo v-else :osId="record.ostypeid" :osName="record.ostypename || record.osdisplayname" :use-cache="isVmMainList" size="xl" />
+        </span>
+        <a-tooltip :title="vmDisplayName(record)" :trigger="['hover', 'focus']">
+          <router-link class="vm-display-name" :to="{ path: '/vm/' + record.id }">{{ vmDisplayName(record) }}</router-link>
+        </a-tooltip>
+      </span>
+      <TableOverflowText
+        v-else-if="isVmMainList && vmTextColumns.has(column.key)"
+        :text="text ?? ''"
+        :location="vmTextLocation(column.key, record)" />
+      <TableOverflowText v-else-if="isUsageList && column.key === 'usageid'" :text="text ?? ''">
+        <CopyLabel v-if="text != null && text !== ''" :label="String(text)" hide-tooltip />
+      </TableOverflowText>
+      <TableOverflowText
+        v-else-if="isUsageList && column.key !== 'usageActions'"
+        :text="usageCellText(column.key, text, record)"
+        :location="usageCellLocation(column.key, text, record)" />
+      <TableOverflowText v-else-if="kmsTable && column.key !== 'filtercolumn'" :text="kmsValue(column.key, text)" :location="kmsCellLink(column.key, record)">
+        <Status v-if="['enabled', 'state'].includes(column.key) && text != null" :text="String(text)" :display-label="kmsValue(column.key, text)" display-text />
+        <template v-else>{{ kmsValue(column.key, text) }}</template>
+      </TableOverflowText>
+      <TableOverflowText v-else-if="$route.meta?.name === 'oauthsetting' && ['description', 'clientid', 'redirecturi'].includes(column.key)" :text="text || '—'" />
+      <TableOverflowText v-else-if="isProjectMainList && column.key === 'displaytext'" :text="text || '—'" />
+      <TableOverflowText
+        v-else-if="isProjectMainList && column.key === 'domain'"
+        :text="text || record.domainid || '—'"
+        :location="record.domainid && $store.getters.apis.listDomains ? { path: '/domain/' + record.domainid, query: { tab: 'details' } } : null" />
+      <VpnUserValue v-else-if="$route.meta?.name === 'vpnuser' && ['state', 'owners'].includes(column.key)" :field="column.key" :resource="record" />
+      <AsnListCell v-else-if="$route.meta?.name === 'asnumbers' && column.key !== 'filtercolumn'" :record="record" :field="column.key" />
+      <IsoListCell v-else-if="isIsoMainList && ['name', 'state', 'ostypename', 'arch', 'account', 'project', 'size'].includes(column.key)" :record="record" :field="column.key" :detail-query="column.key === 'name' ? isoReturnQuery : null" />
+      <S2sGatewayValue v-else-if="$route.meta?.name === 's2svpn' && ['publicip','vpcname','account','domain','project'].includes(column.key)" :resource="record" :field="column.key" list />
+      <KubernetesIsoListCell v-else-if="isKubernetesIsoMainList && ['state', 'isostate', 'zonename', 'semanticversion', 'mincpunumber', 'minmemory', 'arch'].includes(column.key)" :resource="record" :field="column.key" />
+      <TableOverflowText
+        v-else-if="systemOfferingOrder && column.key === 'state'"
+        :text="systemOfferingValue('state', record, $t)">
+        <status :text="text || ''" :display-label="systemOfferingValue('state', record, $t)" :show-tooltip="false" display-text />
+      </TableOverflowText>
+      <TableOverflowText
+        v-else-if="systemOfferingOrder && ['systemvmtype', 'storagetype', 'offerha', 'cpunumber', 'cpuspeed', 'memory'].includes(column.key)"
+        :text="systemOfferingValue(column.key, record, $t)" />
+      <div v-else-if="systemOfferingOrder && column.key === 'name' && !resourcePath && record.id" class="system-offering-name-cell">
+        <TableOverflowText
+          :text="text || '—'"
+          :location="{ path: '/systemoffering/' + record.id, query: systemOfferingListQuery($route.query) }" />
+        <a-tag v-if="record.defaultuse" class="system-offering-default-tag">{{ $t('label.default') }}</a-tag>
+        <div class="system-offering-name-actions">
+          <QuickView
+            :actions="actions"
+            :resource="record"
+            :enabled="quickViewEnabled(actions, columns, column.key)"
+            @exec-action="$parent.execAction" />
+        </div>
+      </div>
+      <AclScopeValue v-else-if="column.key === 'vpcname' && isAclListRoute($route)" :resource="record" />
+      <a-tag v-else-if="column.key === 'fordisplay' && isAclListRoute($route) && typeof text === 'boolean'">
+        {{ $t(aclDisplayLabel(text)) }}
+      </a-tag>
+      <template v-else-if="$route.meta?.name === 'zone' && ['cputotal', 'memorytotal', 'cpumaxdeviation', 'memorymaxdeviation', 'gputotal', 'gpuused'].includes(column.key)">
+        {{ ['gputotal', 'gpuused'].includes(column.key) && zoneMetricText(record.gputotal) && Number(record.gputotal) === 0 ? $t('label.zone.capacity.unsupported') : zoneMetricText(text) || $t('label.unknown') }}
+      </template>
+      <template v-else>
+      <VpnPsk v-if="column.key === 'ipsecpsk' || column.dataIndex === 'ipsecpsk'" :value="text" masked-only />
+      <SharedFSCapacitySummary v-else-if="$route.name === 'sharedfs' && column.key === 'capacity'" :resource="record" mode="list" />
+      <SharedFSBootRecoverySummary v-else-if="$route.name === 'sharedfs' && column.key === 'bootrecovery'" :resource="record" mode="list" />
+      <span v-else-if="$route.name === 'snapshot' && column.key === 'copy'">{{ $t(record.copy?.role === 'Primary' ? 'label.primary.storage' : record.copy?.role === 'Image' ? 'label.secondary.storage' : 'label.unknown') }}</span>
       <span v-else-if="$route.name === 'snapshot' && column.key === 'datastorename'">{{ record.datastorename || $t('message.snapshot.search.store.unavailable') }}</span>
       <AffinityGroupPolicy v-else-if="$route.meta?.name === 'affinitygroup' && column.key === 'type'" :type="record.type" compact />
       <span v-else-if="$route.meta?.name === 'affinitygroup' && column.key === 'description'">{{ text || '—' }}</span>
@@ -80,8 +175,11 @@
           </span>
           <os-logo v-else :osId="record.ostypeid" :osName="record.osdisplayname" size="xl" />
         </span>
-        <span style="min-width: 120px">
+        <span
+          :class="{ 'mold-list-name-cell': standardTable, 'template-name-cell': (isTemplateMainList || isKubernetesIsoMainList) && record.id, 'project-list-name-cell': isProjectMainList }"
+          :style="{ minWidth: (isTemplateMainList || isKubernetesIsoMainList) && record.id ? 0 : '120px' }">
           <QuickView
+            v-if="$route.path !== '/extension' || resourcePath"
             style="margin-left: 5px"
             :actions="actions"
             :resource="record"
@@ -89,17 +187,21 @@
             @exec-action="$parent.execAction"
           />
           <span
-            v-if="$route.path.startsWith('/project')"
+            v-if="$route.meta?.name === 'project' && !resourcePath && record.id"
             style="margin-right: 5px"
           >
             <tooltip-button
               type="dashed"
               size="small"
               icon="LoginOutlined"
+              :tooltip="$t('label.project.enter.named', { name: record.name })"
               @onClick="changeProject(record)"
             />
           </span>
-          <span v-if="($route.name === 'kubernetes' || $showIcon()) && !['vm', 'vnfapp'].includes($route.path.split('/')[1])" style="margin-right: 5px">
+          <span
+            v-if="($route.name === 'kubernetes' || isKubernetesIsoMainList || $showIcon()) && !['vm', 'vnfapp'].includes($route.path.split('/')[1])"
+            :class="{ 'template-name-icon': (isTemplateMainList || isKubernetesIsoMainList) && record.id }"
+            style="margin-right: 5px">
             <resource-icon v-if="$showIcon() && record.icon && record.icon.base64image" :image="record.icon.base64image" size="2x"/>
             <os-logo v-else-if="record.ostypename || ['guestoscategory'].includes($route.path.split('/')[1])" :osName="record.ostypename || record.name" size="xl" />
             <render-icon v-else-if="typeof $route.meta.icon ==='string'" style="font-size: 16px;" :icon="$route.meta.icon"/>
@@ -107,6 +209,7 @@
           </span>
           <span
             v-else
+            :class="{ 'template-name-icon': (isTemplateMainList || isKubernetesIsoMainList) && record.id }"
             :style="{ 'margin-right': record.ostypename ? '5px' : '0' }"
           >
             <os-logo
@@ -115,7 +218,18 @@
               size="xl"
             />
           </span>
-          <span v-if="isSshKeyPairList">
+          <span v-if="isTemplateMainList && record.id" class="template-primary-name">
+            <a-tooltip :title="text" :trigger="['hover', 'focus']" placement="topLeft">
+              <router-link class="template-name-link" :to="{ path: '/template/' + record.id, query: templateReturnQuery }">{{ text }}</router-link>
+            </a-tooltip>
+            <router-link v-if="record.hasannotations" class="template-name-comment" :aria-label="$t('label.comments')" :to="{ path: '/template/' + record.id, query: { ...templateReturnQuery, tab: 'comments' } }"><message-filled size="small" /></router-link>
+          </span>
+          <span v-else-if="isKubernetesIsoMainList && record.id" class="template-primary-name">
+            <keyboard-tooltip :title="text" :trigger="['hover', 'focus']" placement="topLeft">
+              <router-link class="template-name-link" :to="{ path: '/kubernetesiso/' + record.id, query: kubernetesIsoReturnQuery }">{{ text }}</router-link>
+            </keyboard-tooltip>
+          </span>
+          <span v-else-if="isSshKeyPairList">
             <router-link :to="sshKeyPairLink(record)">{{ text }}</router-link>
             <router-link v-if="record.hasannotations" :to="sshKeyPairLink(record, 'comments')"><message-filled style="padding-left: 10px" size="small" /></router-link>
           </span>
@@ -123,7 +237,51 @@
             <router-link :to="cniDetailLink($route, record)">{{ text }}</router-link>
             <router-link v-if="record.hasannotations" :to="cniDetailLink($route, record, 'comments')"><message-filled style="padding-left: 10px" size="small" /></router-link>
           </span>
-          <span v-else-if="resourcePath && record.id" class="embedded-resource-name"><router-link :to="{ path: resourcePath === '/vm' ? createPathBasedOnVmType(record.vmtype, record.id) : resourcePath + '/' + record.id }">{{ text }}</router-link></span>
+          <span v-else-if="$route.meta?.name === 'vpncustomergateway' && record.id" class="vpn-customer-gateway-name">
+            <router-link :to="{ path: '/vpncustomergateway/' + record.id, query: $route.query }">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :aria-label="$t('label.comments')" :to="{ path: '/vpncustomergateway/' + record.id, query: { ...$route.query, tab: 'comments' } }"><message-filled /></router-link>
+            <a-tooltip v-if="record.excludedparameters || record.obsoleteparameters" :title="$t('message.vpn.customer.gateway.contains.excluded.obsolete.parameters')">
+              <warning-outlined :style="{ color: $config.theme['@warning-color'] }" />
+            </a-tooltip>
+          </span>
+          <span v-else-if="$route.meta?.name === 'guestnetwork' && record.id">
+            <router-link :to="networkDetailLocation($route, record)">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :to="networkDetailLocation($route, record, 'comments')"><message-filled style="padding-left: 10px" size="small" /></router-link>
+          </span>
+          <TableOverflowText v-else-if="$route.meta?.name === 'oauthsetting' && record.id" :text="text" :location="{ path: '/oauthsetting/' + record.id, query: oauthListQuery($route.query) }" />
+          <router-link v-else-if="isAclListRoute($route) && !resourcePath && record.id" :to="aclListDetailLocation($route, record, $store.getters)">{{ text }}</router-link>
+          <router-link v-else-if="$route.meta?.name === 'project' && !resourcePath && record.id" class="project-list-name-link" :title="text" :to="projectDetailLocation($route, record, $store.getters, $store.state?.user?.token)">{{ text }}</router-link>
+          <router-link v-else-if="$route.meta?.name === 'account' && !resourcePath && record.id" :title="text" :to="accountDetailLocation($route, record, $store.getters, $store.state?.user?.token)">{{ text }}</router-link>
+          <router-link v-else-if="$route.meta?.name === 'role' && !resourcePath && record.id" :title="text" :to="roleDetailLocation($route, record, $store.getters, $store.state?.user?.token)">{{ text }}</router-link>
+          <router-link v-else-if="kmsListRoute($route) && !resourcePath && record.id" :to="kmsDetailLocation($route, record, $store.getters, $store.state?.user?.token)">{{ text }}</router-link>
+          <router-link v-else-if="$route.path === '/webhook' && !resourcePath && record.id" :title="text" :to="{ path: '/webhook/' + record.id, query: webhookListDetailQuery($route.query) }">{{ text }}</router-link>
+          <router-link v-else-if="$route.path === '/extension' && !resourcePath && record.id" :to="{ path: '/extension/' + record.id, query: extensionListQuery($route.query) }">{{ text }}</router-link>
+          <span v-else-if="$route.path === '/imagestore' && !resourcePath && record.id">
+            <router-link :to="{ path: '/imagestore/' + record.id, query: secondaryStorageListQuery($route.query) }">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :aria-label="$t('label.comments')" :to="{ path: '/imagestore/' + record.id, query: { ...secondaryStorageListQuery($route.query), tab: 'comments' } }"><message-filled /></router-link>
+          </span>
+          <span v-else-if="$route.path === '/storagepool' && !resourcePath && record.id">
+            <router-link :to="{ path: '/storagepool/' + record.id, query: primaryStorageListQuery($route.query) }">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :aria-label="$t('label.comments')" :to="{ path: '/storagepool/' + record.id, query: { ...primaryStorageListQuery($route.query), tab: 'comments' } }"><message-filled /></router-link>
+          </span>
+          <span v-else-if="$route.path === '/cluster' && !resourcePath && record.id">
+            <router-link :to="{ path: '/cluster/' + record.id, query: clusterListQuery($route.query) }">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :aria-label="$t('label.comments')" :to="{ path: '/cluster/' + record.id, query: { ...clusterListQuery($route.query), tab: 'comments' } }"><message-filled /></router-link>
+          </span>
+          <span v-else-if="$route.path === '/host' && !resourcePath && record.id">
+            <router-link :to="{ path: '/host/' + record.id, query: hostListQuery($route.query) }">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :aria-label="$t('label.comments')" :to="{ path: '/host/' + record.id, query: { ...hostListQuery($route.query), tab: 'comments' } }"><message-filled /></router-link>
+          </span>
+          <span v-else-if="$route.path === '/zone' && !resourcePath && record.id">
+            <router-link :to="{ path: '/zone/' + record.id, query: zoneListQuery($route.query) }">{{ text }}</router-link>
+            <router-link v-if="record.hasannotations" :aria-label="$t('label.comments')" :to="{ path: '/zone/' + record.id, query: { ...zoneListQuery($route.query), tab: 'comments' } }"><message-filled /></router-link>
+          </span>
+          <router-link v-else-if="$route.path === '/dnsserver' && !resourcePath && record.id" :to="{ path: '/dnsserver/' + record.id, query: dnsServerListQuery($route.query) }">{{ text }}</router-link>
+          <router-link v-else-if="$route.path === '/dnszone' && !resourcePath && record.id" :to="{ path: '/dnszone/' + record.id, query: dnsZoneListQuery($route.query) }">{{ text }}</router-link>
+          <router-link
+            v-else-if="isRuntimeCatalogList && record.id"
+            :to="{ path: '/runtimebundle/' + encodeURIComponent(record.id), query: runtimeCatalogListQuery($route.query) }">{{ text }}</router-link>
+          <span v-else-if="resourcePath && record.id" class="embedded-resource-name"><router-link :to="resourceLink ? resourceLink(record) : { path: resourcePath === '/vm' ? createPathBasedOnVmType(record.vmtype, record.id) : resourcePath + '/' + record.id }">{{ text }}</router-link></span>
           <span v-else-if="record.hasannotations">
             <span v-if="record.id">
               <router-link :to="{ path: $route.path + '/' + record.id }">{{ text }}</router-link>
@@ -194,14 +352,6 @@
                 <warning-outlined style="color: #f5222d" />
               </a-tooltip>
             </span>
-            <span v-else-if="$route.path.startsWith('/vpncustomergateway')">
-              &nbsp;
-              <a-tooltip
-                v-if="record.excludedparameters || record.obsoleteparameters"
-                :title="$t('message.vpn.customer.gateway.contains.excluded.obsolete.parameters')">
-                <warning-outlined :style="{ color: $config.theme['@warning-color'] }" />
-              </a-tooltip>
-            </span>
           </span>
           <span
             v-if="record.leaseduration !== undefined"
@@ -229,7 +379,7 @@
         </span>
       </template>
       <template v-if="column.key === 'templatetype'">
-        <router-link :to="{ path: $route.path + '/' + record.templatetype }">{{ text }}</router-link>
+        <a-tag>{{ text || record.templatetype }}</a-tag>
       </template>
       <template v-if="$route.path.startsWith('/dnsserver') && !['name', 'provider', 'state', 'ispublic'].includes(column.key)">
         <span>{{ text }}</span>
@@ -259,9 +409,14 @@
           v-if="$route.name === 'vmsnapshot'"
         >{{ $t(text === 'DiskAndMemory' ? 'label.vmsnapshot.disk.memory' : text === 'Disk' ? 'label.vmsnapshot.disk' : text) }}</span>
         <span
+          v-else-if="$route.meta?.name === 'guestnetwork'"
+        >{{ $t(networkTypeLabel(text)) }}</span>
+        <router-link v-else-if="$route.meta?.name === 'event' && record.id" :to="eventRowLocation(record)">{{ translateEventType(text) }}</router-link>
+        <span
           v-else-if="['USER.LOGIN', 'USER.LOGOUT', 'ROUTER.HEALTH.CHECKS', 'FIREWALL.CLOSE', 'ALERT.SERVICE.DOMAINROUTER'].includes(text)"
         >{{ translateEventType(text) }}</span>
         <span v-else>{{ translateEventType(text) }}</span>
+        <a-tag v-if="record.archived && (isEventTimelineRoute($route) || isEventDetailRoute($route))" color="orange">{{ $t('label.archived') }}</a-tag>
       </template>
       <template v-if="$route.name === 'snapshot' && column.key === 'intervaltype'"><span>{{ $t(snapshotListInterval(text)) }}</span></template>
       <template v-if="column.key === 'schedule'">
@@ -312,11 +467,14 @@
         <label>{{ getTimeZone(record.timezone) }}</label>
       </template>
       <template v-if="column.key === 'displayname'">
-        <span v-if="$route.path.split('/')[1] === 'vm'" style="margin-right: 5px">
+        <span v-if="isVmIdentityRoute($route)" style="margin-right: 5px">
           <resource-icon v-if="record.icon && record.icon.base64image" :image="record.icon.base64image" size="2x"/>
           <os-logo v-else :osId="record.ostypeid" :osName="record.ostypename || record.osdisplayname" size="xl" />
         </span>
-        <router-link :to="{ path: $route.path + '/' + record.id }">{{ text }}</router-link>
+        <a-tooltip v-if="isVmIdentityRoute($route)" :title="vmDisplayName(record)">
+          <router-link class="vm-display-name" :to="$route.meta?.name === 'vnfapp' ? vnfDetailLocation($route, record) : { path: $route.path + '/' + record.id }">{{ vmDisplayName(record) }}</router-link>
+        </a-tooltip>
+        <router-link v-else :to="{ path: $route.path + '/' + record.id }">{{ text }}</router-link>
       </template>
       <template v-if="column.key === 'username'">
         <span
@@ -334,7 +492,8 @@
           />
         </span>
         <router-link
-          :to="{ path: $route.path + '/' + record.id }"
+          :class="{ 'vpn-user-name': $route.path === '/vpnuser' }"
+          :to="$route.path === '/vpnuser' ? vpnUserDetailLocation(record) : { path: $route.path + '/' + record.id }"
           v-if="['/accountuser', '/vpnuser'].includes($route.path)"
         >{{ text }}</router-link>
         <router-link
@@ -372,10 +531,10 @@
           :cloudAddress="ipAddress(text, record)"
           :cloudNics="record.nic || []"
           :summary="record.guestnetwork" />
-        <template v-else>
+        <div v-else class="mold-list-ip-value">
           <router-link
             v-if="['/publicip', '/privategw'].includes($route.path)"
-            :to="{ path: $route.path + '/' + record.id }"
+            :to="$route.path === '/publicip' ? publicIpDetailLocation($route, record) : { path: $route.path + '/' + record.id }"
           >{{ ipAddress(text, record) }}</router-link>
           <span v-else>
             <copy-label v-if="ipAddress(text, record)" :label="ipAddress(text, record)" />
@@ -392,7 +551,7 @@
             &nbsp;
             <a-tag>system</a-tag>
           </span>
-        </template>
+        </div>
       </template>
       <template
         v-if="column.key === 'ip6address'"
@@ -406,9 +565,16 @@
           :to="{ path: '/publicip' + '/' + record.publicipid }"
         >{{ text }}</router-link>
         <router-link
+          v-else-if="$route.meta?.name === 's2svpnconn'"
+          :to="vpnConnectionDetailLocation($route, record, $store.getters)"
+        >{{ text || record.id }}</router-link>
+        <router-link
           v-else
-          :to="{ path: $route.path + '/' + record.id }"
+          :to="$route.meta?.name === 's2svpn' ? s2sGatewayDetailLocation($route, record, $store.getters) : { path: $route.path + '/' + record.id }"
         >{{ text }}</router-link>
+        <span v-if="$route.meta?.name === 's2svpnconn' && record.fordisplay === false && vpnConnectionDisplaySupported($store.getters)" class="s2s-connection-hidden">
+          {{ $t('label.s2s.display.hidden') }}
+        </span>
       </template>
       <template v-if="column.key === 'traffictype'">
         {{ text }}
@@ -418,8 +584,11 @@
         <span v-else>{{ text || '—' }}</span>
       </template>
       <template v-if="column.key === 'virtualmachinename'">
-        <router-link v-if="record.virtualmachineid" :to="{ path: getVmRouteUsingType(record) + record.virtualmachineid }">{{ text }}</router-link>
-        <span v-else>{{ text }}</span>
+        <network-ip-vm-link v-if="$route.meta.name === 'publicip'" :record="record" />
+        <template v-else>
+          <router-link v-if="record.virtualmachineid" :to="{ path: getVmRouteUsingType(record) + record.virtualmachineid }">{{ text }}</router-link>
+          <span v-else>{{ text }}</span>
+        </template>
       </template>
       <template v-if="column.key === 'volumename'">
         <router-link
@@ -512,16 +681,24 @@
       <template v-if="column.key === 'isuserdefined'">
         <span>{{ text ? $t('label.yes') : $t('label.no') }}</span>
       </template>
-      <template v-if="column.key === 'ispublic'">
+      <template v-if="['ispublic', 'quiescevm'].includes(column.key)">
         <span>{{ text ? $t('label.yes') : $t('label.no') }}</span>
       </template>
       <template v-if="column.key === 'state'">
         <span class="list-state-with-flatten">
-          <status v-if="$route.path.startsWith('/host')" :text="getHostState(record)" displayText />
+          <RuntimeCatalogValue v-if="isRuntimeCatalogList" group="state" :value="text" status />
+          <status v-else-if="vpnConnectionListRoute($route)" :text="text || ''" :display-label="$t(vpnConnectionState(record))" display-text />
+          <public-ip-status v-else-if="$route.meta?.name === 'publicip'" :value="text" />
+          <template-availability v-else-if="['template', 'iso'].includes($route.meta?.name)" :kind="$route.meta.name" :record="record" compact single-line />
+          <status v-else-if="$route.path.startsWith('/host')" :text="getHostState(record)" displayText />
           <status v-else :text="text ? text : ''" :displayLabel="column.stateLabel ? column.stateLabel(record) : ''" displayText />
           <clone-flatten-control :record="record" @refresh="$emit('refresh')" />
         </span>
       </template>
+      <template v-if="$route.meta?.name === 'account' && column.key === 'roletype' && text">
+        {{ $t('label.account.role.' + text.toLowerCase()) }}
+      </template>
+
       <template v-if="column.key === 'status'">
         <backup-progress
           v-if="isBackupStatusColumn()"
@@ -537,16 +714,21 @@
         />
       </template>
       <template v-if="column.key === 'clonefaststatus'">
-        <a-tag v-if="isFastCloneFlattenActive(record)" :color="getFastClonePhaseColor(record)">
-          {{ getCloneFastStatusLabel(record) }}
-        </a-tag>
+        <a-badge v-if="isFastCloneFlattenActive(record)" :status="getFastClonePhaseColor(record)" :text="getCloneFastStatusLabel(record)" />
         <span v-else>-</span>
       </template>
       <template v-if="column.key === 'compressionstatus'">
         <status :text="text ? text : $t('label.unknown')" displayText />
       </template>
       <template v-if="column.key === 'validationstatus'">
-        <status :text="text ? text : $t('label.unknown')" displayText />
+        <RuntimeCatalogValue v-if="isRuntimeCatalogList" group="validationstatus" :value="text" status />
+        <status v-else :text="text ? text : $t('label.unknown')" displayText />
+      </template>
+      <template v-if="column.key === 'taken' && $route.meta?.name === 'guestvlans'">
+        {{ text ? $toLocaleDate(text) : '—' }}
+      </template>
+      <template v-if="$route.meta.name === 'cluster' && column.key === 'clustertype'">
+        {{ $t(clusterStateLabel('clustertype', text)) }}
       </template>
       <template v-if="column.key === 'allocationstate'">
         <status
@@ -568,13 +750,17 @@
         />
       </template>
       <template v-if="column.key === 'resourcestate'">
+        <a-badge v-if="$route.meta.name === 'host'" :status="hostStatusColor(text)" :text="$t(hostStatusLabel(text))" />
         <status
+          v-else
           :text="text ? text : ''"
           displayText
         />
       </template>
       <template v-if="column.key === 'powerstate'">
+        <a-badge v-if="$route.meta.name === 'host'" :status="hostStatusColor(text)" :text="$t(hostStatusLabel(text))" />
         <status
+          v-else
           :text="text ? text : ''"
           displayText
         />
@@ -611,8 +797,8 @@
         />
       </template>
       <template v-if="column.key === 'qemuagentversion'">
-        <a-tag v-if="text === 'Not Installed'" color="error">{{ this.$t('label.state.qemuagentversion.notinstalled') }}</a-tag>
-        <a-tag v-else-if="text" color="success">{{ text }}</a-tag>
+        <a-badge v-if="text === 'Not Installed'" status="error" :text="$t('label.state.qemuagentversion.notinstalled')" />
+        <a-badge v-else-if="text" status="success" :text="text" />
       </template>
       <template v-if="column.key === 'resources'">
         <span v-if="$route.meta.name === 'kubernetes' && record.clustertype === 'ExternalManaged'">N/A</span>
@@ -622,14 +808,14 @@
               <template #title>{{ $t('label.cpu') }}</template>
               <font-awesome-icon :icon="['fa-solid', 'fa-microchip']" class="resource-icon" />
             </a-tooltip>
-            {{ record.cpunumber }} CPU
+            <span class="resource-value">{{ record.cpunumber }} CPU</span>
           </span>
           <span v-if="hasValue(record.memory)" class="resource-item resource-item--memory">
             <a-tooltip>
               <template #title>{{ $t('label.memory') }}</template>
               <font-awesome-icon :icon="['fa-solid', 'fa-memory']" class="resource-icon" />
             </a-tooltip>
-            {{ record.memory }} MB
+            <span class="resource-value">{{ record.memory }} MB</span>
           </span>
         </div>
       </template>
@@ -646,15 +832,15 @@
         <status :text="text ? text : ''" displayText vmState/>
       </template>
       <template v-if="column.key === 'vlan'">
-        <a href="javascript:;">
-          <router-link
-            v-if="$route.path === '/guestvlans'"
-            :to="{ path: '/guestvlans/' + record.id }"
-          >{{ text }}</router-link>
-        </a>
+        <router-link v-if="$route.path === '/guestvlans'" :to="{ path: '/guestvlans/' + record.id, query: guestVlanListQuery($route.query) }">{{ text }}</router-link>
+      </template>
+      <template v-if="column.key === 'dnsservername' && $route.meta?.name === 'dnszone'">
+        <router-link v-if="record.dnsserverid && $store.getters.apis?.listDnsServers" :to="{ path: '/dnsserver/' + record.dnsserverid }">{{ text }}</router-link>
+        <span v-else>{{ text }}</span>
       </template>
       <template v-if="column.key === 'networkname'">
-        <router-link :to="{ path: '/guestnetwork/' + record.networkid }">{{ text }}</router-link>
+        <Ipv4SubnetResourceLink v-if="$route.meta?.name === 'ipv4subnets'" :record="record" field="networkname" />
+        <router-link v-else :to="{ path: '/guestnetwork/' + record.networkid }">{{ text }}</router-link>
       </template>
       <template v-if="column.key === 'guestnetworkname'">
         <span v-if="['/router'].includes($route.path) && record.vpcid">
@@ -676,30 +862,37 @@
           v-for="(item, idx) in record.network"
           :key="idx"
         >
-          <router-link :to="{ path: '/guestnetwork/' + item.id }">{{ item.name }}</router-link>
+          <router-link v-if="guestVlanNetworkLocation(item, $store.getters.apis)" :to="guestVlanNetworkLocation(item, $store.getters.apis)">{{ item.name }}</router-link>
+          <span v-else>{{ item.name }}</span>
           <span v-if="idx < (record.network.length - 1)">, </span>
         </template>
       </template>
       <template v-if="column.key === 'associatednetworkname' && $route.name !== 'autoscalevmgroup'">
-        <router-link :to="{ path: '/guestnetwork/' + record.associatednetworkid }">{{ text }}</router-link>
+        <public-ip-network-link v-if="$route.name === 'publicip' || $route.meta?.name === 'publicip'" :record="record" />
+        <router-link v-else :to="{ path: '/guestnetwork/' + record.associatednetworkid }">{{ text }}</router-link>
       </template>
       <template v-if="column.key === 'vpcname'">
-        <a v-if="record.vpcid">
+        <Ipv4SubnetResourceLink v-if="$route.meta?.name === 'ipv4subnets'" :record="record" field="vpcname" />
+        <a v-else-if="record.vpcid">
           <router-link :to="{ path: '/vpc/' + record.vpcid }">{{ text || record.vpcid }}</router-link>
         </a>
         <span v-else>{{ text }}</span>
       </template>
-      <template v-if="column.key === 'subnet'">
-        <a href="javascript:;">
-          <router-link
-            v-if="$route.path === '/ipv4subnets'"
-            :to="{ path: '/ipv4subnets/' + record.id }"
-          >{{ text }}</router-link>
-        </a>
+      <template v-if="column.key === 'subnet' && $route.path === '/ipv4subnets'">
+        <router-link :to="{ path: '/ipv4subnets/' + record.id, query: ipv4SubnetListQuery($route.query) }">{{ text }}</router-link>
       </template>
       <template v-if="column.key === 'hostname'">
+        <TableOverflowText
+          v-if="isVmMainList"
+          :text="text ?? ''"
+          :location="record.hostid ? { path: '/host/' + record.hostid } : record.hostname ? { path: '/vm/' + record.id } : null" />
+        <TableOverflowText
+          v-else-if="$route.meta?.name === 'ldapsetting' && record.id"
+          :text="text"
+          :location="{ path: '/ldapsetting/' + record.id, query: ldapListQuery($route.query) }"
+        />
         <router-link
-          v-if="record.hostid"
+          v-else-if="record.hostid"
           :to="{ path: '/host/' + record.hostid }"
         >{{ text }}</router-link>
         <router-link
@@ -717,31 +910,37 @@
       </template>
       <template v-for="(value, name) in thresholdMapping" :key="name">
         <template v-if="column.key === name">
-          <span>
+          <TableOverflowText v-if="isVmMainList" :text="text ?? ''">
+            <span
+              :class="record[value.disable] ? 'alert-disable-threshold' : record[value.notification] ? 'alert-notification-threshold' : undefined"
+              :style="record[value.disable] || record[value.notification] ? { padding: '10%' } : undefined">{{ text }}</span>
+          </TableOverflowText>
+          <span v-else>
             <span
               v-if="record[value.disable]"
               class="alert-disable-threshold"
             >
-              {{ text }}
+              {{ $route.meta.name === 'zone' ? zoneMetricText(text) || $t('label.unknown') : text }}
             </span>
             <span
               v-else-if="record[value.notification]"
               class="alert-notification-threshold"
             >
-              {{ text }}
+              {{ $route.meta.name === 'zone' ? zoneMetricText(text) || $t('label.unknown') : text }}
             </span>
             <span
               style="padding: 10%;"
               v-else
             >
-              {{ text }}
+              {{ $route.meta.name === 'zone' ? zoneMetricText(text) || $t('label.unknown') : text }}
             </span>
           </span>
           <a-tooltip v-if="$route.meta.name === 'storagepool' && name === 'disksizeallocatedgb'" :title="$t('message.storage.allocated.meaning')"><info-circle-outlined /></a-tooltip>
         </template>
       </template>
       <template v-if="column.key === 'level'">
-        <router-link :to="{ path: '/event/' + record.id }">{{ text }}</router-link>
+        <span v-if="$route.meta?.name === 'event'">{{ text }}</span>
+        <router-link v-else :to="eventRowLocation(record)">{{ text }}</router-link>
       </template>
       <template v-if="column.key === 'usageType'">
         {{ usageTypeMap[record.usagetype] }}
@@ -760,7 +959,12 @@
       <template v-if="column.key === 'podname'">
         <router-link :to="{ path: '/pod/' + record.podid }">{{ text }}</router-link>
       </template>
-      <template v-if="column.key === 'account' && $route.name !== 'autoscalevmgroup'">
+      <template v-if="isVmMainList && column.key === 'account' && !record.owner && text">
+        <TableOverflowText
+          :text="text.startsWith('PrjAcct-') ? (record.projectname || record.account) + ' (' + $t('label.project') + ')' : text"
+          :location="vmAccountLocation(text, record)" />
+      </template>
+      <template v-else-if="column.key === 'account' && $route.name !== 'autoscalevmgroup'">
         <template v-if="record.owner">
           <template
             v-for="(item, idx) in record.owner"
@@ -821,8 +1025,17 @@
         <span v-else>{{ text }}</span>
       </template>
       <template v-if="column.key === 'domainpath'">
+        <TableOverflowText
+          v-if="$route.meta?.name === 'oauthsetting'"
+          :text="record.domainid ? text || record.domainid : $t('label.oauth.scope.global')"
+          :location="record.domainid && 'listDomains' in $store.getters.apis ? { path: '/domain/' + record.domainid, query: { tab: 'details' } } : null" />
+        <TableOverflowText
+          v-else-if="$route.meta?.name === 'ldapsetting'"
+          :text="text"
+          :location="record.domainid && 'listDomains' in $store.getters.apis ? { path: '/domain/' + record.domainid, query: { tab: 'details' } } : null"
+        />
         <router-link
-          v-if="record.domainid && !record.domainid.includes(',') && $router.resolve('/domain/' + record.domainid).matched[0].redirect !== '/exception/404'"
+          v-else-if="record.domainid && !record.domainid.includes(',') && $router.resolve('/domain/' + record.domainid).matched[0].redirect !== '/exception/404'"
           :to="{ path: '/domain/' + record.domainid, query: { tab: 'details' } }"
         >{{ text }}</router-link>
         <span v-else>{{ text }}</span>
@@ -835,8 +1048,9 @@
         <span v-else>{{ text }}</span>
       </template>
       <template v-if="column.key === 'zonename' && $route.name !== 'autoscalevmgroup'">
+        <TableOverflowText v-if="isVmMainList" :text="text ?? ''" :location="vmZoneLocation(record.zoneid)" />
         <router-link
-          v-if="$router.resolve('/zone/' + record.zoneid).matched[0].redirect !== '/exception/404'"
+          v-else-if="$router.resolve('/zone/' + record.zoneid).matched[0].redirect !== '/exception/404'"
           :to="{ path: '/zone/' + record.zoneid }"
         >{{ text }}</router-link>
         <router-link
@@ -889,26 +1103,26 @@
         />
       </template>
       <template v-if="column.key === 'requiresupgrade'">
-        <status :text="record.requiresupgrade ? 'warning' : ''" />
-        {{ record.requiresupgrade ? 'Yes' : 'No' }}
+        <a-badge :status="record.requiresupgrade ? 'warning' : 'default'" :text="$t(record.requiresupgrade ? 'label.yes' : 'label.no')" />
       </template>
       <template v-if="column.key === 'loadbalancerrule'">
-        <span> {{ record.loadbalancerrule }} </span>
+        <InternalLbRules v-if="$route.meta.name === 'ilb'" :record="record" :loading="loading" />
+        <span v-else> {{ record.loadbalancerrule }} </span>
       </template>
       <template v-if="$route.meta.name === 'kubernetes' && column.key === 'clustertype'">{{ $t(record.clustertype === 'ExternalManaged' ? 'label.external.managed' : 'label.cloud.managed') }}</template>
       <template v-if="column.key === 'autoscalingenabled'">
-        <a-tag :color="record.autoscalingenabled ? 'blue' : undefined">{{ $t(record.autoscalingenabled ? 'label.cks.cluster.autoscaling.enabled' : 'label.cks.cluster.autoscaling.disabled') }}</a-tag>
+        <a-badge :status="record.autoscalingenabled ? 'processing' : 'default'" :text="$t(record.autoscalingenabled ? 'label.cks.cluster.autoscaling.enabled' : 'label.cks.cluster.autoscaling.disabled')" />
       </template>
       <template v-if="column.key === 'current'">
         <span v-if="$route.name === 'vmsnapshot'">{{ $t(record.current ? 'label.vmsnapshot.current.yes' : 'label.vmsnapshot.current.no') }}</span>
         <status v-else :text="record.current ? record.current.toString() : 'false'" />
       </template>
       <template v-if="column.key === 'enabled'">
-        <status :text="record.enabled ? record.enabled.toString() : 'false'" />
-        {{ record.enabled ? 'Enabled' : 'Disabled' }}
+        <a-badge :status="record.enabled ? 'success' : 'default'" :text="$t(record.enabled ? 'label.enabled' : 'label.disabled')" />
       </template>
+      <template v-if="$route.meta?.name === 'publicip' && ['allocated', 'issystem', 'issourcenat', 'isstaticnat', 'fordisplay'].includes(column.key)"><public-ip-detail-value :resource="record" :field="column.key" compact /></template>
       <template
-        v-if="['created', 'sent', 'removed', 'effectiveDate', 'endDate', 'allocated', 'startdate', 'enddate'].includes(column.key) && !(['startdate', 'enddate'].includes(column.key) && ['vm', 'vnfapp', 'autoscalevmgroup'].includes($route.path.split('/')[1])) || (['startdate'].includes(column.key) && ['webhook'].includes($route.path.split('/')[1])) || (column.key === 'allocated' && ['asnumbers', 'publicip', 'ipv4subnets'].includes($route.meta.name) && text)"
+        v-if="!($route.meta?.name === 'publicip' && column.key === 'allocated') && (['created', 'sent', 'removed', 'effectiveDate', 'endDate', 'allocated', 'startdate', 'enddate'].includes(column.key) && !(['startdate', 'enddate'].includes(column.key) && ['vm', 'vnfapp', 'autoscalevmgroup'].includes($route.path.split('/')[1])) || (['startdate'].includes(column.key) && ['webhook'].includes($route.path.split('/')[1])) || (column.key === 'allocated' && ['asnumbers', 'publicip', 'ipv4subnets'].includes($route.meta.name) && text))"
       >
         {{ text && $toLocaleDate(text) }}
       </template>
@@ -949,8 +1163,14 @@
         <span v-else>{{ text }}</span>
       </template>
       <template v-if="column.key === 'payload'">
+        <a-button
+          v-if="inlineWebhookDelivery"
+          type="link"
+          :aria-label="$t('label.webhook.delivery.details')"
+          @click="$emit('open-webhook-delivery', record)"
+        >{{ getTrimmedText(text, 48) || $t('label.webhook.delivery.details') }}</a-button>
         <router-link
-          v-if="$router.resolve('/webhookdeliveries/' + record.id).matched[0].redirect !== '/exception/404'"
+          v-else-if="$router.resolve('/webhookdeliveries/' + record.id).matched[0].redirect !== '/exception/404'"
           :to="{ path: '/webhookdeliveries/' + record.id }"
         >{{ getTrimmedText(text, 48) }}</router-link>
         <span v-else> {{ getTrimmedText(text, 48) }} </span>
@@ -992,20 +1212,15 @@
         </span>
       </template>
       <template v-if="['cluster', 'zone'].includes($route.meta.name) && column.key === 'haenable'">
-        <status :text="record.resourcedetails?.resourceHAEnabled === 'true' ? 'enabled' : 'disabled'" displayText/>
+        <status :text="zoneFeatureState(record.resourcedetails?.resourceHAEnabled ?? false)" :display-label="$t(zoneFeatureLabel(record.resourcedetails?.resourceHAEnabled ?? false))" display-text />
       </template>
-      <template v-if="column.key === 'hastate'">
-        <!-- <a-tag>{{ record.hostha.hastate }}</a-tag> -->
-        <a-tag v-if="record.hostha.hastate === 'Available'" color="success" :styles="{ 'min-width': '250px' }">{{ record.hostha.hastate }}</a-tag>
-        <a-tag v-else-if="record.hostha.hastate === 'Suspect' || record.hostha.hastate === 'Checking'" color="processing">{{ record.hostha.hastate }}</a-tag>
-        <a-tag v-else-if="record.hostha.hastate === 'Fenced'" color="error">{{ record.hostha.hastate }}</a-tag>
-        <a-tag v-else-if="record.hostha.hastate === 'Degraded'" color="default">{{ record.hostha.hastate }}</a-tag>
-        <a-tag v-else color="warning">{{ record.hostha.hastate }}</a-tag>
+      <template v-if="$route.meta.name === 'host' && column.key === 'hastate'">
+        <a-badge :status="hostStatusColor(record.hostha?.hastate)" :text="$t(hostStatusLabel(record.hostha?.hastate))" />
       </template>
       <template v-if="$route.meta.name === 'host' && column.key === 'haenable'">
-        <status :text="record.hostha.haenable ? 'enabled' : 'disabled'" displayText/>
+        <a-badge :status="hostStatusColor(record.hostha?.haenable)" :text="$t(hostStatusLabel(record.hostha?.haenable))" />
       </template>
-      <template v-if="['startdate', 'enddate'].includes(column.key) && ['quotasummary', 'usage'].includes($route.path.split('/')[1])">
+      <template v-if="['startdate', 'enddate'].includes(column.key) && $route.path.split('/')[1] === 'quotasummary'">
         {{ $toLocaleDate(text.replace('\'T\'', ' ')) }}
       </template>
       <template v-if="['isfeatured'].includes(column.key) && ['guestoscategory'].includes($route.path.split('/')[1])">
@@ -1020,7 +1235,7 @@
         <span v-else> {{ text }} </span>
       </template>
       <template v-if="column.key === 'order'">
-        <div class="shift-btns">
+        <div class="shift-btns" :class="{ 'fixed-order-actions': fixedOrderControls }">
           <a-tooltip
             :name="text"
             placement="top"
@@ -1028,6 +1243,8 @@
             <template #title>{{ $t('label.move.to.top') }}</template>
             <a-button
               shape="round"
+              :aria-label="$t('label.move.to.top')"
+              :disabled="systemOfferingOrderDisabled"
               @click="moveItemTop(record)"
               class="shift-btn"
             >
@@ -1038,6 +1255,8 @@
             <template #title>{{ $t('label.move.to.bottom') }}</template>
             <a-button
               shape="round"
+              :aria-label="$t('label.move.to.bottom')"
+              :disabled="systemOfferingOrderDisabled"
               @click="moveItemBottom(record)"
               class="shift-btn"
             >
@@ -1048,6 +1267,8 @@
             <template #title>{{ $t('label.move.up.row') }}</template>
             <a-button
               shape="round"
+              :aria-label="$t('label.move.up.row')"
+              :disabled="systemOfferingOrderDisabled"
               @click="moveItemUp(record)"
               class="shift-btn"
             >
@@ -1058,6 +1279,8 @@
             <template #title>{{ $t('label.move.down.row') }}</template>
             <a-button
               shape="round"
+              :aria-label="$t('label.move.down.row')"
+              :disabled="systemOfferingOrderDisabled"
               @click="moveItemDown(record)"
               class="shift-btn"
             >
@@ -1187,9 +1410,10 @@
       <template v-if="column.key === 'threshold' && $route.path.split('/')[1] === 'alertRules'">
         <span>{{ formatThresholdLabelSafe(record) }}</span>
       </template>
+      </template>
     </template>
-    <template #footer>
-      <span v-if="hasSelected">
+    <template v-if="hasSelected || (viewportScroll && tableSelection)" #footer>
+      <span :aria-live="viewportScroll ? 'polite' : undefined">
         {{ $t('label.items.selected.count', [selectedRowKeys.length]) }}
       </span>
     </template>
@@ -1198,6 +1422,7 @@
   <ResourceContextMenu
     v-if="showContextQuickView"
     :actions="contextMenuActions"
+    :entries="contextQuickViewEntries"
     :resource="contextQuickViewRecord"
     :position="contextQuickViewPosition"
     :selectedRowKeys="$route.name === 'vmsnapshot' && selectedRowKeys.length < 2 ? [] : selectedRowKeys"
@@ -1205,10 +1430,49 @@
     :titleOverride="contextMenuTitle"
     :titleSuffix="selectedRowKeys.length > 1 ? $t('label.items.more', [selectedRowKeys.length - 1]) : ''"
     @close="closeContextQuickView"
-    @exec-action="handleContextAction" />
+    @exec-action="handleContextAction"
+    @execute-entry="handleContextEntry" />
 </template>
 
 <script>
+import { runtimeCatalogListQuery } from '@/utils/runtimeCatalog'
+import { changedSelectionAnchor, defaultListContextEntries, isListRowClick, listGroupActionAvailable, listSelectionForClick, MOLD_SELECTION_WIDTH, moldListRecords, visibleListRowKeys } from '@/utils/moldListSelection'
+import { moldListColumns, moldListColumnsWithFixedSelection, moldListScroll } from '@/utils/moldListColumns'
+import '@/style/components/view/mold-list-table.css'
+import RuntimeCatalogValue from '@/components/view/RuntimeCatalogValue'
+import Ipv4SubnetResourceLink from '@/components/widgets/Ipv4SubnetResourceLink'
+import { dnsServerListQuery } from '@/utils/dnsServer'
+import { hostStatusColor, hostStatusLabel } from '@/utils/hostPresentation'
+import { systemOfferingListQuery, systemOfferingValue } from '@/utils/systemOfferingTypes'
+import { canReorderSystemOffering, readSystemOfferingOrder, systemOfferingOrderChanges } from '@/utils/systemOfferingOrder'
+import { zoneFeatureLabel, zoneFeatureState, zoneListQuery, zoneMetricText } from '@/utils/zone'
+import { extensionListQuery } from '@/utils/extension'
+import { webhookListDetailQuery } from '@/utils/webhookDeliveryQuery'
+import { clusterListQuery, clusterStateLabel } from '@/utils/clusterSearch'
+import { primaryStorageListQuery } from '@/utils/primaryStorageSearch'
+import { secondaryStorageListQuery } from '@/utils/secondaryStorageSearch'
+import { hostListQuery } from '@/utils/hostSearch'
+import { dnsZoneListQuery } from '@/utils/dnsZone'
+import { oauthListQuery } from '@/utils/oauthConfiguration'
+import { ldapListQuery } from '@/utils/ldapConfiguration'
+import { ipv4SubnetListQuery } from '@/utils/ipv4Subnet'
+import AclScopeValue from '@/components/view/AclScopeValue'
+import { projectDetailLocation } from '@/utils/projectSearch'
+import { accountDetailLocation } from '@/utils/accountSearch'
+import { roleDetailLocation } from '@/utils/roleSearch'
+import { aclDisplayLabel, aclListDetailLocation, isAclListRoute } from '@/utils/vpcAclAccess'
+import { eventDetailLocation, eventTypeLabel, isEventDetailRoute, isEventTimelineRoute } from '@/utils/eventTimeline'
+import S2sGatewayValue from '@/components/view/S2sGatewayValue'
+import { networkTypeLabel } from '@/utils/networkLifecycle'
+import { kmsDetailLocation } from '@/utils/kmsNavigation'
+import { kmsListRoute } from '@/utils/kmsSearch'
+import { kmsCellLabel, kmsTableColumns } from '@/utils/kmsPresentation'
+import TableOverflowText from '@/components/view/TableOverflowText'
+import { kubernetesIsoDetailQuery } from '@/utils/kubernetesIsoSearch'
+import { isoDetailQuery } from '@/utils/isoSearch'
+import { templateDetailQuery } from '@/utils/templateSearch'
+import IsoListCell from '@/components/view/IsoListCell'
+import { networkDetailLocation } from '@/utils/guestNetworkSearch'
 import { policyInterval, policySchedule, policyScheduling } from '@/utils/snapshotPolicyPresentation'
 import { policyVolumePath } from '@/utils/snapshotPolicyDetail'
 import AutoScaleListCell from '@/views/compute/AutoScaleListCell'
@@ -1221,9 +1485,14 @@ import { getAPI, postAPI } from '@/api'
 import BackupProgress from '@/components/view/BackupProgress'
 import OsLogo from '@/components/widgets/OsLogo'
 import Status from '@/components/widgets/Status'
+import { vpnConnectionDisplaySupported, vpnConnectionState } from '@/utils/s2sConnection'
+import TemplateAvailability from '@/components/widgets/TemplateAvailability'
+import KubernetesIsoListCell from '@/components/widgets/KubernetesIsoListCell'
+import KeyboardTooltip from '@/components/widgets/KeyboardTooltip'
 import CloneFlattenControl from '@/components/widgets/CloneFlattenControl'
 import { getFastClonePhase, getFastClonePhaseLabel, getFastClonePhaseColor } from '@/utils/fastClone'
 import ResourceContextMenu from '@/components/view/ResourceContextMenu'
+import QuickView from '@/components/view/QuickView'
 import ResourceIcon from '@/components/view/ResourceIcon'
 import CopyLabel from '@/components/widgets/CopyLabel'
 import { cniDetailLink } from '@/utils/cniDeletion'
@@ -1235,23 +1504,87 @@ import TooltipButton from '@/components/widgets/TooltipButton'
 import { createPathBasedOnVmType } from '@/utils/plugins'
 import { validateLinks } from '@/utils/links'
 import { volumeVmPath } from '@/utils/storageUi'
+import NetworkIpVmLink from '@/components/widgets/NetworkIpVmLink'
+import PublicIpStatus from '@/components/widgets/PublicIpStatus'
+import PublicIpDetailValue from '@/components/widgets/PublicIpDetailValue'
+import AsnListCell from '@/components/view/AsnListCell'
+import { guestVlanListQuery, guestVlanNetworkLocation } from '@/utils/guestVlan'
+import PublicIpNetworkLink from '@/components/widgets/PublicIpNetworkLink'
+import VpnPsk from '@/components/network/VpnPsk'
+import InternalLbRules from '@/components/network/InternalLbRules'
 import cronstrue from 'cronstrue/i18n'
 import moment from 'moment-timezone'
 import { timeZoneName } from '@/utils/timezone'
 import { FileTextOutlined } from '@ant-design/icons-vue'
+import { Empty } from 'ant-design-vue'
+import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
+import SharedFSCapacitySummary from '@/views/storage/SharedFSCapacitySummary.vue'
+import SharedFSBootRecoverySummary from '@/views/storage/SharedFSBootRecoverySummary.vue'
+
+import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
+import VpnUserValue from '@/components/widgets/VpnUserValue'
+import { vpnUserListQuery } from '@/utils/vpnUserSearch'
+import { publicIpDetailLocation } from '@/utils/publicIpSearch'
+import { s2sGatewayDetailLocation, vpnConnectionDetailLocation, vpnConnectionListRoute } from '@/utils/s2sGatewaySearch'
+import { vnfDetailLocation } from '@/utils/vnfSearch'
+
+const vmTextColumns = new Set([
+  'instancename', 'arch', 'project', 'backupofferingname', 'serviceofferingname', 'cputotal',
+  'memorytotal', 'memoryreserved', 'networkread', 'networkwrite', 'diskread', 'diskwrite', 'diskiopstotal'
+])
+
+const vmColumnWidths = {
+  displayname: 252,
+  instancename: 112,
+  state: 116,
+  resources: 176,
+  qemuagentversion: 92,
+  ipaddress: 182,
+  templatetype: 90,
+  backupofferingname: 112,
+  arch: 84,
+  hostname: 116,
+  account: 104,
+  project: 110,
+  zonename: 100,
+  serviceofferingname: 134,
+  filtercolumn: 44
+}
 
 export default {
   name: 'ListView',
+  directives: { scrollActivity },
   components: {
+    RuntimeCatalogValue,
+    Empty,
+    Ipv4SubnetResourceLink,
+    VpnUserValue,
+    AclScopeValue,
+    S2sGatewayValue,
+    TemplateAvailability,
+    KubernetesIsoListCell,
+    KeyboardTooltip,
+    TableOverflowText,
+    InternalLbRules,
+    VpnPsk,
+    NetworkIpVmLink,
+    PublicIpStatus,
+    PublicIpDetailValue,
+    PublicIpNetworkLink,
+    AsnListCell,
     BackupProgress,
+    SharedFSCapacitySummary,
+    SharedFSBootRecoverySummary,
     LinkedDiskOffering,
     AffinityGroupPolicy,
     AutoScaleListCell,
     InstanceGroupSummary,
     OsLogo,
+    IsoListCell,
     Status,
     CloneFlattenControl,
     ResourceContextMenu,
+    QuickView,
     CopyLabel,
     GuestNetworkSummary,
     TooltipButton,
@@ -1259,10 +1592,28 @@ export default {
     ResourceLabel,
     FileTextOutlined
   },
+  emits: [
+    'open-webhook-delivery',
+    'disable-gpu-device',
+    'edit-tariff-action',
+    'enable-gpu-device',
+    'refresh',
+    'selection-change',
+    'table-change',
+    'update-selected-columns',
+    'view-usage-record'
+  ],
   props: {
     tableScroll: { type: Object, default: null },
+    detailTab: Boolean,
+    viewportScroll: { type: Boolean, default: false },
+    viewportScope: { type: [String, Number], default: undefined },
+    standardList: { type: Boolean, default: undefined },
+    kmsTable: { type: Boolean, default: false },
     resourcePath: { type: String, default: '' },
+    resourceLink: { type: Function, default: null },
     selectionDisabled: { type: Function, default: () => false },
+    usageTypeMap: { type: Object, default: () => ({}) },
     keyboardContextMenu: { type: Boolean, default: false },
     columns: {
       type: Array,
@@ -1292,6 +1643,7 @@ export default {
       type: Array,
       default: () => []
     },
+    inlineWebhookDelivery: { type: Boolean, default: false },
     explicitlyAllowRowSelection: {
       type: Boolean,
       default: false
@@ -1303,10 +1655,17 @@ export default {
       type: Number
     }
   },
-  inject: ['parentFetchData', 'parentToggleLoading'],
+  inject: {
+    parentFetchData: { default: undefined },
+    parentToggleLoading: { default: undefined },
+    resourceViewportEnabled: { default: () => () => false }
+  },
   data () {
     return {
+      systemOfferingOrderBusy: false,
+      systemOfferingTableSorted: false,
       selectedRowKeys: [],
+      selectionAnchor: null,
       editableValueKey: null,
       editableValue: '',
       resourceIcon: '',
@@ -1352,11 +1711,12 @@ export default {
           disable: 'storageallocateddisablethreshold'
         }
       },
-      usageTypeMap: {},
       resourceIdToValidLinksMap: {},
       listDayOfWeek: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'],
+      columnPickerVisible: false,
       contextQuickViewVisible: false,
       contextQuickViewRecord: null,
+      contextQuickViewEntries: [],
       contextQuickViewPosition: {
         x: 0,
         y: 0
@@ -1370,8 +1730,12 @@ export default {
       handler (newData, oldData) {
         if (newData === oldData) return
         const selected = new Set(this.selectedRowKeys)
-        const rows = this.items.filter(record => selected.has(listRowKey(record)))
-        if (selected.size) this.onSelectChange(rows.map(listRowKey), rows)
+        const current = this.standardTable ? this.standardRecords : this.items
+        const rows = current.filter(record => selected.has(this.listRowKey(record)) && !this.selectionDisabled(record))
+        if (selected.size) this.setSelection(rows.map(this.listRowKey))
+        if (this.selectionAnchor !== null && !current.some(record => this.listRowKey(record) === this.selectionAnchor && !this.selectionDisabled(record))) {
+          this.selectionAnchor = null
+        }
         this.items.forEach(record => {
           this.resourceIdToValidLinksMap[record.id] = validateLinks(this.$router, false, record)
         })
@@ -1385,15 +1749,139 @@ export default {
       this.closeContextQuickView()
     },
     '$route.fullPath' () {
+      if (this.scrollInViewport) {
+        const viewport = this.$refs.tableViewport?.querySelector(tableScrollSelector)
+        if (viewport) viewport.scrollTop = 0
+      }
+      this.columnPickerVisible = false
       // Clear selection when navigating between routes or revisiting list screens
       this.resetSelection()
       this.closeContextQuickView()
     }
   },
-  created () {
-    this.getUsageTypes()
-  },
   computed: {
+    scrollInViewport () { return this.viewportScroll || (this.detailTab && this.resourceViewportEnabled()) },
+    detailTabScope () {
+      if (!this.detailTab) return undefined
+      return JSON.stringify([this.$route.path, this.items[0]?.id, this.items.at(-1)?.id])
+    },
+    tableScrollSelector () { return tableScrollSelector },
+    isVmMainList () { return this.$route.path === '/vm' && !this.resourcePath },
+    standardTable () {
+      return this.standardList ?? Boolean(this.$route.name && this.$route.path !== '/dashboard' && !this.$route.params?.id && !this.resourcePath)
+    },
+    standardRecords () { return moldListRecords(this.items) },
+    multipleSelection () {
+      if (!this.standardTable) return this.explicitlyAllowRowSelection || this.enableGroupAction() || this.$route.name === 'event'
+      if (snapshotCopyList(this.$route)) return false
+      const apis = this.$store.getters.apis || {}
+      return this.actions.some(action => action.groupAction && action.api in apis)
+    },
+    tableSelection () {
+      if (!this.standardTable && !this.multipleSelection) return null
+      return {
+        selectedRowKeys: this.selectedRowKeys,
+        onChange: this.onSelectChange,
+        getCheckboxProps: record => ({ disabled: this.selectionDisabled(record) }),
+        columnWidth: MOLD_SELECTION_WIDTH,
+        hideSelectAll: this.standardTable && !this.multipleSelection
+      }
+    },
+    tableColumns () { return this.standardTable && this.tableSelection ? moldListColumnsWithFixedSelection(this.displayColumns) : this.displayColumns },
+    standardTableScroll () {
+      if (this.isVmMainList) return this.vmTableScroll
+      return moldListScroll(this.displayColumns, this.tableScroll || this.kmsTableScroll || this.systemOfferingTableScroll ||
+        this.kubernetesIsoTableScroll || this.isoTableScroll || this.templateTableScroll)
+    },
+    vmTextColumns () { return vmTextColumns },
+    vmTableScroll () {
+      return this.isVmMainList ? { x: this.displayColumns.reduce((total, column) => total + column.width, MOLD_SELECTION_WIDTH) } : null
+    },
+    isUsageList () { return this.$route.path === '/usage' && !this.resourcePath },
+    isRuntimeCatalogList () { return this.$route.path === '/runtimebundle' && !this.resourcePath },
+    emptyTableImage () { return Empty.PRESENTED_IMAGE_SIMPLE },
+    fixedOrderControls () { return !this.resourcePath && ['/systemoffering', '/computeoffering', '/diskoffering', '/networkoffering', '/vpcoffering', '/template', '/iso', '/guestoscategory'].includes(this.$route.path) },
+    systemOfferingOrder () { return this.$route.path === '/systemoffering' },
+    systemOfferingOrderAvailable () { return !!this.$store.getters.apis.listConfigurations && canReorderSystemOffering(this.$route.query, this.systemOfferingTableSorted) },
+    systemOfferingOrderDisabled () { return this.systemOfferingOrder && (!this.systemOfferingOrderAvailable || this.systemOfferingOrderBusy) },
+    isProjectMainList () { return this.$route.meta?.name === 'project' && !this.$route.params?.id && !this.resourcePath },
+    scrollRegionLabel () {
+      if (this.isVmMainList) return this.$t('label.instances')
+      if (this.isUsageList) return this.$t('label.usage')
+      if (this.isRuntimeCatalogList) return this.$t('label.runtime.catalog')
+      if (this.$route.meta?.name === 'oauthsetting') return this.$t('label.oauth.configuration')
+      if (this.systemOfferingOrder) return this.$t('label.system.offerings')
+      if (this.isProjectMainList) return this.$t('label.projects')
+      if (this.$route.path === '/imagestore' && !this.resourcePath) return this.$t('label.secondary.storage')
+      if (this.$route.meta?.name === 'secondarystorageselector' && !this.$route.params?.id) return this.$t('label.secondary.storage.selector')
+      if (this.$route.meta?.name === 'guestvlans' && !this.$route.params?.id) return this.$t('label.guest.vlan')
+      if (this.kmsTable) return this.$t(this.resourcePath === '/volume' ? 'label.volumes' : this.resourcePath === '/kmskey' ? 'label.kms.keys' : this.$route.meta.title)
+      if (this.isKubernetesIsoMainList) return this.$t('label.kubernetes.isos')
+      if (this.$route.meta?.name === 'vpnuser') return this.$t('label.vpn.users')
+      return vpnConnectionListRoute(this.$route) ? this.$t('label.site.to.site.vpn.connections') : undefined
+    },
+    isKubernetesIsoMainList () { return this.$route.meta?.name === 'kubernetesiso' && !this.$route.params?.id && !this.resourcePath },
+    templateReturnQuery () { return templateDetailQuery(this.$route.query, this.$store.getters) },
+    isoReturnQuery () { return isoDetailQuery(this.$route.query, this.$store.getters) },
+    kubernetesIsoReturnQuery () {
+      return kubernetesIsoDetailQuery(this.$route.query, this.$store.getters, this.$store.state?.user?.token)
+    },
+    displayColumns () {
+      const columns = this.isOrderUpdatable() ? this.columns : this.columns.filter(column => column.dataIndex !== 'order')
+      if (this.isVmMainList) return columns.map(column => ({ ...column, width: vmColumnWidths[column.key] || 112 }))
+      if (this.kmsTable) return kmsTableColumns(columns)
+      if (this.fixedOrderControls) {
+        const widths = this.systemOfferingOrder ? {
+          name: this.$store.getters.device === 'mobile' ? 188 : 330,
+          state: 84,
+          systemvmtype: 154,
+          cpunumber: 76,
+          cpuspeed: 96,
+          memory: 88,
+          storagetype: 114,
+          offerha: 80
+        } : {}
+        return moldListColumns(columns).map(column => ({
+          ...column,
+          width: column.key === 'order' ? 132 : column.key === 'filtercolumn' ? 42 : widths[column.key] || column.width,
+          ...(['order', 'filtercolumn'].includes(column.key) ? { fixed: 'right' } : {}),
+          ...(column.key === 'order' ? { sorter: false } : {})
+        }))
+      }
+      if (!this.isKubernetesIsoMainList) return this.standardTable ? moldListColumns(columns) : columns
+      const widths = { name: this.$store.getters.device === 'mobile' ? 280 : 420, state: 112, semanticversion: 144, isostate: 128, mincpunumber: 128, minmemory: 168, arch: 128, zonename: 180, filtercolumn: 36 }
+      return columns.map(column => ({
+        ...column,
+        width: widths[column.key] || 128,
+        ellipsis: column.key === 'filtercolumn' ? false : { showTitle: false },
+        ...(column.key === 'filtercolumn' ? { customFilterDropdown: false } : {}),
+        customHeaderCell: (...args) => ({ ...(column.customHeaderCell?.(...args) || {}), title: typeof column.title === 'string' ? column.title : undefined })
+      }))
+    },
+    kmsTableScroll () {
+      return this.kmsTable ? { ...this.tableScroll, x: this.displayColumns.reduce((total, column) => total + column.width, 0) } : null
+    },
+    systemOfferingTableScroll () {
+      if (!this.systemOfferingOrder) return null
+      const selectionWidth = this.tableSelection ? MOLD_SELECTION_WIDTH : 0
+      return { x: this.displayColumns.reduce((total, column) => total + column.width, selectionWidth) }
+    },
+    kubernetesIsoTableScroll () {
+      return this.isKubernetesIsoMainList ? { x: this.displayColumns.reduce((total, column) => total + column.width, 0) } : null
+    },
+    isTemplateMainList () { return this.$route.meta?.name === 'template' && !this.resourcePath },
+    isIsoMainList () { return this.$route.meta?.name === 'iso' && !this.resourcePath },
+    isoTableScroll () {
+      if (!this.isIsoMainList) return null
+      const columns = this.isOrderUpdatable() ? this.columns : this.columns.filter(c => c.key !== 'order')
+      return { x: Math.max(720, columns.filter(c => c.key !== 'name').reduce((sum, c) => sum + (Number(c.width) || 120), 0) + (columns.some(c => c.key === 'name') ? 420 : 0)) }
+    },
+    templateTableScroll () {
+      if (this.$route.meta?.name !== 'template' || this.resourcePath) return null
+      const columns = this.isOrderUpdatable() ? this.columns : this.columns.filter(column => column.key !== 'order')
+      const auxiliaryWidth = columns.filter(column => column.key !== 'name').reduce((sum, column) => sum + (Number(column.width) || 64), 0)
+      return { x: Math.max(720, auxiliaryWidth + 400) }
+    },
     isSshKeyPairList () { return this.resourcePath ? this.resourcePath === '/ssh' : /^\/ssh(?:\/|$)/.test(this.$route.path) },
     selectedItems () {
       return this.selectionList
@@ -1402,11 +1890,12 @@ export default {
       return this.selectedRowKeys.length > 0
     },
     showContextQuickView () {
-      return this.contextQuickViewVisible && this.contextMenuActions.length > 0
+      return this.contextQuickViewVisible && (this.contextMenuActions.length > 0 || this.contextQuickViewEntries?.length > 0)
     },
     selectionList () {
       const selected = new Set(this.selectedRowKeys.map(String))
-      return this.items.filter(record => selected.has(String(this.generateRowKeyValue(record))))
+      const rows = this.standardTable ? this.standardRecords : this.items
+      return rows.filter(record => selected.has(String(this.listRowKey(record))))
     },
     contextMenuActions () {
       if (!this.actions || this.actions.length === 0) {
@@ -1422,7 +1911,9 @@ export default {
           }
           const canShow = action.contextOnly
             ? ('show' in action ? action.show(this.contextQuickViewRecord, this.$store.getters) : true)
-            : ('groupShow' in action ? action.groupShow(this.selectionList, this.$store.getters) : true)
+            : (this.standardTable
+              ? this.selectionList.length === this.selectedRowKeys.length && listGroupActionAvailable(action, this.selectionList, this.$store.getters)
+              : ('groupShow' in action ? action.groupShow(this.selectionList, this.$store.getters) : true))
           if (!canShow) {
             return null
           }
@@ -1448,8 +1939,10 @@ export default {
       }).filter(Boolean)
     },
     contextMenuTitle () {
+      if (this.contextQuickViewEntries?.length) return this.contextQuickViewRecord?.name || this.contextQuickViewRecord?.displayname || ''
       if (this.selectedRowKeys.length > 1) {
         const first = this.getFirstSelectedItem()
+        if (isVmIdentityRoute(this.$route)) return vmDisplayName(first)
         const firstName = first?.displayname || first?.name || first?.displaytext || first?.displaytext || first?.hostname || first?.vmname || first?.annotation || first?.hypervisor || first?.type || first?.username || first?.ipaddress || first?.uuid || first?.id || ''
         return firstName
       }
@@ -1457,6 +1950,79 @@ export default {
     }
   },
   methods: {
+    runtimeCatalogListQuery,
+    dnsServerListQuery,
+    systemOfferingListQuery,
+    systemOfferingValue,
+    zoneListQuery,
+    hostListQuery,
+    clusterListQuery,
+    extensionListQuery,
+    webhookListDetailQuery,
+    primaryStorageListQuery,
+    secondaryStorageListQuery,
+    clusterStateLabel,
+    zoneFeatureState,
+    hostStatusColor,
+    hostStatusLabel,
+    zoneFeatureLabel,
+    zoneMetricText,
+    dnsZoneListQuery,
+    ldapListQuery,
+    oauthListQuery,
+    ipv4SubnetListQuery,
+    guestVlanNetworkLocation,
+    guestVlanListQuery,
+    isEventTimelineRoute,
+    isEventDetailRoute,
+    eventRowLocation (record) {
+      return eventDetailLocation(record, this.$route, this.$store.getters, this.$store.state?.user?.token, this.$router.options.history.state)
+    },
+    vpnConnectionListRoute,
+    vpnConnectionState,
+    vpnConnectionDisplaySupported,
+    s2sGatewayDetailLocation,
+    vpnConnectionDetailLocation,
+    vnfDetailLocation,
+    publicIpDetailLocation,
+    vmDisplayName,
+    isVmIdentityRoute,
+    projectDetailLocation,
+    roleDetailLocation,
+    accountDetailLocation,
+    columnPickerContentMounted (vnode) {
+      const input = vnode.el?.querySelector('input')
+      if (this.columnPickerVisible && input) input.focus()
+    },
+    columnPickerVisibility (visible) {
+      this.columnPickerVisible = visible
+      if (visible) {
+        this.$nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+          const input = this.$refs.columnPickerContent?.querySelector('input')
+          if (this.columnPickerVisible && input) input.focus()
+        })))
+      }
+    },
+    closeColumnPicker () {
+      this.columnPickerVisible = false
+      this.$nextTick(() => {
+        const trigger = this.$refs.columnPickerTrigger?.$el
+        if (trigger) trigger.focus()
+      })
+    },
+    scrollWideTable (event) {
+      if (!this.scrollRegionLabel || event.target !== event.currentTarget || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      const scroller = event.currentTarget.querySelector(this.kmsTable ? '.ant-table-body, .ant-table-content' : '.ant-table-content')
+      if (!scroller) return
+      event.preventDefault()
+      scroller.scrollLeft = event.key === 'Home' ? 0 : event.key === 'End' ? scroller.scrollWidth - scroller.clientWidth : scroller.scrollLeft + (event.key === 'ArrowRight' ? 120 : -120)
+    },
+    aclDisplayLabel,
+    aclListDetailLocation,
+    isAclListRoute,
+    kmsListRoute,
+    kmsDetailLocation,
+    networkTypeLabel,
     policyVolumePath,
     policyInterval,
     policySchedule,
@@ -1465,18 +2031,121 @@ export default {
     snapshotListSizeValue,
     snapshotListInterval,
     volumeVmPath,
+    usageCellText (field, text, record) {
+      switch (field) {
+        case 'startdate':
+        case 'enddate':
+          return text ? this.$toLocaleDate(text.replace("'T'", ' ')) : ''
+        case 'usageType':
+          return this.usageTypeMap[record.usagetype] ?? record.usagetype ?? ''
+        case 'account':
+          return text?.startsWith('PrjAcct-')
+            ? (record.projectname || record.project || text) + ' (' + this.$t('label.project') + ')'
+            : text ?? ''
+        case 'domain':
+          return text || (this.$store.getters.userInfo.roletype !== 'User' ? record.domainid || '' : '')
+        case 'zone':
+          return text || (this.usageCellLocation(field, text, record) ? record.zoneid : '')
+        case 'vpcname':
+          return text || record.vpcid || ''
+        case 'type':
+          return this.translateEventType(text) ?? ''
+        default:
+          return text ?? ''
+      }
+    },
+    usageCellLocation (field, text, record) {
+      const canLinkScope = this.$store.getters.userInfo.roletype !== 'User'
+      switch (field) {
+        case 'account':
+          if (!text || text.startsWith('PrjAcct-')) return null
+          if (record.accountid) return { path: '/account/' + record.accountid }
+          return canLinkScope ? { path: '/account', query: { name: text, domainid: record.domainid, dataView: true } } : null
+        case 'domain':
+          return canLinkScope && record.domainid ? { path: '/domain/' + record.domainid, query: { tab: 'details' } } : null
+        case 'zone': {
+          const path = '/zone/' + record.zoneid
+          return record.zoneid && this.$router.resolve(path).matched[0]?.redirect !== '/exception/404' ? { path } : null
+        }
+        case 'virtualmachinename':
+          return record.virtualmachineid ? { path: this.getVmRouteUsingType(record) + record.virtualmachineid } : null
+        case 'templateid':
+          return record.templateid ? { path: '/template/' + record.templateid } : null
+        case 'project':
+          return this.canLinkProject(record) ? { path: '/project/' + record.projectid } : null
+        case 'vpcname':
+          return record.vpcid ? { path: '/vpc/' + record.vpcid } : null
+        default:
+          return null
+      }
+    },
+    kmsValue (field, value) {
+      return kmsCellLabel(field, value, this.$t, this.$te, this.$bytesToHumanReadableSize, this.$store.getters.features)
+    },
+    kmsCellLink (field, row) {
+      if (field === 'name' && row.id) {
+        if (this.resourcePath) return this.resourceLink ? this.resourceLink(row) : { path: this.resourcePath + '/' + row.id }
+        return kmsDetailLocation(this.$route, row, this.$store.getters, this.$store.state?.user?.token)
+      }
+      if (field === 'vmname') {
+        const path = volumeVmPath(row, this.$router)
+        return path ? { path } : null
+      }
+      const targets = {
+        hsmprofile: ['hsmprofile', row.hsmprofileid, 'listHSMProfiles'],
+        account: ['account', row.accountid, 'listAccounts'],
+        domainpath: ['domain', row.domainid, 'listDomains'],
+        project: ['project', row.projectid, 'listProjects'],
+        zonename: ['zone', row.zoneid, 'listZones']
+      }
+      const [path, id, api] = targets[field] || []
+      return id && api in this.$store.getters.apis ? { path: '/' + path + '/' + id } : null
+    },
     cniDetailLink,
+    networkDetailLocation,
     sshKeyPairLink,
+    vmTextLocation (key, record) {
+      if (key === 'project' && this.canLinkProject(record)) return { path: '/project/' + record.projectid }
+      if (key === 'backupofferingname') return { path: '/backupoffering/' + record.backupofferingid }
+      if (key === 'serviceofferingname') return { path: '/computeoffering/' + record.serviceofferingid }
+      return null
+    },
+    vmZoneLocation (id) {
+      if (!id) return null
+      const path = ['/zone/', '/zones/'].map(prefix => prefix + id).find(path => {
+        const record = this.$router.resolve(path).matched[0]
+        return record && record.redirect !== '/exception/404'
+      })
+      return path ? { path } : null
+    },
+    vmAccountLocation (text, record) {
+      if (text.startsWith('PrjAcct-')) return null
+      if (record.accountid) return { path: '/account/' + record.accountid }
+      if (this.$store.getters.userInfo.roletype !== 'User') {
+        return { path: '/account', query: { name: record.account, domainid: record.domainid, dataView: true } }
+      }
+      return null
+    },
     canLinkProject (record) {
       if (!record.projectid) return false
       const matched = this.$router.resolve('/project/' + record.projectid).matched
       return matched.length > 0 && matched[0].redirect !== '/exception/404'
     },
-    handleTableChange (pagination, filters, sorter) { this.$emit('table-change', pagination, filters, sorter) },
-    snapshotRowEvents (record) {
-      if (!this.keyboardContextMenu && !['vmsnapshot', 'kubernetes', 'kubernetesiso'].includes(this.$route.name)) return {}
+    handleTableChange (pagination, filters, sorter) {
+      if (this.systemOfferingOrder) this.systemOfferingTableSorted = !!sorter?.order
+      this.$emit('table-change', pagination, filters, sorter)
+    },
+    rowEvents (record) {
+      if (!this.standardTable && !this.keyboardContextMenu && !['vmsnapshot', 'kubernetes', 'kubernetesiso'].includes(this.$route.name)) return {}
       return {
         tabindex: 0,
+        ...(this.standardTable ? {
+          'aria-selected': this.selectedRowKeys.includes(this.listRowKey(record)),
+          onClick: event => this.selectListRow(event, record),
+          onMousedown: event => {
+            if (this.multipleSelection && event.shiftKey && isListRowClick(event) && !this.selectionDisabled(record)) event.preventDefault()
+          }
+        } : {}),
         onKeydown: event => {
           if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
             const rect = event.currentTarget.getBoundingClientRect()
@@ -1485,14 +2154,25 @@ export default {
         }
       }
     },
+    selectListRow (event, record) {
+      if (!isListRowClick(event) || this.selectionDisabled(record)) return
+      const { keys, anchor } = listSelectionForClick({
+        current: this.selectedRowKeys,
+        key: this.listRowKey(record),
+        anchor: this.selectionAnchor,
+        orderedKeys: event.shiftKey ? visibleListRowKeys(event.currentTarget, this.standardRecords, this.listRowKey, this.selectionDisabled) : [],
+        event,
+        multiple: this.multipleSelection
+      })
+      this.selectionAnchor = anchor
+      this.setSelection(keys)
+    },
     listRowKey (record) { return snapshotCopyList(this.$route) ? (record.copy?.id || listRowKey(record)) : listRowKey(record) },
     translateEventType (type) {
-      if (!type || typeof type !== 'string') {
-        return type
+      if (this.$route.meta?.name === 'systemoffering' && ['CREATE', 'CLONE', 'EDIT', 'DELETE'].some(action => type === 'SERVICE.OFFERING.' + action)) {
+        return this.$t('label.system.offering.event.' + type.split('.').at(-1).toLowerCase())
       }
-      const translationKey = type.toLowerCase()
-      const translatedType = this.$t(translationKey)
-      return translatedType === translationKey ? type : translatedType
+      return eventTypeLabel(type, this.$t)
     },
     convertKB (val) {
       if (val < 1024) return `${Number(val).toFixed(2)} KB`
@@ -1517,6 +2197,10 @@ export default {
         return
       }
       const rowElement = event.target.closest('tr.ant-table-row')
+      if (this.standardTable && rowElement) {
+        this.handleListContextMenu(event, rowElement)
+        return
+      }
       // Allow context menu even when multiple items selected; fall back to first selected item
       const selectionCount = this.selectedRowKeys.length
       const hasSelection = this.$route.name === 'vmsnapshot' ? selectionCount > 1 : selectionCount > 0
@@ -1543,12 +2227,38 @@ export default {
       }
       event.preventDefault()
       event.stopPropagation()
-      this.contextQuickViewRecord = ['vmsnapshot', 'snapshot'].includes(this.$route.name) ? Object.freeze({ ...record }) : record
-      this.contextQuickViewPosition = {
-        x: event.clientX,
-        y: event.clientY
+      this.openContextQuickView(record, { x: event.clientX, y: event.clientY })
+    },
+    handleListContextMenu (event, rowElement) {
+      const rowKey = rowElement?.getAttribute('data-row-key')
+      const record = rowKey == null ? null : this.standardRecords.find(item => String(this.listRowKey(item)) === rowKey)
+      if (!record || this.selectionDisabled(record)) {
+        this.closeContextQuickView()
+        return
       }
-      if (this.contextMenuActions.length === 0) {
+      const key = this.listRowKey(record)
+      this.selectionAnchor = key
+      if (!this.selectedRowKeys.includes(key)) this.setSelection([key])
+      event.preventDefault()
+      event.stopPropagation()
+      const selection = this.selectedRowKeys
+      const path = this.$route.fullPath
+      const position = { x: event.clientX, y: event.clientY }
+
+      // The selection watcher closes the previous menu before the new one is opened.
+      this.$nextTick(() => {
+        if (this.$route.fullPath !== path || this.selectedRowKeys !== selection || !this.standardRecords.includes(record)) return
+        const target = selection.length > 1 ? this.getFirstSelectedItem() || record : record
+        this.openContextQuickView(target, position, rowElement)
+      })
+    },
+    openContextQuickView (record, position, row = null) {
+      this.contextQuickViewRecord = ['vmsnapshot', 'snapshot'].includes(this.$route.name) ? Object.freeze({ ...record }) : record
+      this.contextQuickViewPosition = position
+      this.contextQuickViewEntries = row && this.selectedRowKeys.length === 1 && !this.contextMenuActions.length
+        ? defaultListContextEntries(row, String(record.displayname || record.name || record.title || record.id || ''), this.$router, this.$copyText)
+        : []
+      if (!this.contextMenuActions.length && !this.contextQuickViewEntries?.length) {
         this.closeContextQuickView()
         return
       }
@@ -1557,6 +2267,11 @@ export default {
     closeContextQuickView () {
       this.contextQuickViewVisible = false
       this.contextQuickViewRecord = null
+      this.contextQuickViewEntries = []
+    },
+    handleContextEntry (entry) {
+      this.closeContextQuickView()
+      if (entry.handler) entry.handler()
     },
     handleContextAction (action) {
       this.closeContextQuickView()
@@ -1571,6 +2286,7 @@ export default {
     },
     createPathBasedOnVmType: createPathBasedOnVmType,
     quickViewEnabled (actions = this.actions, columns = null, key = null) {
+      if (this.standardTable && columns) return false
       const hasActions = Array.isArray(actions) && actions.length > 0
       const matchesFirstColumn = !columns || !key || (columns[0] && key === columns[0].dataIndex)
       return hasActions &&
@@ -1585,6 +2301,9 @@ export default {
           '/tungstenfabric', '/oauthsetting', '/guestos', '/guestoshypervisormapping', '/webhook', 'webhookdeliveries', 'webhookfilters', '/quotatariff', '/sharedfs',
           '/ipv4subnets', '/disasterrecoverycluster', '/managementserver', '/gpucard', '/gpudevices', '/vgpuprofile', '/extension', '/snapshotpolicy', '/backupschedule', '/alertRules', '/alert', '/kmskey', '/hsmprofile', '/dnsserver', '/dnszone', ''].join('|'))
           .test(this.$route.path)
+    },
+    vpnUserDetailLocation (record) {
+      return { path: '/vpnuser/' + record.id, query: vpnUserListQuery(this.$route.query, this.pageSize, this.$store.getters) }
     },
     enableGroupAction () {
       if (this.$route.name === 'snapshotpolicy') return this.actions.some(action => action.groupAction && action.api in this.$store.getters.apis)
@@ -1624,10 +2343,13 @@ export default {
       this.$emit('selection-change', this.selectedRowKeys)
     },
     resetSelection () {
+      this.selectionAnchor = null
       this.setSelection([])
     },
-    onSelectChange (selectedRowKeys, selectedRows) {
-      this.setSelection(selectedRowKeys)
+    onSelectChange (selection) {
+      const keys = this.standardTable && !this.multipleSelection ? selection.slice(-1) : selection
+      if (this.standardTable) this.selectionAnchor = changedSelectionAnchor(this.selectedRowKeys, keys, this.selectionAnchor)
+      this.setSelection(keys)
     },
     changeProject (project) {
       this.$store.dispatch('SetProject', project)
@@ -1705,6 +2427,31 @@ export default {
     isOrderUpdatable () {
       return this.getUpdateApi() in this.$store.getters.apis
     },
+    async moveSystemOffering (record, direction) {
+      if (!this.systemOfferingOrderAvailable || this.systemOfferingOrderBusy || !this.isOrderUpdatable()) return
+      const context = this.$route.fullPath
+      const isCurrent = () => context === this.$route.fullPath && this.systemOfferingOrderAvailable
+      this.systemOfferingOrderBusy = true
+      let saved = 0
+      let planned = 0
+      try {
+        const { rows, ascending } = await readSystemOfferingOrder(getAPI)
+        if (!isCurrent()) return
+        const changes = systemOfferingOrderChanges(rows, record.id, direction, ascending)
+        planned = changes.length
+        for (const change of changes) {
+          if (!isCurrent()) return
+          const result = await postAPI('updateServiceOffering', change, { preserveOnFailure: true })
+          if (result.updateserviceofferingresponse?.serviceoffering?.sortkey !== change.sortkey) throw new Error('order result unknown')
+          saved++
+        }
+      } catch {
+        this.$message.error(this.$t('message.system.offering.order.failure', [saved, planned]))
+      } finally {
+        this.systemOfferingOrderBusy = false
+        if (context === this.$route.fullPath) await this.parentFetchData({ irefresh: true })
+      }
+    },
     handleUpdateOrder (id, index) {
       this.parentToggleLoading()
       const apiCommand = this.getUpdateApi()
@@ -1734,6 +2481,7 @@ export default {
       })
     },
     moveItemUp (record) {
+      if (this.systemOfferingOrder) return this.moveSystemOffering(record, 'up')
       const data = this.items
       const index = data.findIndex(item => item.id === record.id)
       if (index === 0) return
@@ -1741,6 +2489,7 @@ export default {
       this.updateOrder(data)
     },
     moveItemDown (record) {
+      if (this.systemOfferingOrder) return this.moveSystemOffering(record, 'down')
       const data = this.items
       const index = data.findIndex(item => item.id === record.id)
       if (index === data.length - 1) return
@@ -1748,6 +2497,7 @@ export default {
       this.updateOrder(data)
     },
     moveItemTop (record) {
+      if (this.systemOfferingOrder) return this.moveSystemOffering(record, 'top')
       const data = this.items
       const index = data.findIndex(item => item.id === record.id)
       if (index === 0) return
@@ -1755,6 +2505,7 @@ export default {
       this.updateOrder(data)
     },
     moveItemBottom (record) {
+      if (this.systemOfferingOrder) return this.moveSystemOffering(record, 'bottom')
       const data = this.items
       const index = data.findIndex(item => item.id === record.id)
       if (index === data.length - 1) return
@@ -1893,6 +2644,7 @@ export default {
       return name.field ?? name.customTitle ?? Object.keys(name)[0]
     },
     getColumnTitle (name) {
+      if (this.$route?.meta?.name === 'publicip' && this.getColumnKey(name) === 'allocated') return 'public.ip.allocated'
       if (typeof name !== 'object' || name === null) {
         return name
       }
@@ -1930,24 +2682,6 @@ export default {
     },
     hasValue (value) {
       return value !== undefined && value !== null && value !== ''
-    },
-    getUsageTypes () {
-      if (this.$route.path.split('/')[1] === 'usage') {
-        getAPI('listUsageTypes').then(json => {
-          if (json && json.listusagetypesresponse && json.listusagetypesresponse.usagetype) {
-            this.usageTypes = json.listusagetypesresponse.usagetype.map(x => {
-              return {
-                id: x.id,
-                value: x.description
-              }
-            })
-            this.usageTypeMap = {}
-            for (var usageType of this.usageTypes) {
-              this.usageTypeMap[usageType.id] = usageType.value
-            }
-          }
-        })
-      }
     },
     getRemainingLeaseText (leaseDuration) {
       if (leaseDuration > 0) {
@@ -2025,6 +2759,8 @@ export default {
 </script>
 
 <style>
+.vm-display-name { display: inline-block; max-width: min(320px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+
 :deep(.ant-table-thead) {
   background-color: #f9f9f9;
 }
@@ -2048,6 +2784,119 @@ export default {
 </style>
 
 <style scoped lang="scss">
+.system-offering-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .table-overflow-text { flex: 0 1 auto; }
+  .system-offering-default-tag { flex: none; margin: 0; }
+  .system-offering-name-actions {
+    display: flex;
+    flex: none;
+    margin-inline-start: auto;
+  }
+}
+
+.vm-list-table {
+  min-width: 0;
+  max-width: 100%;
+
+  :deep(.ant-table-tbody > tr.ant-table-row > td) {
+    // Match the existing medium table header without increasing its height.
+    box-sizing: border-box;
+    height: 47px;
+    padding-block: 0;
+    vertical-align: middle;
+  }
+
+  :deep(th.ant-table-cell:not(.ant-table-selection-column)),
+  :deep(td.ant-table-cell:not(.ant-table-selection-column)) {
+    overflow: hidden;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+  }
+
+  :deep(.ant-table-column-title) {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  :deep(.ant-table-column-sorter),
+  :deep(.ant-table-filter-trigger),
+  :deep(.summary-more),
+  :deep(.ant-badge-status-dot) {
+    flex-shrink: 0;
+  }
+
+  :deep(.ant-badge-status) {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+  }
+
+  :deep(.ant-badge-status-text),
+  :deep(.ant-tag) {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  :deep(.list-state-with-flatten) {
+    max-width: 100%;
+
+    > :first-child {
+      min-width: 0;
+    }
+  }
+
+  :deep(.resource-summary) {
+    max-width: 100%;
+  }
+
+  :deep(.resource-item),
+  :deep(.resource-value) {
+    min-width: 0;
+  }
+
+  :deep(.resource-icon) {
+    flex: none;
+  }
+
+  :deep(.resource-value) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :deep(.guest-network-summary .primary-address) {
+    flex: 0 1 auto;
+  }
+
+  :deep(tr:focus-visible) {
+    outline: 2px solid var(--ui-focus);
+    outline-offset: -2px;
+  }
+}
+
+.vm-list-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+
+  .vm-list-name-icon {
+    flex: none;
+  }
+
+  :deep(.vm-display-name) {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
 .list-state-with-flatten {
   display: inline-flex;
   align-items: center;
@@ -2078,6 +2927,20 @@ export default {
       transform: rotate(90deg);
     }
 
+  }
+
+  .fixed-order-actions {
+    gap: 4px;
+
+    > :deep(.ant-tooltip-disabled-compatible-wrapper),
+    :deep(button.shift-btn) {
+      flex: 0 0 24px;
+      inline-size: 24px;
+      block-size: 24px;
+      min-inline-size: 0;
+      margin: 0;
+      padding: 0;
+    }
   }
 
   .alert-notification-threshold {
@@ -2158,4 +3021,34 @@ export default {
 .snapshot-list-table :deep(th) { white-space: nowrap; }
 .snapshot-list-table :deep(.ant-table-container) { overflow-x: auto; }
 .snapshot-list-table :deep(tr:focus-visible) { outline: 2px solid var(--ui-link, #1890ff); outline-offset: -2px; }
+</style>
+
+<style scoped>
+.template-name-cell { display: flex; align-items: center; width: 100%; }
+.template-name-icon { display: inline-flex; flex: 0 0 24px; align-items: center; justify-content: center; width: 24px; }
+.template-name-icon :deep(svg), .template-name-icon :deep(img), .template-name-icon :deep(.ant-avatar) { max-width: 24px; max-height: 24px; }
+.template-primary-name { display: flex; flex: 1 1 0; align-items: center; min-width: 0; }
+.template-primary-name :deep(.template-name-link) { display: block; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-name-comment { display: inline-flex; flex: 0 0 22px; align-items: center; justify-content: flex-end; width: 22px; }
+</style>
+
+<style scoped>
+.kubernetes-iso-list-table { min-width:0; max-width:100%; }
+.kubernetes-iso-list-table:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
+.kubernetes-iso-columns-trigger { width:24px; min-width:24px; padding:0; color:var(--ui-text-secondary); }
+.kubernetes-iso-list-table :deep(th:last-child) { padding-left:4px; padding-right:4px; }
+.kubernetes-iso-column-picker { display:grid; gap:8px; min-width:180px; max-width:calc(100vw - 48px); }
+.kms-table { min-width: 0; max-width: 100%; }
+.kms-table:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.kms-table :deep(.ant-table-cell) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kms-table :deep(.ant-table-column-title), .usage-records-list-table :deep(.ant-table-column-title) { min-width: 0; }
+.kms-table :deep(a.table-overflow-text) { color: var(--ui-link); }
+.kubernetes-iso-column-picker :deep(.ant-checkbox-wrapper) { margin-left:0; }
+.kubernetes-iso-header-text { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kubernetes-iso-list-table :deep(th), .kubernetes-iso-list-table :deep(td) { white-space:nowrap; }
+.kubernetes-iso-list-table :deep(.ant-table-column-title) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kubernetes-iso-list-table :deep(.ant-table-cell) { overflow:hidden; }
+
+.vpn-user-name, .vpn-customer-gateway-name { overflow-wrap: anywhere; }
+.vpn-customer-gateway-name > * + * { margin-inline-start: 8px; }
 </style>

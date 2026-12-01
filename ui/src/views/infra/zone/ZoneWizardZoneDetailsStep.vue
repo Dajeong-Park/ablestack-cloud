@@ -245,7 +245,7 @@
         </a-form-item>
       </div>
     </a-form>
-    <div class="form-action">
+    <mold-dialog-actions>
       <a-button
         @click="handleBack"
         class="button-back"
@@ -255,16 +255,18 @@
       <a-button ref="submit" type="primary" @click="handleSubmit" class="button-next">
         {{ $t('label.next') }}
       </a-button>
-    </div>
+    </mold-dialog-actions>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI } from '@/api'
 
 export default {
+  components: { MoldDialogActions },
   props: {
     prefillContent: {
       type: Object,
@@ -596,9 +598,9 @@ export default {
 </script>
 <style scoped lang="less">
   .form-content {
-    border: 1px dashed #e9e9e9;
+    border: 1px dashed var(--ui-border);
     border-radius: 6px;
-    background-color: #fafafa;
+    background-color: var(--ui-bg-page);
     min-height: 200px;
     text-align: center;
     vertical-align: center;

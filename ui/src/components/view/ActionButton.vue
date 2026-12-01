@@ -26,7 +26,7 @@
       @execute="executeDataViewEntry" />
     <template v-else>
     <a-tooltip
-      v-for="(action, actionIndex) in actions"
+      v-for="(action, actionIndex) in toolbarActions"
       :key="actionIndex"
       arrowPointAtCenter
       placement="bottomRight">
@@ -37,7 +37,7 @@
         {{ $t(action.hoverLabel) }}
       </template>
       <template v-else-if="!dataView" #title>
-        {{ $t(action.label) }}
+        {{ $t(action.toolbarLabel || action.label) }}
       </template>
       <a-badge
         class="button-action-badge"
@@ -52,10 +52,10 @@
         <a-button
           :disabled="isActionDisabled(action)"
           :aria-label="$t(action.label)"
-          :type="dataView ? 'text' : (primaryIconList.includes(action.icon) ? 'primary' : 'default')"
-          :shape="dataView ? null : (['PlusOutlined', 'plus-outlined'].includes(action.icon) ? 'round' : 'circle')"
+          :type="actionButtonType(action)"
+          :shape="actionButtonShape(action, true)"
           :danger="dangerIconList.includes(action.icon)"
-          :style="dataView ? {} : { marginLeft: '5px' }"
+          :style="dataView || breadcrumbToolbar ? {} : { marginLeft: '5px' }"
           :class="['action-button-item', { 'action-button-item--dataview': dataView }]"
           :size="size"
           @click="execAction(action)">
@@ -64,8 +64,8 @@
           <span v-if="dataView" class="action-button-item__label">
             {{ $t(action.label) }}
           </span>
-          <span v-else-if="['PlusOutlined', 'plus-outlined'].includes(action.icon)">
-            {{ $t(action.label) }}
+          <span v-else-if="breadcrumbToolbar ? action === mainToolbarAction : ['PlusOutlined', 'plus-outlined'].includes(action.icon)">
+            {{ $t(breadcrumbToolbar ? action.toolbarLabel || action.label : action.label) }}
           </span>
         </a-button>
       </a-badge>
@@ -76,11 +76,11 @@
             (dataView && action.dataView && ('show' in action ? action.show(resource, $store.getters) : true))
           )"
         :disabled="isActionDisabled(action)"
-        :aria-label="$t(action.label)"
-        :type="dataView ? 'text' : (primaryIconList.includes(action.icon) ? 'primary' : 'default')"
+        :aria-label="$t(action.toolbarLabel || action.label)"
+        :type="actionButtonType(action)"
         :danger="dangerIconList.includes(action.icon)"
-        :shape="dataView ? null : (action.toolbarLabel || ['PlusOutlined', 'plus-outlined', 'UserAddOutlined', 'user-add-outlined'].includes(action.icon) ? 'round' : 'circle')"
-        :style="dataView ? {} : { marginLeft: '5px' }"
+        :shape="actionButtonShape(action)"
+        :style="dataView || breadcrumbToolbar ? {} : { marginLeft: '5px' }"
         :class="['action-button-item', { 'action-button-item--dataview': dataView }]"
         :size="size"
         @click="execAction(action)">
@@ -89,7 +89,9 @@
         <span v-if="dataView" class="action-button-item__label">
           {{ $t(action.label) }}
         </span>
-        <span v-else-if="action.toolbarLabel || ['PlusOutlined', 'plus-outlined', 'UserAddOutlined', 'user-add-outlined'].includes(action.icon)">
+        <span v-else-if="breadcrumbToolbar && action === mainToolbarAction">{{ $t(action.toolbarLabel || action.label) }}</span>
+        <span v-else-if="!breadcrumbToolbar && action.showLabel" class="action-button-item__visible-label">{{ $t(action.label) }}</span>
+        <span v-else-if="!breadcrumbToolbar && (action.toolbarLabel || ['PlusOutlined', 'plus-outlined', 'UserAddOutlined', 'user-add-outlined'].includes(action.icon))">
           {{ $t(action.toolbarLabel || action.label) }}
         </span>
       </a-button>
@@ -99,9 +101,14 @@
 </template>
 
 <script>
+import { isVmDeletion, vmDeletionReason } from '@/utils/vmDeletion'
 import { postAPI } from '@/api'
 import ResourceActionMenu from '@/components/view/ResourceActionMenu'
 import { isDangerAction, resolveActionMenuGroup } from '@/utils/actionMenu'
+
+import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
+import { vmWallUrl } from '@/utils/vnfVmActions'
+import { vnfNoticeScope } from '@/utils/vnfAccess'
 
 export default {
   name: 'ActionButton',
@@ -113,12 +120,15 @@ export default {
       cubePortalPort: '9090',
       cubePortalPortLoaded: false,
       wallLinkUrl: '',
-      wallLinkReady: false
+      wallLinkReady: false,
+      wallLinkReason: 'message.vnf.action.monitor.loading',
+      wallRequestVersion: 0
     }
   },
   created () {
     this.onResourceChange(this.resource)
   },
+  beforeUnmount () { this.wallRequestVersion++ },
   props: {
     actions: {
       type: Array,
@@ -132,10 +142,19 @@ export default {
         return {}
       }
     },
+    breadcrumbToolbar: {
+      type: Boolean,
+      default: false
+    },
+    hasToolbarPrimary: {
+      type: Boolean,
+      default: false
+    },
     dataView: {
       type: Boolean,
       default: false
     },
+    groupResource: { type: Object, default: null },
     selectedRowKeys: {
       type: Array,
       default () {
@@ -179,14 +198,37 @@ export default {
     routeName () {
       this.updateWallLinkUrl()
       this.updateCubePortalPort()
-    }
+    },
+    wallScope () { this.updateWallLinkUrl() }
   },
   computed: {
+    mainToolbarAction () {
+      if (!this.breadcrumbToolbar || this.hasToolbarPrimary) return null
+      const available = this.actions.filter(action =>
+        action.listView && !action.groupAction && !isDangerAction(action) &&
+        action.api in this.$store.getters.apis && (!action.show || action.show(this.resource, this.$store.getters)))
+      return available.find(action =>
+        ['PlusOutlined', 'plus-outlined', 'UserAddOutlined', 'user-add-outlined'].includes(action.icon)
+      ) || available[0]
+    },
+    toolbarActions () {
+      const main = this.mainToolbarAction
+      return main ? [main, ...this.actions.filter(action => action !== main)] : this.actions
+    },
     routeName () {
       return this.$route?.meta?.name || this.$route?.name || ''
     },
+    wallScope () { return JSON.stringify([this.routeName, this.resource?.id, this.resource?.ipaddress, vnfNoticeScope(this.$store)]) },
     dataViewMenuEntries () {
       const entries = []
+      if (this.routeName === 'vnfapp' && this.resource?.templatetype === 'VNF') {
+        const scope = this.wallScope; const id = this.resource.id
+        entries.push(this.createBuiltInMenuEntry('vm-management', 'label.vnf.action.vm.management', 'DesktopOutlined', {
+          disabled: !this.resourceActionReady() || !this.$store.getters.apis?.listVirtualMachines,
+          tooltip: this.$t(this.resourceActionReady() ? 'message.vnf.action.permission' : 'message.vnf.action.lookup.failed'),
+          handler: () => { if (scope === this.wallScope && this.resourceActionReady() && this.$store.getters.apis?.listVirtualMachines) this.$router.push('/vm/' + encodeURIComponent(id)) }
+        }))
+      }
       if (this.showConsoleButtons) {
         entries.push(this.createBuiltInMenuEntry('console', 'label.view.console', 'CodeOutlined', {
           disabled: this.consoleButtonDisabled,
@@ -200,7 +242,14 @@ export default {
       if (this.showWorksButton) {
         entries.push(this.createExternalLinkEntry('works', 'label.works.portal.url', 'LaptopOutlined', this.worksUrl))
       }
-      if (this.wallLinkReady) {
+      if (this.routeName === 'vnfapp' && this.shouldShowWallLink) {
+        const scope = this.wallScope; const url = this.wallLinkUrl
+        entries.push(this.createBuiltInMenuEntry('wall', 'label.wall.portal.vm.url', 'AreaChartOutlined', {
+          disabled: !this.wallLinkReady || !this.resourceActionReady(),
+          tooltip: this.$t(this.resourceActionReady() ? this.wallLinkReason : 'message.vnf.action.lookup.failed'),
+          handler: () => { if (scope === this.wallScope && url === this.wallLinkUrl && this.wallLinkReady && this.resourceActionReady()) window.open(url, '_blank', 'noopener,noreferrer') }
+        }))
+      } else if (this.wallLinkReady) {
         entries.push(this.createExternalLinkEntry('wall', `label.wall.portal.${this.routeName}.url`, 'AreaChartOutlined', this.wallLinkUrl))
       }
       if (this.showGenieButton) {
@@ -241,6 +290,7 @@ export default {
       if (!this.resource) {
         return ''
       }
+      if (isVmIdentityRoute(this.$route)) return vmDisplayName(this.resource)
       return this.resource.displayname || this.resource.name || this.resource.hostname || this.resource.vmname || this.resource.annotation || this.resource.hypervisor || this.resource.type || this.resource.username || this.resource.ipaddress || this.resource.uuid || this.resource.id || ''
     },
     displayTitle () {
@@ -278,7 +328,7 @@ export default {
       if (this.selectedRowKeys && this.selectedRowKeys.length > 1) {
         return false
       }
-      return this.resource && this.resource.id && ['vm', 'host', 'cluster'].includes(this.routeName)
+      return this.resource && this.resource.id && ['vm', 'vnfapp', 'host', 'cluster'].includes(this.routeName)
     },
     showGenieButton () {
       return this.resource && this.resource.id &&
@@ -320,6 +370,16 @@ export default {
     }
   },
   methods: {
+    actionButtonType (action) {
+      if (this.breadcrumbToolbar) return action === this.mainToolbarAction ? 'primary' : 'default'
+      return this.dataView ? 'text' : (this.primaryIconList.includes(action.icon) ? 'primary' : 'default')
+    },
+    actionButtonShape (action, badge = false) {
+      if (this.breadcrumbToolbar) return action === this.mainToolbarAction ? 'round' : 'circle'
+      if (this.dataView || (!badge && action.showLabel)) return null
+      const icons = badge ? ['PlusOutlined', 'plus-outlined'] : ['PlusOutlined', 'plus-outlined', 'UserAddOutlined', 'user-add-outlined']
+      return icons.includes(action.icon) || (!badge && action.toolbarLabel) ? 'round' : 'circle'
+    },
     createBuiltInMenuEntry (key, label, icon, options = {}) {
       return {
         key: `built-in-${key}`,
@@ -374,21 +434,35 @@ export default {
       if (this.isActionDisabled(action)) {
         return
       }
-      action.resource = this.resource
-      if (action.docHelp) {
-        action.docHelp = this.$applyDocHelpMappings(action.docHelp)
-      }
-      this.$emit('exec-action', action)
+      const resource = this.actionResource(action)
+      const docHelp = action.docHelp ? this.$applyDocHelpMappings(action.docHelp) : action.docHelp
+      this.$emit('exec-action', { ...action, resource, docHelp })
+    },
+    actionResource (action) {
+      return action.groupAction && this.groupResource ? this.groupResource : this.resource
     },
     isActionDisabled (action) {
       if ((this.dataView || action.groupAction) && this.resourceActionReady?.() === false) return true
-      return 'disabled' in action ? action.disabled(this.resource, this.$store.getters, this.selectedItems) : false
+      if (this.vmDeleteTooltip(action)) return true
+      return 'disabled' in action ? action.disabled(this.actionResource(action), this.$store.getters, this.selectedItems) : false
+    },
+    vmDeleteTooltip (action) {
+      if (!isVmDeletion(action)) return ''
+      // The list context menu also uses dataView rendering for a bulk selection.
+      const rows = action.groupAction && this.selectedItems?.length > 1 ? this.selectedItems : this.dataView ? [this.resource] : (this.selectedItems || [])
+      return rows.map(row => {
+        const reason = vmDeletionReason(row, action, this.$store.getters)
+        return reason ? `${vmDisplayName(row)} (${row.id}): ${this.$t(reason)}` : ''
+      }).filter(Boolean).join(' · ')
     },
     getActionTooltip (action) {
+      if (isVmDeletion(action) && this.resourceActionReady?.() === false) return this.$t('message.vm.delete.read.failed')
+      const reason = this.vmDeleteTooltip(action)
+      if (reason) return reason
       if (!('tooltip' in action)) {
         return ''
       }
-      const tooltip = action.tooltip(this.resource, this.$store.getters, this.selectedItems)
+      const tooltip = action.tooltip(this.actionResource(action), this.$store.getters, this.selectedItems)
       return tooltip ? this.$t(tooltip) : ''
     },
     async openConsole (copyUrlToClipboard) {
@@ -426,13 +500,21 @@ export default {
       }
     },
     updateWallLinkUrl () {
+      const version = ++this.wallRequestVersion; const scope = this.wallScope
+      this.wallLinkReady = false; this.wallLinkUrl = ''; this.wallLinkReason = 'message.vnf.action.monitor.loading'
       if (!this.shouldShowWallLink) {
-        this.wallLinkReady = false
-        this.wallLinkUrl = ''
         return
       }
+      if (!this.$store.getters.apis?.listConfigurations) { this.wallLinkReason = 'message.vnf.action.permission'; return }
       postAPI('listConfigurations', { keyword: 'monitoring.wall.portal' }).then(json => {
+        if (version !== this.wallRequestVersion || scope !== this.wallScope) return
         const items = json?.listconfigurationsresponse?.configuration || []
+        if (this.routeName === 'vnfapp') {
+          this.wallLinkUrl = vmWallUrl(items, this.$store.getters.features.host, this.resource.id)
+          this.wallLinkReady = !!this.wallLinkUrl
+          this.wallLinkReason = this.wallLinkReady ? '' : 'message.vnf.action.monitor.unconfigured'
+          return
+        }
         const getValue = (name) => {
           const config = items.find(item => item.name === name)
           return config ? config.value : ''
@@ -463,7 +545,8 @@ export default {
         this.wallLinkUrl = finalUrl
         this.wallLinkReady = !!finalUrl
       }).catch(() => {
-        this.wallLinkReady = false
+        if (version !== this.wallRequestVersion || scope !== this.wallScope) return
+        this.wallLinkReady = false; this.wallLinkUrl = ''; this.wallLinkReason = 'message.vnf.action.lookup.failed'
       })
     },
     updateCubePortalPort () {
@@ -539,4 +622,8 @@ export default {
   right: 10px;
   z-index: 8;
 }
+</style>
+
+<style scoped>
+.action-button-item__visible-label { margin-inline-start: 6px; }
 </style>
