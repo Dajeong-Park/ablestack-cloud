@@ -31,6 +31,7 @@ import org.apache.commons.lang3.StringUtils;
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.FtctlDrActionAnswer;
 import com.cloud.agent.api.FtctlDrActionCommand;
 import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
 import com.cloud.agent.api.FtctlDrCancelCommand;
@@ -42,6 +43,7 @@ import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.OperationTimedoutException;
+import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
@@ -52,6 +54,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.UserVmDao;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -76,6 +79,9 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             return releaseSourceVolumeProtection(commandJson);
         }
         Command command = deserialize(normalizedType, commandJson);
+        if (StringUtils.equalsAny(normalizedType, "DETACHED_RETIRE", "DETACHED_INSPECT")) {
+            return reconcileDetachedPlan((FtctlDrActionCommand) command, normalizedType);
+        }
         if (command instanceof FtctlDrActionCommand) {
             FtctlDrActionCommand action = (FtctlDrActionCommand) command;
             if ((action.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_START
@@ -155,6 +161,72 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         response.setObjectName("ftctldrsiteagentcommand");
         response.setCommandType(DrVolumeOperationGuard.RELEASE_REMOTE_SOURCE);
         response.setResult(true);
+        return response;
+    }
+
+    private FtctlDrSiteAgentCommandResponse reconcileDetachedPlan(FtctlDrActionCommand request, String operation) {
+        boolean inspecting = "DETACHED_INSPECT".equals(operation);
+        String planUuid = UUID.fromString(request.getPlanUuid()).toString();
+        String runUuid = UUID.fromString(request.getRunUuid()).toString();
+        FtctlDrActionCommand action = new FtctlDrActionCommand(null, planUuid, runUuid);
+        action.setActionName("DETACHED_RETIRE");
+        action.setCliCommand("dr-retire-detached-plan");
+        action.setRole("source");
+        action.setWait(inspecting ? 7 : 45);
+        action.setDryRun(inspecting);
+        JsonArray workers = new JsonArray();
+        boolean complete = true;
+        boolean unverified = false;
+        for (HostVO host : hostDao.listAll()) {
+            if (host.getType() != Host.Type.Routing || host.getHypervisorType() != Hypervisor.HypervisorType.KVM
+                    || host.getRemoved() != null) {
+                continue;
+            }
+            JsonObject worker = new JsonObject();
+            worker.addProperty("hostUuid", host.getUuid());
+            String state = "UNVERIFIED";
+            if (Status.Up.equals(host.getStatus())) {
+                try {
+                    Answer answer = agentManager.send(host.getId(), action);
+                    if (answer instanceof FtctlDrActionAnswer && answer.getResult()) {
+                        FtctlDrActionAnswer typed = (FtctlDrActionAnswer) answer;
+                        JsonObject receipt = JsonParser.parseString(typed.getStatusJson()).getAsJsonObject();
+                        boolean matches = StringUtils.equals(typed.getPlanUuid(), planUuid)
+                                && StringUtils.equals(typed.getRunUuid(), runUuid);
+                        if (matches && "detached-plan-retired".equals(typed.getStep())
+                                && "STOPPED".equals(firstString(receipt, "export_state"))
+                                && "STOPPED".equals(firstString(receipt, "scheduler_state"))) {
+                            state = "RETIRED";
+                        } else if (matches && "detached-plan-retirement-pending".equals(typed.getStep())) {
+                            state = "PENDING";
+                        }
+                    }
+                } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException error) {
+                    state = "UNVERIFIED";
+                }
+            }
+            worker.addProperty("state", state);
+            workers.add(worker);
+            complete &= "RETIRED".equals(state);
+            unverified |= "UNVERIFIED".equals(state);
+        }
+        complete &= workers.size() > 0;
+        unverified |= workers.size() == 0;
+        JsonObject details = new JsonObject();
+        details.addProperty("plan_uuid", planUuid);
+        details.addProperty("run_uuid", runUuid);
+        details.add("workers", workers);
+        FtctlDrActionAnswer answer = new FtctlDrActionAnswer(action, complete, null, null, planUuid, runUuid,
+                unverified ? "partial" : "ok", !unverified,
+                complete ? "RELEASED" : unverified ? "UNVERIFIED" : "PENDING",
+                complete ? "detached-plan-retired" : "detached-plan-retirement-pending",
+                100, null, null, null, null, null, details.toString());
+        FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
+        response.setObjectName("ftctldrsiteagentcommand");
+        response.setCommandType(operation);
+        response.setResult(complete);
+        response.setAnswerClass(answer.getClass().getName());
+        response.setAnswerJson(GSON.toJson(answer));
         return response;
     }
 
@@ -519,6 +591,8 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         }
         switch (commandType) {
             case "ACTION":
+            case "DETACHED_RETIRE":
+            case "DETACHED_INSPECT":
                 return GSON.fromJson(commandJson, FtctlDrActionCommand.class);
             case "STATUS":
                 return GSON.fromJson(commandJson, FtctlDrStatusCommand.class);
