@@ -18,6 +18,7 @@
 import {
   isActiveDrRun,
   isActiveDrSyncCycle,
+  isExpectedDrReplicationPause,
   reconcileDrPlanProjection,
   reconcileDrRunProjection,
   resolveDrPlanSeverity,
@@ -323,6 +324,38 @@ describe('DR protection state helpers', () => {
       schedulerstate: 'STOPPED',
       schedulerhealth: 'STOPPED'
     })).toBe('RECOVERY_REQUIRED')
+  })
+
+  it('shows an acknowledged operator pause with a missing worker and independently keeps missed RPO', () => {
+    const plan = {
+      state: 'READY',
+      protectionstate: 'PAUSED',
+      schedulerstate: 'PAUSED',
+      schedulerdesiredstate: 'RUNNING',
+      schedulerhealth: 'DEAD',
+      schedulerrecoverystate: 'SUCCEEDED',
+      runtimecontrolstate: 'PAUSED',
+      ownermatched: false,
+      freshnessstate: 'OVERDUE',
+      currentseverity: 'NONE',
+      displayrposeconds: 420,
+      rpostatus: 'MISSED'
+    }
+    expect(isExpectedDrReplicationPause(plan)).toBe(true)
+    expect(resolveDrPlanState(plan)).toBe('PAUSED')
+    expect(resolveDrReplicationResumeState(plan)).toBe('PAUSED')
+    expect(resolveDrRpoPresentation(plan)).toMatchObject({ seconds: 420, status: 'MISSED' })
+  })
+
+  it.each([
+    [{ runtimecontrolstate: 'RUNNING', schedulerstate: 'RUNNING', protectionstate: 'READY' }, 'DEGRADED', 'DEGRADED'],
+    [{ runtimecontrolstate: 'PAUSED', schedulerstate: 'PAUSED', protectionstate: 'ERROR', runtimeerrorcode: 'DR_PLAN_ERROR' }, 'ERROR', 'DEGRADED'],
+    [{ runtimecontrolstate: 'RUNNING_PENDING_ACK', schedulerstate: 'RUNNING', protectionstate: 'PAUSED', schedulerhealth: 'HEALTHY' }, 'RESUMING', 'RESUMING']
+  ])('keeps unpaused and failing scheduler signals distinct for %s', (runtime, planState, resumeState) => {
+    const plan = { schedulerhealth: 'DEAD', ...runtime }
+    expect(isExpectedDrReplicationPause(plan)).toBe(false)
+    expect(resolveDrPlanState(plan)).toBe(planState)
+    expect(resolveDrReplicationResumeState(plan)).toBe(resumeState)
   })
 
   it('uses the frozen cutover RPO supplied by the API', () => {

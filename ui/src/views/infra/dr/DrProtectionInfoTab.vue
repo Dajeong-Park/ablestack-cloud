@@ -33,6 +33,19 @@
       :description="$t('message.dr.initial.sync.pending.detail')" />
 
     <a-alert
+      v-if="sourceSnapshotWarning"
+      class="cross-dr-source-snapshot-warning"
+      type="warning"
+      show-icon
+      :message="$t(sourceSnapshotWarning.title)">
+      <template #description>
+        <p>{{ $t(sourceSnapshotWarning.reason) }}</p>
+        <p v-if="sourceSnapshotWarning.retryable">{{ $t('message.dr.vmware.snapshot.cleanup.retry') }}</p>
+        <code v-if="sourceSnapshotWarning.code">{{ sourceSnapshotWarning.code }}</code>
+      </template>
+    </a-alert>
+
+    <a-alert
       v-if="displayLastError"
       type="warning"
       show-icon
@@ -677,6 +690,26 @@ export default {
         schedulerHealth === 'WAITING_SOURCE' ||
         ['DR_SOURCE_SITE_UNAVAILABLE', 'DR_QCOW2_SOURCE_RUNTIME_UNAVAILABLE',
           'DR_QCOW2_OFFLINE_SOURCE_BUSY'].includes(runtimeError)
+    },
+    sourceSnapshotWarning () {
+      const plan = this.protectionPlan
+      const cleanup = plan.runtimesourcesnapshotcleanuprequired === true
+      const code = plan.runtimesourcesnapshoterrorcode
+      const reasons = {
+        DR_VMWARE_SNAPSHOT_OWNERSHIP_CONFLICT: 'ownership.conflict',
+        DR_SOURCE_SITE_UNAVAILABLE: 'connection',
+        DR_VMWARE_SNAPSHOT_ACCESS_DENIED: 'access.denied',
+        DR_VMWARE_SNAPSHOT_CLEANUP_FAILED: 'delete.failed',
+        DR_VMWARE_SNAPSHOT_CREATE_FAILED: 'create.failed'
+      }
+      const reason = Object.prototype.hasOwnProperty.call(reasons, code) ? reasons[code] : null
+      if (!cleanup && !reason) return null
+      return {
+        title: cleanup ? 'message.dr.vmware.snapshot.cleanup.title' : 'message.dr.vmware.snapshot.create.title',
+        reason: 'message.dr.vmware.snapshot.' + (reason || 'cleanup.pending'),
+        retryable: cleanup && plan.runtimesourcesnapshotcleanupretryable === true,
+        code
+      }
     },
     displayLastError () {
       if (resolveDrTestCleanupState(this.protectionPlan, this.currentRun)) {

@@ -231,6 +231,28 @@
   gap: 9px;
 }
 
+.cross-dr-action-menu .cross-dr-action-menu__item--with-reason {
+  height: auto;
+  min-height: 40px;
+  line-height: 1.4;
+  padding-block: 6px;
+  white-space: normal;
+
+  small {
+    display: block;
+    color: var(--cross-dr-text, #262626);
+    overflow-wrap: anywhere;
+  }
+}
+
+.dark-mode .cross-dr-action-menu .cross-dr-action-menu__item--with-reason small {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.cross-dr-action-restore-point > .ant-form-item-control p {
+  margin: 4px 0;
+}
+
 .cross-dr-action-menu__item-content > span:last-child {
   min-width: 0;
   overflow-wrap: anywhere;

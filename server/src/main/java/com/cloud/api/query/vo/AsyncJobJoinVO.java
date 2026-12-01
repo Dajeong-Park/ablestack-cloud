@@ -28,6 +28,7 @@ import javax.persistence.Table;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobDataHelper;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 
 import com.cloud.user.Account;
 import com.cloud.utils.db.GenericDao;
@@ -88,7 +89,7 @@ public class AsyncJobJoinVO extends BaseViewVO implements ControlledViewEntity {
     @Column(name = "job_result_code")
     private int resultCode;
 
-    @Column(name = "job_result", length = 65535)
+    @Column(name = "job_result", length = AsyncJobVO.MAX_RESULT_BYTES)
     private String result;
 
     @Column(name = GenericDao.CREATED_COLUMN)

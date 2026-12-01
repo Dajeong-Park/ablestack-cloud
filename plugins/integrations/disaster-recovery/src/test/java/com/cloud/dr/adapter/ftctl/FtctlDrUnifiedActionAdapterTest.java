@@ -637,7 +637,7 @@ public class FtctlDrUnifiedActionAdapterTest {
     }
 
     @Test
-    public void sharedMountPointPlannedFailoverDelegatesQmpQuiesceBeforeSourcePowerOff() throws Exception {
+    public void fileSourceToRbdPlannedFailoverDelegatesQmpQuiesceBeforeSourcePowerOff() throws Exception {
         DrPlanVO plan = new DrPlanVO("cross-site-file-failover", 1L, 2L,
                 DrConstants.DIRECTION_KVM_TO_KVM);
         plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
@@ -647,13 +647,12 @@ public class FtctlDrUnifiedActionAdapterTest {
         plan.setTargetWorkerHostId(102L);
         plan.setCoordinatorWorkerHostId(103L);
         plan.setMappingJson("{\"source\":{\"hardware\":{\"sourceHostUuid\":\"source-host-uuid\","
-                + "\"instanceName\":\"i-2-51-VM\"}},\"target\":{\"storagePoolType\":\"SharedMountPoint\"},"
+                + "\"instanceName\":\"i-2-51-VM\"}},\"target\":{\"storagePoolType\":\"RBD\"},"
                 + "\"disks\":[{\"device\":\"sda\",\"sourcePath\":\"/mnt/glue-gfs/source.qcow2\","
-                + "\"sourceType\":\"file\",\"sourceFormat\":\"qcow2\","
-                + "\"targetPath\":\"/mnt/glue-gfs/target.qcow2\",\"targetType\":\"file\","
-                + "\"targetFormat\":\"qcow2\",\"targetStorageRef\":\"target-pool-uuid\","
+                + "\"targetPath\":\"rbd:rbd/target-image\",\"targetType\":\"rbd\","
+                + "\"targetFormat\":\"raw\",\"targetStorageRef\":\"target-pool-uuid\","
                 + "\"target\":{\"storageRef\":\"target-pool-uuid\","
-                + "\"storagePoolType\":\"SharedMountPoint\",\"path\":\"target.qcow2\"}}]}");
+                + "\"storagePoolType\":\"RBD\",\"path\":\"target.qcow2\"}}]}");
         DrRunVO run = run(DrConstants.RUN_TYPE_FAILOVER, "{\"mode\":\"planned\",\"finalSync\":true}");
         Mockito.when(drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId()))
                 .thenReturn(checkpoint(plan, "ftctl:" + plan.getUuid() + ":source-run:12"));
@@ -754,6 +753,27 @@ public class FtctlDrUnifiedActionAdapterTest {
         Assert.assertEquals("POWERED_OFF",
                 profileRequest.get("sourceRuntimeObservedPowerState").getAsString());
         Mockito.verify(drRemoteAgentClient, Mockito.never()).ensureSourceVmPowerState(plan, false);
+    }
+
+    @Test
+    public void rbdSourceToFileDoesNotRequireQmpFileQuiesce() {
+        DrPlanVO plan = crossSiteKvmPlan();
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_SOURCE);
+        plan.setMappingJson("{\"target\":{\"storagePoolType\":\"SharedMountPoint\"},"
+                + "\"disks\":[{\"source\":{\"path\":\"rbd:rbd/source\"},"
+                + "\"target\":{\"storagePoolType\":\"SharedMountPoint\"}}]}");
+        DrRunVO run = run(DrConstants.RUN_TYPE_FAILOVER, "{\"mode\":\"planned\",\"finalSync\":true}");
+        FtctlDrActionCommand command = new FtctlDrActionCommand(
+                FtctlDrActionCommand.Action.FAILOVER, plan.getUuid(), run.getUuid());
+        command.setRequestJson("{}");
+        command.setProfileJson("{\"request\":{}}");
+        Mockito.when(drPlanOwnedTransportService.supports(plan)).thenReturn(true);
+
+        ReflectionTestUtils.invokeMethod(adapter, "applyPlannedFileSourceQuiesceContract",
+                new DrExecutionContext(plan, run), FtctlDrActionCommand.Action.FAILOVER, command);
+
+        Assert.assertEquals("{}", command.getRequestJson());
+        Mockito.verify(drRemoteAgentClient, Mockito.never()).getSourceVmPowerState(plan);
     }
 
     @Test

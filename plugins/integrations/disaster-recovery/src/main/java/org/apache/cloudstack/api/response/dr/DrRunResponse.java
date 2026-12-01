@@ -191,6 +191,10 @@ public class DrRunResponse extends BaseResponse {
     @Param(description = "whether VMware source snapshot cleanup is required")
     private Boolean runtimeSourceSnapshotCleanupRequired;
 
+    @SerializedName("runtimesourcesnapshotcleanupretryable")
+    @Param(description = "Whether FTCTL will retry VMware source snapshot cleanup")
+    private Boolean runtimeSourceSnapshotCleanupRetryable;
+
     @SerializedName("runtimesourcesnapshotlastref")
     @Param(description = "the last VMware source snapshot reference retained for audit")
     private String runtimeSourceSnapshotLastRef;
@@ -540,6 +544,10 @@ public class DrRunResponse extends BaseResponse {
 
     public void setRuntimeSourceSnapshotLifecycleState(String value) { this.runtimeSourceSnapshotLifecycleState = value; }
     public void setRuntimeSourceSnapshotCleanupRequired(Boolean value) { this.runtimeSourceSnapshotCleanupRequired = value; }
+
+    public void setRuntimeSourceSnapshotCleanupRetryable(Boolean value) {
+        this.runtimeSourceSnapshotCleanupRetryable = value;
+    }
     public void setRuntimeSourceSnapshotLastRef(String value) { this.runtimeSourceSnapshotLastRef = value; }
     public void setRuntimeSourceSnapshotCleanedAtEpochMs(Long value) { this.runtimeSourceSnapshotCleanedAtEpochMs = value; }
 

@@ -24,4 +24,5 @@ import com.cloud.utils.db.GenericDao;
 
 public interface DrTestDiskDao extends GenericDao<DrTestDiskVO, Long> {
     List<DrTestDiskVO> listActiveBySessionId(long sessionId);
+    List<DrTestDiskVO> listActiveByTargetVolumeId(long targetVolumeId);
 }

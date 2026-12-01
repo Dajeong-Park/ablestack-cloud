@@ -33,7 +33,8 @@ export default {
       ftEligibility: 'pending',
       ftCompatible: false,
       drEligibility: 'pending',
-      drView: null
+      drView: null,
+      drViewScope: null
     }
   },
   computed: {
@@ -42,8 +43,12 @@ export default {
     showFtTab () {
       return this.protectionVmId === this.resource.id && this.canReadFt && this.ftEligibility === 'ready' && this.ftCompatible
     },
+    drScope () {
+      const getters = this.$store.getters
+      return JSON.stringify([getters.userInfo?.id, getters.project?.id, this.$store.state?.user?.token])
+    },
     showDrTab () {
-      return this.protectionVmId === this.resource.id && this.canReadDr && hasDrRelationship(this.drView)
+      return this.protectionVmId === this.resource.id && this.canReadDr
     },
     protectionLookupFailed () { return this.ftEligibility === 'error' || this.drEligibility === 'error' },
     protectionLookupPending () { return this.ftEligibility === 'pending' || this.drEligibility === 'pending' },
@@ -61,6 +66,7 @@ export default {
   watch: {
     resource: { deep: true, handler () { this.refreshProtectionTabs() } },
     canReadFt () { this.refreshProtectionTabs() },
+    drScope () { this.refreshProtectionTabs() },
     canReadDr () { this.refreshProtectionTabs() }
   },
   methods: {
@@ -71,6 +77,8 @@ export default {
         this.ftCompatible = false
         this.drView = null
       }
+      if (this.drViewScope !== this.drScope) this.drView = null
+      this.drViewScope = this.drScope
       this.protectionVmId = id
       this.ftEligibility = id && this.canReadFt ? 'pending' : 'unavailable'
       this.drEligibility = id && this.canReadDr ? 'pending' : 'unavailable'
@@ -116,7 +124,7 @@ export default {
       if (this.$route?.path !== '/vm/' + this.resource?.id) return
       const tab = this.resolveCurrentTabFromRoute()
       const hidden = (tab === 'ftctl' && (!this.canReadFt || (this.ftEligibility === 'ready' && !this.ftCompatible))) ||
-        (tab === 'drplans' && (!this.canReadDr || (this.drEligibility === 'ready' && !hasDrRelationship(this.drView))))
+        (tab === 'drplans' && !this.canReadDr)
       if (!hidden) return
       this.currentTab = 'details'
       const hash = window.location.hash

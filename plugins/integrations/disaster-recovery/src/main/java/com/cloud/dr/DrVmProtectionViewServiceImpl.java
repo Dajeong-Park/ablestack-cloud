@@ -26,19 +26,26 @@ import java.util.Map;
 import javax.inject.Inject;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.api.response.dr.DrVmPlanAssociationResponse;
 import org.apache.cloudstack.api.response.dr.DrVmProtectionViewResponse;
 
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrPlanRuntimeDao;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.dao.DrReplicaDao;
+import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.dao.DrTestSessionDao;
+import com.cloud.dr.dao.DrTargetResourceClaimDao;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.user.AccountManager;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.UserVmDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -56,48 +63,77 @@ public class DrVmProtectionViewServiceImpl extends ManagerBase implements DrVmPr
     @Inject private DrRunDao drRunDao;
     @Inject private DrSiteDao drSiteDao;
 
+    @Inject private AccountManager accountManager;
+    @Inject private DrRestorePointDao drRestorePointDao;
+    @Inject private DrTargetResourceClaimDao drTargetResourceClaimDao;
+    @Inject private DrVmOperationPolicy drVmOperationPolicy;
+    @Inject private DrVolumeOperationPolicy drVolumeOperationPolicy;
+    @Inject private VMInstanceDetailsDao vmDetailsDao;
+    @Inject private VolumeDao volumeDao;
+
     @Override
     public DrVmProtectionViewResponse getView(long vmId) {
         UserVmVO viewedVm = userVmDao.findById(vmId);
-        if (viewedVm == null) {
+        if (viewedVm == null || viewedVm.getRemoved() != null) {
             throw new InvalidParameterValueException("Unable to find the virtual machine");
         }
 
+        accountManager.checkAccess(CallContext.current().getCallingAccount(), null, true, viewedVm);
         Map<String, DrVmPlanAssociationResponse> associations = new LinkedHashMap<String, DrVmPlanAssociationResponse>();
         int permanentRelationships = 0;
 
-        for (DrPlanVO plan : drPlanDao.listActiveBySourceVmId(vmId)) {
-            addAssociation(associations, plan, "SOURCE", firstReplica(plan.getId()), null);
-            permanentRelationships++;
+        Map<Long, DrPlanVO> sourcePlans = new LinkedHashMap<>();
+        drPlanDao.listActiveBySourceVmId(vmId).forEach(plan -> sourcePlans.put(plan.getId(), plan));
+        drPlanDao.listActiveBySourceExternalRef(viewedVm.getUuid()).stream()
+                .filter(plan -> DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection()) && plan.getSourceVmId() == null)
+                .forEach(plan -> sourcePlans.put(plan.getId(), plan));
+        for (DrPlanVO plan : sourcePlans.values()) {
+            addAssociation(associations, plan, SOURCE, firstReplica(plan.getId()), null, viewedVm);
+            if (!released(plan)) {
+                permanentRelationships++;
+            }
         }
         for (DrReplicaVO replica : drReplicaDao.listActiveByTargetVmId(vmId)) {
             DrPlanVO plan = activePlan(replica.getPlanId());
             if (plan != null) {
-                addAssociation(associations, plan, "RECOVERY_TARGET", replica, null);
+                addAssociation(associations, plan, "RECOVERY_TARGET", replica, null, viewedVm);
                 permanentRelationships++;
             }
         }
         for (DrTestSessionVO session : drTestSessionDao.listActiveByTargetVmId(vmId)) {
             DrPlanVO plan = activePlan(session.getPlanId());
             if (plan != null) {
-                addAssociation(associations, plan, "TEST_TARGET", firstReplica(plan.getId()), session);
+                addAssociation(associations, plan, "TEST_TARGET", firstReplica(plan.getId()), session, viewedVm);
             }
         }
 
+        if (permanentRelationships == 0) {
+            addReleasedTarget(associations, viewedVm);
+        }
+        addRemoteSources(associations, viewedVm);
         DrVmProtectionViewResponse response = new DrVmProtectionViewResponse();
         response.setVirtualMachineId(viewedVm.getUuid());
         response.setVirtualMachineName(displayName(viewedVm));
-        response.setManagementScope("LOCAL_CONTROLLER");
+        response.setManagementScope(associations.values().stream().anyMatch(DrVmPlanAssociationResponse::isLocalPlan)
+                || associations.isEmpty() ? "LOCAL_CONTROLLER" : "REMOTE_CONTROLLER");
         response.setConfigured(!associations.isEmpty());
         response.setRelationConflict(permanentRelationships > 1);
         response.setProjectionState(aggregateProjectionState(associations.values()));
         response.setGenerated(new Date());
-        response.setAssociations(new ArrayList<DrVmPlanAssociationResponse>(associations.values()));
+        response.setAssociations(new ArrayList<>(associations.values()));
+        if (!associations.isEmpty()) {
+            response.setVmOperationRestrictions(drVmOperationPolicy.ordinaryRestrictions(vmId));
+            Map<String, String> volumeRestrictions = new LinkedHashMap<>();
+            volumeDao.findByInstance(vmId).stream().flatMap(volume -> drVolumeOperationPolicy.restrictions(volume.getId()).entrySet().stream())
+                    .filter(entry -> !"plan".equals(entry.getKey()))
+                    .forEach(entry -> volumeRestrictions.putIfAbsent(entry.getKey(), entry.getValue()));
+            response.setVolumeOperationRestrictions(volumeRestrictions);
+        }
         return response;
     }
 
     private void addAssociation(Map<String, DrVmPlanAssociationResponse> associations, DrPlanVO plan,
-            String relationshipRole, DrReplicaVO replica, DrTestSessionVO testSession) {
+            String relationshipRole, DrReplicaVO replica, DrTestSessionVO testSession, UserVmVO viewedVm) {
         String key = plan.getId() + ":" + relationshipRole;
         if (associations.containsKey(key)) {
             return;
@@ -107,15 +143,16 @@ public class DrVmProtectionViewServiceImpl extends ManagerBase implements DrVmPr
         DrSiteVO sourceSite = drSiteDao.findById(plan.getSourceSiteId());
         DrSiteVO targetSite = drSiteDao.findById(plan.getTargetSiteId());
         boolean sourceRelationship = SOURCE.equals(relationshipRole);
-        UserVmVO sourceVm = sourceRelationship && plan.getSourceVmId() != null
-                ? userVmDao.findById(plan.getSourceVmId()) : null;
-        UserVmVO targetVm = sourceRelationship ? null : resolveTargetVm(replica, testSession);
+        UserVmVO sourceVm = sourceRelationship ? viewedVm : null;
+        UserVmVO targetVm = !sourceRelationship ? viewedVm : resolveTargetVm(replica, testSession);
+        boolean released = released(plan);
 
         DrVmPlanAssociationResponse response = new DrVmPlanAssociationResponse();
+        response.setLocalPlan(true);
         response.setPlanId(plan.getUuid());
         response.setPlanName(plan.getName());
         response.setRelationshipRole(relationshipRole);
-        response.setAuthorityRole(authorityRole(plan, relationshipRole));
+        response.setAuthorityRole(released ? "RELEASED" : authorityRole(plan, relationshipRole));
         response.setPlanState(plan.getState());
         response.setAdminState(plan.getAdminState());
         response.setDirection(plan.getDirection());
@@ -133,13 +170,27 @@ public class DrVmProtectionViewServiceImpl extends ManagerBase implements DrVmPr
                 : replica != null ? replica.getState() : "PENDING");
         response.setTargetPowerState(replica != null ? replica.getPowerState()
                 : targetVm != null ? String.valueOf(targetVm.getState()) : null);
-        response.setProtectionState(runtime != null ? runtime.getProtectionState() : plan.getState());
+        String protectionState = runtime != null ? runtime.getProtectionState() : null;
+        if (released) {
+            protectionState = "RELEASED";
+        } else if (DrConstants.PLAN_STATE_PAUSED.equals(plan.getState())) {
+            protectionState = DrConstants.PLAN_STATE_PAUSED;
+        }
+        response.setProtectionState(StringUtils.defaultIfBlank(protectionState, plan.getState()));
         response.setFreshnessState(runtime != null ? runtime.getFreshnessState() : "UNKNOWN");
         response.setReplicationActivity(runtime != null ? runtime.getReplicationActivityState() : "UNKNOWN");
         response.setRpoSeconds(plan.getRpoSeconds());
         response.setRpoAgeSeconds(runtime != null ? runtime.getRpoAgeSeconds() : null);
-        response.setLastTargetDurableAt(runtime != null ? runtime.getLastTargetDurableAt() : plan.getLastTargetDurableAt());
-        response.setProjectionState(runtime != null ? "READY" : "UNKNOWN");
+        response.setLastTargetDurableAt(released ? null : runtime != null ? runtime.getLastTargetDurableAt() : plan.getLastTargetDurableAt());
+        response.setProjectionState(released || runtime != null ? "READY" : "UNKNOWN");
+        if (!released) {
+            DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
+            if (latest != null) {
+                response.setRecoveryPointId(latest.getUuid());
+                response.setCheckpointSequence(latest.getCheckpointSequence());
+                response.setRecoveryPointReadyAt(latest.getTargetReadyAt());
+            }
+        }
         response.setDataUpdatedAt(runtime != null ? runtime.getLastStatusAt()
                 : plan.getUpdated() != null ? plan.getUpdated() : plan.getCreated());
         if (latestRun != null) {
@@ -148,6 +199,57 @@ public class DrVmProtectionViewServiceImpl extends ManagerBase implements DrVmPr
             response.setLatestRunState(latestRun.getState());
         }
         associations.put(key, response);
+    }
+
+    private boolean released(DrPlanVO plan) {
+        return DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
+                && DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState());
+    }
+
+    private void addReleasedTarget(Map<String, DrVmPlanAssociationResponse> associations, UserVmVO vm) {
+        DrTargetResourceClaimVO claim = drTargetResourceClaimDao.findLatestVmClaim(vm.getUuid());
+        if (claim == null || !vm.getUuid().equals(claim.getResourceUuid())) {
+            return;
+        }
+        DrPlanVO plan = activePlan(claim.getPlanId());
+        if (plan == null || !released(plan) || drRunDao.findActiveByPlanId(plan.getId()) != null) {
+            return;
+        }
+        DrRunVO run = drRunDao.findLatestByPlanId(plan.getId());
+        if (run != null && run.getCompleted() != null && DrConstants.RUN_TYPE_RELEASE.equals(run.getRunType())
+                && DrConstants.RUN_STATE_SUCCEEDED.equals(run.getState())) {
+            addAssociation(associations, plan, "RECOVERY_TARGET", drReplicaDao.findByIdIncludingRemoved(claim.getReplicaId()), null, vm);
+        }
+    }
+
+    private void addRemoteSources(Map<String, DrVmPlanAssociationResponse> associations, UserVmVO vm) {
+        Map<String, String> details = vmDetailsDao.listDetailsKeyPairs(vm.getId());
+        if (details == null) {
+            return;
+        }
+        details.forEach((key, value) -> {
+            if (!DrVolumeOperationGuard.isSourceProtectionDetail(key)) {
+                return;
+            }
+            boolean released = DrVolumeOperationGuard.SOURCE_PROTECTION_RELEASED.equals(value);
+            if (!released && !DrVolumeOperationGuard.SOURCE_PROTECTION_HELD.equals(value)) {
+                return;
+            }
+            String planId = key.substring(DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX.length());
+            if (associations.values().stream().anyMatch(association -> planId.equals(association.getPlanId()))) {
+                return;
+            }
+            DrVmPlanAssociationResponse association = new DrVmPlanAssociationResponse();
+            association.setPlanId(planId);
+            association.setRelationshipRole(SOURCE);
+            association.setAuthorityRole(released ? "RELEASED" : "UNKNOWN");
+            association.setProtectionState(released ? "RELEASED" : "PROTECTED");
+            association.setProjectionState("REMOTE_CONTROLLER");
+            association.setSourceVmId(vm.getUuid());
+            association.setSourceVmName(displayName(vm));
+            association.setSourceVmState(String.valueOf(vm.getState()));
+            associations.put(planId + ":REMOTE_SOURCE", association);
+        });
     }
 
     private DrPlanVO activePlan(long planId) {
@@ -236,7 +338,7 @@ public class DrVmProtectionViewServiceImpl extends ManagerBase implements DrVmPr
         boolean configured = false;
         for (DrVmPlanAssociationResponse association : associations) {
             configured = true;
-            if (!"READY".equals(association.getProjectionState())) {
+            if (!"READY".equals(association.getProjectionState()) && !"REMOTE_CONTROLLER".equals(association.getProjectionState())) {
                 return "UNKNOWN";
             }
         }

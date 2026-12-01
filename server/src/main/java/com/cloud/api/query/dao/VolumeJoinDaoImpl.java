@@ -22,6 +22,7 @@ import java.util.List;
 
 import javax.inject.Inject;
 
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.annotation.AnnotationService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
@@ -104,6 +105,7 @@ public class VolumeJoinDaoImpl extends GenericDaoBaseWithTagInformation<VolumeJo
         VolumeResponse volResponse = new VolumeResponse();
         if (volume.getVmId() > 0) volResponse.setVolumeMutationBlockedReason(backupVolumeGuard.reason(volume.getVmId()));
         volResponse.setId(volume.getUuid());
+        volResponse.setDrVolumeOperationRestrictions(DrVolumeOperationGuard.restrictions(volume.getId()));
         volResponse.setAllocation(com.cloud.storage.VolumeAllocationPolicy.describe(
                 volumeDetailsDao.listDetailsKeyPairs(volume.getId()),
                 volume.getProvisioningType() == null ? "unknown" : volume.getProvisioningType().toString(),

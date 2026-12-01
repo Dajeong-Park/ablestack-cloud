@@ -27,6 +27,9 @@ import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.api.ApiCommandResourceType;
+import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.response.ExceptionResponse;
+import org.apache.cloudstack.jobs.JobInfo.Status;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
@@ -38,6 +41,7 @@ import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import static org.junit.Assert.assertEquals;
 import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
@@ -55,6 +59,32 @@ public class AsyncJobManagerImplTest {
     NetworkDao networkDao;
     @Mock
     NetworkOrchestrationService networkOrchestrationService;
+
+    @Test
+    public void testCompletedJobPreservesResultAboveTextLimit() {
+        AsyncJobVO job = new AsyncJobVO();
+        String result = "inventory/" + "a".repeat(70_000);
+        asyncJobManager.prepareJobResult(job, Status.SUCCEEDED, 0, result);
+
+        assertEquals(Status.SUCCEEDED, job.getStatus());
+        assertEquals(0, job.getResultCode());
+        assertEquals(result, job.getResult());
+    }
+
+    @Test
+    public void testCompletedJobFailsWhenUtf8ResultExceedsMediumTextLimit() {
+        AsyncJobVO job = new AsyncJobVO();
+        String maxSizeResult = "한".repeat(AsyncJobVO.MAX_RESULT_BYTES / 3);
+        asyncJobManager.prepareJobResult(job, Status.SUCCEEDED, 0, maxSizeResult);
+        assertEquals(Status.SUCCEEDED, job.getStatus());
+        assertEquals(maxSizeResult, job.getResult());
+
+        asyncJobManager.prepareJobResult(job, Status.SUCCEEDED, 0, maxSizeResult + "a");
+        assertEquals(Status.FAILED, job.getStatus());
+        assertEquals(ApiErrorCode.INTERNAL_ERROR.getHttpCode(), job.getResultCode());
+        ExceptionResponse error = (ExceptionResponse) JobSerializerHelper.fromSerializedString(job.getResult());
+        assertEquals("Async job result exceeds the maximum stored size", error.getErrorText());
+    }
 
     @Test
     public void testCleanupVolumeResource() {

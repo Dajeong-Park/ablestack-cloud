@@ -326,3 +326,22 @@ describe('DrRunProgress reverse operation isolation', () => {
     expect(wrapper.vm.failbackLifecycleNotice).toBe('message.dr.failback.protection.resume.verifying')
   })
 })
+
+
+describe('DR operation step authority', () => {
+  it.each([
+    ['FAILED', 'boot-validation', 'test-artifacts-ready', 'DR_TEST_QGA_TIMEOUT', 'boot-validation', 'DR_TEST_QGA_TIMEOUT'],
+    ['FAILED', 'target-materialization', 'test-artifacts-ready', 'DR_TEST_CLOUD_MATERIALIZATION_FAILED', 'target-materialization', 'DR_TEST_CLOUD_MATERIALIZATION_FAILED'],
+    ['SUCCEEDED', 'test-failover-active', 'test-artifacts-ready', '', 'test-failover-active', ''],
+    ['CANCELED', 'canceled', 'full-seed-transfer', '', 'canceled', ''],
+    ['RUNNING', 'target-materialization', 'test-artifacts-ready', '', 'target-materialization', 'DR_STALE_ENGINE_CODE'],
+    ['RUNNING', 'runtime-transfer', 'incremental-transfer', '', 'incremental-transfer', 'DR_STALE_ENGINE_CODE'],
+    ['FAILED', '', 'legacy-runtime-step', '', 'legacy-runtime-step', 'DR_STALE_ENGINE_CODE']
+  ])('shows the authoritative step and error for %s / %s', (state, currentstep, runtimestep, errorcode, step, code) => {
+    const run = { state, currentstep, runtimestep, errorcode, runtimeerrorcode: 'DR_STALE_ENGINE_CODE' }
+    const wrapper = mountProgress({ run })
+    expect(wrapper.vm.currentStepText).toBe(step)
+    expect(wrapper.vm.errorCode).toBe(code)
+    expect(wrapper.vm.engineStepText).toBe(step === runtimestep ? '' : runtimestep)
+  })
+})

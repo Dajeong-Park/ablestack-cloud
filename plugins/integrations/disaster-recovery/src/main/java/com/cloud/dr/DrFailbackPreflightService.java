@@ -20,6 +20,8 @@ package com.cloud.dr;
 public interface DrFailbackPreflightService {
     DrFailbackPreflightResult validate(long planId);
 
+    DrFailbackPreflightResult validate(long planId, boolean refreshSiteHealth);
+
     DrFailbackPreflightResult validate(DrPlanVO plan);
 
     DrFailbackPreflightResult validate(DrPlanVO plan, DrRunVO run);

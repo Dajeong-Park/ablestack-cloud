@@ -95,6 +95,8 @@ import { isoListLocation } from '@/utils/isoSearch'
 import { guestVlanListQuery, guestVlanRoute } from '@/utils/guestVlan'
 import { networkListLocation } from '@/utils/guestNetworkSearch'
 import { documentationUrl } from '@/utils/cniFileImport'
+import { drPlanListQuery } from '@/utils/dr/planListNavigation'
+import { drSiteListQuery } from '@/utils/dr/siteListNavigation'
 
 import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 import { publicIpListLocation } from '@/utils/publicIpSearch'
@@ -184,6 +186,8 @@ export default {
     eventBreadcrumbTitle (event) { return eventDisplayTitle(event, this.$t, date => this.$toLocaleDate(date)) },
     breadcrumbLocation (item) {
       if (item.location) return item.location
+      if (item.path === '/drplan' && this.$route.params?.id) return { path: item.path, query: drPlanListQuery(this.$route.query) }
+      if (item.path === '/drsite' && this.$route.params?.id) return { path: item.path, query: drSiteListQuery(this.$route.query) }
       if (item.path === '/runtimebundle' && this.$route.params?.id) return { path: item.path, query: runtimeCatalogListQuery(this.$route.query) }
       if (item.path === '/webhook' && this.$route.params?.id) return { path: item.path, query: webhookBackQuery(this.$route.query) }
       if (item.path === '/extension' && this.$route.params?.id) return { path: item.path, query: extensionListQuery(this.$route.query) }

@@ -166,3 +166,44 @@ describe('DrProtectionInfoTab terminal projection', () => {
     expect(pending).toBe(false)
   })
 })
+
+describe('DrProtectionInfoTab VMware source snapshot cleanup', () => {
+  const warning = DrProtectionInfoTab.computed.sourceSnapshotWarning
+
+  it.each([
+    ['DR_VMWARE_SNAPSHOT_OWNERSHIP_CONFLICT', 'ownership.conflict'],
+    ['DR_SOURCE_SITE_UNAVAILABLE', 'connection'],
+    ['DR_VMWARE_SNAPSHOT_ACCESS_DENIED', 'access.denied'],
+    ['DR_VMWARE_SNAPSHOT_CLEANUP_FAILED', 'delete.failed']
+  ])('shows the cleanup reason for %s', (code, reason) => {
+    const protectionPlan = {
+      runtimesourcesnapshotcleanuprequired: true,
+      runtimesourcesnapshotcleanupretryable: true,
+      runtimesourcesnapshoterrorcode: code
+    }
+    expect(warning.call({ protectionPlan })).toEqual({
+      title: 'message.dr.vmware.snapshot.cleanup.title',
+      reason: 'message.dr.vmware.snapshot.' + reason,
+      retryable: true,
+      code
+    })
+  })
+
+  it('shows a targeted creation failure without suggesting a cleanup retry', () => {
+    const protectionPlan = { runtimesourcesnapshoterrorcode: 'DR_VMWARE_SNAPSHOT_CREATE_FAILED' }
+    expect(warning.call({ protectionPlan })).toMatchObject({
+      title: 'message.dr.vmware.snapshot.create.title',
+      reason: 'message.dr.vmware.snapshot.create.failed',
+      retryable: false
+    })
+  })
+
+  it('supports legacy cleanup status and clears the warning after cleanup', () => {
+    expect(warning.call({
+      protectionPlan: { runtimesourcesnapshotcleanuprequired: true }
+    })).toMatchObject({ reason: 'message.dr.vmware.snapshot.cleanup.pending', retryable: false })
+    expect(warning.call({
+      protectionPlan: { runtimesourcesnapshotcleanuprequired: false }
+    })).toBeNull()
+  })
+})

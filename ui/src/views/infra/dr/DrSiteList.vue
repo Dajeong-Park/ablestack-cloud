@@ -18,7 +18,7 @@
 -->
 <template>
   <div class="cross-dr-page cross-dr-standard-page mold-workspace">
-    <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
+    <p v-if="listRefreshFailed && !listLoadError && !detailLoadError" role="status">{{ $t('message.list.refresh.stale') }}</p>
     <div class="content-breadcrumb">
       <a-card class="breadcrumb-card breadcrumb-toolbar" style="z-index: 10">
         <a-row class="breadcrumb-toolbar-row">
@@ -39,7 +39,8 @@
                   </template>
                   <a-select
                     v-if="!detailId"
-                    :placeholder="$t('label.filterby')"
+                    :placeholder="$t('label.dr.site.health')"
+                    :aria-label="$t('label.dr.site.health')"
                     :value="filterValue"
                     class="breadcrumb-display-filter"
                     size="small"
@@ -50,17 +51,30 @@
                     }"
                     @change="changeFilter">
                     <template #suffixIcon><filter-outlined class="ant-select-suffix" /></template>
-                    <a-select-option key="all" :label="$t('label.all')">
-                      {{ $t('label.all') }}
+                    <a-select-option key="all" :label="$t('label.dr.site.health.all')">
+                      {{ $t('label.dr.site.health.all') }}
                     </a-select-option>
                     <a-select-option
                       v-for="state in healthStates"
                       :key="state"
-                      :label="state">
-                      {{ state }}
+                      :label="healthStateLabel(state)">
+                      {{ healthStateLabel(state) }}
                     </a-select-option>
                   </a-select>
                 </a-tooltip>
+                <a-select
+                  v-if="!detailId"
+                  :aria-label="$t('label.sitetype')"
+                  :value="searchParams.sitetype || 'all'"
+                  class="breadcrumb-display-filter"
+                  size="small"
+                  showSearch
+                  optionFilterProp="label"
+                  @change="changeSiteTypeFilter">
+                  <template #suffixIcon><filter-outlined class="ant-select-suffix" /></template>
+                  <a-select-option key="all" :label="$t('label.dr.site.type.all')">{{ $t('label.dr.site.type.all') }}</a-select-option>
+                  <a-select-option v-for="type in siteTypeFilters" :key="type" :label="$t(siteTypeLabel(type))">{{ $t(siteTypeLabel(type)) }}</a-select-option>
+                </a-select>
               </template>
             </breadcrumb>
           </a-col>
@@ -85,7 +99,7 @@
               class="breadcrumb-toolbar-search"
               v-if="!detailId"
               :searchFilters="searchFilters"
-              :searchParams="searchParams"
+              :searchParams="searchViewParams"
               apiName="listDrSites"
               @search="onSearch" />
           </a-col>
@@ -107,8 +121,32 @@
       show-icon
       :message="$t('message.dr.api.unavailable')" />
 
-    <template v-else-if="detailId">
-      <resource-layout viewport-scroll>
+    <template v-else>
+      <a-alert
+        v-if="activeManualCheckError"
+        class="cross-dr-form-alert"
+        type="warning"
+        show-icon
+        :message="$t('message.dr.site.check.failed')">
+        <template #description>
+          <div v-if="activeManualCheckError.reason">{{ activeManualCheckError.reason }}</div>
+          <a-button size="small" :loading="checking" @click="checkSite(activeManualCheckError)">{{ $t('label.retry') }}</a-button>
+        </template>
+      </a-alert>
+    </template>
+
+    <template v-if="hasListApi && detailId">
+      <a-alert
+        v-if="detailLoadError"
+        class="cross-dr-form-alert"
+        type="error"
+        show-icon
+        :message="$t('message.dr.site.detail.load.failed')">
+        <template #description>
+          <a-button size="small" :loading="loading" @click="fetchData">{{ $t('label.retry') }}</a-button>
+        </template>
+      </a-alert>
+      <resource-layout v-if="loading || detailSite.id" viewport-scroll>
         <template #left>
           <dr-resource-info-card
             viewport-scroll
@@ -160,23 +198,49 @@
                   </template>
                 </a-table>
               </a-tab-pane>
-              <a-tab-pane key="healthChecks" :tab="$t('label.dr.site.health.history')">
-                <a-table
+              <a-tab-pane v-if="canViewHealthHistory" key="healthChecks" :tab="$t('label.dr.site.health.history')">
+                <a-alert
+                  v-if="healthHistoryError"
+                  class="cross-dr-form-alert"
+                  type="error"
+                  show-icon
+                  :message="$t('message.dr.site.health.history.failed')">
+                  <template #description>
+                    <a-button size="small" :loading="healthCheckLoading" @click="fetchHealthChecks()">{{ $t('label.retry') }}</a-button>
+                  </template>
+                </a-alert>
+                <mold-list-table
+                  detail-tab
                   size="middle"
+                  :show-selection="false"
                   :columns="healthCheckColumns"
                   :dataSource="healthChecks"
-                  :rowKey="record => record.id"
+                  rowKey="id"
                   :loading="healthCheckLoading"
-                  :pagination="{ pageSize: 10, total: healthCheckCount }">
+                  :pagination="healthCheckPagination"
+                  @change="changeHealthPage">
+                  <template #emptyText>
+                    <Empty :image="emptyTableImage" v-if="healthHistoryLoaded && !healthCheckLoading && !healthHistoryError" :description="$t('message.dr.site.health.history.empty')" />
+                  </template>
                   <template #bodyCell="{ column, text }">
                     <template v-if="column.key === 'healthstate'">
-                      <status :text="text || ''" displayText />
+                      <status :text="text || ''" :display-label="healthStateLabel(text)" displayText />
+                    </template>
+                    <template v-else-if="column.key === 'checkedat'">
+                      {{ text ? $toLocaleDate(text) : '-' }}
+                    </template>
+                    <template v-else-if="column.key === 'triggertype'">
+                      {{ healthTriggerLabel(text) }}
+                    </template>
+                    <template v-else-if="column.key === 'reasoncode'">
+                      <table-overflow-text :text="healthReasonLabel(text)" />
                     </template>
                     <template v-else-if="column.key === 'latencyms'">
-                      {{ text === undefined || text === null || text === '' ? '-' : `${text} ms` }}
+                      {{ healthLatencySummary({ healthlatencyms: text }) }}
                     </template>
+                    <table-overflow-text v-else :text="String(text ?? '-')" />
                   </template>
-                </a-table>
+                </mold-list-table>
               </a-tab-pane>
             </a-tabs>
           </a-card>
@@ -184,7 +248,17 @@
       </resource-layout>
     </template>
 
-    <template v-else>
+    <template v-else-if="hasListApi">
+      <a-alert
+        v-if="listLoadError"
+        class="cross-dr-form-alert"
+        type="error"
+        show-icon
+        :message="$t('message.dr.site.list.load.failed')">
+        <template #description>
+          <a-button size="small" :loading="loading" @click="fetchList">{{ $t('label.retry') }}</a-button>
+        </template>
+      </a-alert>
       <div class="row-element workspace-list">
         <mold-list-table
           viewport-scroll
@@ -200,6 +274,9 @@
           external-context
           @row-context="openListContextMenu"
           :multiple="false">
+          <template #emptyText>
+            <Empty :image="emptyTableImage" v-if="siteListLoaded && !loading && !listLoadError" :description="$t('message.dr.site.list.empty')" />
+          </template>
           <template #customFilterDropdown>
             <div style="padding: 8px" class="filter-dropdown">
               <a-menu>
@@ -217,15 +294,19 @@
             <template v-if="column.key === 'name'">
               <span class="cross-dr-resource-name">
                 <GlobalOutlined />
-                <router-link :to="{ path: '/drsite/' + record.id }">{{ text || record.id }}</router-link>
+                <router-link :to="{ path: '/drsite/' + record.id, query: listLocationQuery }">{{ text || record.id }}</router-link>
               </span>
             </template>
             <template v-else-if="column.key === 'healthstate' || column.key === 'state'">
-              <status :text="text || ''" displayText />
+              <status :text="text || ''" :display-label="column.key === 'healthstate' ? healthStateLabel(text) : undefined" displayText />
             </template>
             <template v-else-if="column.key === 'sitetype'">
               {{ $t(siteTypeLabel(text)) }}
             </template>
+            <template v-else-if="column.key === 'lastchecked'">
+              {{ text ? $toLocaleDate(text) : '-' }}
+            </template>
+            <table-overflow-text v-else :text="String(text ?? '-')" />
           </template>
         </mold-list-table>
         <a-pagination
@@ -315,8 +396,9 @@
                   :title="$t('label.dr.mold.api.key')"
                   :tooltip="$t('message.dr.site.mold.api.key.tooltip')" />
               </template>
-              <a-input
+              <a-input-password
                 v-model:value="createForm.moldapikey"
+                autocomplete="new-password"
                 :placeholder="$t('message.dr.site.mold.api.key.placeholder')"
                 @change="resetSiteInventory" />
             </a-form-item>
@@ -434,7 +516,7 @@
 import scrollActivity, { tabScrollSelector } from '@/utils/scrollActivity'
 import MoldListTable from '@/components/view/MoldListTable'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
-import { notification } from 'ant-design-vue'
+import { Empty, notification } from 'ant-design-vue'
 import ActionButton from '@/components/view/ActionButton'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import DrFormModal from '@/components/dr/DrFormModal.vue'
@@ -447,10 +529,23 @@ import SearchFilter from '@/components/view/SearchFilter'
 import SearchView from '@/components/view/SearchView'
 import Status from '@/components/widgets/Status'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import TableOverflowText from '@/components/view/TableOverflowText'
 import { checkDrSite, createDrSite, deleteDrSite, discoverDrSiteInventory, getDrSite, listDrPlans, listDrSiteHealthChecks, listDrSites, updateDrSite } from '@/api/dr'
 import { buildDrSiteActions } from '@/utils/dr/resourceActions'
+import { DR_SITE_HEALTH_STATES, drSiteListQuery } from '@/utils/dr/siteListNavigation'
 import { mixinDevice } from '@/utils/mixin.js'
 import { ClockCircleOutlined, GlobalOutlined, SafetyCertificateOutlined } from '@ant-design/icons-vue'
+
+const healthReasonCodes = [
+  'CREDENTIAL_MISSING',
+  'CREDENTIAL_INVALID',
+  'ENDPOINT_UNREACHABLE',
+  'ENDPOINT_HTTP_ERROR',
+  'MOLD_API_OK',
+  'VCENTER_API_OK',
+  'VCENTER_ENDPOINT_REACHABLE',
+  'UNSUPPORTED_SITE_TYPE'
+]
 
 export default {
   name: 'DrSiteList',
@@ -464,14 +559,20 @@ export default {
     DrResourceInfoCard,
     DrResourceActionMenu,
     DrResourceContextMenu,
+    Empty,
     GlobalOutlined,
     ResourceLayout,
     SearchFilter,
     SearchView,
     Status,
+    TableOverflowText,
     TooltipLabel
   },
-  mixins: [mixinDevice, listRefreshMixin(['fetchList', 'refreshSiteDetail'], { select: vm => [vm.detailId ? 'refreshSiteDetail' : 'fetchList'] })],
+  mixins: [mixinDevice, listRefreshMixin(['fetchList', 'refreshSiteDetail'], {
+    select: vm => [vm.detailId ? 'refreshSiteDetail' : 'fetchList'],
+    // Site and plan requests do not depend on client-side filters or the selected tab.
+    scopeKey: vm => [vm.detailId, vm.$store.getters.userInfo?.id]
+  })],
   data () {
     return {
       loading: false,
@@ -485,10 +586,18 @@ export default {
       contextMenuSite: {},
       contextMenuPosition: { x: 0, y: 0 },
       sites: [],
+      siteListLoaded: false,
+      listLoadError: false,
+      detailLoadError: false,
+      manualCheckError: null,
       plans: [],
       healthChecks: [],
       healthCheckCount: 0,
       healthCheckLoading: false,
+      healthHistoryLoaded: false,
+      healthHistoryError: false,
+      healthCheckRequest: 0,
+      healthCheckPage: 1,
       siteInventoryLoading: false,
       siteInventoryError: '',
       siteInventoryLoadedKey: '',
@@ -506,24 +615,12 @@ export default {
         health: undefined
       },
       createForm: this.defaultCreateForm(),
-      healthStates: ['CONNECTED', 'DEGRADED', 'DISCONNECTED', 'UNKNOWN'],
-      columns: [
-        { key: 'name', title: this.$t('label.name'), dataIndex: 'name', sorter: this.sortBy('name') },
-        { key: 'sitetype', title: this.$t('label.type'), dataIndex: 'sitetype', sorter: this.sortBy('sitetype') },
-        { key: 'hypervisortype', title: this.$t('label.hypervisor'), dataIndex: 'hypervisortype', sorter: this.sortBy('hypervisortype') },
-        { key: 'endpoint', title: this.$t('label.dr.endpoint'), dataIndex: 'endpoint', ellipsis: true, sorter: this.sortBy('endpoint') },
-        { key: 'healthstate', title: this.$t('label.dr.site.health'), dataIndex: 'healthstate', sorter: this.sortBy('healthstate') },
-        { key: 'state', title: this.$t('label.state'), dataIndex: 'state', sorter: this.sortBy('state') },
-        { key: 'lastchecked', title: this.$t('label.dr.last.checked'), dataIndex: 'lastchecked', sorter: this.sortBy('lastchecked') }
-      ],
-      planColumns: [
-        { key: 'name', title: this.$t('label.name'), dataIndex: 'name' },
-        { key: 'state', title: this.$t('label.state'), dataIndex: 'state' },
-        { key: 'direction', title: this.$t('label.dr.direction'), dataIndex: 'direction' },
-        { key: 'enginetype', title: this.$t('label.dr.engine'), dataIndex: 'enginetype' },
-        { key: 'targetreadyat', title: this.$t('label.dr.target.ready.at'), dataIndex: 'targetreadyat' }
-      ],
-      healthCheckColumns: [
+      healthStates: DR_SITE_HEALTH_STATES
+    }
+  },
+  computed: {
+    healthCheckColumns () {
+      return [
         { key: 'checkedat', title: this.$t('label.dr.site.health.checked.at'), dataIndex: 'checkedat' },
         { key: 'triggertype', title: this.$t('label.dr.site.health.trigger'), dataIndex: 'triggertype' },
         { key: 'healthstate', title: this.$t('label.dr.site.health'), dataIndex: 'healthstate' },
@@ -533,10 +630,29 @@ export default {
         { key: 'endpoint', title: this.$t('label.dr.endpoint'), dataIndex: 'endpoint', ellipsis: true },
         { key: 'credentialstate', title: this.$t('label.dr.credential.status'), dataIndex: 'credentialstate' }
       ]
-    }
-  },
-  computed: {
+    },
+    planColumns () {
+      return [
+        { key: 'name', title: this.$t('label.name'), dataIndex: 'name' },
+        { key: 'state', title: this.$t('label.state'), dataIndex: 'state' },
+        { key: 'direction', title: this.$t('label.dr.direction'), dataIndex: 'direction' },
+        { key: 'enginetype', title: this.$t('label.dr.engine'), dataIndex: 'enginetype' },
+        { key: 'targetreadyat', title: this.$t('label.dr.target.ready.at'), dataIndex: 'targetreadyat' }
+      ]
+    },
+    columns () {
+      return [
+        { key: 'name', title: this.$t('label.name'), dataIndex: 'name', sorter: this.sortBy('name') },
+        { key: 'sitetype', title: this.$t('label.type'), dataIndex: 'sitetype', sorter: this.sortBy('sitetype') },
+        { key: 'hypervisortype', title: this.$t('label.hypervisor'), dataIndex: 'hypervisortype', sorter: this.sortBy('hypervisortype') },
+        { key: 'endpoint', title: this.$t('label.dr.endpoint'), dataIndex: 'endpoint', ellipsis: true, sorter: this.sortBy('endpoint') },
+        { key: 'healthstate', title: this.$t('label.dr.site.health'), dataIndex: 'healthstate', sorter: this.sortBy('healthstate') },
+        { key: 'state', title: this.$t('label.state'), dataIndex: 'state', sorter: this.sortBy('state') },
+        { key: 'lastchecked', title: this.$t('label.dr.last.checked'), dataIndex: 'lastchecked', sorter: this.sortBy('lastchecked') }
+      ]
+    },
     tabScrollSelector () { return tabScrollSelector },
+    emptyTableImage () { return Empty.PRESENTED_IMAGE_SIMPLE },
     hasListApi () {
       return 'listDrSites' in this.$store.getters.apis
     },
@@ -561,7 +677,13 @@ export default {
       return this.siteFormMode === 'edit' ? this.$t('label.dr.site.edit') : this.$t('label.dr.site.add')
     },
     searchFilters () {
-      return ['sitetype', 'hypervisortype']
+      return ['hypervisortype']
+    },
+    siteTypeFilters () {
+      return [...new Set(['MOLD_KVM', 'VMWARE_DIRECT', ...this.sites.map(site => site.sitetype).filter(Boolean)])]
+    },
+    canViewHealthHistory () {
+      return 'listDrSiteHealthChecks' in this.$store.getters.apis
     },
     usesMoldCredential () {
       return String(this.createForm.sitetype || '').startsWith('MOLD_')
@@ -630,15 +752,39 @@ export default {
     filterValue () {
       return this.filters.health || 'all'
     },
+    searchViewParams () {
+      return { ...this.searchParams, searchQuery: this.searchQuery }
+    },
+    listLocationQuery () {
+      return drSiteListQuery({
+        ...this.searchParams,
+        page: this.normalizedPage,
+        pagesize: this.pageSize,
+        healthstate: this.filters.health,
+        keyword: this.searchQuery
+      })
+    },
+    healthCheckPagination () {
+      return {
+        current: this.healthCheckPage,
+        pageSize: 10,
+        total: this.healthCheckCount,
+        showSizeChanger: false
+      }
+    },
+    activeManualCheckError () {
+      if (!('checkDrSite' in this.$store.getters.apis) || !this.manualCheckError) return null
+      return !this.detailId || this.detailId === this.manualCheckError.id ? this.manualCheckError : null
+    },
     activeFiltersList () {
       const activeFilters = []
       if (this.filters.health) {
-        activeFilters.push({ key: 'healthstate', value: this.filters.health, isTag: false })
+        activeFilters.push({ key: 'healthstate', value: this.healthStateLabel(this.filters.health), isTag: false })
       }
       for (const key in this.searchParams) {
         const value = this.searchParams[key]
         if (value !== '' && value !== undefined && value !== null) {
-          activeFilters.push({ key, value, isTag: false })
+          activeFilters.push({ key, value: key === 'sitetype' ? this.$t(this.siteTypeLabel(value)) : value, isTag: false })
         }
       }
       return activeFilters
@@ -653,7 +799,8 @@ export default {
         if (this.filters.health && site.healthstate !== this.filters.health) {
           return false
         }
-        if (!this.matchesSearchParams(site, this.searchParams, ['sitetype', 'hypervisortype'])) {
+        if (this.searchParams.sitetype && site.sitetype !== this.searchParams.sitetype) return false
+        if (!this.matchesSearchParams(site, this.searchParams, ['hypervisortype'])) {
           return false
         }
         if (keyword && !this.matchesKeyword(site, keyword, ['name', 'description', 'sitetype', 'hypervisortype', 'endpoint', 'state', 'healthstate'])) {
@@ -759,8 +906,8 @@ export default {
         { key: 'endpoint', label: this.$t('label.dr.endpoint'), value: site.endpoint },
         { key: 'zone', label: this.$t('label.zoneid'), value: this.inventoryDisplayValue(site.zonename, site.zoneexternalid, site.zoneid) },
         { key: 'vmwaredc', label: this.$t('label.dr.vmware.dc'), value: this.inventoryDisplayValue(site.vmwaredcname, site.vmwaredcexternalid, site.vmwaredcid) },
-        { key: 'healthstate', label: this.$t('label.dr.site.health'), component: Status, props: { text: site.healthstate || '', displayText: true } },
-        { key: 'healthreasoncode', label: this.$t('label.dr.site.health.reason'), value: site.healthreasoncode },
+        { key: 'healthstate', label: this.$t('label.dr.site.health'), component: Status, props: { text: site.healthstate || '', displayLabel: this.healthStateLabel(site.healthstate), displayText: true } },
+        { key: 'healthreasoncode', label: this.$t('label.dr.site.health.reason'), value: this.healthReasonLabel(site.healthreasoncode) },
         { key: 'healthmessage', label: this.$t('label.dr.site.health.message'), value: site.healthmessage },
         { key: 'healthlatencyms', label: this.$t('label.dr.site.health.latency'), value: this.healthLatencySummary(site) },
         { key: 'credentialstate', label: this.$t('label.dr.credential.status'), value: this.credentialSummary(site) },
@@ -775,12 +922,27 @@ export default {
     }
   },
   watch: {
-    '$route.fullPath': function () {
-      this.activeTab = this.normalizeDetailTab(this.$route.query.tab)
-      this.fetchData()
+    $route (route, previous) {
+      if (route.params.id !== previous.params.id) {
+        this.activeTab = this.normalizeDetailTab(route.query.tab)
+        this.resetHealthHistory()
+        this.detailSite = {}
+        this.plans = []
+        this.detailLoadError = false
+        this.listRefreshFailed = false
+        this.manualCheckError = null
+        if (!this.detailId) this.applyListQuery()
+        this.fetchData()
+      } else if (!this.detailId) {
+        this.applyListQuery()
+      } else if (route.query.tab !== previous.query.tab) {
+        this.activeTab = this.normalizeDetailTab(route.query.tab)
+        if (this.activeTab === 'healthChecks') this.fetchHealthChecks()
+      }
     }
   },
   created () {
+    if (!this.detailId) this.applyListQuery()
     this.fetchData()
   },
   methods: {
@@ -806,112 +968,93 @@ export default {
         vmwaredcname: ''
       }
     },
-    fetchData () {
-      if (this.detailId) {
-        this.fetchDetail()
-      } else {
-        this.fetchList()
-      }
+    async fetchData () {
+      if (!this.hasListApi) return
+      if (!this.detailId) return this.fetchList()
+      await this.refreshSiteDetail()
     },
     fetchList () {
-      const listRequest = this.listRequestToken('fetchList')
-      this.loading = !listRequest.loaded
+      const request = this.listRequestToken('fetchList')
+      this.loading = !this.siteListLoaded
       return listDrSites().then(result => {
-        if (!this.isListRequestCurrent('fetchList', listRequest)) return
+        if (!this.isListRequestCurrent('fetchList', request)) return
         this.sites = result.items || []
-      }).catch(error => {
-        if (!this.isListRequestCurrent('fetchList', listRequest)) return
-        listRequest.failed = true
-        this.listRefreshFailed = true
-        if (!listRequest.loaded) this.$notifyError(error)
+        this.siteListLoaded = true
+        this.listLoadError = false
+      }).catch(() => {
+        if (!this.isListRequestCurrent('fetchList', request)) return
+        request.failed = true
+        this.listLoadError = !this.siteListLoaded
+        this.listRefreshFailed = this.siteListLoaded
       }).finally(() => {
-        if (!this.isListRequestCurrent('fetchList', listRequest)) return
-        this.loading = false
+        if (this.isListRequestCurrent('fetchList', request)) this.loading = false
       })
     },
     async refreshSiteDetail () {
-      if (!this.detailId) return
+      const siteId = this.detailId
+      if (!siteId) return
       const request = this.listRequestToken('refreshSiteDetail')
+      this.loading = this.detailSite.id !== siteId
       try {
-        const [site, plans, health] = await Promise.all([
-          getDrSite(this.detailId),
-          'listDrPlans' in this.$store.getters.apis ? listDrPlans() : Promise.resolve({ items: [] }),
-          this.activeTab === 'healthChecks' && 'listDrSiteHealthChecks' in this.$store.getters.apis
-            ? listDrSiteHealthChecks({ id: this.detailId, page: 1, pagesize: 50 }) : Promise.resolve(null)
+        const [site, plans] = await Promise.all([
+          getDrSite(siteId),
+          'listDrPlans' in this.$store.getters.apis ? listDrPlans() : Promise.resolve({ items: [] })
         ])
         if (!this.isListRequestCurrent('refreshSiteDetail', request)) return
         this.detailSite = site || {}
         this.plans = plans.items || []
-        if (health) {
-          this.healthChecks = health.items || []
-          this.healthCheckCount = health.count || 0
-        }
-      } catch (error) {
+        this.detailLoadError = !site?.id
+      } catch {
         if (!this.isListRequestCurrent('refreshSiteDetail', request)) return
         request.failed = true
-        this.listRefreshFailed = true
+        this.detailLoadError = !this.detailSite.id
+        this.listRefreshFailed = !!this.detailSite.id
+      } finally {
+        if (this.isListRequestCurrent('refreshSiteDetail', request)) this.loading = false
       }
+      if (this.isListRequestCurrent('refreshSiteDetail', request) && this.activeTab === 'healthChecks') await this.fetchHealthChecks()
     },
-    fetchDetail () {
-      if (!this.detailId) {
-        return
-      }
-      this.loading = true
-      Promise.all([
-        getDrSite(this.detailId).then(site => {
-          this.detailSite = site || {}
-        }),
-        this.fetchPlans()
-      ]).then(() => {
-        if (this.activeTab === 'healthChecks') {
-          return this.fetchHealthChecks()
-        }
-      }).finally(() => {
-        this.loading = false
-      })
+    resetHealthHistory () {
+      this.healthCheckRequest++
+      this.healthChecks = []
+      this.healthCheckCount = 0
+      this.healthCheckPage = 1
+      this.healthCheckLoading = false
+      this.healthHistoryLoaded = false
+      this.healthHistoryError = false
     },
-    fetchPlans () {
-      if (!('listDrPlans' in this.$store.getters.apis)) {
-        this.plans = []
-        return Promise.resolve()
-      }
-      return listDrPlans().then(result => {
-        this.plans = result.items || []
-      })
-    },
-    fetchHealthChecks () {
-      if (!this.detailId || !('listDrSiteHealthChecks' in this.$store.getters.apis)) {
-        this.healthChecks = []
-        this.healthCheckCount = 0
-        return Promise.resolve()
-      }
+    async fetchHealthChecks () {
+      if (!this.detailId || !this.canViewHealthHistory) return
+      const id = this.detailId
+      const page = this.healthCheckPage
+      const request = ++this.healthCheckRequest
+      const isCurrent = () => request === this.healthCheckRequest && id === this.detailId && page === this.healthCheckPage
       this.healthCheckLoading = true
-      return listDrSiteHealthChecks({
-        id: this.detailSite.id || this.detailId,
-        page: 1,
-        pagesize: 50
-      }).then(result => {
+      try {
+        const result = await listDrSiteHealthChecks({ id, page, pagesize: this.healthCheckPagination.pageSize })
+        if (!isCurrent()) return
         this.healthChecks = result.items || []
         this.healthCheckCount = result.count || this.healthChecks.length
-      }).finally(() => {
-        this.healthCheckLoading = false
-      })
+        this.healthHistoryLoaded = true
+        this.healthHistoryError = false
+      } catch {
+        if (isCurrent()) this.healthHistoryError = true
+      } finally {
+        if (isCurrent()) this.healthCheckLoading = false
+      }
+    },
+    changeHealthPage ({ current }) {
+      if (current === this.healthCheckPage) return
+      this.healthCheckPage = current
+      this.healthChecks = []
+      this.fetchHealthChecks()
     },
     normalizeDetailTab (tab) {
-      if (tab === 'overview') {
-        return 'details'
-      }
-      if (tab === 'health' || tab === 'healthHistory') {
-        return 'healthChecks'
-      }
-      return ['details', 'plans', 'healthChecks'].includes(tab) ? tab : 'details'
+      if (['health', 'healthHistory', 'healthChecks'].includes(tab) && 'listDrSiteHealthChecks' in this.$store.getters.apis) return 'healthChecks'
+      return tab === 'plans' ? tab : 'details'
     },
     changeTab (tab) {
       const normalizedTab = this.normalizeDetailTab(tab)
-      this.activeTab = normalizedTab
-      if (normalizedTab === 'healthChecks') {
-        this.fetchHealthChecks()
-      }
       this.$router.replace({ path: this.$route.path, query: Object.assign({}, this.$route.query, { tab: normalizedTab }) }).catch(() => {})
     },
     siteTypeLabel (siteType) {
@@ -944,29 +1087,38 @@ export default {
       }
       return `${site.healthlatencyms} ms`
     },
-    healthCheckDescription (site) {
-      const parts = [site?.healthstate, site?.healthreasoncode, site?.healthmessage].filter(Boolean)
-      return parts.length > 0 ? parts.join(' - ') : this.$t('label.success')
+    healthStateLabel (state) {
+      return DR_SITE_HEALTH_STATES.includes(state) ? this.$t('label.dr.site.health.state.' + state.toLowerCase()) : state || ''
     },
-    checkSite (site) {
-      if (!site?.id) {
-        return
-      }
+    healthTriggerLabel (value) {
+      if (value === 'MANUAL') return this.$t('label.dr.site.health.trigger.manual')
+      if (value === 'SCHEDULED') return this.$t('label.dr.site.health.trigger.scheduled')
+      return value || '-'
+    },
+    healthReasonLabel (code) {
+      if (!code) return '-'
+      return healthReasonCodes.includes(code) ? this.$t('label.dr.site.health.reason.' + code.toLowerCase()) : code
+    },
+    async checkSite (site) {
+      if (!site?.id || this.checking || !('checkDrSite' in this.$store.getters.apis)) return
       this.checking = true
       this.checkingId = site.id
-      checkDrSite(site.id, true).then(result => {
-        notification.success({
-          message: this.$t('label.dr.site.check'),
-          description: this.healthCheckDescription(result)
-        })
-        if (this.activeTab === 'healthChecks') {
-          this.fetchHealthChecks()
+      this.manualCheckError = null
+      try {
+        const result = await checkDrSite(site.id, true)
+        if (result?.healthstate === 'CONNECTED') {
+          notification.success({ message: this.$t('label.dr.site.check'), description: this.$t('label.success') })
+        } else {
+          this.manualCheckError = { id: site.id, reason: result?.healthreasoncode ? this.healthReasonLabel(result.healthreasoncode) : '' }
         }
-        this.fetchData()
-      }).finally(() => {
+        if (this.detailId === site.id && this.activeTab === 'healthChecks') this.healthCheckPage = 1
+        await this.fetchData()
+      } catch {
+        this.manualCheckError = { id: site.id, reason: '' }
+      } finally {
         this.checking = false
         this.checkingId = ''
-      })
+      }
     },
     openCreateModal () {
       this.siteFormMode = 'create'
@@ -1337,9 +1489,7 @@ export default {
     },
     execSiteAction (action, site) {
       const target = site || action.resource || this.contextMenuSite || this.detailSite
-      if (!target?.id) {
-        return
-      }
+      if (!target?.id || !(action.api in this.$store.getters.apis)) return
       if (action.api === 'checkDrSite') {
         this.checkSite(target)
       } else if (action.api === 'updateDrSite') {
@@ -1363,12 +1513,13 @@ export default {
             title: this.$t('label.dr.site.delete'),
             description: site.name || site.id || ''
           })).then(() => {
+            this.sites = this.sites.filter(record => record.id !== site.id)
             notification.success({
               message: this.$t('label.dr.site.delete'),
               description: site.name || site.id || this.$t('label.success')
             })
             if (this.detailId) {
-              this.$router.push({ path: '/drsite' }).catch(() => {})
+              this.$router.push({ path: '/drsite', query: drSiteListQuery(this.$route.query) }).catch(() => {})
             } else {
               this.fetchList()
             }
@@ -1422,12 +1573,23 @@ export default {
         return result
       }, {})
     },
+    applyListQuery () {
+      const query = drSiteListQuery(this.$route.query)
+      this.page = Number(query.page || 1)
+      this.pageSize = Number(query.pagesize || this.$store.getters.defaultListViewPageSize || 20)
+      this.searchQuery = query.keyword || ''
+      this.searchParams = Object.fromEntries(['sitetype', 'hypervisortype'].filter(key => query[key]).map(key => [key, query[key]]))
+      this.filters.health = query.healthstate
+    },
+    updateListLocation () {
+      return this.$router.replace({ path: '/drsite', query: this.listLocationQuery }).catch(() => {})
+    },
     onSearch (opts) {
       if (opts && Object.prototype.hasOwnProperty.call(opts, 'searchQuery')) {
         this.searchQuery = opts.searchQuery || ''
-        this.searchParams = {}
       } else {
-        this.searchParams = opts || {}
+        const filters = drSiteListQuery(opts || {})
+        this.searchParams = { ...this.searchParams, hypervisortype: filters.hypervisortype }
       }
       this.resetPagination()
     },
@@ -1435,26 +1597,35 @@ export default {
       this.filters.health = filter === 'all' ? undefined : filter
       this.resetPagination()
     },
+    changeSiteTypeFilter (value) {
+      this.searchParams = { ...this.searchParams, sitetype: value === 'all' ? undefined : value }
+      return this.resetPagination()
+    },
     resetPagination () {
       this.page = 1
+      return this.updateListLocation()
     },
     removeFilter (filter) {
       if (filter.key === 'healthstate') {
         this.filters.health = undefined
       } else {
-        const searchParams = Object.assign({}, this.searchParams)
+        const searchParams = { ...this.searchParams }
         delete searchParams[filter.key]
         this.searchParams = searchParams
       }
       this.resetPagination()
     },
     changePage (page, pageSize) {
+      if (pageSize && pageSize !== this.pageSize) {
+        this.changePageSize(page, pageSize)
+        return
+      }
       this.page = page
-      this.pageSize = pageSize || this.pageSize
+      this.updateListLocation()
     },
     changePageSize (current, size) {
-      this.page = 1
       this.pageSize = size
+      this.resetPagination()
     },
     updateSelectedColumns (name) {
       if (!name) {

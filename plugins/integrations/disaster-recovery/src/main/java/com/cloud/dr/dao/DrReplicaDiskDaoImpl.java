@@ -31,7 +31,14 @@ public class DrReplicaDiskDaoImpl extends GenericDaoBase<DrReplicaDiskVO, Long> 
     private final SearchBuilder<DrReplicaDiskVO> activeByReplicaAndSourceVolumeSearch;
     private final SearchBuilder<DrReplicaDiskVO> byTargetVolumeSearch;
 
+    private final SearchBuilder<DrReplicaDiskVO> bySourceVolumeId;
+
     public DrReplicaDiskDaoImpl() {
+        bySourceVolumeId = createSearchBuilder();
+        bySourceVolumeId.and("sourceVolumeId", bySourceVolumeId.entity().getSourceVolumeId(), SearchCriteria.Op.EQ);
+        bySourceVolumeId.and("removed", bySourceVolumeId.entity().getRemoved(), SearchCriteria.Op.NULL);
+        bySourceVolumeId.done();
+
         activeByReplicaSearch = createSearchBuilder();
         activeByReplicaSearch.and("replicaId", activeByReplicaSearch.entity().getReplicaId(), SearchCriteria.Op.EQ);
         activeByReplicaSearch.and("removed", activeByReplicaSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
@@ -68,5 +75,12 @@ public class DrReplicaDiskDaoImpl extends GenericDaoBase<DrReplicaDiskVO, Long> 
         SearchCriteria<DrReplicaDiskVO> sc = byTargetVolumeSearch.create();
         sc.setParameters("targetVolumeId", targetVolumeId);
         return listBy(sc);
+    }
+
+    @Override
+    public List<DrReplicaDiskVO> listActiveBySourceVolumeId(long sourceVolumeId) {
+        SearchCriteria<DrReplicaDiskVO> criteria = bySourceVolumeId.create();
+        criteria.setParameters("sourceVolumeId", sourceVolumeId);
+        return listBy(criteria);
     }
 }
