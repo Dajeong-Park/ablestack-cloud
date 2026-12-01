@@ -179,6 +179,7 @@ def ensure_unused(device):
 def nvidia_enable(device, retries=6, pause=2):
     for attempt in range(retries):
         try:
+            invoke("virsh", "--connect", "qemu:///system", "uri")
             invoke("nvidia-smi", "-i", device.name, "--query-gpu=pci.bus_id", "--format=csv,noheader")
         except GpuError:
             if attempt + 1 == retries:

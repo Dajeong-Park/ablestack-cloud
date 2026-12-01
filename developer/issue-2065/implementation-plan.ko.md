@@ -27,6 +27,7 @@ under the License.
 - SR-IOV 활성화, mdev 생성, 벤더별 VFIO 프로필 설정 등 벤더·드라이버별 구현은 어댑터에 둔다. 지원 여부나 필요 조건을 판정할 수 없는 환경에는 생성·이관이 비활성화된 이유를 반환한다.
 - 기존 수동 장치의 인벤토리, 컴퓨트 오퍼링과 VM 할당을 보존한다. 장치 생성·제거와 이관은 호스트의 실제 상태를 확인한 후 완료한다. 부분 실패와 응답 유실에도 기존 장치를 보존하고 검증 가능한 상태를 남긴다.
 - A100은 실장비 검증의 기준 사례다. 공통 경로에는 다른 모델, 프로필, 지원 방식과 미지원 응답을 포함해 모델 변경에도 같은 판정이 나오는지 검증한다.
+- 공개 Mold API의 사용자 기능을 추가하거나 동작을 변경할 때는 해당 이슈에 대응 UI를 함께 구현한다. 인수 검증은 UI에서 먼저 실행하고, API 요청·응답 및 호스트/libvirt 결과를 대조한다. API 전용 테스트는 보조 검증으로 수행한다.
 
 ## 순서와 작업 지점
 
@@ -64,10 +65,12 @@ under the License.
 
 준비 시점의 기준 브랜치는 `ablestack-europa`, 기준 커밋은 `fb0a46230db55e5c0660c5d975b9ee4597e90122`다.
 
+- #2067은 호스트 GPU 화면의 재검색에서 시작해 결과를 확인한다. #2068은 생성·삭제 API와 해당 조작을 끝까지 실행할 수 있는 최소 UI를 함께 완료한다. #2069에서 해당 UI의 준비 상태 표시, 진행 및 실패 경험, 권한 및 운영 절차를 완성한다. #2071의 이관 검증은 VM 화면에서 시작한다.
+
 ## 호스트 GPU 초기화
 
 KVM 호스트에서 `python3 gpu-device.py inspect`로 장치, 드라이버, IOMMU 그룹, VF 수량과 실제 mdev 프로필을 조회한다. 활성 VF가 0이면 사용 가능한 프로필이 아직 노출되지 않을 수 있다. 펌웨어 설정 및 드라이버 설치를 호스트에서 확인한 뒤 진행한다.
 
 승인된 유휴 물리 GPU에서 `python3 gpu-device.py enable-sriov <PCI 주소>`를 실행한다. NVIDIA 경로는 벤더 도구를 호출하고, 실제 VF가 생겼는지 확인한다. 실행 중인 가상머신에 연결된 장치와 드라이버 준비 실패를 확인하며, 드라이버의 일시적인 잠금 오류만 제한된 횟수로 재시도한다.
 
-부팅 초기화에 사용할 때는 로컬 서비스의 `ExecStart`를 `/usr/bin/python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.py enable-configured /etc/cloudstack/agent/gpu-sriov.conf`로 설정한다. 설정 파일에는 운영자가 초기화를 허용한 GPU PCI 주소를 한 줄에 하나씩 기록한다. 서비스는 벤더 매니저 뒤에 실행하고, 기존 mdev 복원 서비스보다 먼저 실행하도록 배치한다. 개별 카드에서 오류가 나면 성공한 다른 GPU의 상태를 그대로 두고 실패한 카드와 이유를 반환한다.
+부팅 초기화에 사용할 때는 로컬 서비스의 `ExecStart`를 `/usr/bin/python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.py enable-configured /etc/cloudstack/agent/gpu-sriov.conf`로 설정한다. 설정 파일에는 운영자가 초기화를 허용한 GPU PCI 주소를 한 줄에 하나씩 기록한다. 서비스는 벤더 매니저 및 사용 중인 libvirt 서비스 또는 소켓 뒤에 실행하고, 기존 mdev 복원 서비스보다 먼저 실행하도록 배치한다. 개별 카드에서 오류가 나면 성공한 다른 GPU의 상태를 그대로 두고 실패한 카드와 이유를 반환한다.
