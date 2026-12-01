@@ -50,7 +50,7 @@ import { VueAxios } from './utils/request'
 import directives from './utils/directives'
 import Cookies from 'js-cookie'
 import { getAPI } from '@/api'
-import { applyCustomGuiTheme } from './utils/guiTheme'
+import { applyCustomGuiTheme, loadUiConfig } from './utils/guiTheme'
 
 vueApp.use(VueAxios, router)
 vueApp.use(pollJobPlugin)
@@ -94,43 +94,43 @@ const renderError = (err) => {
   createApp(ErrorComponent).mount('#app')
 }
 
-fetch('config.json?ts=' + Date.now())
-  .then(response => {
-    if (!response.ok) {
-      throw new Error(`Failed to fetch config.json: ${response.status} ${response.statusText}`)
-    }
-    return response.json()
-  })
-  .then(async config => {
-    vueProps.$config = config
-    let baseUrl = config.apiBase
-    if (config.multipleServer) {
-      baseUrl = (config.servers[0].apiHost || '') + config.servers[0].apiBase
-    }
+async function startUi () {
+  if (await window.moldUiReady === false) return
 
-    vueProps.axios.defaults.baseURL = baseUrl
+  const config = await loadUiConfig()
+  if (config.loginTitle) {
+    document.title = config.loginTitle
+  }
+  if (config.loginFavicon) {
+    document.getElementById('favicon').href = config.loginFavicon
+  }
+  vueProps.$config = config
+  let baseUrl = config.apiBase
+  if (config.multipleServer) {
+    baseUrl = (config.servers[0].apiHost || '') + config.servers[0].apiBase
+  }
 
-    const userid = Cookies.get('userid')
-    let accountid = null
-    let domainid = null
+  vueProps.axios.defaults.baseURL = baseUrl
 
-    if (userid !== undefined && Cookies.get('sessionkey')) {
-      await getAPI('listUsers', { userid: userid }).then(response => {
-        accountid = response.listusersresponse.user[0].accountid
-        domainid = response.listusersresponse.user[0].domainid
-      })
-    }
+  const userid = Cookies.get('userid')
+  let accountid = null
+  let domainid = null
 
-    // Authenticated theme discovery follows GetInfo's role/API discovery.
-    await applyCustomGuiTheme(accountid, domainid, !accountid)
-
-    loadLanguageAsync().then(() => {
-      vueApp.use(store)
-        .use(router)
-        .use(i18n)
-        .use(bootstrap)
-        .mount('#app')
+  if (userid !== undefined && Cookies.get('sessionkey')) {
+    await getAPI('listUsers', { userid: userid }).then(response => {
+      accountid = response.listusersresponse.user[0].accountid
+      domainid = response.listusersresponse.user[0].domainid
     })
-  }).catch(error => {
-    renderError(error)
-  })
+  }
+
+  // Authenticated theme discovery follows GetInfo's role/API discovery.
+  await applyCustomGuiTheme(accountid, domainid, !accountid, config)
+
+  await loadLanguageAsync()
+  vueApp.use(store)
+    .use(router)
+    .use(i18n)
+    .use(bootstrap)
+    .mount('#app')
+}
+startUi().catch(renderError)
