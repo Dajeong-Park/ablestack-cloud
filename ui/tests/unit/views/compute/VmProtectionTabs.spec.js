@@ -16,6 +16,7 @@
 // under the License.
 
 import { shallowMount, flushPromises } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
 import tabs, { isFtMachineCompatible } from '@/utils/vmProtectionTabs'
 import { getAPI } from '@/api'
 import { getDrVmProtectionView } from '@/api/dr'
@@ -33,7 +34,7 @@ function mount (resource = { id: 'a', details: machine('q35') }, tab = 'details'
     data: () => ({ currentTab: tab }),
     methods: { resolveCurrentTabFromRoute () { return this.currentTab } },
     template: '<div><span v-if="showFtTab">FT</span><span v-if="showDrTab">DR</span><p>{{ visibleCurrentTab }}</p></div>'
-  }, { props: { resource }, global: { mocks: { $route: { path: '/vm/' + resource.id, query: { tab } }, $router: { replace: jest.fn() }, $store: { getters: { apis } } } } })
+  }, { props: { resource }, global: { mocks: { $route: { path: '/vm/' + resource.id, query: { tab } }, $router: { replace: jest.fn() }, $store: { getters: reactive({ apis }) } } } })
 }
 beforeEach(() => {
   jest.clearAllMocks()
@@ -121,6 +122,21 @@ test('permission denial issues no requests and normalizes direct access', async 
   expect(getAPI).not.toHaveBeenCalled()
   expect(getDrVmProtectionView).not.toHaveBeenCalled()
   expect(w.vm.currentTab).toBe('details')
+  w.unmount()
+})
+test('project changes discard a confirmed relation even when the VM ID stays the same', async () => {
+  getDrVmProtectionView.mockResolvedValueOnce(related('a'))
+  const w = mount(undefined, 'drplans')
+  await flushPromises()
+  expect(w.vm.drView.configured).toBe(true)
+  const next = deferred()
+  getDrVmProtectionView.mockReturnValueOnce(next.promise)
+  w.vm.$store.getters.project = { id: 'other-project' }
+  await nextTick()
+  expect(w.vm.drView).toBe(null)
+  next.resolve(empty('a'))
+  await flushPromises()
+  expect(w.vm.drView.configured).toBe(false)
   w.unmount()
 })
 test('wrong VM and malformed responses are errors, not authoritative absence', async () => {
