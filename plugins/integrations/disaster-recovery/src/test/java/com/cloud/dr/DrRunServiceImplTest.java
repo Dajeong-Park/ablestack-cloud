@@ -197,6 +197,27 @@ public class DrRunServiceImplTest {
     }
 
     @Test
+    public void alreadyCanceledDrainedRunKeepsCancellationIntent() {
+        DrRunVO active = new DrRunVO(10L, DrConstants.RUN_TYPE_SYNC);
+        active.setState(DrConstants.RUN_STATE_CANCEL_REQUESTED);
+        DrPlanVO plan = Mockito.mock(DrPlanVO.class);
+        Mockito.when(plan.getUuid()).thenReturn("plan-uuid");
+        Mockito.when(plan.getEngineType()).thenReturn(DrConstants.ENGINE_TYPE_FTCTL_DR);
+        Mockito.when(drRunDao.findById(active.getId())).thenReturn(active);
+        Mockito.when(drPlanDao.findById(10L)).thenReturn(plan);
+        Mockito.when(agentManager.easySend(Mockito.eq(22L), Mockito.any(FtctlDrCancelCommand.class)))
+                .thenAnswer(invocation -> new FtctlDrCancelAnswer(invocation.getArgument(1), true,
+                        "already terminal", "plan-uuid", active.getUuid(), "already_terminal", true, null, 0,
+                        "{\"state\":\"CANCELED\",\"terminal_authoritative\":true,"
+                                + "\"runtime_endpoints_drained\":true,\"transfer_activity_state\":\"CANCELED\"}"));
+
+        service.cancelRun(active.getId());
+
+        Mockito.verify(drOrchestrator).executeRun(active.getId());
+        Mockito.verifyNoInteractions(drProjectionService);
+    }
+
+    @Test
     public void lateCancellationProjectsExistingAuthoritativeTerminal() {
         DrRunVO active = new DrRunVO(10L, DrConstants.RUN_TYPE_SYNC);
         active.setState(DrConstants.RUN_STATE_RUNNING);

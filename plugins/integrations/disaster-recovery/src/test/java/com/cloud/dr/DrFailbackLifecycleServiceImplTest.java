@@ -43,6 +43,7 @@ import com.cloud.dr.dao.DrFailbackSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.orchestrator.DrOrchestrator;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.gson.JsonObject;
 
@@ -58,6 +59,8 @@ public class DrFailbackLifecycleServiceImplTest {
     @Mock private DrPlanOwnedTransportService drPlanOwnedTransportService;
     @Mock private Provider<FtctlDrUnifiedActionAdapter> ftctlDrUnifiedActionAdapterProvider;
     @Mock private FtctlDrUnifiedActionAdapter ftctlDrUnifiedActionAdapter;
+    @Mock private Provider<DrOrchestrator> drOrchestratorProvider;
+    @Mock private DrOrchestrator drOrchestrator;
 
     @Spy
     @InjectMocks
@@ -382,6 +385,17 @@ public class DrFailbackLifecycleServiceImplTest {
         session.setState("FAILED");
         run.setState(DrConstants.RUN_STATE_RUNNING);
         Assert.assertTrue(service.requiresRolledBackFailureConvergence(session, run));
+    }
+
+    @Test
+    public void asynchronousCancellationRequeuesRunOnlyAfterTargetRecovery() {
+        Mockito.doReturn(false, true).when(service).cancelAndRestoreTargetAuthority(plan, run);
+        Mockito.when(drOrchestratorProvider.get()).thenReturn(drOrchestrator);
+
+        service.retryCanceledFailback(plan, run);
+        Mockito.verifyNoInteractions(drOrchestrator);
+        service.retryCanceledFailback(plan, run);
+        Mockito.verify(drOrchestrator).executeRun(run.getId());
     }
 
     @Test

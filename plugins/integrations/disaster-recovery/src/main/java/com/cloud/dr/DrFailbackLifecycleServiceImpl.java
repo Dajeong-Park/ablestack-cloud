@@ -57,6 +57,7 @@ import com.cloud.dr.dao.DrRunStepDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.inventory.DrMoldInventoryClient;
 import com.cloud.dr.inventory.DrVmwareInventoryClient;
+import com.cloud.dr.orchestrator.DrOrchestrator;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.ResourceAllocationException;
@@ -114,6 +115,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     @Inject private DrRemoteAgentClient drRemoteAgentClient;
     @Inject private DrPlanOwnedTransportService drPlanOwnedTransportService;
     @Inject private Provider<FtctlDrUnifiedActionAdapter> ftctlDrUnifiedActionAdapterProvider;
+    @Inject private Provider<DrOrchestrator> drOrchestratorProvider;
     @Inject private DrWorkerPlacementService drWorkerPlacementService;
 
     private final Set<Long> inFlightRuns = ConcurrentHashMap.newKeySet();
@@ -185,7 +187,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             return session;
         }
         if (isCanceledFailbackPendingCompensation(run, session)) {
-            cancelAndRestoreTargetAuthority(plan, run);
+            retryCanceledFailback(plan, run);
             return drFailbackSessionDao.findActiveByRunId(run.getId());
         }
         if (requiresRolledBackFailureConvergence(session, run)) {
@@ -327,7 +329,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         if (isCanceledFailbackPendingCompensation(run, session)) {
             DrPlanVO plan = drPlanDao.findById(run.getPlanId());
             if (plan != null) {
-                cancelAndRestoreTargetAuthority(plan, run);
+                retryCanceledFailback(plan, run);
             }
             return;
         }
@@ -885,6 +887,13 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
                 && StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_FAILBACK)
                 && isCancellationRequested(run)
                 && !isTerminal(session.getState());
+    }
+
+    void retryCanceledFailback(DrPlanVO plan, DrRunVO run) {
+        if (cancelAndRestoreTargetAuthority(plan, run)) {
+            // The original cancel request can return while rollback is still pending.
+            drOrchestratorProvider.get().executeRun(run.getId());
+        }
     }
 
     private boolean isCancellationRequested(DrRunVO run) {
