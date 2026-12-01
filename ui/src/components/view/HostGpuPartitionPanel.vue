@@ -16,62 +16,72 @@
 // under the License.
 
 <template>
-  <a-button @click="open">{{ $t('label.gpu.partition.manage') }}</a-button>
-  <mold-dialog :visible="visible" :title="$t('label.gpu.partition.manage')" @cancel="close">
+  <mold-dialog size="lg" focus-guard form-actions :visible="visible" :title="$t(titleKey)" @cancel="close">
     <a-spin :spinning="loading">
-      <a-space direction="vertical" style="width: 100%">
-        <label for="mold-gpu-parent">{{ $t('label.gpu.partition.physical') }}</label>
-        <a-select id="mold-gpu-parent" v-model:value="address" :aria-label="$t('label.gpu.partition.physical')" :options="deviceOptions" style="width: 100%" @change="selectParent" />
-        <template v-if="selectedDevice">
-          <a-descriptions size="small" :column="1">
-            <a-descriptions-item :label="$t('label.gpu.partition.driver')">
-              {{ selectedDevice.driver || $t('label.none') }}
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.gpu.partition.iommu')">
-              {{ selectedDevice.iommu_group || $t('label.none') }}
-            </a-descriptions-item>
+      <a-space v-if="target" direction="vertical" style="width: 100%">
+        <a-descriptions :column="{ xs: 1, sm: 2 }" size="small" bordered>
+          <a-descriptions-item :label="$t('label.gpucardname')">{{ target.gpucardname }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('label.busaddress')">{{ target.busaddress }}</a-descriptions-item>
+          <a-descriptions-item v-if="operation === 'remove'" :label="$t('label.vgpu.profile')">{{ target.vgpuprofilename }}</a-descriptions-item>
+          <template v-if="selectedDevice">
+            <a-descriptions-item :label="$t('label.gpu.partition.driver')">{{ selectedDevice.driver || '—' }}</a-descriptions-item>
+            <a-descriptions-item :label="$t('label.gpu.partition.iommu')">{{ selectedDevice.iommu_group || '—' }}</a-descriptions-item>
             <a-descriptions-item v-if="selectedDevice.sriov_total" :label="$t('label.gpu.partition.vfs')">
               {{ selectedDevice.sriov_enabled }} / {{ selectedDevice.sriov_total }}
             </a-descriptions-item>
-          </a-descriptions>
-          <a-alert v-if="readinessMessage" type="info" show-icon :message="readinessMessage" />
-          <a-button size="small" :disabled="busy || loading" @click="load">{{ $t('label.refresh') }}</a-button>
-          <a-button v-if="canPrepare" :disabled="busy || loading" :loading="busy" @click="prepare">
-            {{ $t('label.gpu.partition.prepare') }}
-          </a-button>
+          </template>
+        </a-descriptions>
+        <a-alert v-if="operation === 'remove'" type="warning" show-icon :message="$t('message.host.gpu.remove.effect')" />
+        <a-alert v-else-if="operation === 'prepare'" type="info" show-icon :message="$t('message.host.gpu.prepare.effect')" />
+        <a-alert v-else-if="readinessMessage" type="info" show-icon :message="readinessMessage" />
+        <a-alert v-if="failed || (!loading && operation !== 'remove' && !selectedDevice)" type="error" show-icon :message="$t('message.gpu.registration.lookup.failed')" />
+        <template v-if="operation === 'capacity'">
+          <p>{{ $t('message.host.gpu.profile.counts', { supported: profiles.length, creatable: knownCreatableProfiles, unknown: unknownProfiles }) }}</p>
+          <a-table
+            size="small"
+            row-key="key"
+            :columns="capacityColumns"
+            :data-source="profiles"
+            :pagination="false"
+            :scroll="{ x: 410 }">
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.key === 'capacity'">{{ capacityLabel(record) }}</template>
+              <template v-if="column.key === 'allocatable'">{{ registeredFree(record) }}</template>
+            </template>
+          </a-table>
         </template>
-        <div v-if="selectedDevice">
-          {{ $t('message.gpu.partition.profile.counts', { supported: profiles.length, creatable: creatableProfiles }) }}
-        </div>
-        <label for="mold-gpu-profile">{{ $t('label.vgpu.profile') }}</label>
-        <a-select id="mold-gpu-profile" v-model:value="profileKey" :aria-label="$t('label.vgpu.profile')" :options="profileOptions" :disabled="!profiles.length" style="width: 100%" />
-        <div v-if="profile">
-          {{ $t('message.gpu.partition.registered.free', { count: registeredFree }) }}
-        </div>
-        <label for="mold-gpu-count">{{ $t('label.gpu.partition.count') }}</label>
-        <a-input-number id="mold-gpu-count" v-model:value="count" :min="1" :max="profile?.additional_capacity ?? undefined" :precision="0" style="width: 100%" />
-        <a-checkbox v-if="profile?.mode === 'mdev'" v-model:checked="persistent">
-          {{ $t('label.gpu.partition.persistent') }}
-        </a-checkbox>
-        <a-button type="primary" :disabled="!canCreate" :loading="busy" @click="create">
-          {{ $t('label.gpu.partition.create') }}
-        </a-button>
-        <a-divider />
-        <label for="mold-gpu-owned">{{ $t('label.gpu.partition.owned') }}</label>
-        <a-select id="mold-gpu-owned" v-model:value="deviceId" :aria-label="$t('label.gpu.partition.owned')" :options="managedOptions" style="width: 100%" />
-        <a-button danger :disabled="!deviceId || loading || busy" :loading="busy" @click="remove">
-          {{ $t('label.gpu.partition.remove') }}
-        </a-button>
-        <a-alert
-          v-if="busy || operationMessage"
-          :type="operationStatus"
-          show-icon
-          :message="busy ? $t('message.gpu.partition.working') : operationMessage" />
+        <a-form v-if="operation === 'create'" layout="vertical">
+          <a-form-item :label="$t('label.vgpu.profile')" html-for="mold-gpu-profile">
+            <a-select id="mold-gpu-profile" v-model:value="profileKey" :options="profileOptions" :disabled="!profiles.length || busy" @change="count = 1" />
+          </a-form-item>
+          <a-descriptions v-if="profile" :column="1" size="small">
+            <a-descriptions-item :label="$t('label.host.gpu.capacity.creatable')">{{ capacityLabel(profile) }}</a-descriptions-item>
+            <a-descriptions-item :label="$t('label.host.gpu.capacity.allocatable')">{{ registeredFree(profile) }}</a-descriptions-item>
+          </a-descriptions>
+          <a-form-item :label="$t('label.gpu.partition.count')" html-for="mold-gpu-count">
+            <a-input-number id="mold-gpu-count" v-model:value="count" :min="1" :max="profile?.additional_capacity ?? undefined" :precision="0" :disabled="!profile || busy" />
+          </a-form-item>
+          <a-checkbox v-if="profile?.mode === 'mdev'" v-model:checked="persistent" :disabled="busy">
+            {{ $t('label.gpu.partition.persistent') }}
+          </a-checkbox>
+        </a-form>
+        <a-alert v-if="busy || operationMessage" :type="operationStatus" show-icon :message="busy ? $t('message.gpu.partition.working') : operationMessage" />
       </a-space>
     </a-spin>
-    <template #footer>
-      <a-button :disabled="busy" @click="close">{{ $t('label.close') }}</a-button>
-    </template>
+
+    <mold-dialog-actions :busy="busy">
+      <a-button v-if="operation === 'capacity'" :loading="loading" @click="load">{{ $t('label.refresh') }}</a-button>
+      <a-button :disabled="busy" @click="close">{{ $t(operation === 'capacity' || completed ? 'label.close' : 'label.cancel') }}</a-button>
+      <a-button v-if="operation === 'prepare' && !completed" type="primary" :loading="busy" :disabled="!canPrepare || loading || failed" @click="prepare">
+        {{ $t('label.gpu.partition.prepare') }}
+      </a-button>
+      <a-button v-if="operation === 'create' && !completed" type="primary" :loading="busy" :disabled="!canCreate || failed" @click="create">
+        {{ $t('label.host.gpu.create.confirm') }}
+      </a-button>
+      <a-button v-if="operation === 'remove' && !completed" danger type="primary" :loading="busy" :disabled="!canRemove || loading || failed" @click="remove">
+        {{ $t('label.gpu.partition.remove') }}
+      </a-button>
+    </mold-dialog-actions>
   </mold-dialog>
 </template>
 
@@ -79,53 +89,68 @@
 import { v4 as uuid } from 'uuid'
 import { getAPI, postAPI } from '@/api'
 import MoldDialog from '@/components/view/MoldDialog'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
+
+const keyFor = address => address?.toLowerCase().replace(/^([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$/, '0000:$1')
 
 export default {
-  components: { MoldDialog },
-  props: {
-    hostId: { type: String, required: true }
-  },
+  name: 'HostGpuPartitionPanel',
+  components: { MoldDialog, MoldDialogActions },
+  props: { hostId: { type: String, required: true } },
   emits: ['refresh'],
   data () {
     return {
       visible: false,
       loading: false,
+      failed: false,
       busy: false,
+      completed: false,
       devices: [],
       inventory: [],
-      managedOptions: [],
-      address: undefined,
+      managed: [],
+      operation: 'capacity',
+      target: null,
       profileKey: undefined,
-      deviceId: undefined,
       count: 1,
       persistent: true,
       previousRequest: null,
       operationMessage: '',
-      operationStatus: 'info'
+      operationStatus: 'info',
+      revision: 0
     }
   },
   computed: {
-    deviceOptions () {
-      return this.devices.map(device => ({
-        value: device.address,
-        label: [device.address, device.driver, device.sriov_total ? device.sriov_enabled + '/' + device.sriov_total : ''].filter(Boolean).join(' · ')
-      }))
+    titleKey () {
+      return {
+        capacity: 'label.host.gpu.capacity.summary',
+        prepare: 'label.gpu.partition.prepare',
+        create: 'label.gpu.partition.create',
+        remove: 'label.gpu.partition.remove'
+      }[this.operation]
+    },
+    address () {
+      return keyFor(this.target?.busaddress)
     },
     selectedDevice () {
-      return this.devices.find(device => device.address === this.address)
+      return this.devices.find(device => keyFor(device.address) === this.address)
     },
     canPrepare () {
       return this.selectedDevice?.can_enable_sriov && !this.selectedDevice.sriov_enabled
+    },
+    canRemove () {
+      const current = this.inventory.find(record => record.id === this.target?.id)
+      return current?.state === 'Free' && !current.virtualmachineid &&
+        this.managed.some(device => keyFor(device.identifier) === this.address)
     },
     readinessMessage () {
       const device = this.selectedDevice
       if (!device) return ''
       if (!device.driver) return this.$t('message.gpu.partition.no.driver')
-      if (!device.iommu_group) return this.$t('message.gpu.partition.no.iommu')
+      if (device.iommu_group == null) return this.$t('message.gpu.partition.no.iommu')
       if (device.sriov_total && !device.sriov_enabled) {
         return this.$t(device.can_enable_sriov ? 'message.gpu.partition.vf.required' : 'message.gpu.partition.no.initializer')
       }
-      return this.creatableProfiles ? '' : this.$t('message.gpu.partition.no.profile')
+      return this.profiles.some(this.canUseProfile) ? '' : this.$t('message.gpu.partition.no.profile')
     },
     profiles () {
       return (this.selectedDevice?.profile_capacities || []).map(profile => ({
@@ -133,36 +158,32 @@ export default {
         key: profile.mode + ':' + profile.type
       }))
     },
-    creatableProfiles () {
-      return this.profiles.filter(profile => this.canUseProfile(profile)).length
+    knownCreatableProfiles () {
+      return this.profiles.filter(profile => this.canUseProfile(profile) && profile.additional_capacity != null).length
+    },
+    unknownProfiles () {
+      return this.profiles.filter(profile => profile.additional_capacity == null).length
+    },
+    capacityColumns () {
+      return [
+        { title: this.$t('label.vgpu.profile'), dataIndex: 'name' },
+        { title: this.$t('label.host.gpu.capacity.creatable'), key: 'capacity' },
+        { title: this.$t('label.host.gpu.capacity.allocatable'), key: 'allocatable' }
+      ]
     },
     profileOptions () {
-      return this.profiles.map(profile => {
-        let capacity = this.$t('label.gpu.partition.capacity.unknown')
-        if (profile.additional_capacity != null) {
-          const label = profile.capacity_is_upper_bound ? 'label.gpu.partition.capacity.upper' : 'label.gpu.partition.capacity.exact'
-          capacity = this.$t(label, { count: profile.additional_capacity })
-        }
-        return {
-          value: profile.key,
-          label: [profile.name, profile.mode, capacity].join(' · '),
-          disabled: !this.canUseProfile(profile)
-        }
-      })
-    },
-    registeredFree () {
-      const parent = this.inventory.find(row => {
-        const address = row.busaddress?.toLowerCase()
-        return !row.parentgpudeviceid && [address, '0000:' + address].includes(this.address)
-      })
-      return parent ? this.inventory.filter(row => row.parentgpudeviceid === parent.id &&
-        row.vgpuprofilename === this.profile?.name && row.state === 'Free' && row.managedstate === 'Managed').length : 0
+      return this.profiles.map(profile => ({
+        value: profile.key,
+        label: [profile.name, profile.mode, this.capacityLabel(profile)].join(' · '),
+        disabled: !this.canUseProfile(profile)
+      }))
     },
     profile () {
       return this.profiles.find(p => p.key === this.profileKey)
     },
     canCreate () {
-      return !!this.address && this.canUseProfile(this.profile) && Number.isInteger(this.count) && this.count > 0 &&
+      return !!this.selectedDevice && this.canUseProfile(this.profile) &&
+        Number.isInteger(this.count) && this.count > 0 &&
         (this.profile.additional_capacity == null || this.count <= this.profile.additional_capacity) &&
         !this.loading && !this.busy
     }
@@ -171,58 +192,61 @@ export default {
     canUseProfile (profile) {
       return !!profile && profile.candidate_capacity > 0 && profile.additional_capacity !== 0
     },
-    open () {
+    capacityLabel (profile) {
+      if (profile.additional_capacity == null) return this.$t('label.gpu.partition.capacity.unknown')
+      const label = profile.capacity_is_upper_bound ? 'label.gpu.partition.capacity.upper' : 'label.gpu.partition.capacity.exact'
+      return this.$t(label, { count: profile.additional_capacity })
+    },
+    registeredFree (profile) {
+      return this.inventory.filter(row => row.parentgpudeviceid === this.target.id &&
+        row.vgpuprofilename === profile.name && row.state === 'Free' && row.managedstate === 'Managed').length
+    },
+    open (operation, target) {
+      this.operation = operation
+      this.target = target
+      this.profileKey = undefined
+      this.count = 1
+      this.completed = false
+      this.failed = false
+      this.operationMessage = ''
+      this.operationStatus = 'info'
       this.visible = true
       this.load()
     },
     close () {
-      if (!this.busy) this.visible = false
+      if (!this.busy) {
+        this.visible = false
+        this.revision++
+        this.loading = false
+      }
     },
     async load () {
+      const request = ++this.revision
       this.loading = true
-      this.deviceId = undefined
+      this.failed = false
       try {
         const [caps, inventory] = await Promise.all([
           getAPI('getHostGpuCapabilities', { hostid: this.hostId }, { preserveOnFailure: true }),
           getAPI('listGpuDevices', { hostid: this.hostId, page: 1, pagesize: 500 }, { preserveOnFailure: true })
         ])
+        if (request !== this.revision) return
         const snapshot = JSON.parse(caps.gethostgpucapabilitiesresponse.hostgpucapabilities.capabilities)
-        const records = inventory.listgpudevicesresponse.gpudevice || []
-        this.devices = snapshot.devices
-        this.inventory = records
-        this.managedOptions = snapshot.managed_partitions.flatMap(partition => {
-          const record = records.find(item => item.busaddress === partition.identifier ||
-            item.busaddress === partition.identifier.replace(/^0000:/, ''))
-          if (!record) return []
-          return [{
-            value: record.id,
-            label: [record.vgpuprofilename, record.busaddress, record.state].join(' · '),
-            disabled: record.state !== 'Free' || !!record.virtualmachineid
-          }]
-        })
-        if (!this.devices.some(d => d.address === this.address)) {
-          this.address = undefined
-          this.profileKey = undefined
-        }
+        this.devices = snapshot.devices || []
+        this.managed = snapshot.managed_partitions || []
+        this.inventory = inventory.listgpudevicesresponse.gpudevice || []
       } catch (error) {
-        this.devices = []
-        this.inventory = []
-        this.managedOptions = []
+        if (request !== this.revision) return
+        this.failed = true
         this.$notifyError(error)
       } finally {
-        this.loading = false
+        if (request === this.revision) this.loading = false
       }
     },
-    selectParent () {
-      this.count = 1
-      this.profileKey = undefined
-      this.operationMessage = ''
-      this.load()
-    },
     prepare () {
-      this.submit({ operation: 'prepare', busaddress: this.address })
+      if (this.canPrepare) this.submit({ operation: 'prepare', busaddress: this.address })
     },
     create () {
+      if (!this.canCreate) return
       const values = {
         operation: 'create',
         busaddress: this.address,
@@ -238,10 +262,10 @@ export default {
       this.submit({ ...values, requestid: this.previousRequest.id })
     },
     remove () {
-      this.submit({ operation: 'remove', deviceid: this.deviceId })
+      if (this.canRemove) this.submit({ operation: 'remove', deviceid: this.target.id })
     },
     async submit (values) {
-      if (this.busy) return
+      if (this.busy || this.completed || this.loading || this.failed || !this.$store.getters.apis?.manageHostGpuPartition) return
       this.busy = true
       this.operationStatus = 'info'
       this.operationMessage = ''
@@ -252,14 +276,15 @@ export default {
         const result = await this.$pollJob({ jobId: id, showLoading: false })
         if (result.jobstatus === 1) {
           this.previousRequest = null
-          this.$emit('refresh')
+          this.completed = true
           this.operationStatus = 'success'
           this.operationMessage = this.$t('message.gpu.partition.complete')
+          this.$emit('refresh')
         } else {
           this.operationStatus = 'error'
           this.operationMessage = result.jobresult?.errortext || this.$t('message.gpu.partition.failed')
         }
-        await this.load()
+        if (this.operation !== 'remove' || !this.completed) await this.load()
       } catch (error) {
         this.operationStatus = 'error'
         this.operationMessage = this.$t('message.gpu.partition.failed')

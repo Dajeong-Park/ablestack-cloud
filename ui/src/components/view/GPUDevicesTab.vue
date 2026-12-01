@@ -41,7 +41,8 @@
     </resource-table-toolbar>
     <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
 
-    <a-table
+    <component
+      :is="resourceType === 'Host' ? 'detail-tab-table' : 'a-table'"
       :loading="loading"
       :columns="columns"
       :dataSource="items"
@@ -53,14 +54,53 @@
       @expand="onExpand"
       :rowSelection="resourceType === 'Host' && selectionActions.length ? {
         selectedRowKeys: selectedGpuDeviceIds,
-        onChange: onGpuDeviceSelectionChange
+        onChange: onGpuDeviceSelectionChange,
+        getCheckboxProps: record => ({ disabled: protectedDevice(record) || !!record.children?.length })
       } : null"
       :customRow="customRowProps"
       :scroll="resourceType === 'Host' ? { x: 720 } : undefined"
       size="small"
     >
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'busaddress'">
+        <template v-if="column.key === 'hostdevice'">
+          <span>{{ isVirtualGpu(record) ? (record.vgpuprofilename || record.gpucardname) : record.gpucardname }}</span>
+          <small class="host-gpu-device-meta">
+            {{ $t(isVirtualGpu(record) ? 'label.vgpu' : 'label.gpu.partition.physical') }}
+            · {{ record.busaddress }}
+          </small>
+        </template>
+        <template v-else-if="column.key === 'hoststatus'">
+          <Status :text="record.state" :display-text="true" />
+          <small v-if="physicalGpu(record)?.sriov_total" class="host-gpu-device-meta">
+            {{ $t('label.gpu.partition.vfs') }} {{ physicalGpu(record).sriov_enabled }} / {{ physicalGpu(record).sriov_total }}
+          </small>
+          <a-button
+            v-if="record.state === 'Error' && gpuActionAllowed('discoverGpuDevices') && gpuActionAllowed('getHostGpuCapabilities')"
+            size="small"
+            type="link"
+            @click.stop="$emit('inspect-gpu', record.busaddress)">
+            {{ $t('label.gpu.registration.inspect') }}
+          </a-button>
+        </template>
+        <template v-else-if="column.key === 'hostusage'">
+          <span v-if="usageState(record) === 'inactive' || record.state === 'Error'">{{ usageText(record) }}</span>
+          <a-button v-else size="small" type="link" :aria-label="record.busaddress + ' · ' + $t('label.host.gpu.usage')" @click="$emit('open-usage', record)">
+            {{ usageText(record) }}
+          </a-button>
+        </template>
+        <template v-else-if="column.key === 'hostactions'">
+          <a-dropdown v-if="hostRowActions(record).length" placement="bottomRight" :trigger="['click']">
+            <a-button size="small" :aria-label="record.busaddress + ' · ' + $t('label.actions')"><down-outlined /></a-button>
+            <template #overlay>
+              <a-menu @click="({ key }) => openHostRowAction(key, record)">
+                <a-menu-item v-for="action in hostRowActions(record)" :key="action.key" :disabled="action.disabled" :danger="action.danger">
+                  {{ $t(action.label) }}<span v-if="action.reason"> · {{ $t(action.reason) }}</span>
+                </a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </template>
+        <template v-else-if="column.key === 'busaddress'">
           <span :style="{ paddingLeft: record.parentgpudeviceid ? '20px' : '0px' }">
             {{ record.busaddress }}
           </span>
@@ -271,8 +311,29 @@
           </div>
         </div>
       </template>
-    </a-table>
+    </component>
   </div>
+
+  <mold-dialog
+    v-if="rowOperation"
+    size="md"
+    focus-guard
+    form-actions
+    :visible="true"
+    :title="$t(rowOperation.action.label)"
+    @cancel="closeHostRowOperation">
+    <a-descriptions :column="1" size="small" bordered>
+      <a-descriptions-item :label="$t('label.busaddress')">{{ rowOperation.record.busaddress }}</a-descriptions-item>
+    </a-descriptions>
+    <p>{{ $t('message.host.gpu.' + rowOperation.action.key) }}</p>
+    <a-alert v-if="rowOperationError" show-icon type="error" :message="rowOperationError" />
+    <mold-dialog-actions :busy="rowOperationBusy">
+      <a-button :disabled="rowOperationBusy" @click="closeHostRowOperation">{{ $t('label.cancel') }}</a-button>
+      <a-button type="primary" :danger="rowOperation.action.danger" :loading="rowOperationBusy" @click="runHostRowOperation">
+        {{ $t(rowOperation.action.label) }}
+      </a-button>
+    </mold-dialog-actions>
+  </mold-dialog>
 
   <!-- Update GPU Device Modal -->
   <a-modal
@@ -322,11 +383,15 @@
 <script>
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import ResourceTableToolbar from '@/components/view/ResourceTableToolbar'
+import MoldDialog from '@/components/view/MoldDialog'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 import { getAPI, postAPI } from '@/api'
 import { genericCompare } from '@/utils/sort.js'
 import Status from '@/components/widgets/Status'
 import { DownOutlined, EditOutlined, DeleteOutlined, PlayCircleOutlined, PauseCircleOutlined } from '@ant-design/icons-vue'
+
+const keyFor = address => address?.toLowerCase().replace(/^([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$/, '0000:$1')
 
 const gpuSelectionActions = [
   {
@@ -356,6 +421,8 @@ export default {
   name: 'GPUDevicesTab',
   components: {
     ResourceTableToolbar,
+    MoldDialog,
+    MoldDialogActions,
     Status,
     DownOutlined,
     EditOutlined,
@@ -363,8 +430,11 @@ export default {
     PlayCircleOutlined,
     PauseCircleOutlined
   },
-  emits: ['refresh', 'inspect-gpu'],
+  emits: ['refresh', 'inspect-gpu', 'host-operation', 'open-usage'],
   props: {
+    hostCapabilities: { type: Object, default: () => ({}) },
+    hostUsage: { type: Object, default: () => ({}) },
+    usageEnabled: Boolean,
     resource: {
       type: Object,
       required: true
@@ -387,6 +457,9 @@ export default {
       items: [],
       expandedRowKeys: [],
       selectedGpuDeviceIds: [],
+      rowOperation: null,
+      rowOperationBusy: false,
+      rowOperationError: '',
       updateGpuDeviceModalVisible: false,
       selectedGpuDevice: null,
       gpuDeviceForm: {},
@@ -429,17 +502,116 @@ export default {
     this.fetchDevicesData()
   },
   watch: {
+    usageEnabled () { this.updateColumns() },
     resource: {
       handler (resource, previous) {
         if (this.resourceType === 'Host' && resource.id !== previous?.id) {
           this.selectedGpuDeviceIds = []
           this.items = []
+          this.rowOperation = null
         }
         this.fetchDevicesData()
       }
     }
   },
   methods: {
+    isVirtualGpu (record) {
+      return !!record.parentgpudeviceid || String(record.type || record.gpudevicetype).toUpperCase() === 'MDEV'
+    },
+    physicalGpu (record) {
+      if (this.isVirtualGpu(record)) return undefined
+      return this.hostCapabilities.devices?.find(device => keyFor(device.address) === keyFor(record.busaddress))
+    },
+    protectedDevice (record) {
+      return !!record.virtualmachineid || record.state === 'Allocated' ||
+        !!record.children?.some(child => this.protectedDevice(child))
+    },
+    hostRowActions (record) {
+      const actions = []
+      const physical = this.physicalGpu(record)
+      const reserved = this.protectedDevice(record)
+      const reason = reserved ? 'message.host.gpu.operation.assigned' : undefined
+      const canPartition = this.gpuActionAllowed('manageHostGpuPartition')
+      if (physical && this.gpuActionAllowed('getHostGpuCapabilities')) {
+        actions.push({ key: 'capacity', label: 'label.host.gpu.capacity.summary' })
+        if (canPartition && physical.can_enable_sriov && !physical.sriov_enabled) {
+          actions.push({ key: 'prepare', label: 'label.gpu.partition.prepare', disabled: reserved, reason })
+        }
+        if (canPartition) {
+          actions.push({ key: 'create', label: 'label.gpu.partition.create' })
+        }
+      }
+      if (this.gpuActionAllowed('updateGpuDevice')) {
+        actions.push({ key: 'updateGpuDevice', label: 'label.host.gpu.edit', disabled: reserved, reason })
+      }
+      if (this.isVirtualGpu(record) || !record.children?.length) {
+        const change = record.managedstate === 'Managed' ? 'unmanageGpuDevice' : 'manageGpuDevice'
+        if (record.managedstate && this.gpuActionAllowed(change)) {
+          actions.push({ key: change, label: 'label.host.gpu.' + change, disabled: reserved, reason })
+        }
+        if (this.gpuActionAllowed('deleteGpuDevice')) {
+          actions.push({ key: 'deleteGpuDevice', label: 'label.host.gpu.deleteGpuDevice', disabled: reserved, reason, danger: true })
+        }
+      }
+      if (canPartition && this.hostCapabilities.managed_partitions?.some(device => keyFor(device.identifier) === keyFor(record.busaddress))) {
+        actions.push({ key: 'remove', label: 'label.gpu.partition.remove', disabled: reserved || record.state !== 'Free', reason, danger: true })
+      }
+      return actions
+    },
+    openHostRowAction (key, record) {
+      const action = this.hostRowActions(record).find(item => item.key === key)
+      if (!action || action.disabled) return
+      if (['capacity', 'prepare', 'create', 'remove'].includes(key)) {
+        this.$emit('host-operation', key, record)
+      } else if (key === 'updateGpuDevice') {
+        this.showUpdateGpuDeviceModal(record)
+      } else {
+        this.rowOperation = { action, record, hostid: this.resource.id }
+      }
+    },
+    closeHostRowOperation () {
+      if (!this.rowOperationBusy) {
+        this.rowOperation = null
+        this.rowOperationError = ''
+      }
+    },
+    async runHostRowOperation () {
+      if (this.rowOperationBusy || !this.rowOperation || this.rowOperation.hostid !== this.resource.id) return
+      const { action, record, hostid } = this.rowOperation
+      if (!this.gpuActionAllowed(action.key)) return
+      this.rowOperationBusy = true
+      this.rowOperationError = ''
+      try {
+        const request = action.key === 'deleteGpuDevice' ? postAPI : getAPI
+        await request(action.key, { ids: record.id }, { preserveOnFailure: true })
+        if (this.resource.id === hostid) {
+          this.rowOperation = null
+          this.$notification.success({ message: this.$t('label.success') })
+          this.refresh()
+        }
+      } catch (error) {
+        if (this.resource.id === hostid) {
+          this.rowOperationError = this.$t('message.gpu.partition.failed')
+          this.$notifyError(error)
+        }
+      } finally {
+        this.rowOperationBusy = false
+      }
+    },
+    usageState (record) {
+      if (record.state === 'Error') return 'unavailable'
+      const reading = this.hostUsage[record.id]
+      if (reading?.status === 'available' && !Number.isFinite(reading.metrics?.utilizationPercent)) {
+        return reading.metrics?.utilizationStatus || 'pending'
+      }
+      return reading?.status || (this.isVirtualGpu(record) && !record.virtualmachineid ? 'inactive' : 'pending')
+    },
+    usageText (record) {
+      const status = this.usageState(record)
+      if (status === 'available') return this.hostUsage[record.id].metrics.utilizationPercent + '%'
+      if (status === 'inactive' && record.virtualmachineid) return this.$t('label.host.gpu.usage.not.running')
+      return this.$t('label.host.gpu.usage.' + status)
+    },
     gpuActionAllowed (api) {
       return this.resourceType !== 'Host' || Boolean(this.$store.getters.apis?.[api])
     },
@@ -458,9 +630,13 @@ export default {
       }
       return getAPI('listGpuDevices', params).then(json => {
         if (!this.isListRequestCurrent('fetchDevicesData', listRequest)) return
-        this.expandedRowKeys = []
+        const previousParents = new Set(this.items.filter(row => row.children?.length).map(row => row.id))
+        const previousExpanded = new Set(this.expandedRowKeys)
         const devices = json?.listgpudevicesresponse?.gpudevice || []
         this.items = this.buildGpuTree(devices)
+        if (this.resourceType === 'Host') {
+          this.expandedRowKeys = this.expandedRowKeys.filter(id => !previousParents.has(id) || previousExpanded.has(id))
+        }
         const deviceIds = new Set(devices.map(device => device.id))
         this.selectedGpuDeviceIds = this.selectedGpuDeviceIds.filter(id => deviceIds.has(id))
       }).catch(error => {
@@ -536,6 +712,10 @@ export default {
         })
       }
 
+      if (this.resourceType === 'Host') {
+        const parents = new Set(parentDevices.map(device => device.id))
+        treeData.push(...vgpuDevices.filter(device => !parents.has(device.parentgpudeviceid)))
+      }
       return treeData
     },
     confirmSelectionAction ({ key }) {
@@ -581,6 +761,16 @@ export default {
       this.updateColumns()
     },
     updateColumns () {
+      if (this.resourceType === 'Host') {
+        this.columns = [
+          { key: 'hostdevice', title: this.$t('label.gpu.devices'), width: 245 },
+          { key: 'hoststatus', title: this.$t('label.state'), width: 170 },
+          { key: 'virtualmachinename', title: this.$t('label.virtualmachine'), width: 150 }
+        ]
+        if (this.usageEnabled) this.columns.push({ key: 'hostusage', title: this.$t('label.host.gpu.utilization'), width: 115 })
+        if (this.isAdmin) this.columns.push({ key: 'hostactions', title: this.$t('label.actions'), width: 75, fixed: 'right' })
+        return
+      }
       this.columns = []
       for (var columnKey of this.columnKeys) {
         if (!this.selectedColumnKeys.includes(columnKey)) continue
@@ -589,16 +779,6 @@ export default {
           title: this.$t('label.' + String(columnKey).toLowerCase()),
           dataIndex: columnKey,
           sorter: (a, b) => { return genericCompare(a[columnKey] || '', b[columnKey] || '') }
-        })
-      }
-
-      // Add actions column for admin users (only for Host resource type)
-      if (this.isAdmin && this.resourceType === 'Host') {
-        this.columns.push({
-          key: 'actions',
-          title: this.$t('label.actions'),
-          width: 120,
-          fixed: 'right'
         })
       }
 
@@ -894,6 +1074,12 @@ export default {
 
 :deep(.vgpu-row:hover) {
   background-color: #e6f4ff !important;
+}
+
+.host-gpu-device-meta {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--ui-text-secondary);
 }
 
 .host-gpu-devices :deep(.parent-gpu-row > td) {

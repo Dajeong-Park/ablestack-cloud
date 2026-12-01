@@ -522,6 +522,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect")
+    commands.add_parser("usage")
     commands.add_parser("migration-fingerprint").add_argument("identifiers", nargs="+")
     commands.add_parser("enable-sriov").add_argument("address")
     commands.add_parser("enable-configured").add_argument("config", type=Path)
@@ -537,6 +538,9 @@ def main():
     try:
         if args.command == "inspect":
             print(json.dumps(inspect()))
+        elif args.command == "usage":
+            from gpu_usage import collect_usage
+            print(json.dumps(collect_usage(PCI, MDEVS)))
         elif args.command == "migration-fingerprint":
             print(json.dumps(migration_fingerprints(args.identifiers)))
         elif args.command == "enable-sriov":

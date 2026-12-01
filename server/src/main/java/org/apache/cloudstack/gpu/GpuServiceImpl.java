@@ -96,8 +96,10 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.cloudstack.api.command.admin.gpu.GetHostGpuCapabilitiesCmd;
+import org.apache.cloudstack.api.command.admin.gpu.GetHostGpuUsageCmd;
 import org.apache.cloudstack.api.command.admin.gpu.ManageHostGpuPartitionCmd;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -168,6 +170,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         cmdList.add(DiscoverGpuDevicesCmd.class);
         cmdList.add(CreateGpuDeviceCmd.class);
         cmdList.add(GetHostGpuCapabilitiesCmd.class);
+        cmdList.add(GetHostGpuUsageCmd.class);
         cmdList.add(ManageHostGpuPartitionCmd.class);
         cmdList.add(UpdateGpuDeviceCmd.class);
         cmdList.add(DeleteGpuDeviceCmd.class);
@@ -178,6 +181,30 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     @Override
     public String getHostGpuCapabilities(long id) {
         return runHostGpuCommand(requireGpuHost(id), "inspect", List.of());
+    }
+
+    private final HostGpuUsageCache gpuUsage = new HostGpuUsageCache(Clock.systemUTC());
+
+    @Override
+    public String getHostGpuUsage(long hostId) {
+        HostVO host = requireGpuHost(hostId);
+        return gpuUsage.read(hostId, () -> usageInventory(hostId),
+                () -> JsonParser.parseString(runHostGpuCommand(host, "usage", List.of())).getAsJsonObject()).toString();
+    }
+
+    private List<HostGpuUsageCache.Device> usageInventory(long hostId) {
+        Map<Long, VMInstanceVO> instances = new HashMap<>();
+        List<HostGpuUsageCache.Device> devices = new ArrayList<>();
+        for (GpuDeviceVO device : gpuDeviceDao.listByHostId(hostId)) {
+            boolean virtual = device.getParentGpuDeviceId() != null || device.getType() == GpuDevice.DeviceType.MDEV;
+            Long vmId = device.getVmId();
+            VMInstanceVO vm = virtual && vmId != null ? instances.computeIfAbsent(vmId, vmInstanceDao::findById) : null;
+            boolean active = vm != null && vm.getHostId() != null && vm.getHostId() == hostId &&
+                    vm.getState() == VirtualMachine.State.Running;
+            devices.add(new HostGpuUsageCache.Device(device.getUuid(), gpuAddressKey(device.getBusAddress()),
+                    virtual, vmId, active, device.getState() != GpuDevice.State.Error));
+        }
+        return devices;
     }
 
     @Override
