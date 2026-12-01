@@ -1848,6 +1848,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 throw new CloudRuntimeException("Existing target VM name is not a user VM: " + vmName);
             }
             targetResourceOwnershipService.claimVm(plan, replica, run, existingUserVm);
+            repairIncompleteNutanixStandbyBoot(plan, replica, run, placement.getTargetHardware(), existingUserVm, rootVolume);
             return existingUserVm;
         }
         ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(parseLong(placement.getServiceOfferingLocalId()));
@@ -1900,6 +1901,31 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             throw new CloudRuntimeException("Failed to create DR target VM " + vmName + ": " + e.getMessage(), e);
         } finally {
             CallContext.unregister();
+        }
+    }
+
+    void repairIncompleteNutanixStandbyBoot(DrPlanVO plan, DrReplicaVO replica, DrRunVO run,
+            DrResolvedTargetHardware hardware, UserVmVO standby, VolumeVO rootVolume) {
+        if (!DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !"SOURCE".equalsIgnoreCase(plan.getActiveSide()) || !DrConstants.RUN_TYPE_SYNC.equals(run.getRunType())
+                || replica.getTargetVmId() != null || standby.getState() != VirtualMachine.State.Stopped
+                || standby.getHostId() != null || standby.getLastHostId() != null
+                || !Long.valueOf(standby.getId()).equals(rootVolume.getInstanceId())
+                || hardware == null || hardware.getBootType() != ApiConstants.BootType.UEFI || hardware.getBootMode() == null) {
+            return;
+        }
+        JsonObject mapping = parseObject(plan.getMappingJson());
+        if (!DrPlanGuidedSpecBuilder.MAPPING_SCHEMA_VERSION.equals(firstString(mapping, "schemaVersion"))
+                || StringUtils.isNotBlank(firstString(mapping, "targetBootType", "boottype"))) {
+            return;
+        }
+        Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(standby.getId());
+        String key = ApiConstants.BootType.UEFI.toString();
+        if (details != null && StringUtils.equals(plan.getUuid(), details.get("dr.plan.uuid"))
+                && StringUtils.equals(Long.toString(replica.getId()), details.get("dr.replica.id"))
+                && "true".equals(details.get("dr.replica.vm")) && !details.containsKey(key)) {
+            // A previous materialization can leave a plan-owned VM before linking it to the replica.
+            vmInstanceDetailsDao.addDetail(standby.getId(), key, hardware.getBootMode().toString(), false);
         }
     }
 
