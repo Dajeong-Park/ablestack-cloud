@@ -1,0 +1,78 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Mold KVM GPU와 vGPU 운영 절차
+
+## 1. 호스트 준비
+
+1. 장치 제조사의 지원표에서 하이퍼바이저 OS, 커널, libvirt/QEMU, 물리 GPU, 호스트·게스트 드라이버와 사용하려는 모드의 조합을 확인한다. 같은 GPU에 전체 PCI 패스스루와 vGPU를 동시에 구성하지 않는다.
+2. 호스트의 VM을 다른 검증된 호스트로 옮기거나 정지한다. 서버 펌웨어에서 CPU 가상화, IOMMU와 Above 4G MMIO를 준비하고, SR-IOV 방식이면 SR-IOV도 켠다. iDRAC/Redfish 변경을 적용하는 경우 물리 호스트를 확인하고 한 대씩 재부팅한다. 부팅 후 커널이 대상 GPU의 IOMMU 그룹을 제공하는지 확인한다.
+3. 장치 제조사의 승인된 설치 패키지를 준비한다. NVIDIA vGPU의 EL 계열 KVM 호스트에는 해당 OS·커널용 **NVIDIA Virtual GPU Manager** RPM을 설치한다. 의존 모듈을 만드는 설치 방식이면 실행 커널과 일치하는 헤더 및 빌드 도구를 먼저 설치한다. ABLESTACK의 패키지 관리자가 `aspm`인 환경에서는 현장 패키지 절차를 따른다. Secure Boot 환경은 서명된 드라이버 또는 승인된 서명 키를 사용한다. 설치 프로그램이 요구한 경우 호스트를 재부팅한다. [NVIDIA Virtual GPU Manager 설치](https://docs.nvidia.com/vgpu/19.0/grid-vgpu-user-guide/installing-configuring-grid-vgpu.html) · [NVIDIA 지원 플랫폼](https://docs.nvidia.com/vgpu/19.0/product-support-matrix/red-hat-el-kvm.html)
+4. NVIDIA 호스트 예시에서 아래 명령으로 드라이버, 매니저, 커널 및 관리 도구 상태를 함께 확인한다. 제조사 서비스가 소켓을 열기 전에 VF 초기화를 앞당기면 드라이버 잠금 오류가 날 수 있다. 부팅 설정을 사용할 때는 제조사 매니저와 libvirt 소켓을 먼저, 승인된 PF의 VF 준비를 다음, 영구 mdev 복원을 마지막에 배치한다.
+
+```bash
+uname -r
+sudo lspci -Dnnk
+sudo dmesg | grep -Ei 'DMAR|IOMMU'
+nvidia-smi
+systemctl status nvidia-vgpu-mgr.service
+sudo virsh -c qemu:///system version
+sudo python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.py inspect
+```
+
+호스트 절차와 지원 조합에 따라 제조사 패키지가 등록한 서비스를 활성화한다. `inspect`에서 장치별 커널 드라이버, IOMMU 그룹, 현재/최대 VF, 장치 모드 및 프로필을 확인한다. 호스트가 보고한 모드와 지원표가 일치하는 경우에 사용을 시작한다.
+
+| 모드 | 호스트 준비 | Mold 할당 단위 |
+| --- | --- | --- |
+| 전체 PCI 패스스루 | 유휴 PF와 IOMMU 그룹. 해당 PF의 vGPU 및 VF 할당을 해제한 뒤 제조사의 패스스루 절차를 따른다. | 물리 PCI 주소 |
+| 레거시 mdev | 드라이버가 PF의 `mdev_supported_types`로 프로필을 보고한다. | mdev UUID |
+| SR-IOV + mdev | 지원되는 PF의 VF를 먼저 활성화한다. 드라이버가 각 VF에 mdev 프로필을 보고한다. | mdev UUID |
+| 벤더별 VFIO | 선택한 드라이버가 VF의 현재/지원 프로필을 제공해야 한다. 해당 OS·드라이버 조합의 별도 실장비 인수 뒤 운영에 활성화한다. | VF PCI 주소 |
+
+## 2. Mold에서 장치와 오퍼링 준비
+
+1. **인프라스트럭쳐 → 호스트 → 호스트 상세 → GPU**에서 **장치 검색**을 실행한다. 호스트 준비 상태와 장치가 실제 상태에 맞는지 확인한다.
+2. vGPU는 **vGPU 장치 관리**에서 물리 GPU를 선택한다. 드라이버와 IOMMU 그룹을 확인하고 현재 VF가 0개이며 준비 버튼을 제공하면 **GPU VF 준비**를 실행한다. 완료 후 활성 VF 수와 프로필의 가용 수량을 확인한다. 레거시 mdev는 프로필이 제공되는 PF에서 장치를 생성한다.
+3. 프로필, 수량과 재부팅 복원 옵션을 선택하고 **vGPU 생성**을 실행한다. 성공 알림과 인벤토리의 `Free` 장치를 확인한다. 전체 패스스루는 유휴 물리 장치의 `passthrough` 프로필을 사용한다.
+4. **서비스 오퍼링 → 컴퓨트 오퍼링 → 컴퓨트 오퍼링 추가 → 고급 옵션 → GPU 및 배포 플래너**에서 GPU 카드, 프로필과 수량을 고른다. 필요한 접근 범위 및 공유 스토리지 조건을 설정한다.
+5. **컴퓨트 → 가상머신 → 가상머신 추가**에서 대상 Zone, 이미지, 오퍼링과 네트워크를 선택한다. 관리자는 인수 중 호스트를 명시할 수 있다. VM이 실행되면 VM과 호스트 GPU 탭에서 할당을 확인한다. API `listGpuDevices`와 해당 VM의 `virsh dumpxml`에서 mdev UUID 또는 PCI 주소를 대조한다.
+
+## 3. 게스트 드라이버와 연산 확인
+
+1. 게스트 OS와 호스트 Virtual GPU Manager에 호환되는 게스트 드라이버를 준비한다. NVIDIA Linux vGPU의 예에서는 승인된 GRID Linux 게스트 드라이버를 설치하고, 맞는 커널 모듈을 로드한 뒤 재부팅한다. 전체 PCI 패스스루에서는 해당 워크로드와 GPU를 지원하는 물리 GPU 게스트 드라이버를 선택한다.
+2. 게스트에서 `lspci -nn`으로 장치를 확인하고 `nvidia-smi`에서 드라이버, GPU 이름과 메모리 용량을 대조한다. Linux vGPU는 조직의 NVIDIA CLS/DLS에서 발급한 클라이언트 토큰을 게스트의 `/etc/nvidia/ClientConfigToken`에 넣고 `/etc/nvidia/gridd.conf`에 `FeatureType=1`을 설정한 뒤 `sudo systemctl restart nvidia-gridd`를 실행한다. 게스트의 `nvidia-smi -q`에서 라이선스 상태를 확인한다. [NVIDIA 19 클라이언트 라이선스](https://docs.nvidia.com/vgpu/19.0/pdf/grid-licensing-user-guide.pdf#page=12)
+3. 실제 CUDA 커널을 실행한다. 가령 게스트에서 CUDA Driver API로 작은 정수 증가 커널을 실행하고 GPU 메모리의 결과를 호스트 메모리로 되가져와 여러 회차의 예상값과 비교한다. 드라이버가 장치를 보고하는 결과와 실제 CUDA 계산 결과를 함께 기록한다.
+
+## 4. 정지, 재시작, 반환 및 복구
+
+1. VM을 Mold에서 정지하고 GPU 할당 유지 여부를 확인한다. `gpu.detach.on.stop=false`인 경우 정지된 VM의 GPU 할당을 유지한다. VM을 다시 시작한 뒤 기존 장치 식별자를 확인한다.
+2. 할당 해제가 예정돼 있다면 기존 정책에 따라 VM 삭제와 expunge를 완료하여 장치가 `Free`로 반환되는 것을 확인한다. **vGPU 장치 관리**에서 Mold가 생성한 자유 장치를 제거한다. 할당되거나 예약된 장치는 제거할 수 없다.
+3. 영구 mdev는 빈 테스트 호스트에서 재부팅 후 활성 VF, `mdevctl list --defined`, sysfs UUID, Mold 인벤토리를 대조한다. 기존 VM과 장치가 영향을 받지 않았는지 확인한다.
+4. 성공·실패·부분 실패의 호스트, PF, 요청 대상, 수행자 및 결과를 Mold 이벤트에서 확인한다. 드라이버 잠금은 일시 오류에 한해 제한된 재시도가 이루어진다. 용량 부족, 다른 작업과 충돌, 호스트 연결 오류가 날 때는 재검색과 실제 장치를 대조하고, 동일한 생성 요청의 재전송이 새 장치를 만들지 않는지 확인한다.
+
+## 테스트 클러스터 인수 기록
+
+| 조합 | Mold와 호스트 대조 | 게스트 결과 |
+| --- | --- | --- |
+| SR-IOV + mdev | 호스트 GPU 화면에서 선택한 PF를 VF 0개에서 16개로 준비하고 `GRID A100-20C`를 생성했다. 오퍼링과 VM을 UI에서 생성했고, API의 장치 UUID와 libvirt의 mdev UUID가 일치했다. | Rocky Linux 게스트에서 NVIDIA 580.173.02, 20GiB 장치 및 실제 CUDA 카운터 1–119를 확인했다. DLS와 통신한 뒤 서버가 Compute Server 풀 없음으로 라이선스 요청을 거부했다. 라이선스가 적용된 vGPU 검증은 대기 중이다. |
+| 전체 PCI 패스스루 | GPU의 `passthrough` 프로필로 Mold에서 VM을 시작했다. 호스트의 물리 PCI 주소와 libvirt `hostdev`를 대조했다. | NVIDIA 580.173.02가 A100 40GiB를 인식했다. MIG가 꺼진 장치에서 CUDA 카운터가 1–132까지 일치했다. MIG가 켜진 장치에서는 `cuInit`이 `CUDA_ERROR_NO_DEVICE`를 반환했다. 두 카드의 기존 MIG 상태를 보존했다. |
+
+- 테스트 호스트의 기존 드라이버는 580.159.01이었다. 호스트 재부팅 검증에서는 선택한 PF의 VF 16개가 먼저 준비됐으며, 영구 mdev 네 개가 같은 UUID로 복원됐다. 상세 부팅 순서는 [구현 계획](implementation-plan.ko.md)과 #2066의 PR 검증 기록을 참조한다.
+- 사용 중인 vGPU는 UI에서 제거 버튼이 비활성화됐고, VM 정지 후에도 할당을 유지했다. 동일 요청 ID의 동시 제출 중 한 건이 장치를 만들고 다른 요청은 잠금 오류로 종료됐다. 완료 결과를 놓친 상황에서 같은 ID로 재요청했을 때 성공했으며 추가 장치가 생기지 않았다. 예약 장치에 대한 직접 제거는 거부됐고, 미할당 테스트 장치는 Mold에서 제거했다. 용량 초과 요청은 별도 장치를 남기지 않았다.
+- 인수 과정의 테스트 오퍼링과 VM만 사용했다. 운영 이미지에는 손대지 않았으며, 게스트 드라이버가 준비된 별도 이미지의 복사본을 정지된 테스트 루트 볼륨에 적용했다. 관리 서버와 KVM 에이전트는 이 Epic에 필요한 산출물만 반영했다.
