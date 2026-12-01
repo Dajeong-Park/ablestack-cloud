@@ -50,6 +50,7 @@ import org.apache.cloudstack.api.ResponseGenerator;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceCmd;
+import org.apache.cloudstack.api.command.admin.vm.ImportUnmanagedInstanceForAblestackN2KCmd;
 import org.apache.cloudstack.api.command.admin.vm.ImportVmCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListUnmanagedInstancesCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListVmsForImportCmd;
@@ -88,9 +89,11 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.Command;
 import com.cloud.agent.api.CheckConvertInstanceAnswer;
 import com.cloud.agent.api.CheckConvertInstanceCommand;
 import com.cloud.agent.api.CheckVolumeAnswer;
+import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import com.cloud.agent.api.CheckVolumeCommand;
 import com.cloud.agent.api.ConvertInstanceAnswer;
 import com.cloud.agent.api.ConvertInstanceCommand;
@@ -145,6 +148,7 @@ import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.StoragePool;
+import com.cloud.storage.StoragePoolStatus;
 import com.cloud.storage.StoragePoolHostVO;
 import com.cloud.storage.VMTemplateStoragePoolVO;
 import com.cloud.storage.VMTemplateVO;
@@ -466,6 +470,71 @@ public class UnmanagedVMsManagerImplTest {
     }
 
     @Test
+    public void startAblestackV2KConversionAcceptsSuccessfulAgentAnswer() throws Exception {
+        Command command = mock(Command.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(agentManager.send(1L, command)).thenReturn(new Answer(command, true, "worker started"));
+
+        unmanagedVMsManager.startAblestackV2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void startAblestackV2KConversionRejectsUnsuccessfulAgentAnswer() throws Exception {
+        Command command = mock(Command.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(agentManager.send(1L, command)).thenReturn(new Answer(command, false, "worker failed"));
+
+        unmanagedVMsManager.startAblestackV2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test
+    public void startAblestackN2KConversionAcceptsSuccessfulAgentAnswer() throws Exception {
+        Command command = mock(Command.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(agentManager.send(1L, command)).thenReturn(new Answer(command, true, "worker started"));
+
+        unmanagedVMsManager.startAblestackN2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void startAblestackN2KConversionRejectsUnsuccessfulAgentAnswer() throws Exception {
+        Command command = mock(Command.class);
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(agentManager.send(1L, command)).thenReturn(new Answer(command, false, "worker failed"));
+
+        unmanagedVMsManager.startAblestackN2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test
+    public void nutanixGuestModeDefaultsToPreserveAndReusesStoredRegistration() {
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(cmd.getKeepSourceVmRunning()).thenReturn(null);
+        Assert.assertEquals("preserve", unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, null));
+        when(importVMTaskVO.getTargetContextJson()).thenReturn("{\"guestconfigurationmode\":\"registeronly\",\"keepsourcevmrunning\":true}");
+        Assert.assertEquals("registeronly", unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, importVMTaskVO));
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void nutanixRegistrationCannotStartTheTarget() {
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(cmd.getGuestConfigurationMode()).thenReturn("registeronly");
+        when(cmd.getRequestedStartTargetVm()).thenReturn(true);
+        unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, null);
+    }
+
+    @Test(expected = InvalidParameterValueException.class)
+    public void nutanixRegistrationCannotChangeItsStoredPowerPolicy() {
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(importVMTaskVO.getTargetContextJson()).thenReturn("{\"guestconfigurationmode\":\"registeronly\",\"keepsourcevmrunning\":true}");
+        when(cmd.getKeepSourceVmRunning()).thenReturn(false);
+        unmanagedVMsManager.validateN2KGuestConfigurationMode(cmd, importVMTaskVO);
+    }
+
+    @Test
     public void getAblestackN2KNfsHostStripsSchemeAndPortFromPrismEndpoint() {
         Assert.assertEquals("10.10.132.11", unmanagedVMsManager.getAblestackN2KNfsHost("https://10.10.132.11:9440"));
     }
@@ -714,6 +783,7 @@ public class UnmanagedVMsManagerImplTest {
         String vmname = "TestInstance";
         ImportVmCmd cmd = Mockito.mock(ImportVmCmd.class);
         when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getClusterId()).thenReturn(2L);
         when(cmd.getEntityOwnerId()).thenReturn(1L);
         when(cmd.getServiceOfferingId()).thenReturn(1L);
         when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
@@ -726,7 +796,13 @@ public class UnmanagedVMsManagerImplTest {
         when(cmd.getDetails()).thenReturn(new HashMap<>());
         when(cmd.getNicNetworkList()).thenReturn(Map.of("NIC 1", 1L));
         when(cmd.getDataDiskToDiskOfferingList()).thenReturn(new HashMap<>());
+        ClusterVO targetCluster = new ClusterVO(1L, 3L, "Target Cluster");
+        targetCluster.setHypervisorType(Hypervisor.HypervisorType.KVM.toString());
+        when(clusterDao.findById(2L)).thenReturn(targetCluster);
+        // Use an explicit ID distinct from the fixture's default cluster.
+        ReflectionTestUtils.setField(targetCluster, "id", 2L);
         HostVO host = Mockito.mock(HostVO.class);
+        when(host.getClusterId()).thenReturn(2L);
         DeployDestination mockDest = Mockito.mock(DeployDestination.class);
         when(deploymentPlanningManager.planDeployment(any(), any(), any(), any())).thenReturn(mockDest);
         DiskProfile diskProfile = Mockito.mock(DiskProfile.class);
@@ -745,6 +821,23 @@ public class UnmanagedVMsManagerImplTest {
         try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
             unmanagedVMsManager.importVm(cmd);
         }
+        verify(deploymentPlanningManager).planDeployment(any(), Mockito.argThat(plan ->
+                plan.getDataCenterId() == 1L && Long.valueOf(3L).equals(plan.getPodId()) && Long.valueOf(2L).equals(plan.getClusterId())), any(), any());
+    }
+
+    @Test
+    public void testExternalKvmImportRejectsClusterInAnotherZone() {
+        ImportVmCmd cmd = Mockito.mock(ImportVmCmd.class);
+        when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getClusterId()).thenReturn(2L);
+        when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
+        when(cmd.getImportSource()).thenReturn("external");
+        ClusterVO targetCluster = new ClusterVO(2L, 3L, "Other Zone Cluster");
+        targetCluster.setHypervisorType(Hypervisor.HypervisorType.KVM.toString());
+        when(clusterDao.findById(2L)).thenReturn(targetCluster);
+
+        InvalidParameterValueException error = Assert.assertThrows(InvalidParameterValueException.class, () -> unmanagedVMsManager.importVm(cmd));
+        Assert.assertEquals("Select an enabled KVM cluster in the selected zone.", error.getMessage());
     }
 
     private void baseBasicParametersCheckForImportInstance(String name, Long domainId, String accountName) {
@@ -1021,19 +1114,24 @@ public class UnmanagedVMsManagerImplTest {
     }
 
     @Test
-    public void importFromLocalDisk() throws InsufficientServerCapacityException {
+    public void importFromLocalDisk() throws Exception {
         importFromDisk("local");
     }
 
     @Test
-    public void importFromsharedStorage() throws InsufficientServerCapacityException {
+    public void importFromsharedStorage() throws Exception {
         importFromDisk("shared");
     }
 
-    private void importFromDisk(String source) throws InsufficientServerCapacityException {
+    private void importFromDisk(String source) throws Exception {
         String vmname = "testVm";
         ImportVmCmd cmd = Mockito.mock(ImportVmCmd.class);
         when(cmd.getZoneId()).thenReturn(1L);
+        when(cmd.getClusterId()).thenReturn(2L);
+        ClusterVO targetCluster = new ClusterVO(1L, 3L, "Target Cluster");
+        targetCluster.setHypervisorType(Hypervisor.HypervisorType.KVM.toString());
+        ReflectionTestUtils.setField(targetCluster, "id", 2L);
+        when(clusterDao.findById(2L)).thenReturn(targetCluster);
         when(cmd.getEntityOwnerId()).thenReturn(1L);
         when(cmd.getServiceOfferingId()).thenReturn(1L);
         when(cmd.getHypervisor()).thenReturn(Hypervisor.HypervisorType.KVM.toString());
@@ -1044,10 +1142,15 @@ public class UnmanagedVMsManagerImplTest {
         when(cmd.getStoragePoolId()).thenReturn(1L);
         when(cmd.getDetails()).thenReturn(new HashMap<>());
         when(cmd.getDomainId()).thenReturn(null);
-        if ("local".equals(source)) {
-            when(cmd.getHostId()).thenReturn(1L);
-        }
+        when(cmd.getHostId()).thenReturn("local".equals(source) ? 1L : null);
         HostVO host = Mockito.mock(HostVO.class);
+        when(host.getId()).thenReturn(1L);
+        when(host.getClusterId()).thenReturn(2L);
+        when(host.getDataCenterId()).thenReturn(1L);
+        when(host.getType()).thenReturn(Host.Type.Routing);
+        when(host.getStatus()).thenReturn(Status.Up);
+        when(host.getResourceState()).thenReturn(ResourceState.Enabled);
+        when(host.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
         when(hostDao.findById(anyLong())).thenReturn(host);
         NetworkOffering netOffering = Mockito.mock(NetworkOffering.class);
         when(entityMgr.findById(NetworkOffering.class, 0L)).thenReturn(netOffering);
@@ -1059,16 +1162,30 @@ public class UnmanagedVMsManagerImplTest {
         Map<Volume, StoragePool> storage = new HashMap<>();
         VolumeVO volume = Mockito.mock(VolumeVO.class);
         StoragePoolVO storagePool = Mockito.mock(StoragePoolVO.class);
+        when(storagePool.getId()).thenReturn(1L);
+        when(storagePool.getDataCenterId()).thenReturn(1L);
+        when(storagePool.getStatus()).thenReturn(StoragePoolStatus.Up);
+        when(storagePool.isLocal()).thenReturn("local".equals(source));
+        when(storagePool.getPoolType()).thenReturn("local".equals(source) ? Storage.StoragePoolType.Filesystem : Storage.StoragePoolType.SharedMountPoint);
         storage.put(volume, storagePool);
         when(mockDest.getStorageForDisks()).thenReturn(storage);
         when(mockDest.getHost()).thenReturn(host);
         when(volumeDao.findById(anyLong())).thenReturn(volume);
         CheckVolumeAnswer answer = Mockito.mock(CheckVolumeAnswer.class);
         when(answer.getResult()).thenReturn(true);
+        when(answer.getSize()).thenReturn(1L << 30);
+        String format = "local".equals(source) ? "raw" : "qcow2";
+        when(answer.getSourcePath()).thenReturn("test.img");
+        when(answer.getVolumeDetails()).thenReturn(Map.of(VolumeOnStorageTO.Detail.FILE_FORMAT, format,
+                VolumeOnStorageTO.Detail.SOURCE_IDENTITY, "file:known"));
+        GlobalLock sourceLock = mock(GlobalLock.class);
+        when(sourceLock.lock(30)).thenReturn(true);
+        Mockito.doReturn(sourceLock).when(unmanagedVMsManager).getKvmImageSourceLock(storagePool, "test.img");
+        when(volumeManager.updateImportedVolume(any(), any(), any(), any(), any(), any(), any(), any(), any(), Mockito.eq(diskProfile))).thenReturn(diskProfile);
+        when(volumeDao.update(anyLong(), any())).thenReturn(true);
+        when(networkOrchestrationService.importNic(any(), anyInt(), any(), any(), any(), any(), any(), anyBoolean()))
+                .thenReturn(new Pair<>(null, 0));
         when(agentManager.easySend(anyLong(), any(CheckVolumeCommand.class))).thenReturn(answer);
-        List<StoragePoolVO> storagePools = new ArrayList<>();
-        storagePools.add(storagePool);
-        when(primaryDataStoreDao.findLocalStoragePoolsByHostAndTags(anyLong(), any())).thenReturn(storagePools);
         when(primaryDataStoreDao.findById(anyLong())).thenReturn(storagePool);
         when(volumeApiService.doesStoragePoolSupportDiskOffering(any(StoragePool.class), any())).thenReturn(true);
         StoragePoolHostVO storagePoolHost = Mockito.mock(StoragePoolHostVO.class);
@@ -1076,6 +1193,11 @@ public class UnmanagedVMsManagerImplTest {
         try (MockedStatic<UsageEventUtils> ignored = Mockito.mockStatic(UsageEventUtils.class)) {
                 unmanagedVMsManager.importVm(cmd);
         }
+        verify(deploymentPlanningManager).planDeployment(any(), Mockito.argThat(plan ->
+                plan.getDataCenterId() == 1L && Long.valueOf(3L).equals(plan.getPodId()) && Long.valueOf(2L).equals(plan.getClusterId())), any(), any());
+        verify(volume).setFormat(Storage.ImageFormat.valueOf(format.toUpperCase(java.util.Locale.ROOT)));
+        verify(sourceLock).unlock();
+        verify(sourceLock).releaseRef();
     }
 
     @Test

@@ -16,22 +16,17 @@
 // under the License.
 
 <template>
-  <div :class="{ 'autoscale-screen': $route.meta?.name === 'autoscalevmgroup', 'userdata-library': $route.meta?.name === 'userdata', 'affinity-library': $route.meta?.name === 'affinitygroup', 'snapshot-list-page': isSnapshotList, 'object-storage-ui': isObjectStorageUi, 'bucket-list-page': isBucketList, 'vm-list-page': isVmList, 'event-list-page': isEventList, 'vm-acl-standard': standardResourceToolbar, 'vpn-user-page': isVpnUser, 'vpn-customer-gateway-page': isVpnCustomerGateway, 'project-standard-page': isProjectUi, 'role-standard-page': isRoleUi, 'account-standard-page': isAccountUi, 'account-standard-list': isAccountList, 'acl-page': isAclUi, 'kms-management-page': kmsRoute($route), 'kms-list-page': kmsListRoute($route),  'public-ip-page': isPublicIpUi, 'volume-list-page': isVolumeList, 'template-list-page': isTemplateList, 'iso-list-page': isIsoList, 'kubernetes-iso-page': $route.meta?.name === 'kubernetesiso', 'kubernetes-iso-list-page': isKubernetesIsoList, 's2s-gateway-list-page': s2sGatewayListRoute($route), 's2s-connection-page': vpnConnectionRoute($route), 'asn-list-page': !!asnSearchAuth, 'host-standard-page': isHostUi, 'oauth-list-page': isOauthUi && !dataView, 'themed-list-toolbar': ((isLdapUi || isOauthUi) && !dataView) || isSecondaryStorageList || isPrimaryStorageList || isClusterList || isHostList || isZoneList || isZoneRelatedList || isAccountList || isRoleList || isGuestVlan || isIpv4Subnet || isDnsZone || isDnsServer || isVpnCustomerGateway || isVpnUser || vpnConnectionRoute($route) || isS2sSearchList || !!asnSearchAuth || isKubernetesIsoList || isPublicIpUi || isTemplateList || isIsoList || isVpcUi || isVmList || isProjectList || isAclUi || isEventList || isVolumeList || isGuestNetworkList || ($route.name === 'extension' && !dataView) || ($route.name === 'sharedfs' && !dataView), 'guest-network-page': isGuestNetworkUi, 'runtime-catalog-screen': $route.meta?.name === 'runtimebundle' }">
+  <div class="mold-workspace" :class="{ 'autoscale-screen': $route.meta?.name === 'autoscalevmgroup', 'userdata-library': $route.meta?.name === 'userdata', 'affinity-library': $route.meta?.name === 'affinitygroup', 'snapshot-list-page': isSnapshotList, 'object-storage-ui': isObjectStorageUi, 'bucket-list-page': isBucketList, 'vm-list-page': isVmList, 'vm-workspace': isVmUi, 'event-list-page': isEventList, 'vm-acl-standard': standardResourceTabs, 'vpn-user-page': isVpnUser, 'vpn-customer-gateway-page': isVpnCustomerGateway, 'project-standard-page': isProjectUi, 'role-standard-page': isRoleUi, 'account-standard-page': isAccountUi, 'account-standard-list': isAccountList, 'acl-page': isAclUi, 'kms-management-page': kmsRoute($route), 'kms-list-page': kmsListRoute($route),  'public-ip-page': isPublicIpUi, 'volume-list-page': isVolumeList, 'template-list-page': isTemplateList, 'iso-list-page': isIsoList, 'kubernetes-iso-page': $route.meta?.name === 'kubernetesiso', 'kubernetes-iso-list-page': isKubernetesIsoList, 's2s-gateway-list-page': s2sGatewayListRoute($route), 's2s-connection-page': vpnConnectionRoute($route), 'asn-list-page': !!asnSearchAuth, 'host-standard-page': isHostUi, 'oauth-list-page': isOauthUi && !dataView, 'guest-network-page': isGuestNetworkUi, 'runtime-catalog-screen': $route.meta?.name === 'runtimebundle' }">
     <div class="content-breadcrumb">
-      <a-card class="breadcrumb-card" style="z-index: 10">
-        <a-row>
-          <a-col
-            :class="{ 'vm-acl-breadcrumb-layout': standardResourceToolbar }"
-            :span="device === 'mobile' ? 24 : 12"
-            style="padding-left: 12px; margin-top: 10px"
-          >
-            <breadcrumb :resource="resource" :standard-layout="standardResourceToolbar">
+      <a-card class="breadcrumb-card breadcrumb-toolbar" style="z-index: 10">
+        <a-row class="breadcrumb-toolbar-row">
+          <a-col class="breadcrumb-toolbar-path">
+            <breadcrumb :resource="resource">
               <template #end>
                 <a-button
                   :data-testid="isRuntimeCatalog ? 'runtime-catalog-refresh' : undefined"
                   :loading="loading || ($route.meta?.name === 'vnfapp' && vnfProjectSync) || ((isSecondaryStorageUi || isPrimaryStorageUi || isClusterUi || isZoneUi || isPhysicalNetworkUi || vpnConnectionRoute($route) || ['vmgroup', 'vnfapp'].includes($route.meta?.name) || isSnapshotList || isAclUi) && listRequestPending)"
                   :disabled="(isSnapshotList || isAclUi) && listRequestPending || isVpnUser && (vpnUserProjectSwitching || listRequestPending)"
-                  style="margin-bottom: 5px"
                   shape="round"
                   size="small"
                   @click="fetchData({ irefresh: true })"
@@ -92,10 +87,9 @@
                   <a-select
                     v-if="!dataView && filters && filters.length > 0"
                     :placeholder="$t('label.filterby')"
-                    :aria-label="aclDisplayFilterId ? $t('label.acl.display.filter') : s2sDisplayFilterId ? $t('label.s2s.display.filter') : undefined"
+                    :aria-label="aclDisplayFilterId ? $t('label.acl.display.filter') : s2sDisplayFilterId ? $t('label.s2s.display.filter') : isSystemOfferingUi ? $t('label.state') : undefined"
                     :id="aclDisplayFilterId || s2sDisplayFilterId || (isPublicIpUi ? 'public-ip-state-filter' : (isTemplateList || isIsoList) ? templateFilterId : undefined)"
                     :value="filterValue"
-                    style="min-width: 100px; margin-left: 10px; margin-bottom: 5px"
                     size=small
                     @change="changeFilter"
                     showSearch
@@ -129,7 +123,7 @@
                 </a-tooltip>
                 <a-switch
                   v-if="!dataView && ($route.name !== 'vm' || vmMetricsAvailable($store.getters.apis)) && ['vm', 'volume', 'zone', 'cluster', 'host', 'storagepool', 'managementserver', 'sharedfs'].includes($route.name)"
-                  style="margin-left: 8px; min-height: 23px; margin-bottom: 4px"
+                  style="min-height: 23px"
                   :checked-children="$t('label.metrics')"
                   :un-checked-children="$t('label.metrics')"
                   :checked="$store.getters.metrics"
@@ -144,7 +138,7 @@
                 <a-tag v-if="isEventList && !isEventTimeline && eventScopeDiffers">{{ $t('message.events.scope', { scope: eventTimelineScopeLabel }) }}</a-tag>
                 <a-switch
                   v-if="!isEventTimeline && !projectView && hasProjectId && (!(vpnConnectionRoute($route) || isVpnUser || isVpnCustomerGateway) || !dataView)"
-                  style="margin-left: 8px; min-height: 23px; margin-bottom: 4px"
+                  style="min-height: 23px"
                   :checked-children="$t('label.projects')"
                   :un-checked-children="$t('label.projects')"
                   :checked="isVpnUser ? vpnUserScope === '-1' : isEventList ? eventProjectScope($route, $store.getters) === '-1' : $store.getters.listAllProjects"
@@ -155,19 +149,9 @@
               </template>
             </breadcrumb>
           </a-col>
-          <a-col
-            class="autogen-toolbar-actions"
-            :class="{ 'snapshot-list-actions': isSnapshotList }"
-            :span="device === 'mobile' ? 24 : 12"
-            :style="device === 'mobile' ? { float: 'right', 'margin-top': '12px', 'margin-bottom': '-6px', display: 'table' } : { float: 'right', display: 'table', 'margin-top': '6px' }" >
+          <a-col class="autogen-toolbar-actions breadcrumb-toolbar-actions" :class="{ 'vm-list-bulk-toolbar': isVmList && selectedRowKeys.length > 1 }">
             <slot name="action" v-if="dataView && $route.path.startsWith('/publicip') && $slots.action"></slot>
             <template v-else>
-              <a-button
-                v-if="isGuestVlan && dataView && resource.physicalnetworkid && $store.getters.apis.listPhysicalNetworks && $store.getters.apis.listDedicatedGuestVlanRanges"
-                class="guest-vlan-range-link"
-                @click="$router.push({ path: '/physicalnetwork/' + resource.physicalnetworkid, query: { tab: 'dedicated.vlan.vni.ranges' } })">
-                {{ $t('label.dedicated.vlan.vni.ranges') }}
-              </a-button>
               <a-tooltip v-if="isSnapshotList && 'createSnapshot' in $store.getters.apis && 'listVolumes' in $store.getters.apis" :title="$t('message.snapshot.list.create.volume')">
                 <a-button type="primary" shape="round" @click="$router.push(snapshotSourceVolumeRoute($route))">
                   <plus-outlined /> {{ $t('label.snapshot.list.create') }}
@@ -175,8 +159,7 @@
               </a-tooltip>
               <div
                 v-if="dataView && visibleDataViewActions.length > 0"
-                class="autogen-action-dropdown__trigger"
-                :style="{ float: device === 'mobile' ? 'left' : 'right' }">
+                class="autogen-action-dropdown__trigger">
                 <a-dropdown
                   v-model:visible="detailActionsVisible"
                   :trigger="['click']"
@@ -194,7 +177,7 @@
                         @exec-action="handleDataViewAction"/>
                     </div>
                   </template>
-                  <a-button ref="detailActionsTrigger" type="primary" class="autogen-action-dropdown__button">
+                  <a-button ref="detailActionsTrigger" type="primary" shape="round" class="autogen-action-dropdown__button">
                     <template #icon>
                       <down-outlined />
                     </template>
@@ -204,31 +187,47 @@
               </div>
               <action-button
                 v-else-if="!dataView && visibleListActions.length > 0"
-                :style="{ 'margin-right': '10px', display: getStyle() }"
+                breadcrumb-toolbar
+                :has-toolbar-primary="isSnapshotList && 'createSnapshot' in $store.getters.apis && 'listVolumes' in $store.getters.apis"
+                :style="{ display: getStyle() }"
                 :loading="loading"
                 :actions="visibleListActions"
                 :selectedRowKeys="selectedRowKeys"
                 :selectedItems="selectedItems"
                 :dataView="false"
                 :resource="resource"
-                @exec-action="(action) => execAction(action, action.groupAction && !dataView)"/>
+                :group-resource="selectedItems[0]"
+                @exec-action="handleListAction"/>
+              <a-tooltip
+                v-if="isGuestVlan && dataView && resource.physicalnetworkid && $store.getters.apis.listPhysicalNetworks && $store.getters.apis.listDedicatedGuestVlanRanges"
+                :title="$t('label.dedicated.vlan.vni.ranges')">
+                <a-button
+                  shape="circle"
+                  :aria-label="$t('label.dedicated.vlan.vni.ranges')"
+                  @click="$router.push({ path: '/physicalnetwork/' + resource.physicalnetworkid, query: { tab: 'dedicated.vlan.vni.ranges' } })">
+                  <template #icon><bars-outlined /></template>
+                </a-button>
+              </a-tooltip>
               <span v-if="isVpnUser && !dataView && selectedRowKeys.length" class="vpn-user-selection-count" role="status">
                 {{ $t('label.vpn.user.selected', [selectedRowKeys.length]) }}
               </span>
             </template>
-            <a-button
-              v-if="$route.meta?.name === 'runtimebundle' && !dataView"
-              :aria-pressed="$route.query.history === 'deleted'"
-              data-testid="runtime-catalog-history"
-              @click="toggleRuntimeCatalogHistory">
-              {{ $t($route.query.history === 'deleted' ? 'label.runtime.catalog.active.list' : 'label.runtime.catalog.deleted.history') }}
-            </a-button>
+            <a-tooltip v-if="$route.meta?.name === 'runtimebundle' && !dataView" :title="runtimeHistoryLabel">
+              <a-button
+                shape="circle"
+                :aria-label="runtimeHistoryLabel"
+                :aria-pressed="$route.query.history === 'deleted'"
+                data-testid="runtime-catalog-history"
+                @click="toggleRuntimeCatalogHistory">
+                <template #icon><clock-circle-outlined /></template>
+              </a-button>
+            </a-tooltip>
             <AsnListTools v-if="asnSearchAuth" :selected="selectedItems" :ready="asnListReady" :scope="listScope()" @refresh="resetSelection(); $refs.listview?.resetSelection(); fetchData({ irefresh: true })" />
-            <ProjectListSearch v-if="isProjectList" class="project-toolbar-search" @search="onSearch" />
+            <ProjectListSearch v-if="isProjectList" class="breadcrumb-toolbar-search" @search="onSearch" />
             <search-view
               v-else-if="!dataView"
               ref="ldapSearch"
-              :class="{ 'kms-toolbar-search': kmsListRoute($route), 'vm-acl-toolbar-search': standardResourceToolbar, 'account-toolbar-search': isAccountList }"
+              class="breadcrumb-toolbar-search"
               :searchFilters="searchFilters"
               :searchParams="searchParams"
               :apiName="apiName"
@@ -271,21 +270,21 @@
     <div v-show="showAction">
       <component
         v-if="showAction && currentAction.selfManagedDialog"
-        :key="(currentAction.kmsTarget || currentAction.storageSnapshotMode || currentAction.policyDeleteDialog || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || currentAction.vnfUnmanageCurrent) ? storageActionGeneration : undefined"
+        :key="(currentAction.kmsTarget || currentAction.storageSnapshotMode || currentAction.policyDeleteDialog || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || currentAction.vnfUnmanageCurrent || currentAction.systemOfferingState) ? storageActionGeneration : undefined"
         ref="selfManagedAction"
         :is="currentAction.component"
         :resource="resource"
         :current-action="currentAction"
         :selected-items="selectedItems"
-        v-bind="isVpnUser && currentAction.api === 'addVpnUser' || vpnCustomerGatewayActionScope || currentAction.ipv4SubnetDeleteTargets ? { afterClose: restoreClosedActionFocus } : {}"
+        v-bind="isVpnUser && currentAction.api === 'addVpnUser' || vpnCustomerGatewayActionScope || currentAction.ipv4SubnetDeleteTargets || currentAction.systemOfferingState ? { afterClose: restoreClosedActionFocus } : {}"
         dialog-only
         @refresh-data="refreshActionData"
         @close-action="closeAction"
       />
-      <keep-alive :max="(isExtensionUi || isLdapUi || isOauthUi || isStorageUi || isPolicyUi || isObjectStorageUi || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || isDnsZone || isDnsServer || isZoneUi || isHostUi || isClusterUi || isPrimaryStorageUi || isSecondaryStorageUi) ? 1 : undefined" v-else-if="currentAction.component && (!currentAction.invokedAsGroupAction || ['destroyVirtualMachine', 'deleteBackup', 'destroySharedFileSystem'].includes(currentAction.api))">
+      <keep-alive :max="(isWebhookUi || isExtensionUi || isLdapUi || isOauthUi || isStorageUi || isPolicyUi || isObjectStorageUi || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || isDnsZone || isDnsServer || isZoneUi || isHostUi || isClusterUi || isPrimaryStorageUi || isSecondaryStorageUi) ? 1 : undefined" v-else-if="currentAction.component && (!currentAction.invokedAsGroupAction || ['destroyVirtualMachine', 'deleteBackup', 'destroySharedFileSystem'].includes(currentAction.api))">
         <component
           :is="currentAction.fixedFormFooter ? 'SharedFSFormDialog' : isVpcUi ? 'VpcDialog' : standardActionDialog ? 'MoldDialog' : 'a-modal'"
-          :size="currentAction.standardDialogSize || (isHostUi || vmStandardDialog || roleStandardDialog || accountStandardDialog ? 'md' : isVpcUi || isObjectStorageUi ? 'md' : isStorageUi ? storageDialogSize(currentAction.api) : undefined)"
+          :size="currentAction.standardDialogSize || (isWebhookUi || isHostUi || vmStandardDialog || roleStandardDialog || accountStandardDialog ? 'md' : isVpcUi || isObjectStorageUi ? 'md' : isStorageUi ? storageDialogSize(currentAction.api) : undefined)"
           class="mold-dialog"
           :class="{ 'object-storage-dialog': isObjectStorageUi, 'autoscale-dialog': $route.meta?.name === 'autoscalevmgroup', 'storage-standard-dialog': standardActionDialog, 'vpc-standard-dialog': isVpcUi, 'snapshot-standard-dialog': currentAction.snapshotStandardDialog, 'sharedfs-standard-dialog': $route.meta?.name === 'sharedfs' }"
           centered
@@ -298,7 +297,7 @@
           :footer="standardActionDialog ? undefined : null"
           :form-actions="standardActionDialog"
           :initial-focus="currentAction.standardDialogInitialFocus"
-          :focus-guard="isLdapUi || isOauthUi || isSecondaryStorageUi || isPrimaryStorageUi || isClusterUi || isHostUi || isZoneUi || isPhysicalNetworkUi || isDnsZone || isDnsServer || isIpv4Subnet || isVpcUi || isProjectUi || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || !!currentAction.snapshotStandardDialog || !!currentAction.vnfReinstallCurrent || isExtensionUi"
+          :focus-guard="(isSystemOfferingUi && standardActionDialog) || isLdapUi || isOauthUi || isSecondaryStorageUi || isPrimaryStorageUi || isClusterUi || isHostUi || isZoneUi || isPhysicalNetworkUi || isDnsZone || isDnsServer || isIpv4Subnet || isVpcUi || isProjectUi || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || !!currentAction.snapshotStandardDialog || !!currentAction.vnfReinstallCurrent || isExtensionUi || isWebhookUi"
           :after-close="restoreClosedActionFocus"
           :width="currentAction.dialogWidth || 'auto'"
         >
@@ -318,9 +317,9 @@
           <cluster-action-context v-if="isClusterUi && resource.id && !currentAction.listView" :resource="resource" />
           <host-action-context v-if="isHostUi && resource.id && !currentAction.listView && ['configureOutOfBandManagement', 'updateHostPassword', 'configureHAForHost'].includes(currentAction.api)" :resource="resource" :api="currentAction.api" />
           <VpcActionContext v-if="isVpcUi && resource.id && !currentAction.listView" :resources="[resource]" />
-          <keep-alive :max="(isExtensionUi || isLdapUi || isOauthUi || isStorageUi || isPolicyUi || isObjectStorageUi || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || isDnsZone || isDnsServer || isZoneUi || isHostUi || isClusterUi || isPrimaryStorageUi || isSecondaryStorageUi) ? 1 : undefined">
+          <keep-alive :max="(isWebhookUi || isExtensionUi || isLdapUi || isOauthUi || isStorageUi || isPolicyUi || isObjectStorageUi || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || isDnsZone || isDnsServer || isZoneUi || isHostUi || isClusterUi || isPrimaryStorageUi || isSecondaryStorageUi) ? 1 : undefined">
             <component
-              :key="(isExtensionUi || isLdapUi || isOauthUi || isStorageUi || isPolicyUi || isObjectStorageUi || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || isDnsZone || isDnsServer || isZoneUi || isHostUi || isClusterUi || isPrimaryStorageUi || isSecondaryStorageUi) ? storageActionGeneration : undefined"
+              :key="(isWebhookUi || isExtensionUi || isLdapUi || isOauthUi || isStorageUi || isPolicyUi || isObjectStorageUi || currentAction.vmDeletionTargets || currentAction.vmEditCurrent || currentAction.vnfReinstallCurrent || vmStandardDialog || roleStandardDialog || accountStandardDialog || publicIpStandardDialog || isDnsZone || isDnsServer || isZoneUi || isHostUi || isClusterUi || isPrimaryStorageUi || isSecondaryStorageUi) ? storageActionGeneration : undefined"
               :is="currentAction.component"
               :resource="resource"
               :loading="loading"
@@ -367,18 +366,18 @@
         @refresh="finishEventMutation(false)"
       />
       <component
-        :is="isVpcUi ? 'VpcDialog' : (isStorageUi || isBucketGroupDelete || isGuestNetworkDelete || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi) || oauthStatusDialog) ? 'MoldDialog' : 'a-modal'"
-        :size="oauthStatusDialog ? 'sm' : (isVpcUi || isStorageUi || isBucketGroupDelete || isGuestNetworkDelete || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi)) ? 'md' : undefined"
+        :is="isVpcUi ? 'VpcDialog' : (isStorageUi || isBucketGroupDelete || isGuestNetworkDelete || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi || isWebhookUi) || oauthStatusDialog) ? 'MoldDialog' : 'a-modal'"
+        :size="oauthStatusDialog ? 'sm' : (isVpcUi || isStorageUi || isBucketGroupDelete || isGuestNetworkDelete || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi || isWebhookUi)) ? 'md' : undefined"
         class="mold-dialog"
-        :class="{ 'storage-standard-dialog': oauthStatusDialog || (infrastructureStandardDialog || isExtensionUi) || isStorageUi || isBucketGroupDelete || isGuestNetworkDelete || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog, 'vpc-standard-dialog': isVpcUi, 'acl-standard-dialog': aclStandardDialog, 'object-storage-dialog': isBucketGroupDelete, 'autoscale-dialog': $route.meta?.name === 'autoscalevmgroup' }"
+        :class="{ 'storage-standard-dialog': oauthStatusDialog || (infrastructureStandardDialog || isExtensionUi || isWebhookUi) || isStorageUi || isBucketGroupDelete || isGuestNetworkDelete || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog, 'vpc-standard-dialog': isVpcUi, 'acl-standard-dialog': aclStandardDialog, 'object-storage-dialog': isBucketGroupDelete, 'autoscale-dialog': $route.meta?.name === 'autoscalevmgroup' }"
           v-else
         :visible="showAction"
-        :closable="!(isVpcUi || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi) || oauthStatusDialog) || !(actionLoading || vmActionValidationPending)"
+        :closable="!(isVpcUi || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi || isWebhookUi) || oauthStatusDialog) || !(actionLoading || vmActionValidationPending)"
         :maskClosable="false"
         :width="(isBucketGroupDelete || isGuestNetworkDelete || publicIpReleaseDialog || aclStandardDialog) ? 'min(720px, calc(100vw - 32px))' : (currentAction.invokedAsGroupAction ? modalWidth : 760)"
-        :focus-guard="isVpcUi || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi) || oauthStatusDialog"
+        :focus-guard="isVpcUi || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi || isWebhookUi) || oauthStatusDialog"
         :initial-focus="oauthStatusDialog ? '#oauth-status-cancel' : undefined"
-        :keyboard="!(isVpcUi || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi) || oauthStatusDialog) || !(actionLoading || vmActionValidationPending)"
+        :keyboard="!(isVpcUi || vmStandardDialog || projectStandardDialog || roleStandardDialog || accountStandardDialog || aclStandardDialog || publicIpReleaseDialog || (infrastructureStandardDialog || isExtensionUi || isWebhookUi) || oauthStatusDialog) || !(actionLoading || vmActionValidationPending)"
         :after-close="restoreClosedActionFocus"
         :ok-button-props="getOkProps()"
         ok-text="111"
@@ -491,6 +490,19 @@
               :message="$t(form.cleanup ? 'message.project.delete.cleanup' : 'message.project.delete.keep')"
               class="vm-action-error" />
             <network-operation-policy v-if="isGuestNetworkDelete" context="delete" :network-type="resource.type" />
+            <a-descriptions v-if="currentAction.webhookEdit" :column="1" size="small" class="webhook-edit-owner">
+              <a-descriptions-item :label="$t('label.scope')">
+                {{ resource.scope ? $t('label.' + resource.scope.toLowerCase()) : '—' }}
+              </a-descriptions-item>
+              <a-descriptions-item v-if="resource.account" :label="$t('label.account')">{{ resource.account }}</a-descriptions-item>
+              <a-descriptions-item v-if="resource.domain" :label="$t('label.domain')">{{ resource.domain }}</a-descriptions-item>
+              <a-descriptions-item v-if="resource.project" :label="$t('label.project')">{{ resource.project }}</a-descriptions-item>
+            </a-descriptions>
+            <a-alert
+              v-if="currentAction.webhookEdit && form.scope && form.scope !== resource.scope"
+              type="info"
+              show-icon
+              :message="$t('message.webhook.scope.change', { scope: $t('label.' + form.scope.toLowerCase()) })" />
             <div v-if="requiresNameConfirmation" style="margin-bottom: 5px">
               <a-form-item>
                 <a-input v-model:value="actionConfirmText" :placeholder="resource.name" :aria-label="$t('label.delete.confirmation')" v-focus="projectStandardDialog" />
@@ -540,6 +552,10 @@
                     :placeholder="actionFieldDescription(field)"
                     v-focus="fieldIndex === firstIndex"
                   />
+                  <a-select
+                    v-else-if="currentAction.webhookEdit && field.name === 'scope'"
+                    v-model:value="form.scope"
+                    :options="resource.editablescopes.map(scope => ({ value: scope, label: $t('label.' + scope.toLowerCase()) }))" />
                   <a-select
                     v-else-if="currentAction.mapping && field.name in currentAction.mapping && currentAction.mapping[field.name].options"
                     :loading="field.loading"
@@ -731,6 +747,19 @@
                     v-model:value="form[field.name]"
                     :placeholder="actionFieldDescription(field)"
                   />
+                  <template v-else-if="currentAction.webhookEdit && field.name === 'secretkey'">
+                    <a-radio-group v-model:value="form.webhookSecretAction" @change="form.secretkey = undefined">
+                      <a-radio value="keep">{{ $t('label.webhook.secret.keep') }}</a-radio>
+                      <a-radio value="replace">{{ $t('label.webhook.secret.replace') }}</a-radio>
+                      <a-radio v-if="resource.secretkeyconfigured ?? !!resource.secretkey" value="remove">{{ $t('label.remove') }}</a-radio>
+                    </a-radio-group>
+                    <a-input-password
+                      v-if="form.webhookSecretAction === 'replace'"
+                      v-model:value="form.secretkey"
+                      :aria-label="$t('label.webhook.secret.replace')"
+                      autocomplete="new-password" />
+                    <a-alert v-if="form.webhookSecretAction === 'remove'" type="warning" show-icon :message="$t('message.webhook.secret.remove')" />
+                  </template>
                   <a-input-password
                     v-else-if="field.name==='password' || field.name==='currentpassword' || field.name==='confirmpassword' || field.name==='secretkey'"
                     v-model:value="form[field.name]"
@@ -779,6 +808,7 @@
     </div>
 
     <div
+      class="workspace-main"
       :style="this.$store.getters.maintenanceInitiated || this.$store.getters.shutdownTriggered ? 'margin-top: 24px; margin-bottom: 12px' : null"
     >
       <a-alert v-if="s2sGatewayRoute($route) && dataView && listRefreshError" type="error" show-icon :message="$t(s2sGatewaySearchFailure === 'permission' || s2sGatewaySearchFailure === 'scope' ? 'message.s2s.gateway.search.' + s2sGatewaySearchFailure : resource.id ? 'message.list.refresh.stale' : 'error.fetching.data')"><template #description><a-button @click="fetchData({ irefresh: true })">{{ $t('label.retry') }}</a-button></template></a-alert>
@@ -788,7 +818,7 @@
         :updated="listLastUpdated"
         :retained="!!listLoadedScope"
         @retry="fetchData({ irefresh: true })" />
-      <a-alert v-if="dataView && (isVpcUi || isStorageUi || isSnapshotReadView || publicIpDetail || isAclUi) && listRefreshError" class="storage-query-error" type="error" show-icon :message="$t(listLoadedScope ? 'message.list.refresh.stale' : 'error.fetching.data')">
+      <a-alert v-if="listRefreshError && (isSystemOfferingUi || dataView && (isVpcUi || isStorageUi || isSnapshotReadView || publicIpDetail || isAclUi))" class="storage-query-error" type="error" show-icon :message="$t(listLoadedScope ? 'message.list.refresh.stale' : 'error.fetching.data')">
         <template #description><p v-if="isSnapshotReadView && snapshotListError">{{ snapshotListError.startsWith('message.') ? $t(snapshotListError) : snapshotListError }}</p><a-button size="small" :disabled="listRequestPending" @click="fetchData({ irefresh: true })">{{ $t('label.retry') }}</a-button></template>
       </a-alert>
       <a-alert v-if="dataView && $route.meta?.name === 'kubernetesiso' && kubernetesIsoReadError" type="error" show-icon :message="$t((kubernetesIsoReadError === 'unsupported' ? 'message.kubernetes.iso.search.unsupported' : kubernetesIsoReadError === 'searchInvalid' ? 'message.kubernetes.iso.search.invalid' : 'message.kubernetes.iso.read.' + kubernetesIsoReadError))">
@@ -819,7 +849,7 @@
       <a-alert v-if="isVpnUser && listRefreshError" class="vpn-user-read-error" type="error" show-icon :message="$t('message.vpn.user.search.failed')">
         <template #description><a-button size="small" :disabled="listRequestPending || vpnUserProjectSwitching" @click="fetchData({ irefresh: true })">{{ $t('label.retry') }}</a-button></template>
       </a-alert>
-      <div v-if="dataView">
+      <div v-if="dataView" class="workspace-detail">
         <a-alert v-if="isKmsDetail && kmsDetailError" type="error" show-icon :message="$t('message.kms.detail.' + kmsDetailError)">
           <template #description>
             <a-space>
@@ -859,6 +889,7 @@
         <resource-view
           v-else-if="(!isOauthUi || (!listRefreshError && !oauthDetailMissing)) && (!isLdapUi || (!listRefreshError && !ldapDetailMissing)) && (!isKmsDetail || (resource.id || loading) && !kmsDetailError) && (!(s2sGatewayRoute($route) || isVpnConnectionDetail) || resource.id || loading) && (!isVpnUser || !listRefreshError && (resource.id || loading)) && !templateDetailError && !($route.meta?.name === 'kubernetesiso' && kubernetesIsoReadError) && (!(isSnapshotDetail || isPolicyDetail) || resource.id || loading) && (!isSshKeyPairDetail || sshKeyPairDetailVisible) && ($route.meta?.name !== 'vmgroup' || resource.id || loading)"
           :key="isKmsDetail || isSshKeyPairDetail || isSnapshotDetail || isPolicyDetail ? listScope() : $route.path"
+          viewport-scroll
           :readPending="listRequestPending"
           :readFailed="(isVpcUi || isAclUi || ['ilb', 'vm', 'vnfapp', 's2svpn', 's2svpnconn'].includes($route.meta?.name)) && listRefreshError"
           :readyForActions="isKmsDetail ? kmsDetailReady : $route.meta?.name === 'kubernetesiso' ? !listRequestPending && !kubernetesIsoReadError && listLoadedScope === listScope() : ['vm', 'vnfapp', 's2svpn', 's2svpnconn', 'vpncustomergateway'].includes($route.meta?.name) ? storageActionReady : (isSecondaryStorageUi || isStorageUi || isObjectStorageUi || isSnapshotDetail || isPolicyDetail) ? storageActionReady : isSshKeyPairDetail ? sshKeyPairDetailActionReady : ($route.meta?.name === 'cniconfiguration' ? cniDetailActionReady : ($route.meta?.name !== 'vmgroup' || vmGroupQueryReady))"
@@ -875,20 +906,22 @@
           @change-resource="resource = $event" />
       </div>
       <div
-        class="row-element"
+        class="row-element workspace-list"
         v-else
       >
         <advisories-view
           v-if="$route.meta.advisories && !loading"
         />
-        <p v-if="isVmList && listRefreshError" role="status">{{ $t('message.list.refresh.stale') }}</p>
+        <p v-if="listRefreshError && visibleListItems.length" role="status">{{ $t('message.list.refresh.stale') }}</p>
         <list-view
           v-if="(!(isVpnUser || isLdapUi || isOauthUi) || !listRefreshError) && (!(isPrimaryStorageList || isSecondaryStorageList) || !listRefreshError || items.length)"
           :loading="sharedFSContentLoading || isVpnUser && vpnUserProjectSwitching || (isLdapUi || isOauthUi) && listRequestPending"
           :columns="presentedColumns"
           :kms-table="kmsListRoute($route)"
-          :items="items"
-          :empty-text="isLdapUi ? $t('message.ldap.list.empty') : isOauthUi ? $t('message.oauth.list.empty') : undefined"
+          :items="visibleListItems"
+          :viewport-scope="viewportListScope"
+          viewport-scroll
+          :empty-text="isLdapUi ? $t('message.ldap.list.empty') : isOauthUi ? $t('message.oauth.list.empty') : listRefreshError ? $t('error.fetching.data') : undefined"
           :actions="(asnSearchAuth && asnSearchFailure) || isSnapshotCopyList || snapshotSearchFailure || policySearchFailure || ((isSnapshotList || isPolicyList || isObjectStorageUi || $route.meta?.name === 'vnfapp') && !storageActionReady) || ($route.meta?.name === 'vmgroup' && !vmGroupQueryReady) ? [] : actions"
           :selectionDisabled="record => ((isProjectList || isVpnUser || isVpnCustomerGateway) && !storageActionReady) || (asnSearchAuth && !asnListReady) || (isSnapshotList || isPolicyList || isObjectStorageUi || $route.meta?.name === 'vnfapp') && !storageActionReady"
           :explicitlyAllowRowSelection="policySelectionAvailable || !!asnSearchAuth"
@@ -904,27 +937,14 @@
           @refresh="fetchData"
           @table-change="handleTableChange"
         />
-        <a-pagination
+        <MoldListPagination
           v-if="(!(isVpnUser || isLdapUi || isOauthUi) || !listRefreshError) && ((!isSnapshotList && !['vmgroup', 'vnfapp'].includes($route.meta?.name)) || listLoadedScope)"
-          class="row-element"
-          style="margin-top: 10px"
-          size="small"
-          :current="page"
-          :pageSize="pageSize"
+          :page="page"
+          :page-size="pageSize"
           :total="itemCount"
-          :showTotal="total => this.$localStorage.get('LOCALE') == 'ko_KR' ?
-            `${$t('label.total')} ${total} ${$t('label.items')} ${$t('label.of')} ${Math.min(total, 1+((page-1)*pageSize))}-${Math.min(page*pageSize, total)} ${$t('label.showing')}` :
-            `${$t('label.showing')} ${Math.min(total, 1+((page-1)*pageSize))}-${Math.min(page*pageSize, total)} ${$t('label.of')} ${total} ${$t('label.items')}`"
-          :pageSizeOptions="pageSizeOptions"
+          :loading="loading"
           @change="changePage"
-          @showSizeChange="onListPageSizeChange"
-          showSizeChanger
-          showQuickJumper
-        >
-          <template #buildOptionText="props">
-            <span>{{ props.value }} / {{ $t('label.page') }}</span>
-          </template>
-        </a-pagination>
+          @show-size-change="onListPageSizeChange" />
       </div>
     </div>
     <bulk-action-progress
@@ -939,11 +959,13 @@
 
 <script>
 import '@/style/components/view/kubernetes-iso.less'
+import { resourceRequestPath, sameResourceTabTransition } from '@/utils/resourceReadScope'
 import { isVmDeletion } from '@/utils/vmDeletion'
 import { templateObservationContext } from '@/utils/templateAvailability'
 import { isoZoneContext } from '@/utils/isoZoneOperations'
 import { isoListQuery, isoSearchQuery, isoSearchError, isoRequestParams, isoListOwner, isoFilterMismatch, isoFilterChips, isoColumn } from '@/utils/isoSearch'
 import { isoListResponse, readIsoResource } from '@/utils/isoModel'
+import { listRouteQuery } from '@/utils/listNavigation'
 import { kubernetesIsoApis, kubernetesIsoCapability, canKubernetesIsoAction, kubernetesIsoContext } from '@/utils/kubernetesIsoCapabilities'
 import { kubernetesIsoListResponse, kubernetesIsoReadParams, kubernetesIsoFailure } from '@/utils/kubernetesIsoModel'
 import { kubernetesIsoListQuery, kubernetesIsoListLocation, kubernetesIsoListOwner, kubernetesIsoSearchError, kubernetesIsoSearchQuery, kubernetesIsoSortFields, kubernetesIsoFilterMismatch } from '@/utils/kubernetesIsoSearch'
@@ -970,7 +992,8 @@ import { snapshotSecurityScope as storageSnapshotSecurityScope } from '@/utils/s
 import { snapshotDetailRoute, snapshotDetailParams, snapshotDetailPermissions, readSnapshotDetail } from '@/utils/storageSnapshotDetail'
 import { snapshotListPage, snapshotSourceVolumeRoute, loadSnapshotListColumns, saveSnapshotListColumns } from '@/utils/storageSnapshotPresentation'
 import { storageSnapshotListQuery, storageSnapshotSortColumn, storageSnapshotSortQuery } from '@/utils/storageSnapshotList'
-import { normalizeSnapshotSearch, snapshotSearchError, snapshotSearchPermissionError, snapshotSearchQuery, snapshotCopyList, snapshotListRoute } from '@/utils/storageSnapshotSearch'
+import { listGroupActionAvailable } from '@/utils/moldListSelection'
+import { snapshotSearchError, snapshotSearchPermissionError, snapshotSearchQuery, snapshotCopyList, snapshotListRoute } from '@/utils/storageSnapshotSearch'
 import { canDeletePolicy } from '@/utils/snapshotPolicyDeletion'
 import { snapshotBusy, snapshotSubmissions, trackUnknownSnapshotSubmission } from '@/utils/vmSnapshotActions'
 import VmSnapshotSummary from '@/components/view/VmSnapshotSummary'
@@ -990,6 +1013,7 @@ import eventBus from '@/config/eventBus'
 import Breadcrumb from '@/components/widgets/Breadcrumb'
 import { documentationUrl } from '@/utils/cniFileImport'
 import ListView from '@/components/view/ListView'
+import MoldListPagination from '@/components/view/MoldListPagination.vue'
 import ResourceView from '@/components/view/ResourceView'
 import VpcDialog from '@/components/network/VpcDialog'
 import VpcActionContext from '@/components/network/VpcActionContext'
@@ -1009,6 +1033,7 @@ import EventCsvDialog from '@/views/event/EventCsvDialog'
 import EventMutationDialog from '@/views/event/EventMutationDialog'
 import VpnUserDeleteDialog from '@/views/network/VpnUserDeleteDialog'
 import { runtimeCatalogFilters } from '@/utils/runtimeCatalog'
+import { webhookDetailParams, webhookListQuery } from '@/utils/webhookDeliveryQuery'
 import { canDeleteVpnUsers, vpnUserDeleteTargets } from '@/utils/vpnUserDeletion'
 import { vpnCustomerGatewayActionKey } from '@/utils/vpnCustomerGatewayJobs'
 import { vpnUserOwner, vpnUserVisibleColumns } from '@/utils/vpnUserPresentation'
@@ -1020,7 +1045,7 @@ import NetworkOperationPolicy from '@/components/view/NetworkOperationPolicy'
 import { storageUiRoute, storageDialogSize, storageDetailRouteKey } from '@/utils/storageUi'
 import { policyDetailRoute, policyDetailPermissions, readPolicyDetail } from '@/utils/snapshotPolicyDetail'
 import { snapshotPolicyListRoute, snapshotPolicyListQuery, snapshotPolicySortColumn, snapshotPolicySortQuery } from '@/utils/snapshotPolicyList'
-import { normalizePolicySearch, policyProjectScope, policySearchError, policySearchForm, policySearchQuery, policySearchParams, policyListPage } from '@/utils/snapshotPolicySearch'
+import { policySearchError, policySearchForm, policySearchQuery, policySearchParams, policyListPage } from '@/utils/snapshotPolicySearch'
 import ActionButton from '@/components/view/ActionButton'
 import { affinityGroupQuery } from '@/utils/affinityGroupCreation'
 import SearchView from '@/components/view/SearchView'
@@ -1061,7 +1086,7 @@ import { gatewayDisplayListLocation } from '@/utils/s2sGatewayDisplay'
 import { readGatewayDetail, gatewayVisibleColumns, gatewayDeletedListLocation } from '@/utils/s2sGateway'
 import { vpnConnectionDisplaySupported } from '@/utils/s2sConnection'
 import { s2sGatewayListLocation, s2sGatewayProject, s2sGatewayRoute, s2sGatewayListRoute, s2sGatewayAuth, s2sGatewayQuery, s2sGatewayError, s2sGatewayParams, s2sGatewaySearchQuery, readS2sGatewayQuery, vpnConnectionApi, vpnConnectionListRoute, vpnConnectionRoute, readVpnConnectionQuery } from '@/utils/s2sGatewaySearch'
-import { asnRoute, asnAuth, asnQuery, asnError, asnParams, asnSearchQuery, readAsnQuery } from '@/utils/asnSearch'
+import { asnRoute, asnAuth, asnError, asnParams, asnSearchQuery, readAsnQuery } from '@/utils/asnSearch'
 import { publicIpRoute, publicIpProject, publicIpDefaultFilter, publicIpQuery, publicIpSearchQuery, publicIpSearchError, publicIpParams, readPublicIpPage } from '@/utils/publicIpSearch'
 import { vnfRoute, vnfAuth, vnfProject, vnfListQuery, vnfSearchQuery, vnfSearchError, vnfListParams, readVnfPage, vnfStates } from '@/utils/vnfSearch'
 
@@ -1087,6 +1112,7 @@ export default {
     VpcDialog,
     ResourceView,
     ListView,
+    MoldListPagination,
     ActionButton,
     VmSnapshotSummary,
     InstanceGroupDeleteSummary,
@@ -1167,6 +1193,7 @@ export default {
       searchFilters: [],
       searchParams: {},
       actions: [],
+      pendingCreateRoute: null,
       confirmDirty: false,
       firstIndex: 0,
       modalWidth: '30vw',
@@ -1367,6 +1394,8 @@ export default {
     next()
   },
   beforeRouteLeave (to, from, next) {
+    // A custom route can own the reused RouterView instance during a transition.
+    if (typeof this.resetSelection !== 'function') { next(); return }
     if (this.$refs.selfManagedAction?.blocksNavigation || this.isoOperationBusy) { next(false); return }
     if ((kmsRoute(from) || guestNetworkRoute(from) || storageUiRoute(from) || (from.meta?.name || from.name) === 'snapshot') && this.showAction) this.closeAction()
     console.log('DEBUG - Due to route change, ignoring results for any on-going API request', this.apiName)
@@ -1394,7 +1423,7 @@ export default {
     kmsSearchAuth: {
       flush: 'sync',
       handler (value, previous) {
-        if (!kmsRoute(this.$route)) return
+        if (previous === '' || !kmsRoute(this.$route)) return
         if (this.showAction && previous && value !== previous) this.closeAction()
         this.invalidateKmsResults()
         if (this.isKmsDetail && previous && value !== previous) {
@@ -1419,7 +1448,7 @@ export default {
     s2sGatewaySearchAuth: {
       flush: 'sync',
       handler (value, old) {
-        if (!s2sGatewayRoute(this.$route) && !vpnConnectionRoute(this.$route)) return
+        if (old === '' || (!s2sGatewayRoute(this.$route) && !vpnConnectionRoute(this.$route))) return
         this.rejectS2sGatewaySearch('')
         if (this.isS2sSearchList) {
           let switched = false
@@ -1429,11 +1458,19 @@ export default {
         this.fetchData()
       }
     },
-    asnSearchAuth: { flush: 'sync', handler () { if (asnRoute(this.$route)) { this.rejectAsnSearch(''); this.fetchData() } } },
+    asnSearchAuth: {
+      flush: 'sync',
+      handler (value, previous) {
+        if (previous !== '' && asnRoute(this.$route)) {
+          this.rejectAsnSearch('')
+          this.fetchData()
+        }
+      }
+    },
     publicIpAuth: {
       flush: 'sync',
-      handler () {
-        if (!publicIpRoute(this.$route)) return
+      handler (value, previous) {
+        if (previous === '' || !publicIpRoute(this.$route)) return
         this.resetSelection(); if (this.$refs.listview) { this.$refs.listview.resetSelection(); if (typeof this.$refs.listview.closeContextQuickView === 'function') this.$refs.listview.closeContextQuickView() }
         if (!this.publicIpDetail) { this.searchParams = {}; this.publicIpSearchFailure = ''; this.listSchemaScope = null; if (!this.publicIpProjectApplying) this.$router.replace({ path: '/publicip', query: publicIpQuery({}, this.pageSize, this.$store.getters) }) }
         this.listRequestVersion++; this.listRequestPending = false; this.listRefreshQueued = false; this.loading = false
@@ -1473,7 +1510,7 @@ export default {
     vpnUserAuth: {
       flush: 'sync',
       handler (value, previous) {
-        if (!this.isVpnUser) return
+        if (previous === null || !this.isVpnUser) return
         this.invalidateVpnUserRead()
         if (this.vpnUserProjectSwitching) return
         if (value && previous && this.$store.state?.user?.token) {
@@ -1566,36 +1603,45 @@ export default {
       if (['createVMSnapshot', 'revertToVMSnapshot', 'deleteVMSnapshot', 'createSnapshotFromVMSnapshot'].includes(this.currentAction.api)) this.closeAction()
       if (this.showAction && (this.$route.meta?.name || this.$route.name) === 'snapshot') this.closeAction()
     },
-    '$route' (to, from) {
-      if (to.fullPath !== from.fullPath && !to.path.startsWith('/action/') && (to?.query?.tab !== 'browser' || (to.meta?.name === 'buckets' && to.path !== from.path))) {
-        if (isEventDetailRoute(to) && isEventDetailRoute(from) && eventDetailKey(to) === eventDetailKey(from)) return
-        if (vpnConnectionRoute(to) && to.params?.id && storageDetailRouteKey(to) === storageDetailRouteKey(from)) return
-        if (kmsDetailRoute(to) && kmsDetailRoute(from) && this.listLoadedScope &&
-          kmsDetailKey(to, this.$store.getters) === kmsDetailKey(from, this.$store.getters)) return
-        if (['physicalnetwork', 'host'].includes(to.meta?.name) && to.params?.id && to.path === from.path) return
-        if (networkTabRoute(to) && networkTabRoute(from) && to.params?.id && networkTabRouteKey(to) === networkTabRouteKey(from)) return
-        if (storageUiRoute(to) && to.params?.id && to.path === from.path &&
-          storageDetailRouteKey(to) === storageDetailRouteKey(from)) return
-        if (to.meta?.name === 'affinitygroup' && from.meta?.name === 'affinitygroup' && to.params?.id && to.path === from.path &&
-          JSON.stringify({ ...to.query, tab: undefined }) === JSON.stringify({ ...from.query, tab: undefined })) return
-        if (to.meta?.name === 'cniconfiguration' && from.meta?.name === 'cniconfiguration' && to.params?.id &&
-          cniHistoryRouteKey(to) === cniHistoryRouteKey(from)) return
-        if (to.meta?.name === 'vmgroup' && from.meta?.name === 'vmgroup' &&
-          vmGroupQueryScope(to, this.$store.getters, this.$store.state?.user?.token) === vmGroupQueryScope(from, this.$store.getters, this.$store.state?.user?.token)) {
-          this.fetchData({ irefresh: true })
-          return
-        }
-        if ((ldapConfigRoute(from) || oauthRoute(from) || ipv4SubnetRoute(from) || storageUiRoute(from) || (from.meta?.name || from.name) === 'snapshot' || this.currentAction.projectBulkTargets) && this.showAction) this.closeAction()
-        this.resetSelection()
-        const page = Number(to.query.page)
-        this.page = Number.isInteger(page) && page > 0 ? page : 1
-        if ('pagesize' in to.query || ipv4SubnetRoute(to) || ldapConfigRoute(to) || oauthRoute(to)) this.pageSize = this.getValidPageSize(to.query.pagesize)
-        this.itemCount = 0
-        this.clearAutoRefresh()
-        this.fetchData()
-        this.scheduleAutoRefresh()
-        if (!s2sGatewayRoute(to) && !vpnConnectionListRoute(to) && !kmsRoute(to) && 'projectid' in to.query && !this.isKmsRelatedVolume(to) && to.meta?.name !== 'affinitygroup' && !isSshKeyPairDetailRoute(to)) {
-          this.switchProject(to.query.projectid)
+    $route: {
+      // Reused views reload after RouterView has discarded the outgoing view.
+      flush: 'post',
+      handler (to, from) {
+        if (to.fullPath !== from.fullPath && !to.path.startsWith('/action/') && (to?.query?.tab !== 'browser' || (to.meta?.name === 'buckets' && to.path !== from.path))) {
+          if (sameResourceTabTransition(to, from)) return
+          if (isEventDetailRoute(to) && isEventDetailRoute(from) && eventDetailKey(to) === eventDetailKey(from)) return
+          if (vpnConnectionRoute(to) && to.params?.id && storageDetailRouteKey(to) === storageDetailRouteKey(from)) return
+          if (kmsDetailRoute(to) && kmsDetailRoute(from) && this.listLoadedScope &&
+            kmsDetailKey(to, this.$store.getters) === kmsDetailKey(from, this.$store.getters)) return
+          if (['physicalnetwork', 'host'].includes(to.meta?.name) && to.params?.id && to.path === from.path) return
+          if (networkTabRoute(to) && networkTabRoute(from) && to.params?.id && networkTabRouteKey(to) === networkTabRouteKey(from)) return
+          if (storageUiRoute(to) && to.params?.id && to.path === from.path &&
+            storageDetailRouteKey(to) === storageDetailRouteKey(from)) return
+          if (to.meta?.name === 'affinitygroup' && from.meta?.name === 'affinitygroup' && to.params?.id && to.path === from.path &&
+            JSON.stringify({ ...to.query, tab: undefined }) === JSON.stringify({ ...from.query, tab: undefined })) return
+          if (to.meta?.name === 'cniconfiguration' && from.meta?.name === 'cniconfiguration' && to.params?.id &&
+            cniHistoryRouteKey(to) === cniHistoryRouteKey(from)) return
+          if (to.meta?.name === 'vmgroup' && from.meta?.name === 'vmgroup' &&
+            vmGroupQueryScope(to, this.$store.getters, this.$store.state?.user?.token) === vmGroupQueryScope(from, this.$store.getters, this.$store.state?.user?.token)) {
+            this.fetchData({ irefresh: true })
+            return
+          }
+          if ((ldapConfigRoute(from) || oauthRoute(from) || ipv4SubnetRoute(from) || storageUiRoute(from) || (from.meta?.name || from.name) === 'snapshot' || this.currentAction.projectBulkTargets) && this.showAction) this.closeAction()
+          this.resetSelection()
+          const page = Number(to.query.page)
+          this.page = Number.isInteger(page) && page > 0 ? page : 1
+          if ('pagesize' in to.query || ipv4SubnetRoute(to) || ldapConfigRoute(to) || oauthRoute(to)) this.pageSize = this.getValidPageSize(to.query.pagesize)
+          this.itemCount = 0
+          this.clearAutoRefresh()
+          if (to.path !== from.path && to.meta?.name !== from.meta?.name) {
+            this.items = []
+            this.listLoadedScope = null
+          }
+          this.fetchData()
+          this.scheduleAutoRefresh()
+          if (!s2sGatewayRoute(to) && !vpnConnectionListRoute(to) && !kmsRoute(to) && 'projectid' in to.query && !this.isKmsRelatedVolume(to) && to.meta?.name !== 'affinitygroup' && !isSshKeyPairDetailRoute(to)) {
+            this.switchProject(to.query.projectid)
+          }
         }
       }
     },
@@ -1632,6 +1678,7 @@ export default {
   },
   computed: {
     kubernetesIsoSecurityContext () { return kubernetesIsoContext(this.$store.getters, this.$store.state?.user?.token) },
+    kubernetesIsoScope () { return JSON.stringify([this.$route.params?.id ? resourceRequestPath(this.$route) : this.$route.fullPath, this.kubernetesIsoSecurityContext]) },
     vnfSearchAuth () { return vnfAuth(this.$store.getters, this.$store.state?.user?.token) },
     isKubernetesIsoList () { return this.$route.meta?.name === 'kubernetesiso' && !this.$route.params?.id },
     isIsoList () { return this.$route.meta?.name === 'iso' && !this.$route.params?.id },
@@ -1655,6 +1702,8 @@ export default {
     isVmUi () { return this.$route.meta?.name === 'vm' },
     isRuntimeCatalog () { return this.$route.meta?.name === 'runtimebundle' },
     isVmList () { return !this.dataView && this.isVmUi },
+    viewportListScope () { return this.listScope() },
+    visibleListItems () { return this.listLoadedScope === this.viewportListScope ? this.items : [] },
     projectStateOptions () {
       return [{ value: '', label: this.$t('label.all') },
         ...projectStates.map(value => ({ value, label: this.$t('state.' + value.toLowerCase()) }))]
@@ -1772,8 +1821,10 @@ export default {
       if ('listDomains' in this.$store.getters.apis) options.push({ value: 'domain', label: this.$t('label.domain') })
       return options
     },
+    isWebhookUi () { return ['webhook', 'webhookdeliveries'].includes(this.$route.meta?.name) },
     isExtensionUi () { return ['extension', 'customaction'].includes(this.$route.meta?.name) },
-    standardResourceToolbar () { return this.isExtensionUi || this.isLdapUi || this.isOauthUi || this.isSecondaryStorageUi || this.isPrimaryStorageUi || this.isClusterUi || this.isHostUi || this.isZoneUi || this.isPhysicalNetworkUi || this.isZoneRelatedList || this.isRoleUi || this.isVmUi || this.isRuntimeCatalog || this.isAclUi || this.isVpnUser || this.isProjectUi || this.isVpnCustomerGateway || this.isGuestVlan || this.isIpv4Subnet || this.isDnsZone || this.isDnsServer },
+    isSystemOfferingUi () { return this.$route.meta?.name === 'systemoffering' },
+    standardResourceTabs () { return this.isSystemOfferingUi || this.isWebhookUi || this.isExtensionUi || this.isLdapUi || this.isOauthUi || this.isSecondaryStorageUi || this.isPrimaryStorageUi || this.isClusterUi || this.isHostUi || this.isZoneUi || this.isPhysicalNetworkUi || this.isZoneRelatedList || this.isRoleUi || this.isVmUi || this.isRuntimeCatalog || this.isAclUi || this.isVpnUser || this.isProjectUi || this.isVpnCustomerGateway || this.isGuestVlan || this.isIpv4Subnet || this.isDnsZone || this.isDnsServer },
     vpnUserAuth () { return this.isVpnUser ? vpnUserSearchAuth(this.$store.getters, this.$store.state?.user?.token) : null },
     vpnUserScope () { return this.isVpnUser ? vpnUserProject(this.$route.query, this.$store.getters) : null },
     vpnUserDeleteScope () {
@@ -1929,7 +1980,7 @@ export default {
     publicIpReservationDialog () { return this.$route.meta?.name === 'publicip' && this.currentAction?.api === 'reserveIpAddress' },
     publicIpStandardDialog () { return this.$route.meta?.name === 'publicip' && ['reserveIpAddress', 'updateIpAddress'].includes(this.currentAction?.api) },
     oauthStatusDialog () { return this.isOauthUi && this.currentAction.api === 'updateOauthProvider' && typeof this.currentAction.defaultArgs?.enabled === 'boolean' },
-    standardActionDialog () { return this.isSecondaryStorageUi || this.isClusterUi || this.isHostUi || this.roleStandardDialog || this.accountStandardDialog || this.vmStandardDialog || this.isVpcUi || this.isStorageUi || this.isObjectStorageUi || !!this.currentAction.standardDialogSize },
+    standardActionDialog () { return this.isWebhookUi || this.isSecondaryStorageUi || this.isClusterUi || this.isHostUi || this.roleStandardDialog || this.accountStandardDialog || this.vmStandardDialog || this.isVpcUi || this.isStorageUi || this.isObjectStorageUi || !!this.currentAction.standardDialogSize },
     storageActionReady () { return !this.listRequestPending && !this.listRefreshError && this.listLoadedScope === this.listScope() },
     policySelectionAvailable () {
       return this.isPolicyList && !this.policySearchFailure && this.actions.some(action => action.groupAction && action.api in this.$store.getters.apis)
@@ -1993,6 +2044,9 @@ export default {
       }
       return activeFilters
     },
+    runtimeHistoryLabel () {
+      return this.$t(this.$route.query.history === 'deleted' ? 'label.runtime.catalog.active.list' : 'label.runtime.catalog.deleted.history')
+    },
     showSearchFilters () {
       if (this.$route.meta?.name === 'runtimebundle') return !this.dataView && this.activeFiltersList.length > 0
       if (this.isOauthUi) return !this.dataView && this.activeFiltersList.some(filter => ['id', 'provider', 'scope', 'domainid'].includes(filter.key))
@@ -2003,15 +2057,6 @@ export default {
     },
     hasSelected () {
       return this.selectedRowKeys.length > 0
-    },
-    pageSizeOptions () {
-      var sizes = [20, 50, 100, 200, this.$store.getters.defaultListViewPageSize]
-      if (this.device !== 'desktop') {
-        sizes.unshift(10)
-      }
-      return [...new Set(sizes)].sort(function (a, b) {
-        return a - b
-      }).map(String)
     },
     s2sDisplayFilterId () {
       if (s2sGatewayListRoute(this.$route)) return 's2s-gateway-display-filter'
@@ -2093,22 +2138,11 @@ export default {
       if (!this.actions || this.actions.length === 0 || this.dataView) {
         return []
       }
-      const selectionCount = this.selectedRowKeys.length
       return this.actions.filter(action => {
         if ((isEventMutation(action.api) || (this.isProjectList && action.projectBulkAction) || (this.isVpnCustomerGateway && action.groupAction)) && !this.storageActionReady) return false
-        if (!(action.api in this.$store.getters.apis)) {
-          return false
-        }
-        if (selectionCount > 0) {
-          // Explicitly named bulk actions stay in the existing toolbar position.
-          const showExplicitGroup = action.groupAction && action.toolbarLabel &&
-            ('groupShow' in action ? action.groupShow(this.selectedItems, this.$store.getters) : true)
-          return showExplicitGroup || (action.listView && !action.groupAction && ('show' in action ? action.show(this.resource, this.$store.getters) : true))
-        }
-        const showOnList = action.listView && ('show' in action ? action.show(this.resource, this.$store.getters) : true)
-        const showOnGroup = action.groupAction && selectionCount > 0 &&
-          ('groupShow' in action ? action.groupShow(this.selectedItems, this.$store.getters) : true)
-        return showOnList || showOnGroup
+        if (!(action.api in this.$store.getters.apis)) return false
+        if (action.groupAction) return this.canUseListBulkAction(action)
+        return action.listView && (!action.show || action.show(this.resource, this.$store.getters))
       }).map(action => (this.isPolicyList && !this.canOpenPolicyCreate(action, false) || this.isVpnUser && action.api === 'removeVpnUser') && !this.storageActionReady
         ? { ...action, disabled: () => true }
         : action)
@@ -2118,6 +2152,9 @@ export default {
         !(this.currentAction.invokedAsGroupAction && this.selectedRowKeys.length > 0)
     },
     isSubmitDisabled () {
+      const toolbarKeys = this.currentAction?.listToolbarTargetKeys
+      if (toolbarKeys && (this.dataView || toolbarKeys.some((key, index) => key !== this.selectedRowKeys[index]) ||
+        toolbarKeys.length !== this.selectedRowKeys.length || !this.canUseListBulkAction(this.currentAction))) return true
       if (this.isSshKeyPairDetail && !this.sshKeyPairDetailActionReady) return true
       return this.requiresNameConfirmation &&
         (!this.resource?.name || this.actionConfirmText.trim() !== this.resource.name.trim())
@@ -2232,15 +2269,15 @@ export default {
       if (this.vpnUserDeleteScope) return this.vpnUserDeleteScope
       if (this.isKmsDetail) return JSON.stringify([kmsDetailKey(this.$route, this.$store.getters), this.kmsSearchAuth])
       if (kmsListRoute(this.$route)) return JSON.stringify([this.$route.fullPath, this.kmsSearchAuth])
-      if (this.$route.meta?.name === 'kubernetesiso') return JSON.stringify([this.$route.fullPath, kubernetesIsoContext(this.$store.getters, this.$store.state?.user?.token)])
-      if (vnfRoute(this.$route)) return JSON.stringify([this.$route.fullPath, vnfAuth(this.$store.getters, this.$store.state?.user?.token), this.$store.getters.metrics])
+      if (this.$route.meta?.name === 'kubernetesiso') return this.kubernetesIsoScope
+      if (vnfRoute(this.$route)) return JSON.stringify([this.$route.params?.id ? resourceRequestPath(this.$route) : this.$route.fullPath, vnfAuth(this.$store.getters, this.$store.state?.user?.token), this.$store.getters.metrics])
       if (isSshKeyPairDetailRoute(this.$route)) return sshKeyPairDetailScope(this.$route, this.$store.getters, this.$store.state?.user?.token)
-      if (this.$route.meta?.name === 'project') return JSON.stringify([this.$route.fullPath, this.projectSearchScope])
+      if (this.$route.meta?.name === 'project') return JSON.stringify([this.$route.params?.id ? resourceRequestPath(this.$route) : this.$route.fullPath, this.projectSearchScope])
       if (this.$route.meta?.name === 'vmgroup') return vmGroupQueryScope(this.$route, this.$store.getters, this.$store.state?.user?.token)
       // Tabs and S3 folder normalization do not change the authorized resource.
       // Keep all actual filters and the identity/session scope below.
       const objectStoreDetail = this.isObjectStorageUi && this.$route.params?.id
-      let routeKey = this.$route.fullPath
+      let routeKey = this.$route.params?.id ? resourceRequestPath(this.$route) : this.$route.fullPath
       if (['physicalnetwork', 'host'].includes(this.$route.meta?.name) && this.$route.params?.id) {
         routeKey = this.$route.path
       } else if (networkTabRoute(this.$route) && this.$route.params?.id) {
@@ -2453,7 +2490,35 @@ export default {
       this.detailActionsVisible = false
       if (this.showAction) this.closeAction()
     },
+    async openCreateRouteAction (route, api, label) {
+      if (this.pendingCreateRoute === route.fullPath) return
+      this.pendingCreateRoute = route.fullPath
+      const { action, ...query } = route.query
+      const location = { path: route.path, hash: route.hash, query: api === 'registerTemplate' ? listRouteQuery({ ...route, query }, this.pageSize, this.$store.getters) : query }
+      const expected = this.$router.resolve(location).fullPath
+      try {
+        // Let the destination list handle its canonical URL before opening the dialog.
+        const failure = await this.$router.replace(location)
+        await this.$nextTick()
+        if (failure || this.$route.fullPath !== expected) return
+        const create = this.visibleListActions.find(item => item.api === api && item.label === label)
+        if (create && !create.disabled?.()) this.execAction(create, false)
+      } finally {
+        if (this.pendingCreateRoute === route.fullPath) this.pendingCreateRoute = null
+      }
+    },
     fetchData (params = {}) {
+      const route = this.$route
+      const createRoutes = {
+        volume: ['createVolume', 'label.action.create.volume'],
+        vpc: ['createVPC', 'label.add.vpc'],
+        template: ['registerTemplate', 'label.action.register.template']
+      }
+      const create = createRoutes[route.meta?.name]
+      if (!route.params?.id && create && route.query.action === create[0]) {
+        return this.openCreateRouteAction(route, ...create)
+      }
+
       // The selector view owns its required Zone-scoped read.
       if (this.$route.meta?.name === selectorPage) return Promise.resolve()
       const vpnUser = this.isVpnUser
@@ -2467,7 +2532,7 @@ export default {
           this.listRefreshError = true
           return
         }
-        const query = vpnUserListQuery(this.$route.query, this.pageSize, getters)
+        const query = listRouteQuery(this.$route, this.pageSize, getters)
         if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) {
           this.invalidateVpnUserRead()
           return this.$router.replace({ query })
@@ -2484,7 +2549,7 @@ export default {
           return
         }
         const raw = this.$route.query
-        const query = kmsQuery(raw, api, this.$store.getters, this.getValidPageSize(this.pageSize))
+        const query = listRouteQuery(this.$route, this.getValidPageSize(this.pageSize), this.$store.getters)
         if (JSON.stringify(query) !== JSON.stringify(raw)) {
           this.invalidateKmsResults()
           return this.$router.replace({ query })
@@ -2493,7 +2558,7 @@ export default {
       }
       if (this.isS2sSearchList) {
         this.dataView = false
-        const query = s2sGatewayQuery(this.$route.query, this.getValidPageSize(this.pageSize), this.$store.getters, this.s2sSearchApi)
+        const query = listRouteQuery(this.$route, this.getValidPageSize(this.pageSize), this.$store.getters)
         const error = !this.$store.state?.user?.token ? 'permission' : s2sGatewayError(query, this.$store.getters, this.$getApiParams(this.s2sSearchApi), this.s2sSearchApi)
         if (error) { this.rejectS2sGatewaySearch(error); return Promise.resolve() }
         if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) { this.rejectS2sGatewaySearch(''); return this.$router.replace({ query }) }
@@ -2501,7 +2566,7 @@ export default {
       }
       if (asnRoute(this.$route)) {
         this.dataView = false; this.asnSearchFailure = ''
-        const query = asnQuery(this.$route.query, this.getValidPageSize(this.pageSize), this.$store.getters)
+        const query = listRouteQuery(this.$route, this.getValidPageSize(this.pageSize), this.$store.getters)
         const error = !this.$store.state?.user?.token ? 'permission' : asnError(query, this.$store.getters)
         if (error) { this.rejectAsnSearch(error); return Promise.resolve() }
         if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) { this.rejectAsnSearch(''); return this.$router.replace({ query }) }
@@ -2509,7 +2574,7 @@ export default {
       if (publicIpRoute(this.$route) && !this.$route.params?.id) {
         if (this.publicIpProjectSync) return Promise.resolve()
         this.dataView = false; this.publicIpSearchFailure = ''
-        const query = publicIpQuery(this.$route.query, this.getValidPageSize(this.pageSize), this.$store.getters)
+        const query = listRouteQuery(this.$route, this.getValidPageSize(this.pageSize), this.$store.getters)
         const target = { ...this.$store.getters, project: ['0', '-1'].includes(query.projectid) ? {} : { id: query.projectid }, listAllProjects: query.projectid === '-1' }
         const error = !this.$store.state?.user?.token ? 'message.public.ip.search.permission' : publicIpSearchError(query, target, this.$getApiParams('listPublicIpAddresses'))
         if (error || JSON.stringify(query) !== JSON.stringify(this.$route.query)) {
@@ -2533,7 +2598,7 @@ export default {
         if (!this.$store.state?.user?.token || !kubernetesIsoCapability('read', this.$store.getters).available) { reject('forbidden'); return Promise.resolve() }
         try { kubernetesIsoReadParams({}, this.$route.params?.id) } catch (_) { reject('invalid'); return Promise.resolve() }
         if (!this.dataView) {
-          const query = kubernetesIsoListQuery(this.$route.query, this.pageSize, this.$store.getters, this.$store.state?.user?.token)
+          const query = listRouteQuery(this.$route, this.pageSize, this.$store.getters, this.$store.state?.user?.token)
           if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) return this.$router.replace({ query })
           const error = kubernetesIsoSearchError(query, this.$store.getters)
           if (error) { reject(error === 'message.kubernetes.iso.search.unsupported' ? 'unsupported' : 'searchInvalid'); return Promise.resolve() }
@@ -2547,7 +2612,7 @@ export default {
         this.vnfSearchFailure = ''
         if (!this.$store.state?.user?.token || !('listVnfAppliances' in (this.$store.getters.apis || {}))) { this.rejectVnfSearch('message.vnf.search.permission'); return Promise.resolve() }
         if (!this.dataView) {
-          const query = vnfListQuery(this.$route.query, this.getValidPageSize(this.pageSize), this.$store.getters)
+          const query = listRouteQuery(this.$route, this.getValidPageSize(this.pageSize), this.$store.getters)
           if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) { this.rejectVnfSearch(''); return this.$router.replace({ query }) }
           const error = vnfSearchError(query, this.$store.getters, this.$getApiParams('listVnfAppliances'))
           if (error) { this.rejectVnfSearch(error); return Promise.resolve() }
@@ -2563,7 +2628,7 @@ export default {
         this.isoListError = ''
         if (!this.$route.params?.id) {
           this.dataView = false
-          const query = isoListQuery(this.$route.query, this.pageSize, this.$store.getters)
+          const query = listRouteQuery(this.$route, this.pageSize, this.$store.getters)
           if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) return this.$router.replace({ query })
           this.isoListError = isoSearchError(query, this.$getApiParams('listIsos'), this.$store.getters)
           if (this.isoListError) {
@@ -2579,7 +2644,7 @@ export default {
       this.templateDetailError = ''
       this.templateFilterError = ''
       if (this.$route.meta?.name === 'template' && !templateDetail) {
-        const query = templateListQuery(this.$route.query, this.pageSize)
+        const query = listRouteQuery(this.$route, this.pageSize, this.$store.getters)
         this.dataView = false
         if (JSON.stringify(query) !== JSON.stringify(this.$route.query)) return this.$router.replace({ query })
         this.templateFilterError = templateSearchError(query, this.$getApiParams('listTemplates'))
@@ -2604,7 +2669,7 @@ export default {
         return
       }
       if (snapshotPolicyListRoute(this.$route)) {
-        const clean = snapshotPolicyListQuery(normalizePolicySearch({ ...this.$route.query, projectid: policyProjectScope(this.$route, this.$store.getters) }), this.pageSize)
+        const clean = listRouteQuery(this.$route, this.pageSize, this.$store.getters)
         if (JSON.stringify(clean) !== JSON.stringify(this.$route.query)) {
           this.listRequestVersion++; this.listRequestPending = false; this.listLoadedScope = null
           this.items = []; this.resource = {}; this.itemCount = 0; this.loading = false; this.resetSelection()
@@ -2620,8 +2685,7 @@ export default {
         this.policySearchFailure = ''
       }
       if (this.$route.name === 'snapshot' && !this.$route.params.id) {
-        const projectId = this.$route.query.projectid || this.$store.getters.project?.id || (this.$store.getters.listAllProjects ? '-1' : '0')
-        const clean = storageSnapshotListQuery(normalizeSnapshotSearch({ ...this.$route.query, ...(projectId ? { projectid: projectId } : {}) }))
+        const clean = listRouteQuery(this.$route, this.pageSize, this.$store.getters)
         if (JSON.stringify(clean) !== JSON.stringify(this.$route.query)) return this.$router.replace({ query: clean })
         this.snapshotSearchFailure = snapshotSearchError(clean) || snapshotSearchPermissionError(clean, this.$store.getters)
         if (this.snapshotSearchFailure) {
@@ -2698,9 +2762,10 @@ export default {
       }
       const scope = this.listScope()
       if (this.listRequestPending && this.listRequestScope === scope) {
-        if (!params.autoscheduled) this.listRefreshQueued = true
+        if (params.irefresh && this.listLoadedScope === scope) this.listRefreshQueued = true
         return this.listRequestPromise
       }
+      this.listRefreshQueued = false
       const version = ++this.listRequestVersion
       const sameList = this.listLoadedScope === scope
       const publicIpList = this.$route.meta?.name === 'publicip' && !this.$route.params?.id && !this.$route.query?.dataView
@@ -3098,6 +3163,9 @@ export default {
         this.columns = this.columns.map(column => isoColumn(column, this.$route.query, this.$t))
         this.allColumns = this.allColumns.map(column => isoColumn(column, this.$route.query, this.$t))
       }
+      if (this.apiName === 'listWebhooks' && this.$route.params?.id) {
+        params = webhookDetailParams(params, this.$route.params.id)
+      }
       const customParamHandler = this.$route.meta.customParamHandler
       if (customParamHandler && typeof customParamHandler === 'function') {
         params = customParamHandler(params, this.$route.query)
@@ -3211,7 +3279,7 @@ export default {
         ? readVpnUsers(getAPI, this.$route.query, this.$route.params?.id)
         : isAclListRoute(this.$route)
           ? readAclList(getAPI, params, aclDisplaySupported(this.$store.getters), this.$route.params.id, readCurrentScope)
-          : kmsDetail ? readKmsDetail(getAPI, this.$route, this.$store.getters) : kmsList ? readKmsPage(getAPI, requestApi, params, readCurrentScope) : s2sGatewayRoute(this.$route) && this.dataView ? readGatewayDetail(getAPI, this.$route, this.$store.getters, readCurrentScope, this.$getApiParams('listVpnGateways')) : this.isVpnConnectionDetail || this.isS2sSearchList ? (vpnConnectionRoute(this.$route) ? readVpnConnectionQuery : readS2sGatewayQuery)(getAPI, params, this.$store.getters, readCurrentScope) : asnRoute(this.$route) ? readAsnQuery(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : isoQuery && this.dataView ? readIsoResource(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : this.publicIpDetail ? readPublicIpDetail(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : templateQuery && this.dataView ? readTemplateResource(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : policyDetail ? Promise.resolve().then(() => readPolicyDetail(getAPI, this.$route, this.$store.getters.project, () => version === this.listRequestVersion && scope === this.listScope())) : snapshotDetail ? Promise.resolve().then(() => readSnapshotDetail(getAPI, snapshotDetailParams(this.$route, this.$store.getters.project), this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope())) : this.isLdapUi || this.isOauthUi || this.isSecondaryStorageUi || this.isPrimaryStorageUi || this.isClusterUi || this.isHostUi || this.isEventList || publicIpList || isoQuery || kubernetesIsoQuery || vmGroups || sshDetail || templateQuery || cniQuery || ['vm', 'vnfapp'].includes(this.$route.meta?.name) || this.publicIpDetail || this.isObjectStorageUi || storageUiRoute(this.$route) || snapshotListRoute(this.$route) || snapshotPolicyListRoute(this.$route) ? getAPI(requestApi, params, { preserveOnFailure: true, timeout: 20000, ...(kubernetesIsoQuery ? { readScope: JSON.stringify([this.$store.state?.user?.token, this.$store.getters.userInfo?.id, this.$store.getters.project?.id]) } : {}) }) : callAPI(requestApi, params)
+          : kmsDetail ? readKmsDetail(getAPI, this.$route, this.$store.getters) : kmsList ? readKmsPage(getAPI, requestApi, params, readCurrentScope) : s2sGatewayRoute(this.$route) && this.dataView ? readGatewayDetail(getAPI, this.$route, this.$store.getters, readCurrentScope, this.$getApiParams('listVpnGateways')) : this.isVpnConnectionDetail || this.isS2sSearchList ? (vpnConnectionRoute(this.$route) ? readVpnConnectionQuery : readS2sGatewayQuery)(getAPI, params, this.$store.getters, readCurrentScope) : asnRoute(this.$route) ? readAsnQuery(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : isoQuery && this.dataView ? readIsoResource(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : this.publicIpDetail ? readPublicIpDetail(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : templateQuery && this.dataView ? readTemplateResource(getAPI, params, this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope()) : policyDetail ? Promise.resolve().then(() => readPolicyDetail(getAPI, this.$route, this.$store.getters.project, () => version === this.listRequestVersion && scope === this.listScope())) : snapshotDetail ? Promise.resolve().then(() => readSnapshotDetail(getAPI, snapshotDetailParams(this.$route, this.$store.getters.project), this.$store.getters, () => version === this.listRequestVersion && scope === this.listScope())) : this.isLdapUi || this.isOauthUi || this.isSecondaryStorageUi || this.isPrimaryStorageUi || this.isClusterUi || this.isHostUi || this.isEventList || publicIpList || isoQuery || kubernetesIsoQuery || vmGroups || sshDetail || templateQuery || cniQuery || ['vm', 'vnfapp'].includes(this.$route.meta?.name) || this.publicIpDetail || this.isSystemOfferingUi || this.isObjectStorageUi || storageUiRoute(this.$route) || snapshotListRoute(this.$route) || snapshotPolicyListRoute(this.$route) ? getAPI(requestApi, params, { preserveOnFailure: true, timeout: 20000, ...(kubernetesIsoQuery ? { readScope: JSON.stringify([this.$store.state?.user?.token, this.$store.getters.userInfo?.id, this.$store.getters.project?.id]) } : {}) }) : callAPI(requestApi, params)
       const request = response.then(async json => {
         if (templateOperationHeld()) return
         if (version !== this.listRequestVersion || scope !== this.listScope()) return
@@ -3328,9 +3396,12 @@ export default {
         }
         this.itemCount = apiItemCount
 
-        if (this.dataView && this.$route.path.includes('/zone/') && 'listVmwareDcs' in this.$store.getters.apis) {
-          getAPI('listVmwareDcs', { zoneid: this.items[0].id }).then(response => {
-            this.items[0].vmwaredc = response.listvmwaredcsresponse.VMwareDC
+        if (this.dataView && this.$route.meta?.name === 'zone' && this.items[0] && 'listVmwareDcs' in this.$store.getters.apis) {
+          const zone = this.items[0]
+          getAPI('listVmwareDcs', { zoneid: zone.id }, { preserveOnFailure: true }).then(response => {
+            if (readCurrentScope()) zone.vmwaredc = response.listvmwaredcsresponse?.VMwareDC
+          }).catch(error => {
+            if (readCurrentScope()) this.$notifyError(error)
           })
         }
 
@@ -3497,7 +3568,7 @@ export default {
           }
           return
         }
-        if (this.isAclUi) { this.listRefreshError = true; return }
+        if (this.isSystemOfferingUi || this.isAclUi) { this.listRefreshError = true; return }
         if (sameList || this.$route.name === 'vmsnapshot') {
           this.listRefreshError = true
           if (isAutoScheduled) throw error
@@ -3652,7 +3723,8 @@ export default {
       const snapshotDialog = this.currentAction?.storageSnapshotMode || this.currentAction?.snapshotStandardDialog
       const vpnUserDelete = !!this.currentAction?.vpnUserDeleteTargets
       const kmsDialog = kmsRoute(this.$route) && this.currentAction?.selfManagedDialog
-      const guardedDialog = this.isExtensionUi || this.isLdapUi || this.isOauthUi || this.isSecondaryStorageUi || this.isPrimaryStorageUi || this.isClusterUi || this.isHostUi || this.isZoneUi || this.isPhysicalNetworkUi || !!this.currentAction?.vpnCustomerGatewayScope || ['downloadEvents', 'addVpnUser'].includes(this.currentAction?.api) || !!this.currentAction?.eventMutationTargets || vpnUserDelete || kmsDialog || this.isProjectUi || this.isRuntimeCatalog || ['kubernetesiso', 's2svpn', 's2svpnconn'].includes(this.$route.meta?.name) || this.vmStandardDialog || this.roleStandardDialog || this.accountStandardDialog || this.aclStandardDialog || this.publicIpStandardDialog || snapshotDialog || !!this.currentAction?.vnfReinstallCurrent || !!this.currentAction?.vnfUnmanageCurrent
+      const systemOfferingDialog = this.isSystemOfferingUi && (this.standardActionDialog || this.currentAction.systemOfferingState)
+      const guardedDialog = systemOfferingDialog || this.isWebhookUi || this.isExtensionUi || this.isLdapUi || this.isOauthUi || this.isSecondaryStorageUi || this.isPrimaryStorageUi || this.isClusterUi || this.isHostUi || this.isZoneUi || this.isPhysicalNetworkUi || !!this.currentAction?.vpnCustomerGatewayScope || ['downloadEvents', 'addVpnUser'].includes(this.currentAction?.api) || !!this.currentAction?.eventMutationTargets || vpnUserDelete || kmsDialog || this.isProjectUi || this.isRuntimeCatalog || ['kubernetesiso', 's2svpn', 's2svpnconn'].includes(this.$route.meta?.name) || this.vmStandardDialog || this.roleStandardDialog || this.accountStandardDialog || this.aclStandardDialog || this.publicIpStandardDialog || snapshotDialog || !!this.currentAction?.vnfReinstallCurrent || !!this.currentAction?.vnfUnmanageCurrent
       const policyDeleteDialog = this.currentAction?.policyDeleteDialog
       const deletedPolicyDetail = policyDeleteDialog && policyDetailRoute(this.$route) && this.currentAction.policyListScope === this.listScope() && result?.removed?.includes(this.$route.params?.id)
       let policyListLocation
@@ -3771,7 +3843,8 @@ export default {
             ((this.isSecondaryStorageList || this.isPrimaryStorageList || this.isClusterList || this.isHostList) && this.$el?.querySelector('.autogen-toolbar-actions button[title]')))
           : null
         if (kmsDialog && !replacement && !trigger?.isConnected) replacement = this.$el?.querySelector('.autogen-toolbar-actions button:not([disabled])')
-        if (vpnUserDelete && !replacement && (!trigger?.isConnected || !trigger.getClientRects().length || trigger === document.body || trigger.disabled)) {
+        if ((vpnUserDelete || systemOfferingDialog && this.$route.path === '/systemoffering') && !replacement &&
+          (!trigger?.isConnected || !trigger.getClientRects().length || trigger === document.body || trigger.disabled)) {
           replacement = this.$el?.querySelector('.ant-table-row-selected input[type="checkbox"]:not([disabled])') ||
             this.$el?.querySelector('.list-view-table-wrapper[tabindex="0"]')
         }
@@ -3929,6 +4002,21 @@ export default {
 
       this.setModalWidthByScreen()
     },
+    canUseListBulkAction (action) {
+      const { selectedItems: items, selectedRowKeys: keys } = this
+      const getters = this.$store.getters
+      return keys.length > 1 && items.length === keys.length && !this.listRefreshError &&
+        listGroupActionAvailable(action, items, getters)
+    },
+    handleListAction (action) {
+      const isGroupAction = action.groupAction && !this.dataView
+      if (isGroupAction) {
+        if (!this.canUseListBulkAction(action)) return
+        this.execAction({ ...action, resource: this.selectedItems[0], listToolbarTargetKeys: [...this.selectedRowKeys] }, true)
+        return
+      }
+      this.execAction(action, isGroupAction)
+    },
     handleDataViewAction (action) {
       this.detailActionsVisible = false
       this.execAction(action, false)
@@ -4007,6 +4095,21 @@ export default {
       this.actionTrigger = document.activeElement
       this.actionTriggerLabel = this.actionTrigger?.getAttribute('aria-label')
       this.actionOriginPath = this.$route?.path
+      if (action.systemOfferingState) {
+        const targets = isGroupAction ? this.selectedItems : [action.resource || this.resource]
+        if (!targets.length || targets.some(record => !record?.id)) return
+        const scope = this.listScope()
+        const generation = this.storageActionGeneration
+        this.currentAction = {
+          ...action,
+          selfManagedDialog: true,
+          component: markRaw(defineAsyncComponent(() => import('@/views/offering/SystemOfferingStateDialog.vue'))),
+          systemOfferingTargets: targets.map(({ id, name }) => ({ id, name })),
+          systemOfferingCurrent: () => this.showAction && generation === this.storageActionGeneration && scope === this.listScope()
+        }
+        this.showAction = true
+        return
+      }
       if (action.accountState) {
         const scope = this.listScope()
         const generation = this.storageActionGeneration
@@ -4613,6 +4716,10 @@ export default {
     },
     fillEditFormFieldValues () {
       this.currentAction.paramFields.map(field => {
+        if (this.currentAction.webhookEdit && field.name === 'secretkey') {
+          this.form.webhookSecretAction = 'keep'
+          return
+        }
         let fieldValue = null
         let fieldName = null
         if (field.type === 'list' || field.name === 'account') {
@@ -4657,7 +4764,7 @@ export default {
       if (this.actionLoading || this.isSubmitDisabled || (this.vmStandardDialog && (this.vmActionValidationPending || this.vmActionUnknown))) return
       this.promises = []
       const groupDeletion = this.currentAction.api === 'deleteInstanceGroup' && this.currentAction.invokedAsGroupAction
-      const selectedKeys = groupDeletion ? (this.currentAction.vmGroupTargets || []).map(group => group.id) : this.selectedRowKeys
+      const selectedKeys = groupDeletion ? (this.currentAction.vmGroupTargets || []).map(group => group.id) : (this.currentAction.listToolbarTargetKeys || this.selectedRowKeys)
       if (!this.dataView && this.currentAction.invokedAsGroupAction && selectedKeys.length > 0) {
         if (selectedKeys.length > 0) {
           this.bulkColumns = bulkColumns(this.chosenColumns)
@@ -4684,6 +4791,7 @@ export default {
         this.formRef.value.validate().then(() => {
           if (vmScope && (!this.showAction || submittedAction !== this.currentAction || vmScope !== vmEditScope(this.resource, this.$route, this.$store) || vmTargets !== JSON.stringify(this.selectedRowKeys))) return
           if (vmScope) this.vmActionValidationPending = false
+          if (submittedAction.listToolbarTargetKeys && submittedAction !== this.currentAction) return
           const values = toRaw(this.form)
           this.actionLoading = true
           const itemsNameMap = {}
@@ -4691,7 +4799,7 @@ export default {
           namedItems.map(x => {
             itemsNameMap[x.id] = isVmIdentityRoute(this.$route) ? vmDisplayName(x) : x.name || x.displaytext || x.id
           })
-          const paramsList = this.currentAction.groupMap(groupDeletion ? selectedKeys : this.selectedRowKeys, values, this.items)
+          const paramsList = this.currentAction.groupMap(groupDeletion || submittedAction.listToolbarTargetKeys ? selectedKeys : this.selectedRowKeys, values, this.items)
           for (const params of paramsList) {
             var resourceName = itemsNameMap[params.id]
             // Using a method for this since it's an async call and don't want wrong prarms to be passed
@@ -4863,6 +4971,23 @@ export default {
         }
         const params = {}
         const action = this.currentAction
+        if (action.webhookEdit) {
+          const { webhookSecretAction, secretkey, ...editableValues } = values
+          values = editableValues
+          if (webhookSecretAction === 'replace') {
+            if (!secretkey?.trim()) {
+              this.$message.warning(this.$t('message.error.required.input'))
+              return
+            }
+            values.secretkey = secretkey
+          } else if (webhookSecretAction === 'remove') {
+            values.secretkey = ''
+          }
+        }
+        if (action.webhookEdit && (!values.scope || values.scope === this.resource.scope || !this.resource.editablescopes?.includes(values.scope))) {
+          const { scope, ...unchangedScopeValues } = values
+          values = unchangedScopeValues
+        }
         if (isVmGroupNameAction(action.api)) {
           values = { ...values, name: normalizeVmGroupName(values.name, action.api === 'updateInstanceGroup' ? this.resource.name : undefined) }
           if (action.api === 'updateInstanceGroup' && values.name === this.resource.name) {
@@ -4995,6 +5120,18 @@ export default {
           if (vmScope && ['startVirtualMachine', 'stopVirtualMachine', 'rebootVirtualMachine', 'restoreVirtualMachine'].includes(action.api) && !Object.values(json || {}).some(value => value?.jobid)) {
             this.vmActionUnknown = true; this.vmActionError = this.$t('message.vm.start.unknown'); return
           }
+          if (action.api === 'executeWebhookDelivery' && this.$route.meta?.name === 'webhookdeliveries') {
+            const delivery = json?.executewebhookdeliveryresponse?.webhookdelivery
+            if (delivery?.success !== true) {
+              this.$notification.error({
+                message: this.$t(delivery?.success === false ? 'message.webhook.delivery.receiver.failed' : 'message.webhook.delivery.request.failed'),
+                description: delivery?.response
+              })
+              this.fetchData()
+              this.closeAction()
+              return
+            }
+          }
           var response = this.handleResponse(json, resourceName, this.getDataIdentifier(params), action)
           if (!response) {
             this.fetchData()
@@ -5036,7 +5173,7 @@ export default {
             }
             return
           }
-          if (!isVmGroupAction(action.api)) console.log(error)
+          if (!isVmGroupAction(action.api) && !action.webhookEdit) console.log(error)
           if (projectScope && this.currentAction === action && projectScope === this.listScope()) {
             this.projectActionError = Object.values(error.response?.data || {}).find(value => value?.errortext)?.errortext || this.$t('message.request.failed')
           }
@@ -5291,6 +5428,27 @@ export default {
       return this.$router.push({ query: oauthListQuery(query) })
     },
     onSearch (opts) {
+      if (this.$route.path === '/webhook') {
+        const input = opts || {}
+        const query = webhookListQuery(this.$route.query)
+        if ('searchQuery' in input) {
+          query.keyword = input.searchQuery
+          query.q = input.searchQuery
+        } else {
+          for (const field of ['id', 'name', 'scope', 'state', 'domainid', 'account']) query[field] = input[field]
+          if (!Object.keys(input).length) {
+            delete query.keyword
+            delete query.q
+          }
+        }
+        if (query.id && !this.$isValidUuid(query.id.trim())) {
+          this.$message.warning(this.$t('message.webhook.search.invalid.uuid'))
+          return
+        }
+        query.page = '1'
+        query.pagesize = String(this.pageSize)
+        return this.$router.push({ query: webhookListQuery(query) })
+      }
       if (this.$route.meta?.name === 'extension' && !this.dataView) {
         const query = extensionListQuery({ ...this.$route.query, page: '1' })
         if (Object.prototype.hasOwnProperty.call(opts || {}, 'searchQuery')) {
@@ -5729,16 +5887,12 @@ export default {
 }
 </script>
 
-<style scoped src="@/style/components/view/list-toolbar.css" />
-
 <style scoped src="@/style/components/view/vm-acl-standard.css" />
 <style scoped src="@/style/components/view/project-standard.css" />
 <style src="@/style/components/view/s2s-connection.css" />
 <style scoped>
 .vpn-user-read-error { margin-block-end: 12px; }
 </style>
-<style scoped src="@/style/components/view/public-ip-breadcrumb.css" />
-
 <style scoped>
 .vm-action-error { overflow-wrap: anywhere; margin-bottom: 16px; }
 .ldap-list-return { color: var(--ui-link); }
@@ -5750,20 +5904,11 @@ export default {
   max-width: 100%;
   overflow-wrap: anywhere;
 }
-@media (max-width: 767px) {
-  .runtime-catalog-screen :deep(.autogen-toolbar-actions .vm-acl-toolbar-search) {
-    flex-basis: 100%;
-    width: 100% !important;
-  }
-}
 
 .kms-management-page { min-width: 0; max-width: 100%; }
 .kms-display-filter { min-width: 100px; margin-inline-start: 8px; margin-bottom: 5px; }
-.kms-management-page :deep(.ant-breadcrumb) { overflow-wrap: anywhere; }
-.kms-management-page :deep(.breadcrumb-controls) { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
 @media (max-width: 767px) {
   .kms-management-page .breadcrumb-card { margin-inline: -12px; }
-  .kms-list-page .kms-toolbar-search { flex-basis: 100%; }
 }
 .breadcrumb-card {
   margin-left: -24px;
@@ -5823,10 +5968,6 @@ export default {
 }
 
 .snapshot-list-page { min-width: 0; max-width: 100%; }
-.snapshot-list-actions { display: flex !important; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.snapshot-list-actions :deep(.row-action-button) { display: inline-flex !important; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 !important; }
-.snapshot-list-actions :deep(.ant-btn) { margin: 0; }
-.snapshot-list-actions :deep(.snapshot-search-control) { flex: 1 1 180px; min-width: 0; }
 .snapshot-list-page :deep(.ant-pagination) { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 @media (max-width: 767px) {
   .snapshot-list-page .breadcrumb-card { margin-left: -12px; margin-right: -12px; }
@@ -5835,9 +5976,6 @@ export default {
 @media (max-width: 767px) {
   .guest-network-page .breadcrumb-card { margin-left: -12px; margin-right: -12px; }
   .bucket-list-page .breadcrumb-card { margin-left: -12px; margin-right: -12px; }
-  .bucket-list-page .autogen-toolbar-actions { display: flex !important; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .bucket-list-page .autogen-toolbar-actions :deep(.row-action-button) { display: inline-flex !important; flex-wrap: wrap; gap: 8px; margin: 0 !important; }
-  .bucket-list-page .autogen-toolbar-actions > span:last-child { display: block !important; flex: 1 1 180px; width: auto !important; min-width: 0; }
 }
 
 </style>
@@ -5877,21 +6015,6 @@ export default {
 </style>
 
 <style scoped lang="less">
-.account-standard-list .autogen-toolbar-actions {
-  display: flex !important;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.account-standard-list .autogen-toolbar-actions :deep(.row-action-button) {
-  display: inline-flex !important;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 !important;
-}
-.account-standard-list .account-toolbar-search { flex: 0 1 228px; min-width: 165px; }
 .account-standard-page :deep(.resource-content-card),
 .account-standard-page :deep(.ant-tabs-content-holder) { min-width: 0; }
 .account-standard-page :deep(.resource-details__name h4),
@@ -5899,11 +6022,22 @@ export default {
 .account-standard-page :deep(.account-settings-search) { width: 248px !important; max-width: 100%; }
 @media (max-width: 767px) {
   .account-standard-page .breadcrumb-card { margin-left: -12px; margin-right: -12px; }
-  .account-standard-list .autogen-toolbar-actions { justify-content: flex-start; }
-  .account-standard-list .account-toolbar-search {
-    display: block !important;
-    flex: 1 1 100%;
-    min-width: 0;
+}
+@media (min-width: 1200px) and (max-width: 1350px) {
+  .breadcrumb-toolbar-actions.vm-list-bulk-toolbar {
+    gap: 5px;
+
+    > :deep(.row-action-button) {
+      gap: 5px;
+    }
+
+    :deep(.breadcrumb-toolbar-search) {
+      min-width: 132px;
+    }
+
+    :deep(.breadcrumb-toolbar-search .ant-input-affix-wrapper) {
+      padding-inline: 6px;
+    }
   }
 }
 </style>

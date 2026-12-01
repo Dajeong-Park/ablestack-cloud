@@ -23,7 +23,7 @@
         @finish="handleSubmit"
         layout="vertical">
     <a-col :md="24" :lg="24">
-      <div>
+      <div v-if="!existingOnly">
         <a-form-item :label="$t('label.select.source.vcenter.datacenter')" name="vmwareopt" ref="vmwareopt">
           <a-radio-group
             style="text-align: center; width: 100%"
@@ -49,7 +49,7 @@
               return option.label.toLowerCase().indexOf(input.toLowerCase()) >= 0
             }"
             @change="onSelectZoneId"
-            :loading="loading"
+            :loading="zonesLoading || loading"
           >
             <a-select-option v-for="zoneitem in zones" :key="zoneitem.id" :label="zoneitem.name">
               <span>
@@ -155,6 +155,7 @@ export default {
     Status
   },
   props: {
+    existingOnly: Boolean,
     zoneid: {
       type: String,
       required: false
@@ -162,6 +163,14 @@ export default {
     clusterid: {
       type: String,
       required: false
+    },
+    zones: {
+      type: Array,
+      required: true
+    },
+    zonesLoading: {
+      type: Boolean,
+      default: false
     },
     useAblestackV2KInventory: {
       type: Boolean,
@@ -177,7 +186,6 @@ export default {
       password: '',
       apiParams: {},
       loading: false,
-      zones: {},
       vcenterSelectedOption: '',
       existingvcenter: [],
       selectedExistingVcenterId: '',
@@ -220,8 +228,7 @@ export default {
   created () {
     this.apiParams = this.$getApiParams('listVmwareDcVms') || {}
     this.initForm()
-    this.fetchZones()
-    if (this.useAblestackV2KInventory && !this.supportsVmwareDatacenterImport) {
+    if (!this.existingOnly && this.useAblestackV2KInventory && !this.supportsVmwareDatacenterImport) {
       this.vcenterSelectedOption = 'new'
       this.$emit('onVcenterTypeChanged', this.vcenterSelectedOption)
     }
@@ -270,16 +277,6 @@ export default {
           response: json[responseKey]
         }
         this.$emit('listedVmwareUnmanagedInstances', obj)
-      }).catch(error => {
-        this.$notifyError(error)
-      }).finally(() => {
-        this.loading = false
-      })
-    },
-    fetchZones () {
-      this.loading = true
-      getAPI('listZones', { showicon: true }).then(response => {
-        this.zones = response.listzonesresponse.zone || []
       }).catch(error => {
         this.$notifyError(error)
       }).finally(() => {

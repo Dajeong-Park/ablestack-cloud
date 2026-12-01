@@ -16,29 +16,35 @@
 // under the License.
 
 <template>
-  <a-row :gutter="12" class="infra-summary-root" :class="{ 'is-dark': isDarkMode }">
+  <a-row :gutter="12" class="infra-summary-root mold-workspace" :class="{ 'is-dark': isDarkMode }">
     <a-col :span="24" class="content-breadcrumb">
-      <a-card class="breadcrumb-card">
-        <a-col :md="24" style="display: flex">
-          <breadcrumb style="padding-top: 6px; padding-left: 8px" />
-          <a-button
-            style="margin-left: 12px; margin-top: 4px"
-            :loading="loading"
-            size="small"
-            shape="round"
-            @click="fetchData()" >
-            <template #icon><ReloadOutlined /></template>
-            {{ $t('label.refresh') }}
-          </a-button>
-          <a-button
-            style="margin-left: 12px; margin-top: 4px"
-            size="small"
-            shape="round"
-            @click="sslFormVisible = true">
-            <template #icon><SafetyCertificateOutlined /></template>
-            {{ $t('label.sslcertificates') }}
-          </a-button>
-          <a-modal
+      <a-card class="breadcrumb-card breadcrumb-toolbar">
+        <div class="breadcrumb-toolbar-row">
+          <div class="breadcrumb-toolbar-path">
+            <breadcrumb>
+              <template #end>
+                <a-button
+                  :loading="loading"
+                  size="small"
+                  shape="round"
+                  @click="fetchData()" >
+                  <template #icon><ReloadOutlined /></template>
+                  {{ $t('label.refresh') }}
+                </a-button>
+              </template>
+            </breadcrumb>
+          </div>
+          <div class="breadcrumb-toolbar-actions">
+            <a-button
+              type="primary"
+              shape="round"
+              @click="sslFormVisible = true">
+              <template #icon><SafetyCertificateOutlined /></template>
+              {{ $t('label.sslcertificates') }}
+            </a-button>
+          </div>
+        </div>
+        <a-modal
             v-if="sslFormVisible"
             :title="$t('label.sslcertificates')"
             :visible="sslFormVisible"
@@ -143,11 +149,10 @@
                 </a-button>
               </div>
             </a-form>
-          </a-modal>
-        </a-col>
+        </a-modal>
       </a-card>
     </a-col>
-    <a-col :xs="24">
+    <a-col :xs="24" class="workspace-panel" v-scroll-activity="{ label: $t('label.summary') }">
       <div class="infra-summary-layout" :class="{ 'is-rack-expanded': rackVisualizationExpanded }">
         <div class="summary-cards-pane" :aria-hidden="rackVisualizationExpanded">
           <div
@@ -193,6 +198,7 @@
 </template>
 
 <script>
+import scrollActivity from '@/utils/scrollActivity'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import router from '@/router'
@@ -204,6 +210,7 @@ import RackDiagramTab from '@/views/infra/zone/RackDiagramTab.vue'
 
 export default {
   name: 'InfraSummary',
+  directives: { scrollActivity },
   components: {
     Breadcrumb,
     ChartCard,

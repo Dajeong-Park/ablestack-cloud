@@ -23,7 +23,7 @@
       <a-input-search v-model:value="searchText" :aria-label="$t('label.iso.zone.search')" :placeholder="$t('label.search')" :disabled="operationActive" allow-clear @search="searchZones" />
     </div>
     <a-alert v-if="listRefreshFailed" type="warning" show-icon :message="$t('message.list.refresh.stale')" />
-    <a-table
+    <detail-tab-table
 size="small"
 :loading="loading || fetchLoading"
 :columns="columns"
@@ -52,14 +52,14 @@ size="small"
           <a-table size="small" :columns="storeColumns" :data-source="storeRows(record,section.role)" :pagination="false" :scroll="{x:550}" :row-key="(row,index)=>row.datastoreId || (record.zoneid+':'+section.role+':'+index)">
             <template #bodyCell="{column,record:store}">
               <a-tooltip v-if="column.key==='datastore'" :title="store.datastore || '—'"><router-link v-if="store.datastoreId && section.api in $store.getters.apis" class="template-cell-value" :to="section.path+'/'+encodeURIComponent(store.datastoreId)">{{ store.datastore || '—' }}</router-link><span v-else class="template-cell-value">{{ store.datastore || '—' }}</span></a-tooltip>
-              <template v-else-if="column.key==='downloadPercent'"><a-progress v-if="storePresentation(store).percent!==null" :percent="storePresentation(store).percent" size="small" :status="storePresentation(store).badge==='error'?'exception':undefined" /><span v-else>—</span></template>
+              <template v-else-if="column.key==='downloadPercent'"><a-progress :format="percent => percent + '%'" v-if="storePresentation(store).percent!==null" :percent="storePresentation(store).percent" size="small" :status="storePresentation(store).badge==='error'?'exception':undefined" /><span v-else>—</span></template>
               <a-tooltip v-else-if="column.key==='downloadState'" :title="store.downloadState" :trigger="['hover','focus']"><span tabindex="0"><a-badge :status="storePresentation(store).badge" :text="$t(storePresentation(store).label)" /></span></a-tooltip>
             </template>
           </a-table>
         </section>
       </template>
-    </a-table>
-    <div class="template-tab-pagination"><span>{{ $t('label.total') }} {{ filteredRows.length }} {{ $t('label.items') }}</span><a-pagination
+    </detail-tab-table>
+    <div class="template-tab-pagination"><span>{{ $t('label.total') }} {{ filteredRows.length }} {{ $t('label.items') }}</span><detail-tab-pagination
 size="small"
 :current="page"
 :page-size="pageSize"
@@ -68,7 +68,7 @@ size="small"
 :page-size-options="['10','20','40','80','100']"
 show-size-changer
 @change="handleChangePage"
-@showSizeChange="handleChangePageSize"><template #buildOptionText="props"><span>{{ props.value }} / {{ $t('label.page') }}</span></template></a-pagination></div>
+@showSizeChange="handleChangePageSize"><template #buildOptionText="props"><span>{{ props.value }} / {{ $t('label.page') }}</span></template></detail-tab-pagination></div>
     <iso-vm-attach v-if="attachRecord" :resource="{...resource,...attachRecord}" @close-action="attachRecord=null" />
     <iso-zone-operations
 ref="zoneOps"

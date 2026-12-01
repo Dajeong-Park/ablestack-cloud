@@ -22,7 +22,7 @@
       <a-button v-if="canSelectTemplateRows" danger :disabled="operationActive || listRefreshFailed || !selectedRowKeys.length" @click="bulkActionConfirmation"><template #icon><delete-outlined /></template>{{ $t('label.action.bulk.delete.templates') }} <span class="zone-selection-count" aria-live="polite">({{ selectedRowKeys.length }})</span></a-button>
     </div>
     <a-alert v-if="listRefreshFailed" type="warning" show-icon :message="$t('message.list.refresh.stale')" />
-    <a-table
+    <detail-tab-table
 size="small"
 :loading="loading || fetchLoading"
 :columns="columns"
@@ -54,15 +54,15 @@ size="small"
             <a-table size="small" :columns="storeColumns" :data-source="storeRows(record,section.role)" :pagination="false" :bordered="false" :scroll="{x:580}" :row-key="item=>item.datastoreId || item.datastore">
               <template #bodyCell="{column,record:item}">
                 <a-tooltip v-if="column.key==='datastore'" :title="item.datastore"><router-link v-if="item.datastoreId" class="template-cell-value" :to="section.path+'/'+encodeURIComponent(item.datastoreId)">{{ item.datastore }}</router-link><span v-else class="template-cell-value">{{ item.datastore }}</span></a-tooltip>
-                <template v-else-if="column.key==='downloadPercent'"><a-progress v-if="storePresentation(item).percent!==null" :percent="storePresentation(item).percent" size="small" :status="storePresentation(item).badge==='error'?'exception':undefined" /><span v-else>—</span></template>
+                <template v-else-if="column.key==='downloadPercent'"><a-progress :format="percent => percent + '%'" v-if="storePresentation(item).percent!==null" :percent="storePresentation(item).percent" size="small" :status="storePresentation(item).badge==='error'?'exception':undefined" /><span v-else>—</span></template>
                 <a-tooltip v-else-if="column.key==='downloadState'" :title="item.downloadState"><a-badge :status="storePresentation(item).badge" :text="$t(storePresentation(item).label)" /></a-tooltip>
               </template>
             </a-table>
           </section>
         </template>
       </template>
-    </a-table>
-    <div class="template-tab-pagination"><span>{{ $t('label.total') }} {{ itemCount }} {{ $t('label.items') }}</span><a-pagination
+    </detail-tab-table>
+    <div class="template-tab-pagination"><span>{{ $t('label.total') }} {{ itemCount }} {{ $t('label.items') }}</span><detail-tab-pagination
 size="small"
 :current="page"
 :page-size="pageSize"
@@ -71,7 +71,7 @@ size="small"
 :page-size-options="['10','20','40','80','100']"
 show-size-changer
 @change="handleChangePage"
-@showSizeChange="handleChangePageSize"><template #buildOptionText="props"><span>{{ props.value }} / {{ $t('label.page') }}</span></template></a-pagination></div>
+@showSizeChange="handleChangePageSize"><template #buildOptionText="props"><span>{{ props.value }} / {{ $t('label.page') }}</span></template></detail-tab-pagination></div>
     <template-zone-operations
 ref="zoneOps"
 :resource="resource"

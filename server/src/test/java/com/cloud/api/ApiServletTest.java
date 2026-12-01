@@ -557,6 +557,10 @@ public class ApiServletTest {
     public void hsmConfigurationNeverAppearsInGetRequestLogging() {
         Assert.assertEquals("createHSMProfile", ApiServlet.safeQueryForLog("createHSMProfile", "command=createHSMProfile&details[0].pin=example"));
         Assert.assertEquals("CrEaTeHSMPrOfIlE", ApiServlet.safeQueryForLog("CrEaTeHSMPrOfIlE", "details[0].pin=example"));
+        Assert.assertEquals("importUnmanagedInstanceForAblestackV2K", ApiServlet.safeQueryForLog(
+                "importUnmanagedInstanceForAblestackV2K", "sourceguestpassword=example"));
+        Assert.assertEquals("importUnmanagedInstanceForAblestackN2K", ApiServlet.safeQueryForLog(
+                "importUnmanagedInstanceForAblestackN2K", "sourceguestpassword=example"));
         Assert.assertEquals("command=listZones", ApiServlet.safeQueryForLog("listZones", "command=listZones"));
     }
 

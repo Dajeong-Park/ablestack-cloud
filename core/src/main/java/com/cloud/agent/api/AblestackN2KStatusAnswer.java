@@ -17,6 +17,16 @@
 package com.cloud.agent.api;
 
 public class AblestackN2KStatusAnswer extends Answer {
+    private boolean stoppedRegistrationComplete;
+
+    public boolean isStoppedRegistrationComplete() {
+        return stoppedRegistrationComplete;
+    }
+
+    public void setStoppedRegistrationComplete(boolean stoppedRegistrationComplete) {
+        this.stoppedRegistrationComplete = stoppedRegistrationComplete;
+    }
+
 
     private String phase;
     private String migrationState;

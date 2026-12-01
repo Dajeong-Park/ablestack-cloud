@@ -19,7 +19,7 @@
   <div>
     <a-table
       :loading="loading"
-      :columns="columns"
+      :columns="displayColumns"
       :dataSource="tableSource"
       :rowKey="record => record.id"
       :pagination="false"
@@ -34,6 +34,12 @@
               <a-tag style="margin-top: 5px" :key="meta.key">{{ meta.key + ': ' + meta.value }}</a-tag>
             </div>
           </div>
+        </template>
+        <template v-if="column.key === 'sourceAddresses'">
+          <div v-if="record.sourceAddresses.length" class="source-nic-addresses">
+            <span v-for="address in record.sourceAddresses" :key="address">{{ address }}</span>
+          </div>
+          <span v-else class="source-nic-empty">{{ $t('label.vmware.import.source.ip.unavailable') }}</span>
         </template>
         <template v-if="column.key === 'network'">
           <a-alert
@@ -119,6 +125,7 @@ export default {
       type: String,
       default: null
     },
+    showSourceAddresses: Boolean,
     hypervisor: {
       type: String,
       default: null
@@ -157,10 +164,24 @@ export default {
     }
   },
   computed: {
+    displayColumns () {
+      if (!this.showSourceAddresses) return this.columns
+      const [nic, network, ipAddress] = this.columns
+      return [
+        { ...nic, title: this.$t('label.vmware.import.source.nic') },
+        { key: 'sourceAddresses', title: this.$t('label.vmware.import.source.ip') },
+        { ...network, title: this.$t('label.vmware.import.target.network') },
+        { ...ipAddress, title: this.$t('label.vmware.import.target.ip') }
+      ]
+    },
     tableSource () {
       return this.items.map(item => {
         var nic = { ...item, disabled: this.validNetworks[item.id] && this.validNetworks[item.id].length === 0 }
         nic.name = item.displaytext || item.name
+        if (this.showSourceAddresses) {
+          const addresses = Array.isArray(item.ipaddresses) ? item.ipaddresses : []
+          nic.sourceAddresses = [...new Set(addresses.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean))]
+        }
         return nic
       })
     },
@@ -287,7 +308,8 @@ export default {
       } else {
         this.setIpAddressEnabled(nic, _.find(this.validNetworks[nic.id], (option) => option.id === networkId))
       }
-      this.sendValuesTimed()
+      clearTimeout(this.sendValuesTimer)
+      this.sendValues()
     },
     getDefaultNetwork (record) {
       return this.values[record.id] || this.validNetworks[record.id]?.[0]?.id
@@ -326,5 +348,15 @@ export default {
 <style lang="less" scoped>
   .ant-table-wrapper {
     margin: 2rem 0;
+  }
+
+  .source-nic-addresses {
+    display: grid;
+    gap: 4px;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .source-nic-empty {
+    color: var(--ui-text-secondary);
   }
 </style>

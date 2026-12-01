@@ -19,12 +19,18 @@ package com.cloud.agent.api;
 public class AblestackV2KStatusCommand extends Command {
 
     private String vmName;
+    private String workdir;
 
     public AblestackV2KStatusCommand() {
     }
 
-    public AblestackV2KStatusCommand(String vmName) {
+    public AblestackV2KStatusCommand(String vmName, String workdir) {
         this.vmName = vmName;
+        this.workdir = workdir;
+    }
+
+    public String getWorkdir() {
+        return workdir;
     }
 
     public String getVmName() {

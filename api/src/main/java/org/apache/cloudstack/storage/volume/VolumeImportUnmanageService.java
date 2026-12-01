@@ -52,6 +52,18 @@ public interface VolumeImportUnmanageService extends PluggableService, Configura
 
     VolumeResponse importVolume(ImportVolumeCmd cmd);
 
+    void validateRbdImportSource(long poolId, String path, String sourceKey);
+
+    void recordRbdImportSource(long volumeId, String sourceKey);
+
+    VolumeResponse verifyImportedAllocation(org.apache.cloudstack.api.command.admin.volume.VerifyImportedVolumeAllocationCmd cmd);
+
+    void verifyAllocationForAssembly(long volumeId);
+
+    void verifyAllocationBeforeStart(long vmId);
+
+    void recordAllocationStarted(long vmId);
+
     boolean unmanageVolume(long volumeId);
 
 }

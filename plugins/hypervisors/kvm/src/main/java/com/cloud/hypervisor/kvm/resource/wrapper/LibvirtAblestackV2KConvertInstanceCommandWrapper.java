@@ -17,6 +17,7 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import com.cloud.agent.api.AblestackV2KConvertInstanceCommand;
+import com.cloud.agent.api.AblestackSourceGuestCredentials;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.to.DataStoreTO;
 import com.cloud.agent.api.to.NfsTO;
@@ -38,7 +39,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @ResourceWrapper(handles = AblestackV2KConvertInstanceCommand.class)
@@ -107,25 +110,54 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
             return new Answer(cmd, false, "Missing required parameter(s) for ablestack_v2k command: " + String.join(", ", missingParams));
         }
 
+        if (cmd.isKeepSourceVmRunning() && !cmd.isRegisterOnly()) {
+            return new Answer(cmd, false, "Keeping the VMware source powered requires Mold registration only.");
+        }
+        if (cmd.isRegisterOnly()) {
+            Script help = new Script("ablestack_v2k", 10000L, logger);
+            help.add("run");
+            help.add("--help");
+            OutputInterpreter.AllLinesParser capabilities = new OutputInterpreter.AllLinesParser();
+            help.execute(capabilities);
+            if (!CLOUD_TARGET_PROVIDER.equals(targetProvider) || help.getExitValue() != 0
+                    || !StringUtils.contains(capabilities.getLines(), "--register-only")) {
+                return new Answer(cmd, false, "The selected V2K worker does not support Mold registration only.");
+            }
+            if (cmd.isKeepSourceVmRunning() && !StringUtils.contains(capabilities.getLines(), "--keep-source-vm-running")) {
+                return new Answer(cmd, false, "The selected V2K worker does not support registering a snapshot while preserving VMware power.");
+            }
+        }
+
         final long timeout = (long) cmd.getWait() * 1000;
         final KVMStoragePoolManager storagePoolMgr = serverResource.getStoragePoolMgr();
         final KVMStoragePool targetStoragePool = getTargetStoragePool(cmd.getTargetStorageLocation(), storagePoolMgr);
         final String targetStoragePath = StringUtils.defaultIfBlank(cmd.getTargetDestinationPath(), getTargetStoragePath(cmd, targetStoragePool));
 
         try {
+            String workdir = CLOUD_TARGET_PROVIDER.equals(targetProvider)
+                    ? LibvirtAblestackV2KStatusCommandWrapper.resolveCloudTaskWorkdir(cmd.getWorkdir()) : cmd.getWorkdir();
+            cmd.setWorkdir(workdir);
             Path credentialFile = createV2KCredentialFile(cmd);
             Path cloudCredentialFile = createV2KCloudCredentialFile(cmd, targetProvider);
             Script script = new Script("ablestack_v2k", timeout, logger);
-            script.add("--workdir", cmd.getWorkdir());
+            script.add("--workdir", workdir);
             if (cmd.isResume()) {
                 script.add("--resume");
             }
             script.add("run");
+            if (cmd.isVerifySourceTls()) script.add("--insecure", "0");
             script.add("--vcenter", cmd.getVcenter());
             script.add("--cred-file", credentialFile.toString());
             script.add("--dst", targetStoragePath);
             script.add("--split", StringUtils.defaultIfBlank(cmd.getSplitMode(), "phase1"));
-            script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            if (cmd.isKeepSourceVmRunning()) {
+                script.add("--keep-source-vm-running");
+            } else {
+                script.add("--shutdown", DEFAULT_CUTOVER_SHUTDOWN_POLICY);
+            }
+            if (cmd.isRegisterOnly()) {
+                script.add("--register-only");
+            }
             script.add("--target-provider", targetProvider);
             script.add("--target-format", cmd.getTargetFormat());
             script.add("--target-storage", cmd.getTargetStorage());
@@ -151,7 +183,20 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
 
             String logPrefix = String.format("(%s) ablestack_v2k run progress", cmd.getVmName());
             OutputInterpreter.LineByLineOutputLogger outputLogger = new OutputInterpreter.LineByLineOutputLogger(logger, logPrefix);
-            String result = script.execute(outputLogger);
+            AblestackSourceGuestCredentials guestCredentials = cmd.getSourceGuestCredentials();
+            Map<String, String> environment = guestCredentials == null ? new HashMap<>() : guestCredentials.toEnvironment("V2K");
+            if (CLOUD_TARGET_PROVIDER.equals(targetProvider)) {
+                environment.put(LibvirtAblestackV2KStatusCommandWrapper.CLOUD_TASK_WORKDIR_ENV, workdir);
+                if (StringUtils.isNotBlank(cmd.getCloudNicSelectionJson())) {
+                    environment.put("V2K_CLOUD_NIC_SELECTION_JSON", cmd.getCloudNicSelectionJson());
+                }
+                // RBD guest preparation also resolves Cloud credentials from the worker environment.
+                environment.put("V2K_CLOUD_ENDPOINT", cmd.getCloudEndpoint());
+                environment.put("V2K_CLOUD_API_KEY", cmd.getCloudApiKey());
+                environment.put("V2K_CLOUD_SECRET_KEY", cmd.getCloudSecretKey());
+            }
+            applySourceCertificate(cmd.getSourceCertificate(), cmd.getWorkdir(), environment);
+            String result = environment.isEmpty() ? script.execute(outputLogger) : script.execute(outputLogger, environment);
             int exitValue = script.getExitValue();
             if (exitValue != 0) {
                 return new Answer(cmd, false, StringUtils.defaultIfBlank(result,
@@ -184,8 +229,8 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
         Files.createDirectories(workdir);
         Path credentialFile = workdir.resolve("govc.env");
         Set<PosixFilePermission> permissions = EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE);
-        String content = String.format("GOVC_URL=%s%nGOVC_USERNAME=%s%nGOVC_PASSWORD=%s%nGOVC_INSECURE=1%n",
-                shellQuote(buildGovcUrl(cmd.getVcenter())), shellQuote(cmd.getUsername()), shellQuote(cmd.getPassword()));
+        String content = String.format("GOVC_URL=%s%nGOVC_USERNAME=%s%nGOVC_PASSWORD=%s%nGOVC_INSECURE=%s%n",
+                shellQuote(buildGovcUrl(cmd.getVcenter())), shellQuote(cmd.getUsername()), shellQuote(cmd.getPassword()), cmd.isVerifySourceTls() ? "0" : "1");
         Files.write(credentialFile, content.getBytes(StandardCharsets.UTF_8));
         Files.setPosixFilePermissions(credentialFile, permissions);
         return credentialFile;
@@ -225,5 +270,16 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
 
     private String shellQuote(String value) {
         return "'" + StringUtils.defaultString(value).replace("'", "'\"'\"'") + "'";
+    }
+
+    private void applySourceCertificate(String pem, String workdir, Map<String, String> environment) throws IOException {
+        if (pem == null) return;
+        Path certificate = Path.of(workdir, "source-ca.pem");
+        Files.writeString(certificate, pem);
+        Files.setPosixFilePermissions(certificate, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+        environment.put("GOVC_TLS_CA_CERTS", certificate.toString());
+        environment.put("SSL_CERT_FILE", certificate.toString());
+        environment.put("REQUESTS_CA_BUNDLE", certificate.toString());
+        environment.put("CURL_CA_BUNDLE", certificate.toString());
     }
 }

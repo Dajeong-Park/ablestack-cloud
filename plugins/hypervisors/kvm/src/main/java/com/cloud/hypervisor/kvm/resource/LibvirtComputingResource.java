@@ -42,6 +42,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
@@ -351,6 +352,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     private static final String HYPERVCLOCK = "hypervclock";
     private static final String WINDOWS = "Windows";
     private static final String Q35 = "q35";
+    private static final List<String> Q35_CDROM_TARGETS = List.of("sdzza", "sdzzb");
+    private static final int SATA_PORTS_PER_CONTROLLER = 6;
+    private static final int DOMAIN_AFFECT_LIVE = 1;
     private static final Pattern KVM_MACHINE_TYPE_PATTERN = Pattern.compile("[A-Za-z0-9_.:+-]+");
     private static final String PTY = "pty";
     private static final String VNC = "vnc";
@@ -4380,6 +4384,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 PhysicalDiskFormat.RAW.equals(physicalDisk.getFormat());
     }
 
+    public static boolean isFileBackedRawDisk(KVMPhysicalDisk disk) {
+        if (disk == null || disk.getPool() == null || disk.getFormat() != PhysicalDiskFormat.RAW || disk.getPath() == null) {
+            return false;
+        }
+        StoragePoolType type = disk.getPool().getType();
+        return (type == StoragePoolType.Filesystem || type == StoragePoolType.NetworkFilesystem || type == StoragePoolType.SharedMountPoint)
+                && Files.isRegularFile(Paths.get(disk.getPath()));
+    }
+
     public static DiskDef.DiskType getDiskType(KVMPhysicalDisk physicalDisk) {
         return useBLOCKDiskType(physicalDisk) ? DiskDef.DiskType.BLOCK : DiskDef.DiskType.FILE;
     }
@@ -4447,6 +4460,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (vmSpec.getOs().toLowerCase().contains("window")) {
             isWindowsTemplate =true;
         }
+        final GuestDef guest = vm.getGuestDefinition();
+        final boolean q35 = vmSpec.getType() == VirtualMachine.Type.User && guest != null
+                && guest.getGuestType() == GuestDef.GuestType.KVM && "x86_64".equals(guest.getGuestArch())
+                && PciTopologyInspector.isQ35Machine(guest.getMachineType());
         final Set<Integer> definedCdromSlots = new HashSet<>();
         for (final DiskTO volume : disks) {
             KVMPhysicalDisk physicalDisk = null;
@@ -4533,12 +4550,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     throw new CloudRuntimeException("Multiple ISO images use CD-ROM slot " + devId);
                 }
                 final DiskDef.DiskType diskType = getDiskType(physicalDisk);
-                disk.defISODisk(volPath, devId, isUefiEnabled, diskType);
+                defineCdrom(disk, volPath, devId, isUefiEnabled, q35, diskType);
                 definedCdromSlots.add(devId);
-
-                if (guestCpuArch != null && (guestCpuArch.equals("aarch64") || guestCpuArch.equals("s390x"))) {
-                    disk.setBusType(DiskDef.DiskBus.SCSI);
-                }
             } else {
                 if (pool == null) {
                     throw new CloudRuntimeException(String.format("Found null pool for volume %s", volume));
@@ -4627,6 +4640,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     final String glusterVolume = pool.getSourceDir().replace("/", "");
                     disk.defNetworkBasedDisk(glusterVolume + path.replace(mountpoint, ""), pool.getSourceHost(), pool.getSourcePort(), null,
                             null, devId, diskBusType, DiskProtocol.GLUSTER, DiskDef.DiskFmtType.QCOW2);
+                } else if (isFileBackedRawDisk(physicalDisk)) {
+                    DiskDef.DiskBus bus = volume.getType() == Volume.Type.DATADISK && !(isWindowsTemplate && isUefiEnabled) ? diskBusTypeData : diskBusType;
+                    disk.defFileBasedDisk(physicalDisk.getPath(), devId, bus, DiskDef.DiskFmtType.RAW);
                 } else if (pool.getType() == StoragePoolType.CLVM || pool.getType() == StoragePoolType.CLVM_NG || physicalDisk.getFormat() == PhysicalDiskFormat.RAW) {
                     if (volume.getType() == Volume.Type.DATADISK && !(isWindowsTemplate && isUefiEnabled)) {
                         disk.defBlockBasedDisk(physicalDisk.getPath(), devId, diskBusTypeData);
@@ -4708,12 +4724,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     slot < TemplateManager.CDROM_PRIMARY_DEVICE_SEQ + LibvirtVMDef.MAX_CDROMS_PER_VM; slot++) {
                 if (!definedCdromSlots.contains(slot)) {
                     final DiskDef emptyCdrom = new DiskDef();
-                    emptyCdrom.defISODisk(null, slot, isUefiEnabled, DiskDef.DiskType.FILE);
-                    if ("aarch64".equals(guestCpuArch) || "s390x".equals(guestCpuArch)) {
-                        emptyCdrom.setBusType(DiskDef.DiskBus.SCSI);
-                    }
+                    defineCdrom(emptyCdrom, null, slot, isUefiEnabled, q35, DiskDef.DiskType.FILE);
                     vm.getDevices().addDevice(emptyCdrom);
                 }
+            }
+            if (q35) {
+                assignQ35CdromAddresses(vm.getDevices().getDisks());
             }
         }
 
@@ -4753,6 +4769,54 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     }
                 }
             }
+        }
+    }
+
+    private void defineCdrom(DiskDef disk, String path, int slot, boolean isUefi, boolean q35, DiskDef.DiskType type) {
+        String target = q35 ? q35CdromTarget(slot) : null;
+        if (target != null) {
+            disk.defCdrom(path, target, DiskDef.DiskBus.SATA, type);
+        } else {
+            disk.defISODisk(path, slot, isUefi, type);
+            if (isGuestAarch64() || isGuestS390x()) {
+                disk.setBusType(DiskDef.DiskBus.SCSI);
+            }
+        }
+    }
+
+    private static String q35CdromTarget(int slot) {
+        int index = slot - TemplateManager.CDROM_PRIMARY_DEVICE_SEQ;
+        return index >= 0 && index < Q35_CDROM_TARGETS.size() ? Q35_CDROM_TARGETS.get(index) : null;
+    }
+
+    private static boolean isQ35Cdrom(DiskDef disk) {
+        return disk.getDeviceType() == DiskDef.DeviceType.CDROM && Q35_CDROM_TARGETS.contains(disk.getDiskLabel());
+    }
+
+    private static void assignQ35CdromAddresses(List<DiskDef> disks) {
+        BitSet occupied = new BitSet();
+        for (DiskDef disk : disks) {
+            if (disk.getBusType() == DiskDef.DiskBus.SATA && !isQ35Cdrom(disk)) {
+                // Libvirt assigns SATA disks sequentially from the target suffix, six ports per controller.
+                String target = disk.getDiskLabel();
+                int index = 0;
+                for (int i = 2; i < target.length(); i++) {
+                    index = index * 26 + (target.charAt(i) - 'a' + 1);
+                }
+                occupied.set(index - 1);
+            }
+        }
+        List<DiskDef> cdroms = disks.stream().filter(LibvirtComputingResource::isQ35Cdrom)
+                .sorted(Comparator.comparing(DiskDef::getDiskLabel)).collect(Collectors.toList());
+        for (DiskDef disk : cdroms) {
+            // Keep the existing data targets and use the chipset controller whenever it has space.
+            int port = occupied.previousClearBit(SATA_PORTS_PER_CONTROLLER - 1);
+            if (port < 0) {
+                port = occupied.nextClearBit(SATA_PORTS_PER_CONTROLLER);
+            }
+            occupied.set(port);
+            disk.setCdromAddress(new DiskDef.DriveAddress(port / SATA_PORTS_PER_CONTROLLER, 0, 0,
+                    port % SATA_PORTS_PER_CONTROLLER));
         }
     }
 
@@ -5028,6 +5092,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             iso.defISODisk(null, diskSeq, DiskDef.DiskType.FILE);
         }
 
+        int slot = diskSeq == null ? TemplateManager.CDROM_PRIMARY_DEVICE_SEQ : diskSeq;
+        if (iso.getDiskType() != null && updateExistingIsoMedia(conn, vmName, slot, iso.getDiskPath(), iso.getDiskType())) {
+            return null;
+        }
+
         final String result = attachOrDetachDevice(conn, true, vmName, iso.toString());
         if (result == null && !isAttach) {
             final List<DiskDef> disks = getDisks(conn, vmName);
@@ -5039,6 +5108,50 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             }
         }
         return result;
+    }
+
+    public synchronized boolean updateExistingIsoMedia(Connect conn, String vmName, int slot, String path, DiskDef.DiskType type)
+            throws LibvirtException, InternalErrorException {
+        Domain domain = getDomain(conn, vmName);
+        DiskDef existing;
+        try {
+            LibvirtDomainXMLParser parser = new LibvirtDomainXMLParser();
+            if (!parser.parseDomainXML(domain.getXMLDesc(0))) {
+                throw new InternalErrorException("Could not read the live CD-ROM configuration for " + vmName);
+            }
+            existing = findCdromSlot(parser.getDisks(), slot, vmName);
+            if (existing == null) {
+                return false;
+            }
+            DiskDef replacement = existing.withCdromMedia(path, path == null ? existing.getDiskType() : type);
+            domain.updateDeviceFlags(replacement.toString(), DOMAIN_AFFECT_LIVE);
+        } finally {
+            try {
+                domain.free();
+            } catch (LibvirtException e) {
+                LOGGER.trace("Could not free libvirt domain handle for {}", vmName, e);
+            }
+        }
+        if (path == null) {
+            cleanupDisk(existing);
+        }
+        return true;
+    }
+
+    private static DiskDef findCdromSlot(List<DiskDef> disks, int slot, String vmName) throws InternalErrorException {
+        String q35Target = q35CdromTarget(slot);
+        DiskDef existing = null;
+        for (DiskDef disk : disks) {
+            String label = disk.getDiskLabel();
+            if (disk.getDeviceType() == DiskDef.DeviceType.CDROM
+                    && ((q35Target != null && q35Target.equals(label)) || DiskDef.isLegacyCdromLabel(label, slot))) {
+                if (existing != null) {
+                    throw new InternalErrorException("Multiple CD-ROM devices match slot " + slot + " on " + vmName);
+                }
+                existing = disk;
+            }
+        }
+        return existing;
     }
 
     public synchronized String attachOrDetachDisk(final Connect conn,
@@ -5092,6 +5205,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                             null, devId, busT, DiskProtocol.GLUSTER, DiskDef.DiskFmtType.QCOW2);
                 } else if (attachingDisk.getFormat() == PhysicalDiskFormat.QCOW2) {
                     diskdef.defFileBasedDisk(attachingDisk.getPath(), devId, busT, DiskDef.DiskFmtType.QCOW2);
+                } else if (isFileBackedRawDisk(attachingDisk)) {
+                    diskdef.defFileBasedDisk(attachingDisk.getPath(), devId, busT, DiskDef.DiskFmtType.RAW);
                 } else if (attachingDisk.getFormat() == PhysicalDiskFormat.RAW) {
                     diskdef.defBlockBasedDisk(attachingDisk.getPath(), devId, busT);
                     if (attachingPool.getType() == StoragePoolType.Linstor) {
@@ -8062,31 +8177,35 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     Scp volume from remote host to local directory
      */
     public String copyVolume(String srcIp, String username, String password, String localDir, String remoteFile, String tmpPath, int timeoutInSecs) {
+        return copyVolume(srcIp, username, password, localDir, remoteFile, tmpPath, timeoutInSecs, 22, null);
+    }
+
+    public String copyVolume(String srcIp, String username, String password, String localDir, String remoteFile,
+            String tmpPath, int timeoutInSecs, int sshPort, String sourceHostKey) {
         String outputFile = UUID.randomUUID().toString();
+        String temporaryFile = Paths.get(tmpPath, outputFile).toString();
+        String quotedTemporaryFile = shellQuote(temporaryFile);
         try {
-            StringBuilder command = new StringBuilder("qemu-img convert -O qcow2 ");
-            command.append(remoteFile);
-            command.append(" " + tmpPath);
-            command.append(outputFile);
-            logger.debug(String.format("Converting remote disk file: %s, output file: %s%s (timeout: %d secs)", remoteFile, tmpPath, outputFile, timeoutInSecs));
-            SshHelper.sshExecute(srcIp, 22, username, null, password, command.toString(), timeoutInSecs * 1000);
-            logger.debug("Copying converted remote disk file " + outputFile + " to: " + localDir);
-            SshHelper.scpFrom(srcIp, 22, username, null, password, localDir, tmpPath + outputFile);
-            logger.debug("Successfully copied converted remote disk file to: " + localDir + "/" + outputFile);
+            String command = "umask 077; qemu-img convert -O qcow2 -- " + shellQuote(remoteFile) + " " + quotedTemporaryFile;
+            logger.debug("Converting remote disk file {} to {} (timeout: {} seconds)", remoteFile, temporaryFile, timeoutInSecs);
+            Pair<Boolean, String> conversion = SshHelper.sshExecute(srcIp, sshPort, username, null, password, command, timeoutInSecs * 1000, sourceHostKey);
+            if (!Boolean.TRUE.equals(conversion.first())) {
+                throw new CloudRuntimeException("Remote disk conversion failed: " + conversion.second());
+            }
+            SshHelper.scpFrom(srcIp, sshPort, username, null, password, localDir, quotedTemporaryFile, sourceHostKey);
             return outputFile;
         } catch (Exception e) {
+            FileUtils.deleteQuietly(new File(localDir, outputFile));
+            throw new CloudRuntimeException("Unable to copy remote KVM disk", e);
+        } finally {
             try {
-                String deleteRemoteConvertedFileCmd = String.format("rm -f %s%s", tmpPath, outputFile);
-                SshHelper.sshExecute(srcIp, 22, username, null, password, deleteRemoteConvertedFileCmd);
-            } catch (Exception ignored) {
+                Pair<Boolean, String> cleanup = SshHelper.sshExecute(srcIp, sshPort, username, null, password, "rm -f -- " + quotedTemporaryFile, 10000, sourceHostKey);
+                if (!Boolean.TRUE.equals(cleanup.first())) {
+                    logger.warn("Unable to remove the temporary remote KVM disk {} from {}", temporaryFile, srcIp);
+                }
+            } catch (Exception e) {
+                logger.warn("Unable to remove the temporary remote KVM disk {} from {}", temporaryFile, srcIp, e);
             }
-
-            try {
-                FileUtils.deleteQuietly(new File(localDir + "/" + outputFile));
-            } catch (Exception ignored) {
-            }
-
-            throw new RuntimeException(e);
         }
     }
 

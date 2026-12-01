@@ -53,7 +53,7 @@
             <template #content v-if="visibleFilter">
               <a-form
                 style="min-width: 170px"
-                :class="{ 'acl-list-search-form': isAclSearch || isVpnUserSearch, 'infra-search-form': isInfrastructureSearch, 'storage-standard-search-form': ['listTemplates', 'listIsos', 'listVolumes', 'listServiceOfferings', 'listDiskOfferings'].includes(apiName) || isGuestNetworkSearch || isVnfSearch || isEventSearch, 'guest-network-search-form': isGuestNetworkSearch || isVnfSearch || isEventSearch }"
+                :class="{ 'acl-list-search-form': isAclSearch || isVpnUserSearch, 'infra-search-form': isInfrastructureSearch, 'storage-standard-search-form': (['listTemplates', 'listIsos', 'listVolumes', 'listServiceOfferings', 'listDiskOfferings'].includes(apiName) && $route.meta?.name !== 'systemoffering') || isGuestNetworkSearch || isVnfSearch || isEventSearch, 'guest-network-search-form': isGuestNetworkSearch || isVnfSearch || isEventSearch }"
                 :ref="formRef"
                 :model="form"
                 :rules="rules"
@@ -165,7 +165,7 @@
                     v-else-if="field.type==='input'"
                     v-model:value="form[field.name]"
                     :id="isOauthSearch ? 'oauth-filter-' + field.name : isInfrastructureSearch ? infrastructureFilterId(field.name) : isZoneSearch ? 'zone-filter-' + field.name : isVpnUserSearch ? 'vpn-user-filter-' + field.name : undefined"
-                    :aria-label="isOauthSearch || isInfrastructureSearch || isZoneSearch || isEventSearch || isVpnUserSearch ? retrieveFieldLabel(field.name) : undefined" />
+                    :aria-label="apiName === 'listWebhooks' || isOauthSearch || isInfrastructureSearch || isZoneSearch || isEventSearch || isVpnUserSearch ? retrieveFieldLabel(field.name) : undefined" />
                   <div v-else-if="field.type==='tag'">
                     <a-input-group
                       type="text"
@@ -247,6 +247,7 @@
 <script>
 import { clusterFilterOptions } from '@/utils/clusterSearch'
 import { hostSearchLabels } from '@/utils/hostSearch'
+import { systemOfferingFilterTypes, systemOfferingStorageLabels } from '@/utils/systemOfferingTypes'
 import { roleStates, roleTypes } from '@/utils/roleSearch'
 import KubernetesIsoSearch from '@/components/view/KubernetesIsoSearch'
 import { ref, reactive, toRaw } from 'vue'
@@ -363,7 +364,14 @@ export default {
         this.initFormFieldData()
       }
     },
+    searchParams () {
+      if (this.apiName !== 'listWebhookDeliveries') return
+      this.searchQuery = this.searchParams.searchQuery || ''
+      this.updateIsFiltered()
+      if (this.visibleFilter) this.fillFormFieldValues()
+    },
     '$route' (to, from) {
+      if (this.apiName === 'listWebhookDeliveries') return
       this.searchQuery = ''
       if (to && to.query && 'q' in to.query) {
         this.searchQuery = to.query.q
@@ -383,6 +391,11 @@ export default {
     }
   },
   mounted () {
+    if (this.apiName === 'listWebhookDeliveries') {
+      this.searchQuery = this.searchParams.searchQuery || ''
+      this.updateIsFiltered()
+      return
+    }
     this.searchQuery = ''
     if (this.$route && this.$route.query && 'q' in this.$route.query) {
       this.searchQuery = this.$route.query.q
@@ -550,6 +563,8 @@ export default {
       return (this.isPrimaryStorageSearch ? 'primary-storage-filter-' : this.isClusterSearch ? 'cluster-filter-' : 'host-filter-') + key
     },
     retrieveFieldLabel (fieldName) {
+      if (this.apiName === 'listWebhooks' && fieldName === 'id') return 'UUID'
+      if (this.apiName === 'listWebhooks' && fieldName === 'name') return this.$t('label.webhook.search.exact')
       if (this.apiName === 'listExtensions') return this.$t(fieldName === 'id' ? 'label.extension.uuid' : 'label.extension.name.exact')
       if (this.apiName === 'listBackups' && fieldName === 'virtualmachineid') return this.$t('label.virtualmachinename')
       if ((this.isClusterSearch || this.isPrimaryStorageSearch) && fieldName === 'storageaccessgroup') return this.$t('label.storageaccessgroups')
@@ -648,7 +663,7 @@ export default {
           return true
         }
         if (['zoneid', 'domainid', 'imagestoreid', 'storageid', 'state', 'account', 'hypervisor', 'level',
-          'clusterid', 'podid', 'groupid', 'entitytype', 'accounttype', 'systemvmtype', 'scope', 'provider',
+          'clusterid', 'podid', 'groupid', 'entitytype', 'accounttype', 'systemvmtype', 'storagetype', 'scope', 'provider',
           'type', 'scope', 'managementserverid', 'serviceofferingid',
           'diskofferingid', 'networkid', 'usagetype', 'restartrequired', 'gpuenabled',
           'displaynetwork', 'forvpc', 'guestiptype', 'usersource', 'arch', 'oscategoryid', 'templatetype', 'gpucardid', 'vgpuprofileid',
@@ -701,6 +716,8 @@ export default {
         this.fields.filter(field => field.name === 'quiescevm').forEach(field => { field.opts = [{ id: 'true', name: 'label.yes' }, { id: 'false', name: 'label.no' }] })
         this.fields.filter(field => field.name === 'intervaltype').forEach(field => { field.opts = ['HOURLY', 'DAILY', 'WEEKLY', 'MONTHLY'].map(id => ({ id, name: 'label.' + id.toLowerCase() })) })
       }
+      const storageType = this.fields.find(field => field.name === 'storagetype')
+      if (storageType) storageType.opts = Array.from(systemOfferingStorageLabels, ([id, name]) => ({ id, name }))
       if (this.isZoneSearch) {
         const field = this.fields.find(field => field.name === 'networktype')
         if (field) field.opts = ['Basic', 'Advanced'].map(id => ({ id, name: id }))
@@ -1563,6 +1580,7 @@ export default {
       if (this.$route.meta.params) {
         Object.assign(this.fieldValues, this.$route.meta.params)
       }
+      if (this.apiName === 'listWebhookDeliveries') this.fieldValues = { ...this.searchParams }
       this.fields.forEach(field => {
         const value = this.fieldValues[field.name]
         this.form[field.name] = field.type === 'boolean'
@@ -1906,6 +1924,9 @@ export default {
       return types
     },
     fetchSystemVmTypes () {
+      if (this.$route.meta?.name === 'systemoffering') {
+        return Array.from(systemOfferingFilterTypes, ([id, name]) => ({ id, name }))
+      }
       const types = []
       if (this.apiName.indexOf('listSystemVms') > -1) {
         types.push({
@@ -2484,7 +2505,7 @@ export default {
           this.$emit('search', { roleFilters: this.paramsFilter })
           return
         }
-        if (this.apiName === 'listExtensions' || this.isInfrastructureSearch || this.isZoneSearch || this.isDnsZoneSearch || this.isDnsServerSearch || this.isAccountSearch || this.isEventSearch || this.isVpnCustomerGatewaySearch || this.isGuestVlanSearch || this.isIpv4SubnetSearch) this.visibleFilter = false
+        if (['listExtensions', 'listWebhooks'].includes(this.apiName) || this.isInfrastructureSearch || this.isZoneSearch || this.isDnsZoneSearch || this.isDnsServerSearch || this.isAccountSearch || this.isEventSearch || this.isVpnCustomerGatewaySearch || this.isGuestVlanSearch || this.isIpv4SubnetSearch) this.visibleFilter = false
         if (this.isVpnCustomerGatewaySearch && this.paramsFilter.id) this.paramsFilter.id = this.paramsFilter.id.trim()
         if (this.isVnfSearch) {
           if (this.searchQuery) this.paramsFilter.keyword = this.paramsFilter.q = this.searchQuery.trim()

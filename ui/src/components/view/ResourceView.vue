@@ -16,11 +16,12 @@
 // under the License.
 
 <template>
-  <resource-layout :wide="wideLayout" :class="{ 'event-resource': isEventDetailRoute($route), 'dns-zone-resource': $route.meta?.name === 'dnszone', 'kms-resource': kmsDetailRoute($route), 's2s-gateway-resource': $route.meta?.name === 's2svpn', 'autoscale-resource': $route.meta?.name === 'autoscalevmgroup', 'affinity-resource': $route.meta?.name === 'affinitygroup', 'kubernetes-iso-resource': $route.meta?.name === 'kubernetesiso', 'template-resource': ['template', 'iso', 'kubernetesiso'].includes($route.meta?.name), 'acl-resource': $route.meta?.name === 'acllist', 'project-resource': isProjectDetailRoute($route) }">
+  <resource-layout :wide="wideLayout" :viewport-scroll="viewportScroll" :class="{ 'event-resource': isEventDetailRoute($route), 'dns-zone-resource': $route.meta?.name === 'dnszone', 'kms-resource': kmsDetailRoute($route), 's2s-gateway-resource': $route.meta?.name === 's2svpn', 'autoscale-resource': $route.meta?.name === 'autoscalevmgroup', 'affinity-resource': $route.meta?.name === 'affinitygroup', 'kubernetes-iso-resource': $route.meta?.name === 'kubernetesiso', 'template-resource': ['template', 'iso', 'kubernetesiso'].includes($route.meta?.name), 'acl-resource': $route.meta?.name === 'acllist', 'project-resource': isProjectDetailRoute($route), 'system-offering-resource': isSystemOffering }">
     <template #left>
       <slot name="info-card">
         <info-card
           :resource="resource"
+          :viewport-scroll="viewportScroll"
           :template-observation="templateZoneObservation"
           @show-template-zones="onTabChange('zones')"
           :loading="loading && !(quietRefresh && resource.id && resource.id === $route.params?.id)"
@@ -54,20 +55,24 @@
           closable
           :message="$t('message.guest.feature.' + conditionalTabNotice)"
           @close="conditionalTabNotice = ''" />
-        <keep-alive v-if="tabs.length === 1 && !isNetworkTabs && !['snapshotpolicy', 's2svpn'].includes($route.meta?.name)">
+        <div
+          v-if="tabs.length === 1 && !isNetworkTabs && !['snapshotpolicy', 's2svpn'].includes($route.meta?.name)"
+          :class="{ 'workspace-panel': viewportScroll && !hasOwnTabs, 'workspace-fill': viewportScroll && hasOwnTabs }"
+          v-scroll-activity="viewportScroll && !hasOwnTabs && { label: $t('label.details'), scope: resource.id }">
           <component
             :is="tabs[0].component"
             :key="tabs[0].name"
             :resource="tabResource(tabs[0])"
             :loading="loading"
             :tab="tabs[0].name"
-            v-bind="$route.meta?.name === 'kubernetesiso' && ['details','zones'].includes(tabs[0].name) ? { observation: kubernetesIsoObservation } : {}"
+            v-bind="hasOwnTabs ? { viewportScroll } : $route.meta?.name === 'kubernetesiso' && ['details','zones'].includes(tabs[0].name) ? { observation: kubernetesIsoObservation } : {}"
             v-on="tabListeners(tabs[0])" />
-        </keep-alive>
+        </div>
         <a-tabs
           v-else
-          :class="{'s2s-gateway-tabs': $route.meta?.name === 's2svpn', 'template-main-tabs':['template','iso','kubernetesiso'].includes($route.meta?.name), 'project-tabs': isProjectDetailRoute($route), 'infrastructure-tabs': ['cluster', 'storagepool', 'imagestore'].includes($route.meta?.name)}"
-          :style="{ width: '100%', marginTop: resourceTabPosition === 'top' ? '-12px' : '0' }"
+          v-scroll-activity="viewportScroll && { selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
+          :class="{'workspace-tabset': viewportScroll, 'resource-detail-tabset': !isSystemOffering, 's2s-gateway-tabs': $route.meta?.name === 's2svpn', 'template-main-tabs':['template','iso','kubernetesiso'].includes($route.meta?.name), 'project-tabs': isProjectDetailRoute($route), 'infrastructure-tabs': ['cluster', 'storagepool', 'imagestore'].includes($route.meta?.name), 'system-offering-tabs': isSystemOffering}"
+          style="width: 100%"
           :tabPosition="resourceTabPosition"
           :animated="false"
           :activeKey="activeTab"
@@ -77,16 +82,14 @@
               :key="tab.name"
               :tab="$t('label.' + tabName(tab))"
               v-if="showTab(tab)">
-              <keep-alive>
-                <component
-                  :is="tab.component"
-                  :key="tabInstanceKey(tab)"
-                  :resource="tabResource(tab)"
-                  :loading="loading && !(quietRefresh && tab.name === 'details' && resource.id && resource.id === $route.params?.id)"
-                  :tab="['runtimebundle', 's2svpnconn'].includes($route.meta?.name) ? tab.name : activeTab"
-                  v-bind="tabProperties(tab)"
-                  v-on="tabListeners(tab, true)" />
-              </keep-alive>
+              <component
+                :is="tab.component"
+                :key="tabInstanceKey(tab)"
+                :resource="tabResource(tab)"
+                :loading="loading && !(quietRefresh && tab.name === 'details' && resource.id && resource.id === $route.params?.id)"
+                :tab="['runtimebundle', 's2svpnconn'].includes($route.meta?.name) ? tab.name : activeTab"
+                v-bind="tabProperties(tab)"
+                v-on="tabListeners(tab, true)" />
             </a-tab-pane>
           </template>
         </a-tabs>
@@ -97,6 +100,7 @@
 
 <script>
 import '@/style/components/view/template-tabs.less'
+import scrollActivity, { tabScrollSelector } from '@/utils/scrollActivity'
 import { isProjectDetailRoute, projectRouteHistory } from '@/utils/projectSearch'
 import { isAccountDetailRoute, accountRouteHistory } from '@/utils/accountSearch'
 import { isRoleDetailRoute, roleRouteHistory } from '@/utils/roleSearch'
@@ -121,6 +125,7 @@ import { loadHostBackupIntegrationProviders } from '@/utils/hostBackupIntegratio
 
 export default {
   name: 'ResourceView',
+  directives: { scrollActivity },
   components: {
     InfoCard,
     KubernetesIsoSummary,
@@ -133,6 +138,7 @@ export default {
   mixins: [mixinDevice],
   props: {
     quietRefresh: { type: Boolean, default: false },
+    viewportScroll: { type: Boolean, default: false },
     readyForActions: { type: Boolean, default: true },
     readPending: { type: Boolean, default: false },
     readFailed: { type: Boolean, default: false },
@@ -165,7 +171,7 @@ export default {
       default: ''
     }
   },
-  provide () { return { resourceActionReady: () => this.readyForActions, resourceReadPending: () => this.readPending || this.loading, resourceReadFailed: () => this.readFailed, resourceActiveTab: () => this.activeTab } },
+  provide () { return { resourceActionReady: () => this.readyForActions, resourceReadPending: () => this.readPending || this.loading, resourceReadFailed: () => this.readFailed, resourceActiveTab: () => this.activeTab, resourceViewportEnabled: () => this.viewportScroll } },
   data () {
     return {
       activeTab: '',
@@ -181,6 +187,9 @@ export default {
     }
   },
   computed: {
+    tabScrollSelector () { return tabScrollSelector },
+    hasOwnTabs () { return ['vm', 'vnfapp', 'kubernetes', 'vpc', 'sharedfs', 'vmgroup'].includes(this.$route.meta?.name) },
+    isSystemOffering () { return this.$route.meta?.name === 'systemoffering' },
     kubernetesIsoContext () { return this.$route.meta?.name === 'kubernetesiso' ? kubernetesIsoDetailContext(this.$route, this.resource, this.$store.getters, this.$store.state?.user?.token) : '' },
     templateTabsReady () { return this.$route.meta?.name === 'template' && !!this.resource.id && (!this.$route.params?.id || this.$route.params.id === this.resource.id) },
     templateTabScope () { return this.$route.meta?.name === 'template' ? JSON.stringify([this.templateContext, this.resource.templatetype, Object.keys(this.$store.getters.apis || {}).sort()]) : '' },
@@ -390,7 +399,7 @@ export default {
         this.$emit('onTabChange', key)
         return
       }
-      if (networkTabRoute(this.$route) || ['zone', 'physicalnetwork', 'kubernetesiso', 'template', 'iso', 'ssh', 'userdata', 'cniconfiguration', 'affinitygroup', 'volume', 'computeoffering', 'diskoffering', 'vpcoffering', 'privategw', 's2svpn', 's2svpnconn', 'vpncustomergateway', 'guestvlans', 'dnszone', 'extension', 'customaction'].includes(this.$route.meta?.name)) {
+      if (networkTabRoute(this.$route) || ['webhook', 'zone', 'physicalnetwork', 'kubernetesiso', 'template', 'iso', 'ssh', 'userdata', 'cniconfiguration', 'affinitygroup', 'volume', 'computeoffering', 'diskoffering', 'vpcoffering', 'privategw', 's2svpn', 's2svpnconn', 'vpncustomergateway', 'guestvlans', 'dnszone', 'extension', 'customaction'].includes(this.$route.meta?.name)) {
         this.$router.push({ path: this.$route.path, query })
         this.$emit('onTabChange', key)
         return
@@ -433,7 +442,9 @@ export default {
       }
     },
     setActiveTab () {
-      const requestedTab = this.$route.query.tab || this.historyTab
+      const limitScope = ['project', 'account', 'domain'].includes(this.$route.meta?.name)
+      const originalTab = this.$route.query.tab || this.historyTab
+      const requestedTab = limitScope && originalTab === 'limits' ? 'limits.configure' : originalTab
       const network = networkTabRoute(this.$route)
       const available = network ? uniqueTabs(this.tabs).filter(tab => !this.networkTabsReady || this.showTab(tab)) : kmsDetailRoute(this.$route) || ['host', 'kubernetesiso', 'template', 'ssh', 'userdata', 'cniconfiguration', 'affinitygroup', 'volume', 'computeoffering', 'diskoffering', 'vpcoffering', 'privategw', 's2svpn', 's2svpnconn', 'vpncustomergateway', 'guestvlans', 'dnszone'].includes(this.$route.meta?.name) ? this.tabs.filter(tab => this.showTab(tab)) : this.tabs
       const selected = network ? selectedNetworkTab(available, requestedTab) : available.find(tab => tab.name === requestedTab) || available[0]
@@ -444,7 +455,7 @@ export default {
       // canonicalize its URL.
       const routeTabs = this.$route.meta?.tabs
       const ownsRouteTabs = (this.$route.meta?.name === 'publicip' || !routeTabs) || (routeTabs.length === this.tabs.length && routeTabs.every((tab, index) => tab.name === this.tabs[index].name))
-      if (ownsRouteTabs && ((this.$route.meta?.name === 'host' && this.hostBackupLoaded) || (network && this.networkTabsReady) || this.templateTabsReady || this.guestVlanTabScope || this.dnsZoneTabScope || kmsDetailRoute(this.$route) || ['kubernetesiso', 'userdata', 'cniconfiguration', 'volume', 'computeoffering', 'diskoffering', 'vpcoffering', 'privategw', 's2svpn', 's2svpnconn', 'vpncustomergateway'].includes(this.$route.meta?.name)) && this.$route.query.tab && selected && requestedTab !== selected.name) {
+      if (ownsRouteTabs && ((this.$route.meta?.name === 'host' && this.hostBackupLoaded) || (limitScope && originalTab === 'limits') || (network && this.networkTabsReady) || this.templateTabsReady || this.guestVlanTabScope || this.dnsZoneTabScope || kmsDetailRoute(this.$route) || ['kubernetesiso', 'userdata', 'cniconfiguration', 'volume', 'computeoffering', 'diskoffering', 'vpcoffering', 'privategw', 's2svpn', 's2svpnconn', 'vpncustomergateway'].includes(this.$route.meta?.name)) && this.$route.query.tab && selected && originalTab !== selected.name) {
         if (this.$route.meta?.name === 'guestnetwork' && conditionalGuestTab(requestedTab)) {
           this.conditionalTabNotice = guestFeatureStatus(requestedTab, this.resource, this.$store.getters)
         } else if (this.$route.meta?.name === 'guestnetwork' && this.resource.type === 'L2' &&
@@ -472,6 +483,15 @@ export default {
 .s2s-gateway-resource :deep(.s2s-gateway-tabs) { margin-top: 22px !important; }
 .s2s-gateway-resource :deep(.s2s-gateway-tabs.ant-tabs-left > .ant-tabs-nav) { min-width: 100px; }
 .gateway-summary-peer { margin-top: 12px; overflow-wrap: anywhere; }
+
+/* Match the initial spacing and navigation rail in VM InstanceTab. */
+.system-offering-tabs { margin-top: 22px; }
+.system-offering-tabs.ant-tabs-left > :deep(.ant-tabs-nav) { min-inline-size: 100px; }
+.system-offering-tabs > :deep(.ant-tabs-content-holder),
+.system-offering-tabs :deep(.ant-tabs-tabpane) { min-width: 0; }
+.system-offering-resource :deep(.ant-list-item) { padding-block: 12px; }
+.system-offering-resource :deep(.resource-details__name > :last-child) { min-width: 0; }
+.system-offering-resource :deep(.resource-details__name .name) { word-break: normal; overflow-wrap: anywhere; }
 .guest-feature-notice {
   margin-bottom: 16px;
 }

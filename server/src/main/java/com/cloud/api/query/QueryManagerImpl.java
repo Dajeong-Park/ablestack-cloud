@@ -330,6 +330,7 @@ import com.cloud.storage.StoragePoolTagVO;
 import com.cloud.storage.VMTemplateStoragePoolVO;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.BucketDao;
@@ -551,6 +552,8 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
     @Inject
     PrimaryDataStoreDao storagePoolDao;
+    @Inject
+    VolumeApiService volumeApiService;
 
     @Inject
     StoragePoolDetailsDao _storagePoolDetailsDao;
@@ -4350,17 +4353,6 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         return new Ternary<>(idsArray, uniquePairs.second(), requiredTagsArray);
     }
 
-    private void useStorageType(SearchCriteria<?> sc, String storageType) {
-        if (storageType != null) {
-            if (storageType.equalsIgnoreCase(ServiceOffering.StorageType.local.toString())) {
-                sc.addAnd("useLocalStorage", Op.EQ, true);
-
-            } else if (storageType.equalsIgnoreCase(ServiceOffering.StorageType.shared.toString())) {
-                sc.addAnd("useLocalStorage", Op.EQ, false);
-            }
-        }
-    }
-
     private List<Long> findRelatedDomainIds(Domain domain, boolean isRecursive) {
         List<Long> domainIds = new ArrayList<>(_domainDao.getDomainParentIds(domain.getId()));
         if (isRecursive) {
@@ -4414,6 +4406,29 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         return new Pair<>(srvOfferings, count);
     }
 
+    private List<Long> findRbdCompatibleRootDiskOfferings(Account caller, Long poolId, Long zoneId) {
+        if (!accountMgr.isRootAdmin(caller.getId())) {
+            throw new PermissionDeniedException("Only root admins can list compute offerings by Ceph RBD pool");
+        }
+        StoragePoolVO pool = storagePoolDao.findById(poolId);
+        if (pool == null || pool.getPoolType() != Storage.StoragePoolType.RBD || pool.getStatus() != StoragePoolStatus.Up
+                || (zoneId != null && pool.getDataCenterId() != zoneId)
+                || (!ScopeType.CLUSTER.equals(pool.getScope()) && !ScopeType.ZONE.equals(pool.getScope()))) {
+            throw new InvalidParameterValueException("Select an available Ceph RBD pool in the selected zone.");
+        }
+        SearchBuilder<DiskOfferingVO> diskOfferings = _diskOfferingDao.createSearchBuilder();
+        diskOfferings.and("state", diskOfferings.entity().getState(), Op.EQ);
+        diskOfferings.and("local", diskOfferings.entity().isUseLocalStorage(), Op.EQ);
+        SearchCriteria<DiskOfferingVO> criteria = diskOfferings.create();
+        criteria.setParameters("state", DiskOffering.State.Active);
+        criteria.setParameters("local", false);
+        return _diskOfferingDao.search(criteria, null).stream()
+                .filter(offering -> !Boolean.TRUE.equals(offering.getEncrypt()))
+                .filter(offering -> volumeApiService.doesStoragePoolSupportDiskOffering(pool, offering))
+                .map(DiskOfferingVO::getId)
+                .collect(Collectors.toList());
+    }
+
     private Pair<List<Long>, Integer> searchForServiceOfferingIdsAndCount(ListServiceOfferingsCmd cmd) {
         // Note
         // The filteredOfferings method for offerings is being modified in accordance with
@@ -4443,11 +4458,18 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         Integer cpuSpeed = cmd.getCpuSpeed();
         Boolean encryptRoot = cmd.getEncryptRoot();
         String storageType = cmd.getStorageType();
+        boolean filterStorageType = ServiceOffering.StorageType.local.name().equalsIgnoreCase(storageType)
+                || ServiceOffering.StorageType.shared.name().equalsIgnoreCase(storageType);
         ServiceOffering.State state = cmd.getState();
         final Long templateId = cmd.getTemplateId();
         Boolean kvdoEnable = cmd.getKvdoEnable();
         final Long vgpuProfileId = cmd.getVgpuProfileId();
         final Boolean gpuEnabled = cmd.getGpuEnabled();
+        List<Long> compatibleRootOfferings = cmd.getStoragePoolId() == null ? null
+                : findRbdCompatibleRootDiskOfferings(caller, cmd.getStoragePoolId(), zoneId);
+        if (compatibleRootOfferings != null && compatibleRootOfferings.isEmpty()) {
+            return new Pair<>(new ArrayList<>(), 0);
+        }
 
         final Account owner = accountMgr.finalizeOwner(caller, accountName, domainId, projectId);
 
@@ -4478,10 +4500,15 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         }
 
         Filter searchFilter = new Filter(ServiceOfferingVO.class, "sortKey", SortKeyAscending.value(), cmd.getStartIndex(), cmd.getPageSizeVal());
-        // searchFilter.addOrderBy(ServiceOfferingVO.class, "id", true);
+        if (Boolean.TRUE.equals(isSystem)) {
+            searchFilter.addOrderBy(ServiceOfferingVO.class, "id", true);
+        }
 
         SearchBuilder<ServiceOfferingVO> serviceOfferingSearch = _srvOfferingDao.createSearchBuilder();
         serviceOfferingSearch.select(null, Func.DISTINCT, serviceOfferingSearch.entity().getId()); // select distinct
+        if (compatibleRootOfferings != null) {
+            serviceOfferingSearch.and("compatibleRootOffering", serviceOfferingSearch.entity().getDiskOfferingId(), Op.IN);
+        }
 
         if (state != null) {
             serviceOfferingSearch.and("state", serviceOfferingSearch.entity().getState(), Op.EQ);
@@ -4634,6 +4661,13 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             zone = _dcJoinDao.findById(zoneId);
         }
 
+        if (filterStorageType) {
+            SearchBuilder<DiskOfferingVO> storageTypeSearch = _diskOfferingDao.createSearchBuilder();
+            storageTypeSearch.and("useLocalStorage", storageTypeSearch.entity().isUseLocalStorage(), SearchCriteria.Op.EQ);
+            serviceOfferingSearch.join("storageTypeSearch", storageTypeSearch, serviceOfferingSearch.entity().getDiskOfferingId(),
+                    storageTypeSearch.entity().getId(), JoinBuilder.JoinType.INNER);
+        }
+
         if (encryptRoot != null || vmId != null || (zone != null && DataCenter.Type.Edge.equals(zone.getType())) || kvdoEnable != null) {
             SearchBuilder<DiskOfferingVO> diskOfferingSearch = _diskOfferingDao.createSearchBuilder();
             diskOfferingSearch.and("useLocalStorage", diskOfferingSearch.entity().isUseLocalStorage(), SearchCriteria.Op.EQ);
@@ -4781,6 +4815,9 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         }
 
         SearchCriteria<ServiceOfferingVO> sc = serviceOfferingSearch.create();
+        if (compatibleRootOfferings != null) {
+            sc.setParameters("compatibleRootOffering", compatibleRootOfferings.toArray());
+        }
         if (state != null) {
             sc.setParameters("state", state);
         }
@@ -4873,7 +4910,9 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
             sc.setParameters("svmType", vmTypeStr);
         }
 
-        useStorageType(sc, storageType);
+        if (filterStorageType) {
+            sc.setJoinParameters("storageTypeSearch", "useLocalStorage", ServiceOffering.StorageType.local.name().equalsIgnoreCase(storageType));
+        }
 
         if (zoneId != null) {
             sc.setJoinParameters("ZoneDetailSearch", "zoneId", zoneId);

@@ -24,6 +24,7 @@ import org.apache.cloudstack.api.BaseListProjectAndAccountResourcesCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.ServiceOfferingResponse;
+import org.apache.cloudstack.api.response.StoragePoolResponse;
 import org.apache.cloudstack.api.response.TemplateResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
 import org.apache.cloudstack.api.response.VgpuProfileResponse;
@@ -99,6 +100,10 @@ public class ListServiceOfferingsCmd extends BaseListProjectAndAccountResourcesC
             since = "4.19")
     private String storageType;
 
+    @Parameter(name = ApiConstants.STORAGE_ID, type = CommandType.UUID, entityType = StoragePoolResponse.class,
+            description = "Filter for compute offerings compatible with adopting a RAW root disk from the selected Ceph RBD pool")
+    private Long storagePoolId;
+
     @Parameter(name = ApiConstants.STATE, type = CommandType.STRING,
                description = "Filter by state of the service offering. Defaults to 'Active'. If set to 'all' shows both Active & Inactive offerings.",
                since = "4.19")
@@ -173,6 +178,10 @@ public class ListServiceOfferingsCmd extends BaseListProjectAndAccountResourcesC
 
     public String getStorageType() {
         return storageType;
+    }
+
+    public Long getStoragePoolId() {
+        return storagePoolId;
     }
 
     public State getState() {

@@ -146,6 +146,9 @@
     <bean id="alertManagerImpl" class="com.cloud.alert.AlertManagerImpl" />
 
     <bean id="vmCloneBatchManager" class="com.cloud.vm.VmCloneBatchManager" />
+    <bean id="importWorkspaceHistory" class="org.apache.cloudstack.vm.ImportWorkspaceHistory" />
+    <bean id="importWorkspaceOperations" class="org.apache.cloudstack.vm.ImportWorkspaceOperations" />
+    <bean id="migrationSourceProfiles" class="org.apache.cloudstack.vm.MigrationSourceProfiles" />
     <bean id="autoScaleCreationRequestManager" class="com.cloud.network.as.AutoScaleCreationRequestManager" />
 
     <bean id="autoScaleManagerImpl" class="com.cloud.network.as.AutoScaleManagerImpl" />
@@ -319,6 +322,8 @@
     <bean id="lBHealthCheckManagerImpl" class="com.cloud.network.lb.LBHealthCheckManagerImpl" />
 
     <bean id="volumeAllocationManager" class="com.cloud.storage.VolumeAllocationManagerImpl" />
+    <bean id="migrationGuestConfigurationManager" class="com.cloud.storage.MigrationGuestConfigurationManagerImpl" />
+    <bean id="migrationDiskControllerManager" class="com.cloud.storage.MigrationDiskControllerManagerImpl" />
 
     <bean id="volumeApiServiceImpl" class="com.cloud.storage.VolumeApiServiceImpl">
         <property name="storagePoolAllocators"

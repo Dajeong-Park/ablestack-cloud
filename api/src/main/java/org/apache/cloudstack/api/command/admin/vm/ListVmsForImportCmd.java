@@ -25,6 +25,8 @@ import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.user.Account;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
+import org.apache.cloudstack.api.MigrationSourceCredentialRequest;
+import org.apache.cloudstack.vm.MigrationSourceCredential;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.BaseListCmd;
 import org.apache.cloudstack.api.Parameter;
@@ -50,7 +52,39 @@ import javax.inject.Inject;
         responseHasSensitiveInfo = true,
         authorized = {RoleType.Admin},
         since = "4.19.0")
-public class ListVmsForImportCmd extends BaseListCmd {
+public class ListVmsForImportCmd extends BaseListCmd implements MigrationSourceCredentialRequest {
+
+    @Parameter(name = "sourcecredentialid", type = CommandType.STRING, description = "Saved migration source credential ID")
+    private String sourceCredentialId;
+    @Parameter(name = "sourcecredentialrevision", type = CommandType.LONG, description = "Credential revision used to read the original inventory")
+    private Long sourceCredentialRevision;
+    private transient MigrationSourceCredential sourceCredential;
+
+    @Override
+    public String getSourceCredentialId() { return sourceCredentialId; }
+    @Override
+    public Long getSourceCredentialRevision() { return sourceCredentialRevision; }
+    public MigrationSourceCredential getBoundSourceCredential() { return sourceCredential; }
+
+    @Override
+    public boolean hasInlineSourceConnection() {
+        return host != null || vcenter != null || username != null || password != null || existingVcenterId != null || Boolean.TRUE.equals(insecure);
+    }
+
+    @Override
+    public String getCredentialProvider() {
+        String kind = getSourceProvider();
+        String type = getHypervisor();
+        if ("vmware".equalsIgnoreCase(kind) || "vmware".equalsIgnoreCase(type)) return "vmware";
+        if ("nutanix".equalsIgnoreCase(kind) || "nutanix".equalsIgnoreCase(type) || "ahv".equalsIgnoreCase(type)) return "nutanix";
+        return "kvm".equalsIgnoreCase(type) ? "kvm" : null;
+    }
+
+    @Override
+    public void bindSourceCredential(MigrationSourceCredential credential) {
+        this.sourceCredential = credential;
+    }
+
 
     @Inject
     public VmImportService vmImportService;
@@ -138,14 +172,23 @@ public class ListVmsForImportCmd extends BaseListCmd {
     }
 
     public String getUsername() {
+        if (sourceCredential != null) {
+            return sourceCredential.getUsername();
+        }
         return username;
     }
 
     public String getPassword() {
+        if (sourceCredential != null) {
+            return sourceCredential.getPassword();
+        }
         return password;
     }
 
     public String getHost() {
+        if (sourceCredential != null) {
+            return sourceCredential.getEndpoint();
+        }
         return host;
     }
 
@@ -162,10 +205,16 @@ public class ListVmsForImportCmd extends BaseListCmd {
     }
 
     public String getVcenter() {
+        if (sourceCredential != null) {
+            return sourceCredential.getEndpoint();
+        }
         return vcenter;
     }
 
     public String getDatacenterName() {
+        if (sourceCredential != null && datacenterName == null) {
+            return sourceCredential.getDatacenter();
+        }
         return datacenterName;
     }
 
@@ -178,10 +227,12 @@ public class ListVmsForImportCmd extends BaseListCmd {
     }
 
     public String getSourceApi() {
+        if (getBoundSourceCredential() != null && "nutanix".equals(getCredentialProvider())) return "v3";
         return sourceApi;
     }
 
     public boolean isInsecure() {
+        if (getBoundSourceCredential() != null) return getBoundSourceCredential().isInsecure();
         return Boolean.TRUE.equals(insecure);
     }
 

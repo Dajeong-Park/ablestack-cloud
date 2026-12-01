@@ -22,6 +22,7 @@ import com.cloud.user.Account;
 import org.apache.cloudstack.api.command.admin.vm.ExecuteImportVMTaskActionCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTaskEventsCmd;
 import org.apache.cloudstack.api.command.admin.vm.ListImportVMTasksCmd;
+import org.apache.cloudstack.api.command.admin.vm.ListImportWorkspaceTasksCmd;
 import org.apache.cloudstack.api.response.ImportVMTaskEventResponse;
 import org.apache.cloudstack.api.response.ImportVMTaskResponse;
 import org.apache.cloudstack.api.response.ListResponse;
@@ -31,6 +32,8 @@ import java.util.Map;
 public interface ImportVmTasksManager {
 
     ListResponse<ImportVMTaskResponse> listImportVMTasks(ListImportVMTasksCmd cmd);
+
+    ListResponse<ImportVMTaskResponse> listImportWorkspaceTasks(ListImportWorkspaceTasksCmd cmd);
 
     ListResponse<ImportVMTaskEventResponse> listImportVMTaskEvents(ListImportVMTaskEventsCmd cmd);
 
