@@ -194,7 +194,8 @@ public final class MigrationDiskControllerGuard {
         List<JsonObject> mapped = new ArrayList<>();
         if (parsed.isJsonObject()) parsed.getAsJsonObject().entrySet().forEach(e -> mapped.add(e.getValue().getAsJsonObject()));
         else parsed.getAsJsonArray().forEach(e -> mapped.add(e.getAsJsonObject()));
-        var matches = mapped.stream().filter(v -> v.has("device") && real.equals(v.get("device").getAsString())).toList();
+        var matches = mapped.stream().filter(v -> v.has("device") && real.equals(v.get("device").getAsString()))
+                .collect(java.util.stream.Collectors.toList());
         if (matches.size() != 1) throw new CloudRuntimeException("DISK_CONTROLLER_KRBD_MAPPING_MISSING");
         var value = matches.get(0);
         if (!expected.equals(value.get("pool").getAsString() + "/" + value.get("name").getAsString())
