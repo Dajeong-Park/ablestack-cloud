@@ -4434,11 +4434,25 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Mockito.verifyNoInteractions(drRunDao, drSyncCycleDao);
 
         point.setRequestedMode("FULL_SEED");
+        status.setSchedulerSessionUuid(plan.getUuid());
+        status.setSchedulerLeaseEpoch(3L);
+        DrSyncCycleVO previousRunCycle = new DrSyncCycleVO(plan.getId(), "previous-run", 14L);
+        previousRunCycle.setRunId(run.getId() - 1L);
+        previousRunCycle.setCycleToken(token);
+        previousRunCycle.setState("SUPERSEDED");
+        Mockito.when(drPlanDao.acquireInLockTable(plan.getId(), 10)).thenReturn(plan);
+        Mockito.when(drSyncCycleDao.findByPlanCycleToken(plan.getId(), token)).thenReturn(previousRunCycle);
+        Mockito.when(drSyncCycleDao.findByPlanSchedulerCycle(plan.getId(), plan.getUuid(), 3L, token))
+                .thenReturn(previousRunCycle);
+
         adapter.bindAcceptedCycleFromLateTerminalCheckpoint(plan, run, status, runtime);
         ArgumentCaptor<DrSyncCycleVO> cycleCaptor = ArgumentCaptor.forClass(DrSyncCycleVO.class);
         Mockito.verify(drSyncCycleDao).persist(cycleCaptor.capture());
         DrSyncCycleVO recovered = cycleCaptor.getValue();
         Assert.assertEquals(durable, recovered.getTargetDurableAt());
+        Assert.assertNull(recovered.getSchedulerSessionUuid());
+        Assert.assertEquals("SUPERSEDED", previousRunCycle.getState());
+        Mockito.verify(drPlanDao).releaseFromLockTable(plan.getId());
         Assert.assertEquals(Long.valueOf(run.getId()), recovered.getRunId());
         Assert.assertEquals(Long.valueOf(2L), run.getAcceptedCycleSequence());
         Assert.assertEquals(token, run.getAcceptedCycleToken());
