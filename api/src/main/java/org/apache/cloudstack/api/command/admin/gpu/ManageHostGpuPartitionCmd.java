@@ -64,6 +64,10 @@ public class ManageHostGpuPartitionCmd extends BaseAsyncCmd {
 
     @Override
     public String getEventType() {
+        return eventType(operation);
+    }
+
+    public static String eventType(String operation) {
         if ("prepare".equals(operation)) {
             return EventTypes.EVENT_GPU_DEVICE_EDIT;
         }

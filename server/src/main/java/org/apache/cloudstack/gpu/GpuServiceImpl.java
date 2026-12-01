@@ -19,6 +19,8 @@ package org.apache.cloudstack.gpu;
 import com.cloud.agent.api.VgpuTypesInfo;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.event.ActionEvent;
+import com.cloud.event.ActionEventUtils;
+import com.cloud.event.EventVO;
 import com.cloud.event.EventTypes;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.gpu.GpuCardVO;
@@ -49,6 +51,7 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
+import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.command.admin.gpu.CreateGpuCardCmd;
@@ -71,6 +74,7 @@ import org.apache.cloudstack.api.response.GpuCardResponse;
 import org.apache.cloudstack.api.response.GpuDeviceResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.VgpuProfileResponse;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.commons.collections.CollectionUtils;
@@ -173,19 +177,40 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     public void manageHostGpuPartition(long hostId, String operation, String busAddress, String type, String profile,
             Integer count, String requestId, boolean persistent, Long deviceId) {
         HostVO host = requireGpuHost(hostId);
-        if ("remove".equals(operation)) {
-            removeHostGpuPartition(host, deviceId);
-        } else if ("create".equals(operation)) {
-            createHostGpuPartitions(host, busAddress, type, profile, count, requestId, persistent);
-        } else if ("prepare".equals(operation)) {
-            if (!isGpuPciAddress(busAddress)) {
-                throw new InvalidParameterValueException("A physical GPU PCI address is required");
+        String eventType = ManageHostGpuPartitionCmd.eventType(operation);
+        String target = "GPU partition " + operation + " on host " + host.getUuid();
+        if (isGpuPciAddress(busAddress)) {
+            target += ", PF " + busAddress;
+        } else if (deviceId != null) {
+            target += ", device ID " + deviceId;
+        }
+        String details = target + " failed";
+        String level = EventVO.LEVEL_ERROR;
+        try {
+            if ("remove".equals(operation)) {
+                details = target + ", removed " + removeHostGpuPartition(host, deviceId);
+            } else if ("create".equals(operation)) {
+                details = target + ", created " + String.join(", ",
+                        createHostGpuPartitions(host, busAddress, type, profile, count, requestId, persistent));
+            } else if ("prepare".equals(operation)) {
+                if (!isGpuPciAddress(busAddress)) {
+                    throw new InvalidParameterValueException("A physical GPU PCI address is required");
+                }
+                runHostGpuCommand(host, "enable-sriov", List.of(busAddress));
+                refreshHostGpuInventory(host);
+                details = target + ", prepared successfully";
+            } else {
+                throw new InvalidParameterValueException("Unsupported GPU partition operation");
             }
-            runHostGpuCommand(host, "enable-sriov", List.of(busAddress));
-            refreshHostGpuInventory(host);
-            org.apache.cloudstack.context.CallContext.current().setEventDetails("Prepared GPU " + busAddress + " on host " + host.getUuid());
-        } else {
-            throw new InvalidParameterValueException("Unsupported GPU partition operation");
+            level = EventVO.LEVEL_INFO;
+        } catch (RuntimeException error) {
+            details += ": " + error.getMessage();
+            throw error;
+        } finally {
+            CallContext context = CallContext.current();
+            ActionEventUtils.onCompletedActionEvent(context.getCallingUserId(), context.getCallingAccountId(), level,
+                    eventType, StringUtils.abbreviate(details, 1024), hostId, ApiCommandResourceType.Host.toString(),
+                    context.getStartEventId());
         }
     }
 
@@ -215,7 +240,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         return StringUtils.defaultString(address).matches("(?i)([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]");
     }
 
-    private void createHostGpuPartitions(HostVO host, String busAddress, String type, String profile,
+    private List<String> createHostGpuPartitions(HostVO host, String busAddress, String type, String profile,
             Integer count, String requestId, boolean persistent) {
         if (!isGpuPciAddress(busAddress) ||
                 !List.of("mdev", "vendor-vfio").contains(StringUtils.defaultString(type)) ||
@@ -252,11 +277,10 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                 throw new CloudRuntimeException("The created GPU partition is not yet present in the inventory");
             }
         }
-        org.apache.cloudstack.context.CallContext.current().setEventDetails("Host " + host.getUuid() +
-                " GPU " + busAddress + " created " + String.join(", ", identifiers));
+        return identifiers;
     }
 
-    private void removeHostGpuPartition(HostVO host, Long deviceId) {
+    private String removeHostGpuPartition(HostVO host, Long deviceId) {
         if (deviceId == null) {
             throw new InvalidParameterValueException("A GPU device is required");
         }
@@ -296,7 +320,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         runHostGpuCommand(host, "remove-partition", List.of(identifier));
         gpuDeviceDao.remove(deviceId);
         refreshHostGpuInventory(host);
-        org.apache.cloudstack.context.CallContext.current().setEventDetails("Host " + host.getUuid() + " removed " + identifier);
+        return identifier;
     }
 
     private void refreshHostGpuInventory(HostVO host) {
