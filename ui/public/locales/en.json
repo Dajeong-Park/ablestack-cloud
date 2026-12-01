@@ -13945,5 +13945,8 @@
   "label.host.gpu.advanced": "Advanced",
   "label.host.gpu.inventory.refresh": "Refresh device list",
   "label.host.gpu.device": "Device",
-  "label.host.gpu.virtual.kind": "vGPU"
+  "label.host.gpu.virtual.kind": "vGPU",
+  "label.host.gpu.register.review.count": "Review {count} devices",
+  "message.host.gpu.register.effect": "Register the selected devices in inventory. Host devices and VM assignments stay unchanged.",
+  "message.host.gpu.register.manual.help": "Enter the PCI address or mdev UUID of an existing host device to check it."
 }

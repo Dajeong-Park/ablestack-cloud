@@ -23,6 +23,8 @@
     :visible="visible"
     :title="$t(confirming ? 'label.host.gpu.register.review' : manual ? 'label.host.gpu.register.manual' : 'label.gpu.registration')"
     @cancel="close">
+    <p v-if="confirming">{{ $t('message.host.gpu.register.effect') }}</p>
+    <p v-else-if="manual">{{ $t('message.host.gpu.register.manual.help') }}</p>
     <a-alert v-if="failed" type="error" show-icon :message="$t('message.gpu.registration.lookup.failed')" />
     <a-alert v-if="manualError" type="warning" show-icon :message="manualError" />
     <a-form v-if="manual && !confirming" layout="vertical" @finish="checkManual">
@@ -60,7 +62,7 @@
       <a-button v-if="confirming" type="primary" :loading="saving" @click="register">{{ $t('label.host.gpu.register.count', { count: selected.length }) }}</a-button>
       <a-button v-else-if="manual" type="primary" :loading="loading" :disabled="!lookupAddress.trim()" @click="checkManual">{{ $t('label.host.gpu.register.match') }}</a-button>
       <a-button v-else type="primary" :disabled="loading || failed || !selected.length" @click="confirming = true">
-        {{ $t('label.review') }}
+        {{ $t('label.host.gpu.register.review.count', { count: selected.length }) }}
       </a-button>
     </mold-dialog-actions>
   </mold-dialog>

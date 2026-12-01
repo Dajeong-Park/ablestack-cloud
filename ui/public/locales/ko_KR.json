@@ -13953,5 +13953,8 @@
   "label.host.gpu.advanced": "고급",
   "label.host.gpu.inventory.refresh": "목록 새로 고침",
   "label.host.gpu.device": "장치",
-  "label.host.gpu.virtual.kind": "vGPU"
+  "label.host.gpu.virtual.kind": "vGPU",
+  "label.host.gpu.register.review.count": "{count}개 검토",
+  "message.host.gpu.register.effect": "선택한 장치를 목록에 등록합니다. 호스트 장치와 VM 할당 상태는 유지됩니다.",
+  "message.host.gpu.register.manual.help": "호스트에 이미 있는 장치의 PCI 주소 또는 mdev UUID를 입력해 확인합니다."
 }
