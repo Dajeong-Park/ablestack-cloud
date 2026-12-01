@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+import importlib.util
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location("gpu_device", Path(__file__).with_name("gpu-device.py"))
+gpu = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gpu)
+
+
+class GpuReadinessTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name)
+
+    def pci(self, address, pci_class, **attrs):
+        node = self.directory / address
+        node.mkdir()
+        (node / "class").write_text(pci_class)
+        for key, value in attrs.items():
+            (node / key).write_text(value)
+        return node
+
+    def test_sysfs_exposes_legacy_mdev_and_pending_sriov_without_gpu_model_mapping(self):
+        legacy = self.pci("0001:81:00.0", "0x038000", vendor="0x8086")
+        mdev = legacy / "mdev_supported_types/custom-profile"
+        mdev.mkdir(parents=True)
+        (mdev / "name").write_text("A different profile")
+        (mdev / "available_instances").write_text("3")
+        standby = self.pci("0000:88:00.0", "0x120000", vendor="0x1002", sriov_totalvfs="8", sriov_numvfs="0")
+        (standby / "iommu_group").symlink_to(self.directory / "15")
+        self.pci("0000:00:01.0", "0x030000", boot_vga="1")
+        with patch.object(gpu, "PCI", self.directory):
+            self.assertEqual({legacy, standby}, set(gpu.gpu_devices()))
+        state = gpu.capabilities(legacy)
+        self.assertEqual(["mdev"], state["modes"])
+        self.assertEqual(3, state["mdev_profiles"][0]["available"])
+        self.assertIsNone(state["driver"])
+        self.assertIsNone(state["iommu_group"])
+        self.assertEqual(8, gpu.capabilities(standby)["sriov_total"])
+        self.assertEqual(0, gpu.capabilities(standby)["sriov_enabled"])
+
+    def test_nvidia_retries_busy_and_validates_actual_vf_count(self):
+        device = self.pci("0000:30:00.0", "0x030200", sriov_numvfs="0")
+        attempts = []
+
+        def run(*args, **_):
+            if args[0] == gpu.NVIDIA_SRIOV:
+                attempts.append(args[2])
+                if len(attempts) == 1:
+                    raise gpu.GpuError("Cannot obtain unbindLock for 0000:30:00.0")
+                (device / "sriov_numvfs").write_text("8")
+
+        with patch.object(gpu, "invoke", side_effect=run), patch.object(gpu, "ensure_unused"):
+            gpu.nvidia_enable(device, pause=0)
+        self.assertEqual([device.name, device.name], attempts)
+
+    def test_configuration_validates_all_addresses_before_initializing(self):
+        config = self.directory / "requested"
+        config.write_text("3b:00.0\nall\n")
+        with patch.object(gpu, "enable") as enable:
+            with self.assertRaises(gpu.GpuError):
+                gpu.configured_devices(config)
+        enable.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

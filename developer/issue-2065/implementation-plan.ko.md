@@ -63,3 +63,11 @@ under the License.
 - libvirt 단독으로 `GRID A100-10C`의 양방향 이관 및 CUDA 메모리 상태 유지가 확인됐다. 이 근거는 Epic 본문에 있다. Mold에서는 호환성 판정, 이관 작업 상태·예약 처리와 라이선스 적용 워크로드를 별도로 검증한다.
 
 준비 시점의 기준 브랜치는 `ablestack-europa`, 기준 커밋은 `fb0a46230db55e5c0660c5d975b9ee4597e90122`다.
+
+## 호스트 GPU 초기화
+
+KVM 호스트에서 `python3 gpu-device.py inspect`로 장치, 드라이버, IOMMU 그룹, VF 수량과 실제 mdev 프로필을 조회한다. 활성 VF가 0이면 사용 가능한 프로필이 아직 노출되지 않을 수 있다. 펌웨어 설정 및 드라이버 설치를 호스트에서 확인한 뒤 진행한다.
+
+승인된 유휴 물리 GPU에서 `python3 gpu-device.py enable-sriov <PCI 주소>`를 실행한다. NVIDIA 경로는 벤더 도구를 호출하고, 실제 VF가 생겼는지 확인한다. 실행 중인 가상머신에 연결된 장치와 드라이버 준비 실패를 확인하며, 드라이버의 일시적인 잠금 오류만 제한된 횟수로 재시도한다.
+
+부팅 초기화에 사용할 때는 로컬 서비스의 `ExecStart`를 `/usr/bin/python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.py enable-configured /etc/cloudstack/agent/gpu-sriov.conf`로 설정한다. 설정 파일에는 운영자가 초기화를 허용한 GPU PCI 주소를 한 줄에 하나씩 기록한다. 서비스는 벤더 매니저 뒤에 실행하고, 기존 mdev 복원 서비스보다 먼저 실행하도록 배치한다. 개별 카드에서 오류가 나면 성공한 다른 GPU의 상태를 그대로 두고 실패한 카드와 이유를 반환한다.
