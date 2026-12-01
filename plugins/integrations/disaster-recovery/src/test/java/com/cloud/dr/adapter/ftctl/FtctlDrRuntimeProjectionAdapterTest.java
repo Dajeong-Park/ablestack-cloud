@@ -4201,6 +4201,70 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void lateFullReseedTerminalUsesOwnedImmutableCheckpointAfterSchedulerAdvances() throws Exception {
+        DrPlanVO plan = new DrPlanVO("plan-immutable-reseed", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        ReflectionTestUtils.setField(plan, "id", 52L);
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_SYNC);
+        ReflectionTestUtils.setField(run, "id", 380L);
+        Date started = new Date(1000L);
+        Date durable = new Date(2000L);
+        run.setStarted(started);
+        run.setRequestJson("{\"mode\":\"FULL_RESEED\"}");
+        run.setAcceptedCycleSequence(77L);
+        run.setAcceptedCycleToken(plan.getUuid() + ":9");
+
+        String token = plan.getUuid() + ":2";
+        String ref = "ftctl:" + plan.getUuid() + ":" + run.getUuid() + ":2";
+        DrRestorePointVO point = new DrRestorePointVO(plan.getId(), "FTCTL_DR_IMMUTABLE_CHECKPOINT");
+        point.setRunId(run.getId() + 1L);
+        point.setSourceSnapshotRef(ref);
+        point.setCheckpointSequence(2L);
+        point.setCycleToken(token);
+        point.setSourceCreated(started);
+        point.setTargetReadyAt(durable);
+        point.setState("READY");
+        point.setEffectiveMode("FULL_SEED");
+        point.setRequestedMode("FULL_SEED");
+        byte[] refHash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(ref.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Mockito.when(drRestorePointDao.findByPlanIdAndCheckpointRefHash(plan.getId(), refHash)).thenReturn(point);
+
+        FtctlDrStatusAnswer status = new FtctlDrStatusAnswer(
+                new FtctlDrStatusCommand(plan.getUuid(), run.getUuid(), FtctlDrStatusCommand.StatusScope.OPERATION),
+                true, "ok");
+        status.setControlRequestRunUuid(run.getUuid());
+        status.setTerminalAuthoritative(true);
+        status.setLatestCompletedCheckpointSequence(9L);
+        status.setLatestCompletedTargetDurableAt("2026-12-01T10:19:08+09:00");
+        JsonObject runtime = new JsonObject();
+        runtime.addProperty("state", "READY");
+        runtime.addProperty("step", "full-resync-completed");
+        runtime.addProperty("checkpoint_sequence", 2L);
+        runtime.addProperty("manifest_path", "/runtime/candidates/stable-id/manifest.json");
+        runtime.addProperty("checkpoint_path", "/runtime/candidates/stable-id/checkpoint.json");
+
+        adapter.bindAcceptedCycleFromLateTerminalCheckpoint(plan, run, status, runtime);
+        Mockito.verifyNoInteractions(drRunDao, drSyncCycleDao);
+
+        point.setRunId(run.getId());
+        point.setRequestedMode("CBT_INCREMENTAL");
+        adapter.bindAcceptedCycleFromLateTerminalCheckpoint(plan, run, status, runtime);
+        Mockito.verifyNoInteractions(drRunDao, drSyncCycleDao);
+
+        point.setRequestedMode("FULL_SEED");
+        adapter.bindAcceptedCycleFromLateTerminalCheckpoint(plan, run, status, runtime);
+        ArgumentCaptor<DrSyncCycleVO> cycleCaptor = ArgumentCaptor.forClass(DrSyncCycleVO.class);
+        Mockito.verify(drSyncCycleDao).persist(cycleCaptor.capture());
+        DrSyncCycleVO recovered = cycleCaptor.getValue();
+        Assert.assertEquals(durable, recovered.getTargetDurableAt());
+        Assert.assertEquals(Long.valueOf(run.getId()), recovered.getRunId());
+        Assert.assertEquals(Long.valueOf(2L), run.getAcceptedCycleSequence());
+        Assert.assertEquals(token, run.getAcceptedCycleToken());
+        Mockito.when(drSyncCycleDao.findByPlanSequence(plan.getId(), 2L)).thenReturn(recovered);
+        Assert.assertTrue(adapter.isAcceptedFullReseedCycleSatisfied(run, status, runtime));
+    }
+
+    @Test
     public void newCycleUsesMonotonicCanonicalSequenceWhenHistoricalFloorIsAhead() {
         DrPlanVO plan = new DrPlanVO("plan-canonical-floor", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
         ReflectionTestUtils.setField(plan, "id", 52L);

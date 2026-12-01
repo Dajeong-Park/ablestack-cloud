@@ -3373,7 +3373,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     void bindAcceptedCycleFromLateTerminalCheckpoint(DrPlanVO plan, DrRunVO run,
             FtctlDrStatusAnswer status, JsonObject runtime) {
         if (plan == null || run == null || status == null || runtime == null
-                || run.getAcceptedCycleSequence() != null || !isFullReseedRun(run)) {
+                || !isFullReseedRun(run)) {
             return;
         }
         String controlRequestRunUuid = StringUtils.defaultIfBlank(status.getControlRequestRunUuid(),
@@ -3401,20 +3401,38 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String artifactMarker = run.getUuid() + "-cycle-" + sequence + "-";
         String manifestPath = stringValue(runtime, "manifest_path");
         String checkpointPath = stringValue(runtime, "checkpoint_path");
-        if (!StringUtils.contains(manifestPath, artifactMarker)
-                || !StringUtils.contains(checkpointPath, artifactMarker)) {
+        boolean legacyArtifactsMatch = StringUtils.contains(manifestPath, artifactMarker)
+                && StringUtils.contains(checkpointPath, artifactMarker);
+        String expectedToken = plan.getUuid() + ":" + sequence;
+        DrRestorePointVO immutablePoint = legacyArtifactsMatch ? null
+                : findCommittedReseedPoint(plan, run, sequence, expectedToken);
+        if (!legacyArtifactsMatch && immutablePoint == null) {
             return;
         }
-        String expectedToken = plan.getUuid() + ":" + sequence;
-        DrSyncCycleVO cycle = resolveCycleForProjection(plan, status,
-                schemaSafeRuntimeRunUuid(controlRequestRunUuid), sequence, expectedToken);
+        boolean cycleAlreadyBound = run.getAcceptedCycleSequence() != null;
+        if (cycleAlreadyBound && (immutablePoint == null
+                || (StringUtils.equals(expectedToken, run.getAcceptedCycleToken())
+                        && isAcceptedRunOwnedDurableFullSeedCycle(run, resolveAcceptedCycle(run))))) {
+            return;
+        }
+        DrSyncCycleVO cycle = immutablePoint != null
+                ? drSyncCycleDao.findByPlanCycleToken(plan.getId(), expectedToken) : null;
+        if (cycle == null || !Objects.equals(cycle.getRunId(), run.getId())) {
+            cycle = resolveCycleForProjection(plan, status,
+                    schemaSafeRuntimeRunUuid(controlRequestRunUuid), sequence, expectedToken);
+        }
+        if (immutablePoint != null && cycle.getRunId() != null && cycle.getRunId() != run.getId()) {
+            return;
+        }
         if (cycle.getCompleted() == null) {
-            Date sourceAt = firstDate(parseDate(status.getLatestCompletedSourceCheckpointAt()),
-                    parseDate(stringValue(runtime, "latest_completed_source_checkpoint_at")),
-                    plan.getLastSourceCheckpointAt(), run.getStarted());
-            Date durableAt = firstDate(parseDate(status.getLatestCompletedTargetDurableAt()),
-                    parseDate(stringValue(runtime, "latest_completed_target_durable_at")),
-                    plan.getLastTargetDurableAt());
+            Date sourceAt = immutablePoint != null ? immutablePoint.getSourceCreated()
+                    : firstDate(parseDate(status.getLatestCompletedSourceCheckpointAt()),
+                            parseDate(stringValue(runtime, "latest_completed_source_checkpoint_at")),
+                            plan.getLastSourceCheckpointAt(), run.getStarted());
+            Date durableAt = immutablePoint != null ? immutablePoint.getTargetReadyAt()
+                    : firstDate(parseDate(status.getLatestCompletedTargetDurableAt()),
+                            parseDate(stringValue(runtime, "latest_completed_target_durable_at")),
+                            plan.getLastTargetDurableAt());
             if (durableAt == null || run.getStarted() != null && durableAt.before(run.getStarted())) {
                 return;
             }
@@ -3432,7 +3450,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             cycle.setCommitState("LOCAL_DURABLE");
             cycle.setBaselineGeneration(sequence);
             cycle.setBaselineState("LOCAL_DURABLE");
-            cycle.setReseedReason("LEGACY_SEQUENCE_COLLISION_RECOVERY");
+            cycle.setReseedReason(immutablePoint != null
+                    ? "IMMUTABLE_CHECKPOINT_RECOVERY" : "LEGACY_SEQUENCE_COLLISION_RECOVERY");
             cycle.setAutomaticReseed(false);
             cycle.setModeDecisionCode("FULL_RESEED_CONTROL_TERMINAL");
             cycle.setIncrementalVerified(false);
@@ -3457,6 +3476,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         run.setAcceptedCycleToken(cycle.getCycleToken());
         run.markUpdated();
         drRunDao.update(run.getId(), run);
+    }
+
+    private DrRestorePointVO findCommittedReseedPoint(DrPlanVO plan, DrRunVO run, long sequence, String token) {
+        String checkpointRef = "ftctl:" + plan.getUuid() + ":" + run.getUuid() + ":" + sequence;
+        DrRestorePointVO point = drRestorePointDao.findByPlanIdAndCheckpointRefHash(plan.getId(), sha256(checkpointRef));
+        if (point == null || point.getRemoved() != null || !Objects.equals(point.getRunId(), run.getId())
+                || !Objects.equals(point.getCheckpointSequence(), sequence)
+                || !StringUtils.equals(point.getSourceSnapshotRef(), checkpointRef)
+                || !StringUtils.equals(point.getRestorePointType(), "FTCTL_DR_IMMUTABLE_CHECKPOINT")
+                || !StringUtils.equals(point.getState(), "READY")
+                || !StringUtils.equals(point.getCycleToken(), token)
+                || !isFullSeedMode(point.getRequestedMode()) || !isFullSeedMode(point.getEffectiveMode())
+                || point.getTargetReadyAt() == null
+                || (run.getStarted() != null && point.getTargetReadyAt().before(run.getStarted()))) {
+            return null;
+        }
+        return point;
     }
 
     private boolean deferForRuntimeReconciliation(DrPlanVO plan, DrRunVO run,
