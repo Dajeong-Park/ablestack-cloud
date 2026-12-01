@@ -336,7 +336,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         Long hostId = isTargetRecoveryRun(projectionRun) && drWorkerPlacementService != null
                 ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
-                : resolveCoordinatorHostId(plan);
+                : resolveCoordinatorHostId(plan, projectionRun);
         if (hostId == null) {
             String message = "FTCTL_DR projection requires a coordinator, source, or target worker host";
             return DrAdapterResult.failure(DrConstants.ERROR_TARGET_MAPPING_INVALID, message, GSON.toJson(buildDetails(plan, null, null)));
@@ -555,10 +555,19 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private Long resolveCoordinatorHostId(DrPlanVO plan) {
+        return resolveCoordinatorHostId(plan, null);
+    }
+
+    private Long resolveCoordinatorHostId(DrPlanVO plan, DrRunVO run) {
         DrWorkerRole role = StringUtils.startsWithIgnoreCase(plan != null ? plan.getDirection() : null, "VMWARE_")
                 ? DrWorkerRole.VDDK_DATA_PLANE : DrWorkerRole.COORDINATOR;
-        return drWorkerPlacementService != null
-                ? drWorkerPlacementService.resolveWorkerHostId(plan, role) : null;
+        if (drWorkerPlacementService == null) {
+            return null;
+        }
+        if (plan != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            return drWorkerPlacementService.resolveWorkerHostId(plan, run, role);
+        }
+        return drWorkerPlacementService.resolveWorkerHostId(plan, role);
     }
 
     private boolean isInitialRuntimePending(DrPlanVO plan, DrRunVO projectionRun) {

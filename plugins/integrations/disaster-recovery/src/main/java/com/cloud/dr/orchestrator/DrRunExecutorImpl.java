@@ -66,7 +66,6 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
     private static final Logger LOGGER = LogManager.getLogger(DrRunExecutorImpl.class);
     private static final String STEP_PREPARE = "prepare";
     private static final String STEP_DISPATCH = "dispatch-agent";
-    private static final String STEP_AGENT_ACCEPT = "agent-accept";
     private static final String STEP_FINAL = "final";
     private static final int STEP_ORDER_PREPARE = 0;
     private static final int STEP_ORDER_DISPATCH = 10;
@@ -430,7 +429,7 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
             return;
         }
         recordStep(run.getId(), STEP_DISPATCH, STEP_ORDER_DISPATCH, DrConstants.STEP_STATE_SUCCEEDED, 100, result.getDetailsJson(), null, null);
-        recordStep(run.getId(), STEP_AGENT_ACCEPT, STEP_ORDER_AGENT_ACCEPT, DrConstants.STEP_STATE_SUCCEEDED, 100, result.getDetailsJson(), null, null);
+        recordStep(run.getId(), DrConstants.RUN_STEP_AGENT_ACCEPT, STEP_ORDER_AGENT_ACCEPT, DrConstants.STEP_STATE_SUCCEEDED, 100, result.getDetailsJson(), null, null);
         recordStep(run.getId(), STEP_FINAL, STEP_ORDER_FINAL, DrConstants.STEP_STATE_SUCCEEDED, 100, result.getDetailsJson(), null, null);
         run.setState(DrConstants.RUN_STATE_SUCCEEDED);
         run.setCompleted(new Date());
@@ -475,7 +474,7 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
 
     private void acceptRun(DrPlanVO plan, DrRunVO run, DrAdapterResult result) {
         recordStep(run.getId(), STEP_DISPATCH, STEP_ORDER_DISPATCH, DrConstants.STEP_STATE_SUCCEEDED, 60, result.getDetailsJson(), null, null);
-        recordStep(run.getId(), STEP_AGENT_ACCEPT, STEP_ORDER_AGENT_ACCEPT, DrConstants.STEP_STATE_SUCCEEDED, 70, result.getDetailsJson(), null, null);
+        recordStep(run.getId(), DrConstants.RUN_STEP_AGENT_ACCEPT, STEP_ORDER_AGENT_ACCEPT, DrConstants.STEP_STATE_SUCCEEDED, 70, result.getDetailsJson(), null, null);
         run.setState(DrConstants.RUN_STATE_ACCEPTED);
         run.setCurrentStepName("agent-accepted");
         run.setExternalJobRef(result.getExternalJobRef());

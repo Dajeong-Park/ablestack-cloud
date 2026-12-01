@@ -1299,6 +1299,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())) {
             requiredFeatures.add("dr-nutanix-snapshot-nfs-full-seed-v1");
+            requiredFeatures.add("dr-nutanix-checkpoint-floor-v1");
         }
         command.setRequiredFeatures(requiredFeatures);
         try {
@@ -1645,6 +1646,12 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
             request.addProperty("maxCycles", 1);
+            DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
+            DrSyncCycleVO latestAttempt = drSyncCycleDao.findLatestByPlanId(plan.getId());
+            long durableSequence = latest != null && latest.getCheckpointSequence() != null
+                    ? latest.getCheckpointSequence() : 0L;
+            long attemptedSequence = latestAttempt != null ? latestAttempt.getSequence() : 0L;
+            request.addProperty("checkpointSequenceFloor", Math.max(durableSequence, attemptedSequence));
         }
         request.remove(DrRunTargetCompute.INPUT);
         profile.add("request", request);
@@ -1924,7 +1931,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         details.addProperty("engineBindingType", getEngineBindingType());
         details.addProperty("runType", context.getRun() != null ? context.getRun().getRunType() : null);
         details.addProperty("action", action != null ? action.name() : null);
-        details.addProperty("agentHostId", hostId);
+        details.addProperty(DrConstants.RUN_DETAIL_AGENT_HOST_ID, hostId);
         details.addProperty("agentAcceptTimeoutSeconds", AGENT_ACCEPT_TIMEOUT_SECONDS);
         if (context.getPlan() != null) {
             details.addProperty("planId", context.getPlan().getId());

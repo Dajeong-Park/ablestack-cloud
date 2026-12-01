@@ -130,6 +130,8 @@ public final class DrConstants {
 
     public static final String RUN_TYPE_SYNC = "SYNC";
     public static final String RUN_TYPE_RECOVER_SYNC = "RECOVER_SYNC";
+    public static final String RUN_STEP_AGENT_ACCEPT = "agent-accept";
+    public static final String RUN_DETAIL_AGENT_HOST_ID = "agentHostId";
     public static final String RUN_TYPE_PAUSE_SYNC = "PAUSE_SYNC";
     public static final String RUN_TYPE_RESUME_SYNC = "RESUME_SYNC";
     public static final String RUN_TYPE_TEST_FAILOVER = "TEST_FAILOVER";
