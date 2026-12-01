@@ -458,7 +458,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         if (drCutoverSessionDao == null) {
             return false;
         }
-        DrCutoverSessionVO session = drCutoverSessionDao.findLatestActiveByPlanId(plan.getId());
+        DrCutoverSessionVO session = drCutoverSessionDao.findLatestByPlanId(plan.getId());
         if (session == null || !StringUtils.equalsIgnoreCase(session.getMode(), "planned")
                 || !StringUtils.equalsIgnoreCase(session.getSourceFenceState(), "VERIFIED")
                 || !StringUtils.equalsIgnoreCase(session.getSourcePowerState(), "POWERED_OFF")
@@ -466,6 +466,13 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
             return false;
         }
         DrRunVO failed = drRunDao.findById(session.getRunId());
+        DrRunVO latest = drRunDao.findLatestByPlanId(plan.getId());
+        if (latest != null && latest.getId() > session.getRunId()
+                && StringUtils.equalsIgnoreCase(latest.getState(), DrConstants.RUN_STATE_SUCCEEDED)
+                && StringUtils.equalsAnyIgnoreCase(latest.getRunType(), DrConstants.RUN_TYPE_RELEASE,
+                    DrConstants.RUN_TYPE_SYNC, DrConstants.RUN_TYPE_RECOVER_SYNC)) {
+            return false;
+        }
         return failed != null && failed.getPlanId() == plan.getId()
                 && StringUtils.equalsAnyIgnoreCase(failed.getState(), DrConstants.RUN_STATE_FAILED, DrConstants.RUN_STATE_CANCELED);
     }
