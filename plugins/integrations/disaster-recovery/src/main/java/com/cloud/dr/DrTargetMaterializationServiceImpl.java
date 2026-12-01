@@ -52,6 +52,7 @@ import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
@@ -176,6 +177,8 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     private VMInstanceDao vmInstanceDao;
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Inject
+    private DrCutoverSessionDao drCutoverSessionDao;
     @Inject
     private HostDao hostDao;
     @Inject
@@ -518,6 +521,20 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         }
         if (compute == null) {
             ensureTargetComputeDetails(plan, targetVm);
+        }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            DrCutoverSessionVO session = drCutoverSessionDao.findActiveByRunId(runId);
+            if (session != null && session.getPlanId() == planId) {
+                try (var lock = DrVmOperationLocks.lockResource(targetVm.getId())) {
+                    Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(targetVm.getId());
+                    if (configureNutanixWindowsTopology(plan, session.getGuestOsFamily(), details)) {
+                        vmInstanceDetailsDao.addDetail(targetVm.getId(), PciTopologyProfile.PROFILE_KEY,
+                                details.get(PciTopologyProfile.PROFILE_KEY), false);
+                        vmInstanceDetailsDao.addDetail(targetVm.getId(), PciTopologyProfile.VERSION_KEY,
+                                details.get(PciTopologyProfile.VERSION_KEY), false);
+                    }
+                }
+            }
         }
         try {
             Long targetHostId = drWorkerPlacementService != null
@@ -1158,6 +1175,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             hardware = new DrTargetHardwareResolver().resolve(plan, guidedSpecFromMapping(plan), placement, runtime);
         }
         Map<String, String> details = buildTargetVmDetails(plan, placement, offering, rootVolume, hardware);
+        configureNutanixWindowsTopology(plan, firstString(runtime, "guest_family"), details);
         details.put("dr.replica.vm", "false");
         details.put("dr.test.vm", "true");
         details.put("dr.test.session.uuid", session.getUuid());
@@ -1938,6 +1956,16 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 placement != null ? placement.getTargetMemory() : null);
         configureVmwareWindowsBoot(plan, sourceHardware, details);
         return details;
+    }
+
+    static boolean configureNutanixWindowsTopology(DrPlanVO plan, String guestFamily, Map<String, String> details) {
+        if (!DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !"windows".equalsIgnoreCase(guestFamily) || !PciTopologyProfile.q35Requested(details)) {
+            return false;
+        }
+        details.put(PciTopologyProfile.PROFILE_KEY, PciTopologyProfile.WINDOWS_Q35_16.id());
+        details.put(PciTopologyProfile.VERSION_KEY, PciTopologyProfile.VERSION);
+        return true;
     }
 
     private void configureVmwareWindowsBoot(DrPlanVO plan, JsonObject sourceHardware, Map<String, String> details) {
