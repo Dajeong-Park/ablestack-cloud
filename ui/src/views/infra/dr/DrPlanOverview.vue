@@ -154,7 +154,7 @@ export default {
           key: 'sourceVm',
           label: this.$t('label.dr.source.vm'),
           value: sourceVm,
-          route: this.plan.sourcevmid ? { path: '/vm/' + this.plan.sourcevmid } : null
+          route: this.plan.sourcevmid ? { path: '/vm/' + this.plan.sourcevmid, query: { tab: 'drplans' } } : null
         },
         { key: 'workerPlacement', label: this.$t('label.dr.worker.placement'), value: this.$t('label.dr.worker.placement.automatic') },
         { key: 'targetMaterializationState', label: this.$t('label.dr.target.materialization.state'), value: this.plan.targetmaterializationstate },

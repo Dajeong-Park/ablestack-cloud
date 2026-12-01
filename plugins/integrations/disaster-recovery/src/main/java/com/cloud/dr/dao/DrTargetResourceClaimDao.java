@@ -26,4 +26,5 @@ public interface DrTargetResourceClaimDao extends GenericDao<DrTargetResourceCla
     DrTargetResourceClaimVO findActiveByResourceKey(String activeResourceKey);
     DrTargetResourceClaimVO findActiveByRoleKey(String activeRoleKey);
     List<DrTargetResourceClaimVO> listActiveByPlanId(long planId);
+    DrTargetResourceClaimVO findLatestVmClaim(String vmUuid);
 }

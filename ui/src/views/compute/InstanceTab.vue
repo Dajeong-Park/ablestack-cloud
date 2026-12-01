@@ -36,7 +36,7 @@
           </template>
         </a-alert>
         <a-alert
-          v-else-if="protectionLookupPending && ['ftctl', 'drplans'].includes(currentTab)"
+          v-else-if="protectionLookupPending && currentTab === 'ftctl'"
           type="info"
           show-icon
           class="protection-tab-notice"
@@ -125,7 +125,12 @@
         <FtctlTab v-if="visibleCurrentTab === 'ftctl'" :resource="vm" :loading="loading" @keep-current-tab="keepCurrentTab" />
       </a-tab-pane>
       <a-tab-pane :tab="$t('label.dr.vm.protection.status')" key="drplans" v-if="showDrTab">
-        <DrPlanVmTab :view="drView" :loading="drEligibility === 'pending'" :loadError="drEligibility === 'error'" @refresh="refreshProtectionTabs" />
+        <DrPlanVmTab
+          v-if="visibleCurrentTab === 'drplans'"
+          :view="drView"
+          :loading="drEligibility === 'pending'"
+          :loadError="drEligibility === 'error'"
+          @refresh="refreshProtectionTabs" />
       </a-tab-pane>
       <a-tab-pane :tab="$t('label.events')" key="events" v-if="'listEvents' in $store.getters.apis">
         <events-tab :resource="dataResource" resourceType="VirtualMachine" :loading="loading" />

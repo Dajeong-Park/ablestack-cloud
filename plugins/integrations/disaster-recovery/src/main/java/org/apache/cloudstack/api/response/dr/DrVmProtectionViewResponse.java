@@ -20,6 +20,7 @@ package org.apache.cloudstack.api.response.dr;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import org.apache.cloudstack.api.BaseResponse;
 
@@ -27,6 +28,13 @@ import com.cloud.serializer.Param;
 import com.google.gson.annotations.SerializedName;
 
 public class DrVmProtectionViewResponse extends BaseResponse {
+    @SerializedName("vmoperationrestrictions")
+    @Param(description = "DR restrictions on ordinary virtual machine operations")
+    private Map<String, String> vmOperationRestrictions;
+    @SerializedName("volumeoperationrestrictions")
+    @Param(description = "DR restrictions on ordinary operations for the attached volumes")
+    private Map<String, String> volumeOperationRestrictions;
+
     @SerializedName("virtualmachineid") @Param(description = "the viewed virtual machine ID") private String virtualMachineId;
     @SerializedName("virtualmachinename") @Param(description = "the viewed virtual machine name") private String virtualMachineName;
     @SerializedName("managementscope") @Param(description = "the authority scope of this view") private String managementScope;
@@ -44,6 +52,8 @@ public class DrVmProtectionViewResponse extends BaseResponse {
     public boolean isRelationConflict() { return relationConflict; }
     public String getProjectionState() { return projectionState; }
     public List<DrVmPlanAssociationResponse> getAssociations() { return associations; }
+    public void setVmOperationRestrictions(Map<String, String> value) { vmOperationRestrictions = value; }
+    public void setVolumeOperationRestrictions(Map<String, String> value) { volumeOperationRestrictions = value; }
     public void setVirtualMachineId(String value) { virtualMachineId = value; }
     public void setVirtualMachineName(String value) { virtualMachineName = value; }
     public void setManagementScope(String value) { managementScope = value; }

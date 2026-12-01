@@ -246,7 +246,7 @@ export function getDrProtectionView (planId) {
 }
 
 export function getDrVmProtectionView (virtualMachineId) {
-  return getAPI('getDrVmProtectionView', { virtualmachineid: virtualMachineId })
+  return getAPI('getDrVmProtectionView', { virtualmachineid: virtualMachineId }, { preserveOnFailure: true })
     .then(response => extractDrObject(response, 'getDrVmProtectionView'))
 }
 
