@@ -35,6 +35,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.FtctlDrActionAnswer;
 import com.cloud.agent.api.FtctlDrActionCommand;
 import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
 import com.cloud.agent.api.FtctlDrCancelCommand;
@@ -134,6 +135,53 @@ public class FtctlDrSiteAgentBrokerServiceImplTest {
         Assert.assertEquals("host-uuid", response.getWorkerHostUuid());
         Assert.assertTrue(response.getResult());
         Assert.assertEquals("accepted", response.getDetails());
+    }
+
+    @Test
+    public void checkpointAckReachesPendingWorkerAfterVmMigration() throws Exception {
+        HostVO pending = host(41L, "pending-worker");
+        HostVO current = host(42L, "current-vm-host");
+        eligible(pending, current);
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getHostId()).thenReturn(42L);
+        Mockito.when(userVmDao.findByUuid("source-vm-uuid")).thenReturn(vm);
+        FtctlDrActionCommand ack = new FtctlDrActionCommand(
+                FtctlDrActionCommand.Action.CHECKPOINT_ACK, "plan-uuid", "run-uuid");
+        ack.setContext(Collections.singletonMap("sourceVmUuid", "source-vm-uuid"));
+        Mockito.when(agentManager.send(Mockito.eq(42L), Mockito.any(Command.class)))
+                .thenAnswer(invocation -> new Answer(invocation.getArgument(1), false, "No pending checkpoint"));
+        Mockito.when(agentManager.send(Mockito.eq(41L), Mockito.any(Command.class)))
+                .thenReturn(committedCheckpointAck(ack, "plan-uuid", "run-uuid"));
+
+        FtctlDrSiteAgentCommandResponse response = brokerService.execute("ACTION", new Gson().toJson(ack), null);
+
+        Assert.assertTrue(response.getResult());
+        Assert.assertEquals("pending-worker", response.getWorkerHostUuid());
+        org.mockito.InOrder dispatch = Mockito.inOrder(agentManager);
+        dispatch.verify(agentManager).send(Mockito.eq(42L), Mockito.any(Command.class));
+        dispatch.verify(agentManager).send(Mockito.eq(41L), Mockito.any(Command.class));
+    }
+
+    @Test
+    public void checkpointAckRejectsOtherRunAndPreservesAgentFailure() throws Exception {
+        eligible(host(41L, "other-worker"), host(42L, "rejecting-worker"));
+        FtctlDrActionCommand ack = new FtctlDrActionCommand(
+                FtctlDrActionCommand.Action.CHECKPOINT_ACK, "plan-uuid", "run-uuid");
+        Mockito.when(agentManager.send(Mockito.eq(41L), Mockito.any(Command.class)))
+                .thenReturn(committedCheckpointAck(ack, "plan-uuid", "old-run"));
+        Mockito.when(agentManager.send(Mockito.eq(42L), Mockito.any(Command.class)))
+                .thenAnswer(invocation -> new Answer(invocation.getArgument(1), false, "No pending checkpoint"));
+
+        FtctlDrSiteAgentCommandResponse response = brokerService.execute("ACTION", new Gson().toJson(ack), null);
+
+        Assert.assertFalse(response.getResult());
+        Assert.assertEquals("rejecting-worker", response.getWorkerHostUuid());
+        Assert.assertEquals("No pending checkpoint", response.getDetails());
+    }
+
+    private FtctlDrActionAnswer committedCheckpointAck(FtctlDrActionCommand command, String plan, String run) {
+        return new FtctlDrActionAnswer(command, true, "committed", command.getAction(), plan, run, "ok", true,
+                "COMMITTED", null, null, null, null, null, 0, null, null);
     }
 
     @Test
