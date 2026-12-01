@@ -26,6 +26,7 @@ import java.util.HashMap;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.Assert;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.cloud.utils.exception.CloudRuntimeException;
 
@@ -53,6 +54,39 @@ public class DrHardwareCompatibilityPolicyTest {
         DrHardwareCompatibilityPolicy.verifyDetails(Map.of("rootDiskController", "virtio"),
                 Map.of("rootDiskController", "scsi"));
     }
+    @Test public void nutanixGuidedBootUsesPrismForAnOlderDefaultWithoutTouchingOtherHardware() {
+        JsonObject mapping = JsonParser.parseString("{\"target\":{\"hardware\":{\"bootType\":\"BIOS\","
+                + "\"bootMode\":\"LEGACY\",\"rootDiskController\":\"scsi\"}}}").getAsJsonObject();
+        mapping.addProperty("schemaVersion", DrPlanGuidedSpecBuilder.MAPPING_SCHEMA_VERSION);
+        JsonObject verified = new JsonObject();
+        verified.addProperty("firmware", "UEFI");
+        verified.addProperty("secureBoot", true);
+
+        new DrTargetHardwareResolver().refreshNutanixGuidedBoot(mapping, verified);
+
+        JsonObject target = mapping.getAsJsonObject("target").getAsJsonObject("hardware");
+        Assert.assertEquals("UEFI", target.get("bootType").getAsString());
+        Assert.assertEquals("SECURE", target.get("bootMode").getAsString());
+        Assert.assertEquals("scsi", target.get("rootDiskController").getAsString());
+    }
+
+    @Test public void nutanixGuidedBootPreservesExplicitTargetFieldsAndExpertMapping() {
+        JsonObject mapping = JsonParser.parseString("{\"targetBootType\":\"BIOS\",\"targetBootMode\":\"LEGACY\"}").getAsJsonObject();
+        JsonObject verified = new JsonObject();
+        verified.addProperty("firmware", "UEFI");
+        verified.addProperty("secureBoot", true);
+        DrTargetHardwareResolver resolver = new DrTargetHardwareResolver();
+
+        resolver.refreshNutanixGuidedBoot(mapping, verified);
+        Assert.assertFalse(mapping.has("target"));
+
+        mapping.addProperty("schemaVersion", DrPlanGuidedSpecBuilder.MAPPING_SCHEMA_VERSION);
+        resolver.refreshNutanixGuidedBoot(mapping, verified);
+        JsonObject target = mapping.getAsJsonObject("target").getAsJsonObject("hardware");
+        Assert.assertEquals("BIOS", target.get("bootType").getAsString());
+        Assert.assertEquals("LEGACY", target.get("bootMode").getAsString());
+    }
+
     @Test public void bootEvidenceOmitsPerformanceButKeepsSourceIdentity() {
         Assert.assertEquals(JsonParser.parseString("{\"sourceVmRef\":\"vm-1\",\"vmDetails\":{\"uefi\":\"legacy\"}}"),
                 DrHardwareCompatibilityPolicy.bootSnapshot(JsonParser.parseString(
