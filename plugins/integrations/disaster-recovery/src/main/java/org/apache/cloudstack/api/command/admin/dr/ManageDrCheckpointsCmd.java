@@ -36,9 +36,9 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
     private Integer keepCount;
     @Parameter(name = "keepdays", type = CommandType.INTEGER, description = "Retain sets within this many days")
     private Integer keepDays;
-    @Parameter(name = "selection", type = CommandType.STRING, description = "Explicit JSON array of checkpointRef and manifestSha256")
+    @Parameter(name = "selection", type = CommandType.STRING, length = 8192, description = "Explicit JSON array of checkpointRef and manifestSha256")
     private String selection;
-    @Parameter(name = "reason", type = CommandType.STRING, description = "Cleanup reason")
+    @Parameter(name = "reason", type = CommandType.STRING, length = 1024, description = "Cleanup reason")
     private String reason;
     @Parameter(name = "savepolicy", type = CommandType.BOOLEAN, description = "Persist manual retention selection policy, without automatic deletion")
     private Boolean savePolicy;
