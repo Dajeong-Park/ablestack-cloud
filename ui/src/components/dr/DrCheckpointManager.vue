@@ -99,8 +99,15 @@ rowKey="checkpointRef"
         </a-button>
         <a-button :disabled="residualLoading" @click="confirmResidual('manual')">수동 처리 기록</a-button>
       </a-space>
-      <a-table size="small" :columns="residualColumns" :loading="residualLoading" :dataSource="residual.sets || []"
-        rowKey="checkpointRef" :row-selection="residualRowSelection" :pagination="{ pageSize: 10 }" :scroll="{ x: 650 }">
+      <a-table
+        size="small"
+        :columns="residualColumns"
+        :loading="residualLoading"
+        :dataSource="residual.sets || []"
+        rowKey="checkpointRef"
+        :row-selection="residualRowSelection"
+        :pagination="{ pageSize: 10 }"
+        :scroll="{ x: 650 }">
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'state'">{{ checkpointLabel(record.state) }}</template>
           <template v-else-if="column.key === 'reasons'">{{ (record.protectedReasons || []).join(', ') || '—' }}</template>
@@ -108,7 +115,10 @@ rowKey="checkpointRef"
       </a-table>
     </template>
   </a-modal>
-  <a-modal v-model:visible="residualConfirm" :title="residualActionTitle" :confirmLoading="residualLoading"
+  <a-modal
+    v-model:visible="residualConfirm"
+    :title="residualActionTitle"
+    :confirmLoading="residualLoading"
     :okButtonProps="{ disabled: !residualReason.trim(), danger: residualAction === 'cleanup' }"
     @ok="reconcileResidual(residualAction)">
     <p v-if="residualAction === 'retire'">등록 해제된 계획의 복제 작업자와 내보내기를 중지합니다.</p>
