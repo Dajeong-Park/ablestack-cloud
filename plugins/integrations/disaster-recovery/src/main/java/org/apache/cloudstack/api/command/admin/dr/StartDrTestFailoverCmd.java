@@ -35,7 +35,7 @@ import com.google.gson.JsonObject;
 
 @APICommand(name = StartDrTestFailoverCmd.APINAME, description = "Start a DR test failover run", responseObject = DrRunResponse.class,
         responseView = ResponseObject.ResponseView.Full, authorized = {RoleType.Admin})
-public class StartDrTestFailoverCmd extends AbstractDrPlanActionCmd {
+public class StartDrTestFailoverCmd extends AbstractDrRecoveryActionCmd {
     public static final String APINAME = "startDrTestFailover";
 
     @Inject
@@ -75,7 +75,7 @@ public class StartDrTestFailoverCmd extends AbstractDrPlanActionCmd {
     }
 
     @Override
-    protected void addRequestProperties(JsonObject request) {
+    protected void addRecoveryRequestProperties(JsonObject request) {
         String normalizedNetworkMode = StringUtils.defaultIfBlank(StringUtils.upperCase(networkMode), "ISOLATED_NETWORK");
         if (!StringUtils.equals(normalizedNetworkMode, "NO_NIC") && networkId == null) {
             throw new ServerApiException(ApiErrorCode.PARAM_ERROR,

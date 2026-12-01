@@ -17,6 +17,7 @@
 package com.cloud.dr;
 
 public interface DrTargetMaterializationService {
+    String snapshotTargetCompute(DrPlanVO plan, String runType, String requestJson);
     boolean prepareSyncTarget(long planId, long runId);
     boolean enqueueMaterialization(long planId, long runId, String runtimeStatusJson);
     boolean enqueueDurableReconciliation(long planId, long runId, String runtimeStatusJson);

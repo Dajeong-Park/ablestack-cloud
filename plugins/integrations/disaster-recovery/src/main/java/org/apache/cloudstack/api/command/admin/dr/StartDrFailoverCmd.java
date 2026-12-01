@@ -38,7 +38,7 @@ import com.google.gson.JsonObject;
 
 @APICommand(name = StartDrFailoverCmd.APINAME, description = "Start a DR failover run", responseObject = DrRunResponse.class,
         responseView = ResponseObject.ResponseView.Full, authorized = {RoleType.Admin})
-public class StartDrFailoverCmd extends AbstractDrPlanActionCmd {
+public class StartDrFailoverCmd extends AbstractDrRecoveryActionCmd {
     public static final String APINAME = "startDrFailover";
 
     @Inject
@@ -107,7 +107,7 @@ public class StartDrFailoverCmd extends AbstractDrPlanActionCmd {
     }
 
     @Override
-    protected void addRequestProperties(JsonObject request) {
+    protected void addRecoveryRequestProperties(JsonObject request) {
         boolean disasterFailover = Boolean.TRUE.equals(disaster);
         if (disasterFailover && (!Boolean.TRUE.equals(sourceIsolationAcknowledged)
                 || StringUtils.isBlank(sourceIsolationReason))) {

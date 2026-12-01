@@ -61,6 +61,14 @@ public class DrOrchestratorImplTest {
                 "{\"actionIntent\":\"TEST_FAILOVER\"}");
     }
 
+    @Test(expected = InvalidParameterValueException.class)
+    public void rejectsIdempotentRetryWithChangedTargetMemory() {
+        DrRunVO existing = new DrRunVO(1L, DrConstants.RUN_TYPE_TEST_FAILOVER);
+        existing.setRequestJson("{\"targetComputeInput\":{\"memoryMiB\":2048},\"targetCompute\":{\"memoryMiB\":2048}}");
+        orchestrator.validateIdempotentRun(existing, DrConstants.RUN_TYPE_TEST_FAILOVER,
+                "{\"targetComputeInput\":{\"memoryMiB\":4096}}");
+    }
+
     @Test
     public void cancellationRequestedRunIsRedispatchable() {
         Assert.assertTrue(orchestrator.isExecutorDispatchableState(DrConstants.RUN_STATE_CANCEL_REQUESTED));

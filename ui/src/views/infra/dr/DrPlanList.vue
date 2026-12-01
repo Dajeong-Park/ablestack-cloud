@@ -916,7 +916,7 @@
       :title="actionModalTitle"
       :loading="actionPreflightLoading"
       :confirm-loading="actionSubmitting"
-      :ok-disabled="actionRestorePointLoading || (isFailbackAction && (!canSubmitFailback || actionPreflightLoading))"
+      :ok-disabled="actionRestorePointLoading || (isRecoveryComputeAction && actionComputeLoading) || (isFailbackAction && (!canSubmitFailback || actionPreflightLoading))"
       :danger="selectedAction.danger"
       @cancel="closeActionModal"
       @ok="submitActionModal">
@@ -994,6 +994,41 @@
           :label="$t('label.dr.action.skip.source.fence')">
           <a-switch v-model:checked="actionForm.skipsourcefencerequest" />
         </a-form-item>
+        <template v-if="isRecoveryComputeAction">
+          <a-form-item :label="$t('label.dr.target.compute')" required>
+            <a-select
+              v-model:value="actionForm.targetcomputeref"
+              :options="actionComputeOptions"
+              :loading="actionComputeLoading"
+              :placeholder="$t('message.dr.plan.target.compute.placeholder')"
+              show-search
+              option-filter-prop="label"
+              @change="applyActionComputeDefaults" />
+            <a-alert
+              v-if="actionComputeError"
+              type="warning"
+              show-icon
+              :message="actionComputeError">
+              <template #action>
+                <a-button size="small" @click="loadActionCompute(selectedActionPlan)">{{ $t('label.retry') }}</a-button>
+              </template>
+            </a-alert>
+          </a-form-item>
+          <a-row :gutter="12">
+            <a-col v-for="field in actionComputeFields" :key="field.key" :xs="24" :md="8">
+              <a-form-item :label="$t(field.label)" :required="!field.fixed">
+                <a-input-number
+                  v-model:value="actionForm[field.key]"
+                  :aria-label="$t(field.label)"
+                  :disabled="!!field.fixed"
+                  :min="field.min"
+                  :max="field.max"
+                  :step="1"
+                  style="width: 100%" />
+              </a-form-item>
+            </a-col>
+          </a-row>
+        </template>
         <template v-if="isFailoverAction && actionForm.disaster">
           <a-alert
             type="warning"
@@ -1359,6 +1394,9 @@ export default {
       actionRequestKey: '',
       failbackPreflight: {},
       actionReplicas: [],
+      actionComputeOptions: [],
+      actionComputeLoading: false,
+      actionComputeError: '',
       actionRestorePoint: {},
       actionRestorePointError: '',
       actionRestorePointLoading: false,
@@ -1447,6 +1485,15 @@ export default {
       return { path: '/vm/' + id, query: { tab: 'drplans' } }
     },
     tabScrollSelector () { return tabScrollSelector },
+    isRecoveryComputeAction () {
+      return (this.isFailoverAction || this.isTestFailoverAction) &&
+        String(this.selectedActionPlan.enginetype || '').toUpperCase() === 'FTCTL_DR' &&
+        String(this.selectedActionPlan.direction || '').toUpperCase().endsWith('_KVM')
+    },
+    actionComputeFields () {
+      const selected = this.findOptionByValue(this.actionComputeOptions, this.actionForm.targetcomputeref)
+      return selected ? targetComputeFields(selected.detailsObject || {}) : []
+    },
     targetSizingFields () {
       if (!this.directionUsesKvmTarget || !this.createForm.targetcomputeref) return []
       const compute = this.findOptionByValue(this.targetComputeOptions, this.createForm.targetcomputeref)
@@ -2095,6 +2142,10 @@ export default {
         remotemoldsecretkey: '',
         replicaid: undefined,
         restorepointid: undefined,
+        targetcomputeref: undefined,
+        targetcpunumber: undefined,
+        targetcpuspeed: undefined,
+        targetmemory: undefined,
         cleanuptransport: true,
         resourcedisposition: 'RETAIN_OPERATIONAL_VM',
         networkmode: 'ISOLATED_NETWORK',
@@ -3528,6 +3579,9 @@ export default {
       this.actionNetworkOptions = []
       this.failbackPreflight = {}
       this.showActionModal = true
+      if (this.isRecoveryComputeAction) {
+        this.loadActionCompute(plan)
+      }
       if (action.command === 'startDrTestFailover') {
         this.loadActionNetworks(plan)
       }
@@ -3546,6 +3600,9 @@ export default {
       this.selectedActionPlan = {}
       this.actionRequestKey = ''
       this.actionReplicas = []
+      this.actionComputeOptions = []
+      this.actionComputeLoading = false
+      this.actionComputeError = ''
       this.actionRestorePoint = {}
       this.actionRestorePointError = ''
       this.actionRestorePointLoading = false
@@ -3557,6 +3614,17 @@ export default {
     submitActionModal () {
       if (this.actionSubmitting || this.actionRestorePointLoading ||
         (this.isFailbackAction && (!this.canSubmitFailback || this.actionPreflightLoading))) return
+      if (this.isRecoveryComputeAction) {
+        if (this.actionComputeLoading) return
+        const field = invalidTargetComputeField(this.actionComputeFields, this.actionForm)
+        if (this.actionComputeFields.length === 0 || field) {
+          notification.error({
+            message: this.$t(field?.label || 'label.dr.target.compute'),
+            description: this.$t(field ? 'message.dr.target.compute.range' : 'message.dr.plan.validation.target.compute', field || {})
+          })
+          return
+        }
+      }
       if (this.isTestFailoverAction && !this.actionForm.networkid) {
         notification.error({
           message: this.$t('label.dr.test.network'),
@@ -3589,6 +3657,12 @@ export default {
       const payload = {
         reason: this.actionForm.reason || undefined,
         acknowledgement: this.actionForm.acknowledgement || undefined
+      }
+      if (this.isRecoveryComputeAction) {
+        payload.targetcomputeref = this.actionForm.targetcomputeref
+        for (const field of this.actionComputeFields) {
+          if (!field.fixed) payload[field.key] = this.actionForm[field.key]
+        }
       }
       if (this.canPickActionRestorePoint && this.actionForm.restorepointid === this.actionRestorePoint.id) {
         payload.restorepointid = this.actionForm.restorepointid
@@ -3689,6 +3763,48 @@ export default {
       }
       return this.failbackPreflight.message || this.$t('message.dr.failback.preflight.not.ready')
     },
+    loadActionCompute (plan) {
+      const key = this.actionRequestKey
+      this.actionComputeOptions = []
+      this.actionComputeError = ''
+      this.actionComputeLoading = true
+      discoverDrPlanInventory({
+        sourcesiteid: plan.sourcesiteid,
+        targetsiteid: plan.targetsiteid,
+        targetplacementonly: true
+      }).then(result => {
+        if (key !== this.actionRequestKey) return
+        this.actionComputeOptions = this.normalizeInventoryOptions(result.targetserviceofferings || [])
+        if (!this.actionComputeOptions.length) {
+          this.actionComputeError = this.$t('message.dr.plan.target.compute.empty')
+          return
+        }
+        const ref = this.readJsonValue(plan.mappingjson, 'target.serviceOfferingId') ||
+          this.readJsonValue(plan.mappingjson, 'targetComputeRef')
+        const selected = this.actionComputeOptions.find(option => option.value === ref ||
+          String(option.localid || option.detailsObject?.serviceOfferingId) === String(ref))
+        this.actionForm.targetcomputeref = selected?.value
+        this.applyActionComputeDefaults()
+      }).catch(error => {
+        if (key === this.actionRequestKey) this.actionComputeError = this.errorMessage(error)
+      }).finally(() => {
+        if (key === this.actionRequestKey) this.actionComputeLoading = false
+      })
+    },
+    applyActionComputeDefaults () {
+      const plan = this.selectedActionPlan
+      const defaults = {
+        targetcpunumber: this.readJsonValue(plan.mappingjson, 'target.cpuNumber') ||
+          this.readJsonValue(plan.mappingjson, 'targetCpuNumber'),
+        targetcpuspeed: this.readJsonValue(plan.mappingjson, 'target.cpuSpeed') ||
+          this.readJsonValue(plan.mappingjson, 'targetCpuSpeed'),
+        targetmemory: this.readJsonValue(plan.mappingjson, 'target.memory') ||
+          this.readJsonValue(plan.mappingjson, 'targetMemory')
+      }
+      for (const field of this.actionComputeFields) {
+        this.actionForm[field.key] = field.fixed || this.positiveInteger(defaults[field.key]) || undefined
+      }
+    },
     loadActionNetworks (plan) {
       const configuredNetworkId = this.readJsonValue(plan.mappingjson, 'target.networks.0.networkId') ||
         this.readJsonValue(plan.mappingjson, 'targetNetworkRef') ||
@@ -3701,10 +3817,7 @@ export default {
       discoverDrPlanInventory({
         sourcesiteid: plan.sourcesiteid,
         targetsiteid: plan.targetsiteid,
-        sourcevmid: plan.sourcevmid || undefined,
-        sourceexternalref: plan.sourceexternalref || undefined,
-        includeplacement: true,
-        includedisks: false,
+        targetplacementonly: true,
         includenetworks: true
       }).then(result => {
         this.actionNetworkOptions = this.normalizeInventoryOptions(result.targetnetworkoptions || [])

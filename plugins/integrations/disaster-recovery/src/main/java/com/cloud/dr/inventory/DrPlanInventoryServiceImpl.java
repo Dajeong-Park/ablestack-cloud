@@ -99,8 +99,12 @@ public class DrPlanInventoryServiceImpl extends ManagerBase implements DrPlanInv
             result.setSourceSiteId(sourceSite.getUuid());
             result.setTargetSiteId(targetSite.getUuid());
             result.setDirection(resolveDirection(sourceSite, targetSite));
-            if (request.includePlacement()) {
+            if (request.includePlacement() || request.targetPlacementOnly()) {
                 populateGuidedTargetOptions(result, sourceSite, targetSite);
+            }
+            if (request.targetPlacementOnly()) {
+                return complete(result, DrConstants.HEALTH_CONNECTED, DrConstants.HEALTH_REASON_MOLD_API_OK,
+                        "target placement was discovered", started);
             }
             resolvedCredential = drSiteCredentialService != null ? drSiteCredentialService.resolveCredential(sourceSite) : null;
             if (resolvedCredential == null || !resolvedCredential.hasSecrets()) {
