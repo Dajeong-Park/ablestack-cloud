@@ -44,9 +44,24 @@ test('preview uses GET and parses the actual API response', async () => {
 
 test('policy save uses POST and never sends a deletion selection', async () => {
   postAPI.mockResolvedValue({ managedrcheckpointsresponse: { checkpointmanagement: { details: '{"sets":[]}' } } })
-  const vm = { planId: 'plan', keepCount: 4, keepDays: 7 }
+  const vm = {
+    planId: 'plan',
+    keepCount: 4,
+    keepDays: 7,
+    automaticCleanup: true,
+    automaticIntervalMinutes: 60,
+    automaticMaxSets: 2
+  }
   await DrCheckpointManager.methods.fetch.call(vm, true)
-  expect(postAPI).toHaveBeenCalledWith('manageDrCheckpoints', { planuuid: 'plan', keepcount: 4, keepdays: 7, savepolicy: true })
+  expect(postAPI).toHaveBeenCalledWith('manageDrCheckpoints', {
+    planuuid: 'plan',
+    keepcount: 4,
+    keepdays: 7,
+    savepolicy: true,
+    automaticcleanup: true,
+    automaticintervalminutes: 60,
+    automaticmaxsets: 2
+  })
 })
 
 test('inventory errors remain visible and do not enable deletion', async () => {

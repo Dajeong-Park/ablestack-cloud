@@ -33,6 +33,18 @@ import com.google.gson.annotations.SerializedName;
 @EntityReference(value = Volume.class)
 @SuppressWarnings("unused")
 public class VolumeResponse extends BaseResponseWithTagInformation implements ControlledViewEntityResponse {
+    @SerializedName("drvolumeoperationrestrictions")
+    @Param(description = "Disaster recovery restrictions for ordinary volume operations")
+    private Map<String, String> drVolumeOperationRestrictions;
+
+    public Map<String, String> getDrVolumeOperationRestrictions() {
+        return drVolumeOperationRestrictions;
+    }
+
+    public void setDrVolumeOperationRestrictions(Map<String, String> restrictions) {
+        drVolumeOperationRestrictions = restrictions == null || restrictions.isEmpty() ? null : restrictions;
+    }
+
     @SerializedName("snapshotcontext")
     @Param(description = "Current source facts and reasons for volume snapshot operations; present only when requested")
     private java.util.Map<String, Object> snapshotContext;

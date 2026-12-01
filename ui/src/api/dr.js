@@ -184,7 +184,14 @@ export function discoverDrSiteInventory (params = {}) {
 }
 
 export function discoverDrPlanInventory (params = {}) {
-  return postAndWaitForDrObject('discoverDrPlanInventory', params)
+  return postAndWaitForDrObject('discoverDrPlanInventory', params).then(inventory => {
+    if (!inventory?.sourcesiteid || !inventory?.targetsiteid) {
+      const error = new Error('DR plan inventory response is missing')
+      error.code = 'DR_PLAN_INVENTORY_RESULT_MISSING'
+      throw error
+    }
+    return inventory
+  })
 }
 
 export function previewDrPlanSpec (params = {}) {
@@ -229,8 +236,8 @@ export function getDrPlan (id) {
   return getAPI('getDrPlan', { id }).then(response => extractDrObject(response, 'getDrPlan'))
 }
 
-export function getDrFailbackPreflight (planId) {
-  return getAPI('getDrFailbackPreflight', { planid: planId })
+export function getDrFailbackPreflight (planId, refreshSiteHealth = false) {
+  return getAPI('getDrFailbackPreflight', { planid: planId, refreshsitehealth: refreshSiteHealth || undefined })
     .then(response => extractDrObject(response, 'getDrFailbackPreflight'))
 }
 
@@ -239,7 +246,7 @@ export function getDrProtectionView (planId) {
 }
 
 export function getDrVmProtectionView (virtualMachineId) {
-  return getAPI('getDrVmProtectionView', { virtualmachineid: virtualMachineId })
+  return getAPI('getDrVmProtectionView', { virtualmachineid: virtualMachineId }, { preserveOnFailure: true })
     .then(response => extractDrObject(response, 'getDrVmProtectionView'))
 }
 

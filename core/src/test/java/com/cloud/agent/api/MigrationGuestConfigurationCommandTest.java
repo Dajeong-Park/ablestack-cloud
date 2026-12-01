@@ -19,7 +19,7 @@ package com.cloud.agent.api;
 import com.google.gson.Gson;
 import org.junit.Test;
 import java.util.Map;
-import static org.junit.Assert.*;
+import static org.junit.Assert.assertEquals;
 
 public class MigrationGuestConfigurationCommandTest {
     @Test public void planVersionControlsSelectedWorkerAndAnswer() {

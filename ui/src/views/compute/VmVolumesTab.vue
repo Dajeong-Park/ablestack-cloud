@@ -23,6 +23,7 @@
       <a-button :loading="listRefreshing > 0 || loading || snapshotChecking" @click="fetchData"><template #icon><reload-outlined /></template>{{ $t('label.refresh') }}</a-button>
       <a-input-search v-model:value="search" :placeholder="$t('label.search')" />
     </div>
+    <a-alert v-if="drVolumeReason" type="warning" show-icon :message="$t(drVolumeReason)" class="volume-alert" />
     <a-alert v-if="backupReason" type="warning" show-icon :message="$t(backupReason)" class="volume-alert" />
     <a-alert v-if="snapshotNotice" type="info" show-icon :message="$t(snapshotNotice)" class="volume-alert" />
     <a-alert v-if="listRefreshFailed" type="warning" show-icon :message="$t('message.list.refresh.stale')" class="volume-alert" />
@@ -94,6 +95,7 @@ wrap-class-name="vm-volume-modal"
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import { drVolumeOperationReason } from '@/utils/dr/volumeOperationPolicy'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import { volumeOperations, startVolumeOperation, volumeActionReason, volumeDeviceIdReason, volumeSnapshotReason, volumeBackupReason } from '@/utils/vmVolumeActions'
 import Status from '@/components/widgets/Status'
@@ -113,6 +115,7 @@ export default {
     scopeKey () { return this.security + ':' + this.resource.id },
     operation () { return volumeOperations[this.scopeKey] },
     busy () { return this.operation && this.operation.status !== 'complete' },
+    drVolumeReason () { return this.rows.map(volume => drVolumeOperationReason(volume, 'attachVolume')).find(Boolean) || '' },
     snapshotReason () { return volumeSnapshotReason(this.snapshotChecking ? null : this.snapshots) },
     snapshotNotice () { return volumeSnapshotReason(this.snapshots) },
     deviceReason () { return volumeDeviceIdReason(this.attachDeviceId, this.rows) },
@@ -126,6 +129,9 @@ export default {
   methods: {
     allowed (api) { return api in this.$store.getters.apis },
     reason (api, volume) {
+      if (['createVolume', 'attachVolume'].includes(api) && this.drVolumeReason) return this.drVolumeReason
+      const drReason = drVolumeOperationReason(volume, api)
+      if (drReason) return drReason
       if (['createVolume', 'attachVolume', 'detachVolume'].includes(api) && this.backupReason) return this.backupReason
       if (['createVolume', 'attachVolume', 'detachVolume'].includes(api) && this.snapshotReason) return this.snapshotReason
       if (volume?.type === 'ROOT' && !this.allowed('listStoragePools')) return 'message.vmvolume.root'

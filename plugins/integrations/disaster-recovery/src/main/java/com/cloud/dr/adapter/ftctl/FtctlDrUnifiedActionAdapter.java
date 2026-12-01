@@ -55,6 +55,7 @@ import com.cloud.dr.DrReplicaVO;
 import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrRunVO;
 import com.cloud.dr.DrSyncCycleVO;
+import com.cloud.dr.DrTestSessionVO;
 import com.cloud.dr.DrWorkerPlacementService;
 import com.cloud.dr.DrWorkerRole;
 import com.cloud.dr.DrSiteCredentialService;
@@ -67,6 +68,7 @@ import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrPlanRuntimeDao;
 import com.cloud.dr.dao.DrSyncCycleDao;
+import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.dr.health.DrSiteProbeSupport;
 import com.cloud.dr.inventory.DrSourceHardwareInventoryService;
 import com.cloud.dr.inventory.DrSourceVmHardware;
@@ -91,6 +93,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     @Inject private com.cloud.dr.DrTestCleanupRecoveryStore testCleanupRecovery;
     @Inject private com.cloud.dr.dao.DrRunDao cleanupRecoveryRunDao;
     @Inject private com.cloud.dr.dao.DrPlanDao cleanupRecoveryPlanDao;
+    @Inject private DrTestSessionDao drTestSessionDao;
 
     private static final Logger LOGGER = LogManager.getLogger(FtctlDrUnifiedActionAdapter.class);
     private static final Gson GSON = new Gson();
@@ -309,6 +312,11 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                     GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)));
         } catch (CloudRuntimeException e) {
             compensateTestCheckpointBarrier(context, testCheckpointBarrierAcquired);
+            String code = StringUtils.substringBefore(e.getMessage(), ":");
+            if (StringUtils.equalsAny(code, "DR_TARGET_ARTIFACT_CHANGED", "DR_WORKER_LEASE_LOST")) {
+                return DrAdapterResult.failure(code, e.getMessage(),
+                        GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)));
+            }
             return DrAdapterResult.retryable(DrConstants.ERROR_ENGINE_UNAVAILABLE,
                     "Unable to prepare remote DR transport: " + e.getMessage(),
                     GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)), 10);
@@ -385,7 +393,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                         pause != null ? pause.getDetails() : null,
                         "Remote KVM source scheduler did not acknowledge the final-delta barrier"));
             }
-            if (isSharedMountPointFilePlan(plan)) {
+            if (DrFailoverExecutionPolicy.usesFileSource(plan)) {
                 return null;
             }
             String powerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, false);
@@ -398,7 +406,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             JsonObject details = buildExecutionDetails(context, FtctlDrActionCommand.Action.FAILOVER,
                     resolveCoordinatorHostId(plan));
             details.addProperty("plannedSourceIsolation", "ROLLED_BACK");
-            details.addProperty("sourcePowerRequired", isSharedMountPointFilePlan(plan)
+            details.addProperty("sourcePowerRequired", DrFailoverExecutionPolicy.usesFileSource(plan)
                     ? "QMP_PAUSED_THEN_POWERED_OFF" : "POWERED_OFF");
             return DrAdapterResult.failure(DrConstants.ERROR_SOURCE_ISOLATION_NOT_READY,
                     "Unable to establish an immutable planned failover checkpoint: " + e.getMessage(),
@@ -409,7 +417,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private void applyPlannedFileSourceQuiesceContract(DrExecutionContext context,
             FtctlDrActionCommand.Action action, FtctlDrActionCommand command) {
         if (!requiresPlannedRemoteKvmIsolation(context, action)
-                || !isSharedMountPointFilePlan(context.getPlan())) {
+                || !DrFailoverExecutionPolicy.usesFileSource(context.getPlan())) {
             return;
         }
         String observedPowerState = drRemoteAgentClient.getSourceVmPowerState(context.getPlan());
@@ -577,6 +585,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             return;
         }
         if (action == FtctlDrActionCommand.Action.RELEASE) {
+            if (DrConstants.PLAN_STATE_READY.equals(plan.getState()) && DrConstants.AUTHORITY_SIDE_TARGET.equals(plan.getActiveSide())) {
+                drPlanOwnedTransportService.stopReverseTargetExport(plan, context.getRun());
+            }
             drPlanOwnedTransportService.stopForwardTargetExport(plan, context.getRun(),
                     sourceCommand.getProfileJson(), null);
             return;
@@ -614,7 +625,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private void prepareTestCheckpointBarrier(DrExecutionContext context,
             FtctlDrActionCommand command) {
         DrPlanVO plan = context.getPlan();
-        boolean immutableFileCheckpoint = isSharedMountPointFilePlan(plan);
+        boolean immutableFileCheckpoint = DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan);
         boolean independent = sourceIndependentTest(context.getRun());
         if (!independent) {
             FtctlDrActionAnswer pause = transitionTestCheckpointScheduler(context,
@@ -774,26 +785,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     }
 
     private boolean requiresTestCheckpointBarrier(DrPlanVO plan) {
-        return isSharedMountPointFilePlan(plan) || isRemoteKvmToKvmPlan(plan);
-    }
-
-    private boolean isSharedMountPointFilePlan(DrPlanVO plan) {
-        JsonObject mapping = parseObject(plan.getMappingJson());
-        JsonObject target = objectAt(mapping, "target");
-        if (StringUtils.equalsIgnoreCase(firstString(target, "storagePoolType", "poolType"), "SharedMountPoint")) {
-            return true;
-        }
-        JsonArray disks = firstArray(mapping, "disks", "diskMappings", "volumes", "volumeMappings");
-        for (JsonElement element : disks) {
-            if (element != null && element.isJsonObject()) {
-                JsonObject diskTarget = objectAt(element.getAsJsonObject(), "target");
-                if (StringUtils.equalsIgnoreCase(firstString(diskTarget, "storagePoolType", "poolType"),
-                        "SharedMountPoint")) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan) || isRemoteKvmToKvmPlan(plan);
     }
 
     private void prepareReversePlanOwnedTransport(DrExecutionContext context,
@@ -866,9 +858,24 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrRunVO run = context.getRun();
         JsonObject request = requestJson(run);
         JsonObject redactedRequest = redactJson(request).getAsJsonObject();
+        if (action == FtctlDrActionCommand.Action.RELEASE) {
+            redactedRequest.addProperty("releaseAuthoritySide",
+                    StringUtils.equalsIgnoreCase(plan.getActiveSide(), DrConstants.AUTHORITY_SIDE_TARGET)
+                            ? DrConstants.AUTHORITY_SIDE_TARGET : DrConstants.AUTHORITY_SIDE_SOURCE);
+        }
         if (action == FtctlDrActionCommand.Action.TEST_PREPARE
                 || action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP) {
             redactedRequest.addProperty("sourceSchedulerRestoreManagedByCloud", true);
+        }
+        if (action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP && drTestSessionDao != null) {
+            DrTestSessionVO testSession = drTestSessionDao.findActiveByPlanId(plan.getId());
+            if (testSession != null) {
+                DrRunVO owner = cleanupRecoveryRunDao.findById(testSession.getRunId());
+                if (owner == null || owner.getPlanId() != plan.getId()) {
+                    throw new IllegalArgumentException("The cleanup session does not identify its original Plan and Run");
+                }
+                redactedRequest.addProperty("testOwnerRunUuid", owner.getUuid());
+            }
         }
         DrRestorePointVO latestCheckpoint = usesLatestCheckpointEvidence(action)
                 ? drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId()) : null;
@@ -1034,7 +1041,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         spec.addProperty("contractVersion", TEST_ARTIFACT_CONTRACT_VERSION);
         spec.addProperty("planUuid", plan.getUuid());
         spec.addProperty("runUuid", run != null ? run.getUuid() : "");
-        spec.addProperty("checkpointImmutableRequired", isSharedMountPointFilePlan(plan));
+        spec.addProperty("checkpointImmutableRequired", DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan));
         if (checkpoint != null) {
             addControllerCheckpointEvidence(spec, plan, checkpoint);
         }
@@ -1213,11 +1220,11 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             requiredFeatures.add("dr-release-tombstone-v1");
         }
         if (action == FtctlDrActionCommand.Action.TEST_PREPARE
-                && isSharedMountPointFilePlan(context.getPlan())) {
+                && DrFailoverExecutionPolicy.hasSharedMountPointTarget(context.getPlan())) {
             requiredFeatures.add("file-checkpoint-invariance-v1");
         }
         if (action == FtctlDrActionCommand.Action.FAILOVER
-                && isSharedMountPointFilePlan(context.getPlan())
+                && DrFailoverExecutionPolicy.usesFileSource(context.getPlan())
                 && StringUtils.equalsIgnoreCase(requestString(requestJson(context.getRun()), "mode"), "planned")) {
             requiredFeatures.add("dr-file-planned-failover-runtime-quiesce-v2");
         }
@@ -1380,6 +1387,10 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                     StringUtils.defaultIfBlank(stringValue(parseObject(actionAnswer.getStatusJson()), "error_code"),
                             DrConstants.ERROR_ENGINE_ACTION_FAILED));
             String message = StringUtils.defaultIfBlank(actionAnswer.getDetails(), "FTCTL_DR Agent command failed");
+            if (StringUtils.equalsAny(errorCode, "DR_TEST_ARTIFACT_CLEANUP_PENDING", "DR_RELEASE_DRAIN_PENDING",
+                    "DR_RELEASE_RECEIPT_WRITE_FAILED")) {
+                return DrAdapterResult.retryable(errorCode, message, GSON.toJson(details), 2);
+            }
             return DrAdapterResult.failure(errorCode, message, GSON.toJson(details));
         }
 
@@ -1393,10 +1404,21 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
 
         String externalJobRef = StringUtils.defaultIfBlank(actionAnswer.getExternalJobRef(), context.getRun().getUuid());
+        if (action == FtctlDrActionCommand.Action.RELEASE && !isCompletedRelease(context, actionAnswer)) {
+            return DrAdapterResult.accepted("Waiting for FTCTL_DR release confirmation", GSON.toJson(details), externalJobRef);
+        }
         if (isTerminalControlAction(context.getRun())) {
             return DrAdapterResult.success("FTCTL_DR control action " + action + " accepted by Agent", GSON.toJson(details));
         }
         return DrAdapterResult.accepted("FTCTL_DR action " + action + " accepted by Agent", GSON.toJson(details), externalJobRef);
+    }
+
+    private boolean isCompletedRelease(DrExecutionContext context, FtctlDrActionAnswer answer) {
+        JsonObject status = parseObject(answer.getStatusJson());
+        return context.getPlan().getUuid().equals(firstNonBlank(answer.getPlanUuid(), stringValue(status, "plan_uuid")))
+                && context.getRun().getUuid().equals(firstNonBlank(answer.getRunUuid(), stringValue(status, "run_uuid")))
+                && StringUtils.equalsIgnoreCase(firstNonBlank(answer.getState(), stringValue(status, "state")), "RELEASED")
+                && StringUtils.equalsIgnoreCase(firstNonBlank(answer.getStep(), stringValue(status, "step")), "release-completed");
     }
 
     private boolean isAcceptedStatus(FtctlDrStatusAnswer status) {

@@ -47,6 +47,8 @@ import com.cloud.dr.adapter.ftctl.FtctlDrUnifiedActionAdapter;
 import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrFailbackSessionDao;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrPlanViewCacheDao;
 import com.cloud.dr.dao.DrReplicaDao;
@@ -442,7 +444,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         boolean commitAttempted = false;
         try {
             updateSession(session, "TARGET_STOPPING", null);
-            String targetState = ensureTargetPowerState(plan, false);
+            String targetState = ensureTargetPowerState(plan, session.getRunId(), false);
             targetStopped = true;
             session.setTargetPowerState(targetState);
             session.setTargetStoppedAt(new Date());
@@ -564,14 +566,17 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         return System.currentTimeMillis() - startedAt.getTime() < DATA_EVIDENCE_PUBLICATION_GRACE_MILLIS;
     }
 
-    private String ensureTargetPowerState(DrPlanVO plan, boolean poweredOn) throws Exception {
+    private String ensureTargetPowerState(DrPlanVO plan, long runId, boolean poweredOn) throws Exception {
         DrReplicaVO replica = firstReplica(plan.getId());
         if (replica == null) {
             throw new CloudRuntimeException("DR target replica was not found");
         }
         UserVmVO localVm = replica.getTargetVmId() != null ? userVmDao.findById(replica.getTargetVmId()) : null;
         if (localVm != null && localVm.getRemoved() == null) {
-            return ensureLocalPowerState(localVm, null, poweredOn);
+            try (var grant = DrVmOperationGuard.internal(plan.getId(), runId, localVm.getId(),
+                    poweredOn ? Operation.START : Operation.STOP)) {
+                return ensureLocalPowerState(localVm, null, poweredOn);
+            }
         }
         DrSiteVO site = drSiteDao.findById(plan.getTargetSiteId());
         return ensureRemotePowerState(site, replica.getTargetExternalRef(), poweredOn);
@@ -841,7 +846,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             }
             stopForwardPlanOwnedExportForTargetRecovery(plan, run);
             if (targetStopped) {
-                session.setTargetPowerState(ensureTargetPowerState(plan, true));
+                session.setTargetPowerState(ensureTargetPowerState(plan, session.getRunId(), true));
             }
             Answer rollbackAnswer = sendEngineCommand(plan, run, session,
                     FtctlDrActionCommand.Action.FAILBACK_ABORT, "commit");
@@ -912,7 +917,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             updateSession(session, "ROLLBACK_POWER_RESTORING", null);
             session.setSourcePowerState(ensureSourcePowerState(plan, false));
             stopForwardPlanOwnedExportForTargetRecovery(plan, run);
-            session.setTargetPowerState(ensureTargetPowerState(plan, true));
+            session.setTargetPowerState(ensureTargetPowerState(plan, session.getRunId(), true));
             Answer commit = sendEngineCommand(plan, run, session,
                     FtctlDrActionCommand.Action.FAILBACK_ABORT, "commit");
             if (commit == null || !commit.getResult()) {

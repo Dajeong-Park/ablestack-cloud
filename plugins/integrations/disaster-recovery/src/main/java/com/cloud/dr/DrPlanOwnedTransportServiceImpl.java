@@ -44,6 +44,8 @@ import com.google.gson.JsonParser;
 public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPlanOwnedTransportService {
     private static final Gson GSON = new Gson();
     private static final int TRANSITION_WAIT_SECONDS = 45;
+    private static final String FORWARD = "FORWARD";
+    private static final String REVERSE = "REVERSE";
 
     @Inject private AgentManager agentManager;
     @Inject private DrExportOwnershipStore exportOwnershipStore;
@@ -67,11 +69,11 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
         long generation = exportOwnershipStore.nextGeneration(plan.getId());
         revokeForwardExports(plan, run, profileJson, targetHost, generation, null);
         FtctlDrActionCommand command = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_START,
-                "target", targetHost.getUuid(), ownershipProfile(profileJson, generation + 1));
+                "target", targetHost.getUuid(), grantProfile(plan, profileJson, generation + 1, FORWARD));
         Answer answer = agentManager.easySend(targetHost.getId(), command);
         requireOwnership(answer, generation + 1, targetHost.getId());
         return requireExports(answer, "Target Agent did not prepare the Plan-owned RBD export",
-                plan, profileJson);
+                plan, profileJson, FORWARD);
     }
 
     @Override
@@ -92,10 +94,10 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
             exportOwnershipStore.markRecoveryExportDrained(run.getId(), prepared.generation);
         }
         FtctlDrActionCommand start = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_START,
-                "target", targetHost.getUuid(), ownershipProfile(profileJson, prepared.generation + 1));
+                "target", targetHost.getUuid(), grantProfile(plan, profileJson, prepared.generation + 1, FORWARD));
         Answer answer = agentManager.easySend(targetHost.getId(), start);
         requireOwnership(answer, prepared.generation + 1, targetHost.getId());
-        return requireExports(answer, "Target Agent did not restore the Plan-owned export", plan, profileJson);
+        return requireExports(answer, "Target Agent did not restore the Plan-owned export", plan, profileJson, FORWARD);
     }
 
     @Override
@@ -107,13 +109,14 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
         JsonObject profile = parseObject(profileJson);
         long generation = exportOwnershipStore.nextGeneration(plan.getId()) + 1;
         reverseOwnership(profile, plan, generation);
+        addBackingReceipts(plan, profile, REVERSE);
         FtctlDrActionCommand command = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_START,
                 "reverse-target", workerUuid, GSON.toJson(profile));
         Answer answer = drRemoteAgentClient.execute(plan, "ACTION", command,
                 workerUuid, FtctlDrActionAnswer.class);
         requireReverseOwnership(answer, plan, generation);
         return requireExports(answer, "Original-site Agent did not prepare the reverse RBD export",
-                plan, profileJson);
+                plan, profileJson, REVERSE);
     }
 
     @Override
@@ -129,6 +132,64 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
                         ? null : checkpointSequence);
     }
 
+    private String grantProfile(DrPlanVO plan, String profileJson, long generation, String direction) {
+        JsonObject profile = parseObject(ownershipProfile(profileJson, generation));
+        addBackingReceipts(plan, profile, direction);
+        return GSON.toJson(profile);
+    }
+
+    private void addBackingReceipts(DrPlanVO plan, JsonObject profile, String direction) {
+        JsonObject receipts = exportOwnershipStore.loadBackings(plan.getId(), direction);
+        if (receipts != null && receipts.size() > 0) {
+            objectAt(profile, "request").add("exportBackingReceipts", receipts);
+        }
+    }
+
+    private void requireBackingProof(DrPlanVO plan, String direction, JsonArray exports) {
+        JsonObject expected = exportOwnershipStore.loadBackings(plan.getId(), direction);
+        JsonObject returned = new JsonObject();
+        for (JsonElement entry : exports) {
+            JsonObject export = entry.getAsJsonObject();
+            String device = firstString(export, "device");
+            String fingerprint = firstString(export, "backingFingerprint");
+            if (fingerprint != null) {
+                if (!fingerprint.matches("[a-f0-9]{64}")) {
+                    throw new CloudRuntimeException("DR_TARGET_ARTIFACT_CHANGED: Invalid target backing receipt");
+                }
+                returned.addProperty(device, fingerprint);
+            }
+            if (expected != null && expected.has(device)
+                    && !expected.get(device).getAsString().equals(fingerprint)) {
+                throw new CloudRuntimeException("DR_TARGET_ARTIFACT_CHANGED: Target backing receipt no longer matches the Plan");
+            }
+        }
+        if (returned.size() == 0 && (expected == null || expected.size() == 0)) {
+            return; // A legacy provider can establish its first backing receipt after package upgrade.
+        }
+        if (returned.size() != exports.size() || expected != null
+                && !returned.keySet().containsAll(expected.keySet())) {
+            throw new CloudRuntimeException("DR_TARGET_ARTIFACT_CHANGED: Incomplete target backing receipt set");
+        }
+        for (String device : returned.keySet()) {
+            exportOwnershipStore.recordBacking(plan.getId(), direction, device, returned.get(device).getAsString());
+        }
+        if (!returned.equals(exportOwnershipStore.loadBackings(plan.getId(), direction))) {
+            throw new CloudRuntimeException("DR_TARGET_ARTIFACT_CHANGED: Target backing receipts changed concurrently");
+        }
+    }
+
+    private void requireNoWriteFenceError(Answer answer) {
+        if (!(answer instanceof FtctlDrActionAnswer)) {
+            return;
+        }
+        FtctlDrActionAnswer action = (FtctlDrActionAnswer) answer;
+        String code = StringUtils.defaultIfBlank(action.getErrorCode(),
+                firstString(parseObject(action.getStatusJson()), "error_code"));
+        if (StringUtils.equalsAny(code, "DR_TARGET_ARTIFACT_CHANGED", "DR_WORKER_LEASE_LOST")) {
+            throw new CloudRuntimeException(code + ": FTCTL rejected the target ownership before enabling writes");
+        }
+    }
+
     private String ownershipProfile(String profileJson, long generation) {
         JsonObject profile = parseObject(profileJson);
         objectAt(profile, "request").addProperty("exportGeneration", generation);
@@ -142,6 +203,13 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
                 selected.getDataCenterId(), HypervisorType.KVM)) {
             hosts.add(host.getId());
         }
+        boolean release = StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_RELEASE);
+        JsonObject stopProfile = parseObject(ownershipProfile(profileJson, generation));
+        if (release) {
+            JsonObject intent = objectAt(stopProfile, "request");
+            intent.addProperty("actionIntent", DrConstants.RUN_TYPE_RELEASE);
+            intent.addProperty("releaseExportAuthorityScope", plan.getUuid());
+        }
         hosts.add(selected.getId());
         hosts = new TreeSet<>(exportOwnershipStore.rememberHosts(plan.getId(), hosts));
         for (Long hostId : hosts) {
@@ -151,8 +219,8 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
                         + hostId + " requires verified fencing before export transfer");
             }
             FtctlDrActionCommand stop = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_STOP,
-                    "target", host.getUuid(), ownershipProfile(profileJson, generation));
-            requireOwnership(agentManager.easySend(hostId, stop), generation, hostId);
+                    "target", host.getUuid(), GSON.toJson(stopProfile));
+            requireOwnership(agentManager.easySend(hostId, stop), generation, hostId, release ? plan.getUuid() : null);
         }
         // Only after every writer is drained may a real cutover seal its reverse baseline.
         if (checkpointSequence != null) {
@@ -164,9 +232,18 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
     }
 
     private void requireOwnership(Answer answer, long generation, long hostId) {
+        requireOwnership(answer, generation, hostId, null);
+    }
+
+    private void requireOwnership(Answer answer, long generation, long hostId, String releasedPlanUuid) {
+        requireNoWriteFenceError(answer);
         if (answer instanceof FtctlDrActionAnswer && answer.getResult()) {
             JsonObject status = parseObject(((FtctlDrActionAnswer) answer).getStatusJson());
-            if ("1".equals(firstString(status, "ownershipProtocol"))
+            boolean reverseReleaseAck = releasedPlanUuid != null && "2".equals(firstString(status, "ownershipProtocol"))
+                    && releasedPlanUuid.equals(firstString(status, "exportAuthorityScope"))
+                    && REVERSE.equals(firstString(status, "exportDirection"));
+            boolean stopped = releasedPlanUuid == null || "STOPPED".equals(firstString(status, "state"));
+            if (stopped && ("1".equals(firstString(status, "ownershipProtocol")) || reverseReleaseAck)
                     && Long.toString(generation).equals(firstString(status, "exportGeneration"))) {
                 return;
             }
@@ -199,6 +276,7 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
     }
 
     private void requireReverseOwnership(Answer answer, DrPlanVO plan, long generation) {
+        requireNoWriteFenceError(answer);
         if (answer instanceof FtctlDrActionAnswer && answer.getResult()) {
             JsonObject status = parseObject(((FtctlDrActionAnswer) answer).getStatusJson());
             if ("2".equals(firstString(status, "ownershipProtocol"))
@@ -243,7 +321,7 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
         return host;
     }
 
-    private JsonArray requireExports(Answer answer, String fallback, DrPlanVO plan, String profileJson) {
+    private JsonArray requireExports(Answer answer, String fallback, DrPlanVO plan, String profileJson, String direction) {
         requireSuccess(answer, fallback);
         if (!(answer instanceof FtctlDrActionAnswer)) {
             throw new CloudRuntimeException(fallback + ": Agent returned no structured export status");
@@ -275,6 +353,7 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
             throw new CloudRuntimeException(fallback + ": Agent returned an incomplete export set; expected "
                     + expectedDevices.size() + " devices but received " + actualDevices.size());
         }
+        requireBackingProof(plan, direction, exports);
         return exports;
     }
 

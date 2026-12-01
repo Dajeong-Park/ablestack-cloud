@@ -27,6 +27,7 @@ import java.util.Map;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.serializer.GsonHelper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -42,12 +43,14 @@ public class VmWork implements Serializable {
     long vmId;
 
     String handlerName;
+    private DrVmOperationGuard.Grant drVmGrant;
 
     public VmWork(long userId, long accountId, long vmId, String handlerName) {
         this.userId = userId;
         this.accountId = accountId;
         this.vmId = vmId;
         this.handlerName = handlerName;
+        this.drVmGrant = DrVmOperationGuard.grantFor(vmId);
     }
 
     public VmWork(VmWork vmWork) {
@@ -55,6 +58,7 @@ public class VmWork implements Serializable {
         this.accountId = vmWork.getAccountId();
         this.vmId = vmWork.getVmId();
         this.handlerName = vmWork.getHandlerName();
+        this.drVmGrant = vmWork.drVmGrant;
     }
 
     public long getUserId() {
@@ -67,6 +71,10 @@ public class VmWork implements Serializable {
 
     public long getVmId() {
         return vmId;
+    }
+
+    public DrVmOperationGuard.Grant getDrVmGrant() {
+        return drVmGrant;
     }
 
     public String getHandlerName() {

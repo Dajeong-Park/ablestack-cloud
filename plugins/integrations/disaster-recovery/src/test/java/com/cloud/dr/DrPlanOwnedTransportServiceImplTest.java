@@ -268,6 +268,53 @@ public class DrPlanOwnedTransportServiceImplTest {
                         && command.getProfileJson().contains("\"exportGeneration\":3")));
     }
 
+    @Test
+    public void replacementDiskIsRejectedAndTheGrantCarriesTheDurableIdentity() {
+        String original = "a".repeat(64);
+        String replacement = "b".repeat(64);
+        com.google.gson.JsonObject receipt = new com.google.gson.JsonObject();
+        receipt.addProperty("sda", original);
+        Mockito.when(exportOwnershipStore.loadBackings(plan.getId(), "FORWARD")).thenReturn(receipt);
+        FtctlDrActionAnswer stopped = answer("{}");
+        FtctlDrActionAnswer started = answer("{\"exports\":[{\"device\":\"sda\",\"backingFingerprint\":\""
+                + replacement + "\"}]}");
+        Mockito.when(agentManager.easySend(Mockito.eq(22L), Mockito.any())).thenReturn(stopped, started);
+        try {
+            service.startForwardTargetExport(plan, run, "{}");
+            Assert.fail("The new worker must not authorize a replacement disk");
+        } catch (com.cloud.utils.exception.CloudRuntimeException expected) {
+            Assert.assertTrue(expected.getMessage().startsWith("DR_TARGET_ARTIFACT_CHANGED"));
+        }
+        Mockito.verify(agentManager).easySend(Mockito.eq(22L), Mockito.argThat((FtctlDrActionCommand command) ->
+                command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_START
+                        && command.getProfileJson().contains("\"exportBackingReceipts\":{\"sda\":\"" + original + "\"}")));
+        Mockito.verify(exportOwnershipStore, Mockito.never())
+                .recordBacking(Mockito.anyLong(), Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
+    }
+
+    @Test
+    public void releaseAcceptsOnlyAStoppedReverseReceiptForItsOwnPlan() {
+        DrRunVO release = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_RELEASE);
+        FtctlDrActionAnswer stopped = Mockito.mock(FtctlDrActionAnswer.class);
+        Mockito.when(stopped.getResult()).thenReturn(true);
+        String receipt = "{\"ownershipProtocol\":2,\"exportGeneration\":2,\"state\":\"STOPPED\","
+                + "\"exportDirection\":\"REVERSE\",\"exportAuthorityScope\":\"";
+        Mockito.when(stopped.getStatusJson()).thenReturn(receipt + plan.getUuid() + "\"}");
+        Mockito.when(agentManager.easySend(Mockito.eq(22L), Mockito.any())).thenReturn(stopped);
+
+        service.stopForwardTargetExport(plan, release, "{}", null);
+        Mockito.verify(agentManager).easySend(Mockito.eq(22L), Mockito.argThat((FtctlDrActionCommand command) ->
+                command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP
+                        && command.getProfileJson().contains("\"releaseExportAuthorityScope\":\"" + plan.getUuid() + "\"")));
+        Mockito.when(stopped.getStatusJson()).thenReturn(receipt + "other-plan\"}");
+        try {
+            service.stopForwardTargetExport(plan, release, "{}", null);
+            Assert.fail("Release must not accept another Plan's stop receipt");
+        } catch (com.cloud.utils.exception.CloudRuntimeException expected) {
+            Assert.assertTrue(expected.getMessage().startsWith("DR_EXPORT_OWNERSHIP_PENDING"));
+        }
+    }
+
     private FtctlDrActionAnswer reverseAnswer(String statusJson) {
         com.google.gson.JsonObject json = com.google.gson.JsonParser.parseString(statusJson).getAsJsonObject();
         json.addProperty("ownershipProtocol", 2);

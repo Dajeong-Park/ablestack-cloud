@@ -28,6 +28,8 @@ import org.junit.runner.RunWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Mockito;
+import org.mockito.Spy;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.dr.dao.DrPlanDao;
@@ -35,11 +37,13 @@ import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.adapter.ftctl.FtctlDrUnifiedActionAdapter;
 import com.cloud.agent.api.FtctlDrReversePreflightAnswer;
+import com.cloud.utils.db.GlobalLock;
 
 @RunWith(MockitoJUnitRunner.class)
 public class DrFailbackPreflightServiceImplTest {
     @Mock private DrPlanDao drPlanDao;
     @Mock private DrSiteDao drSiteDao;
+    @Mock private DrSiteService drSiteService;
     @Mock private DrRestorePointDao drRestorePointDao;
     @Mock private DrSiteCredentialService drSiteCredentialService;
     @Mock private DrSourceIsolationPreflightService drSourceIsolationPreflightService;
@@ -48,6 +52,7 @@ public class DrFailbackPreflightServiceImplTest {
     @Mock private FtctlDrUnifiedActionAdapter ftctlDrUnifiedActionAdapter;
     @Mock private FtctlDrReversePreflightAnswer reversePreflightAnswer;
 
+    @Spy
     @InjectMocks
     private DrFailbackPreflightServiceImpl service;
 
@@ -63,6 +68,8 @@ public class DrFailbackPreflightServiceImplTest {
         plan.setActiveSide("TARGET");
         sourceSite = site("source-vcenter", "VMWARE_DIRECT", DrConstants.HYPERVISOR_TYPE_VMWARE);
         targetSite = site("target-mold", "MOLD_KVM", DrConstants.HYPERVISOR_TYPE_KVM);
+        ReflectionTestUtils.setField(sourceSite, "id", 1L);
+        ReflectionTestUtils.setField(targetSite, "id", 2L);
         checkpoint = new DrRestorePointVO(plan.getId(), "FTCTL_DR_CHECKPOINT");
         checkpoint.setTargetReadyAt(new Date());
 
@@ -159,9 +166,87 @@ public class DrFailbackPreflightServiceImplTest {
         Assert.assertEquals("REVERSE_DATA", result.getFailureStage());
     }
 
+    @Test
+    public void rechecksAnExpiredDisconnectedSiteAndPreservesWriteReadinessChecks() {
+        sourceSite.setHealthState(DrConstants.HEALTH_DISCONNECTED);
+        sourceSite.setLastChecked(new Date(System.currentTimeMillis() - 180_000));
+        GlobalLock lock = prepareSiteLock(true);
+        Mockito.when(drSiteService.checkSite(1L, true, DrConstants.HEALTH_TRIGGER_PREFLIGHT, null)).thenAnswer(invocation -> {
+            sourceSite.setHealthState(DrConstants.HEALTH_CONNECTED);
+            sourceSite.setLastChecked(new Date());
+            return sourceSite;
+        });
+
+        DrFailbackPreflightResult result = service.validate(plan);
+
+        Assert.assertTrue(result.isReady());
+        Mockito.verify(drSiteService).checkSite(1L, true, DrConstants.HEALTH_TRIGGER_PREFLIGHT, null);
+        Mockito.verify(ftctlDrUnifiedActionAdapter).probeReversePreflight(plan, null);
+        Mockito.verify(lock).unlock();
+        Mockito.verify(lock).releaseRef();
+    }
+
+    @Test
+    public void recheckStillBlocksWhenTheSiteRemainsDisconnected() {
+        sourceSite.setHealthState(DrConstants.HEALTH_DISCONNECTED);
+        sourceSite.setLastChecked(new Date(System.currentTimeMillis() - 20_000));
+        targetSite.setLastChecked(new Date(System.currentTimeMillis() + 2_000));
+
+        Assert.assertEquals(DrConstants.ERROR_FAILBACK_SITE_NOT_READY, service.validate(plan).getErrorCode());
+        Mockito.verifyNoInteractions(drSiteService);
+        prepareSiteLock(true);
+        Mockito.when(drSiteService.checkSite(1L, true, DrConstants.HEALTH_TRIGGER_PREFLIGHT, null)).thenAnswer(invocation -> {
+            sourceSite.setLastChecked(new Date());
+            return sourceSite;
+        });
+
+        DrFailbackPreflightResult refreshed = service.validate(plan.getId(), true);
+        Assert.assertFalse(refreshed.isReady());
+        Assert.assertEquals(DrConstants.ERROR_FAILBACK_SITE_NOT_READY, refreshed.getErrorCode());
+        Mockito.verify(drSiteService).checkSite(1L, true, DrConstants.HEALTH_TRIGGER_PREFLIGHT, null);
+        Mockito.verifyNoInteractions(ftctlDrUnifiedActionAdapter);
+    }
+
+    @Test
+    public void usesTheCheckPublishedByAnotherConcurrentRequest() {
+        DrSiteVO previous = site("same-source", "VMWARE_DIRECT", DrConstants.HYPERVISOR_TYPE_VMWARE);
+        ReflectionTestUtils.setField(previous, "id", 1L);
+        previous.setHealthState(DrConstants.HEALTH_DISCONNECTED);
+        previous.setLastChecked(new Date(System.currentTimeMillis() - 180_000));
+        Mockito.when(drSiteDao.findById(1L)).thenReturn(previous, sourceSite);
+        GlobalLock lock = prepareSiteLock(true);
+
+        Assert.assertTrue(service.validate(plan).isReady());
+        Mockito.verifyNoInteractions(drSiteService);
+        Mockito.verify(lock).unlock();
+    }
+
+    @Test
+    public void returnsARecheckPendingReasonWithoutLaunchingASecondProbe() {
+        sourceSite.setHealthState(DrConstants.HEALTH_DISCONNECTED);
+        sourceSite.setLastChecked(new Date(System.currentTimeMillis() - 180_000));
+        GlobalLock lock = prepareSiteLock(false);
+
+        DrFailbackPreflightResult result = service.validate(plan);
+
+        Assert.assertFalse(result.isReady());
+        Assert.assertEquals("DR_FAILBACK_SITE_HEALTH_CHECK_PENDING", result.getErrorCode());
+        Mockito.verifyNoInteractions(drSiteService, ftctlDrUnifiedActionAdapter);
+        Mockito.verify(lock, Mockito.never()).unlock();
+        Mockito.verify(lock).releaseRef();
+    }
+
+    private GlobalLock prepareSiteLock(boolean acquired) {
+        GlobalLock lock = Mockito.mock(GlobalLock.class);
+        Mockito.doReturn(lock).when(service).siteHealthCheckLock(1L);
+        Mockito.when(lock.lock(1)).thenReturn(acquired);
+        return lock;
+    }
+
     private DrSiteVO site(String name, String siteType, String hypervisorType) {
         DrSiteVO site = new DrSiteVO(name, siteType, hypervisorType);
         site.setHealthState(DrConstants.HEALTH_CONNECTED);
+        site.setLastChecked(new Date());
         return site;
     }
 

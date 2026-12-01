@@ -29,7 +29,14 @@ import com.cloud.utils.db.SearchCriteria;
 public class DrTestDiskDaoImpl extends GenericDaoBase<DrTestDiskVO, Long> implements DrTestDiskDao {
     private final SearchBuilder<DrTestDiskVO> activeBySession;
 
+    private final SearchBuilder<DrTestDiskVO> byTargetVolumeId;
+
     public DrTestDiskDaoImpl() {
+        byTargetVolumeId = createSearchBuilder();
+        byTargetVolumeId.and("targetVolumeId", byTargetVolumeId.entity().getTargetVolumeId(), SearchCriteria.Op.EQ);
+        byTargetVolumeId.and("removed", byTargetVolumeId.entity().getRemoved(), SearchCriteria.Op.NULL);
+        byTargetVolumeId.done();
+
         activeBySession = createSearchBuilder();
         activeBySession.and("sessionId", activeBySession.entity().getSessionId(), SearchCriteria.Op.EQ);
         activeBySession.and("removed", activeBySession.entity().getRemoved(), SearchCriteria.Op.NULL);
@@ -40,5 +47,12 @@ public class DrTestDiskDaoImpl extends GenericDaoBase<DrTestDiskVO, Long> implem
         SearchCriteria<DrTestDiskVO> sc = activeBySession.create();
         sc.setParameters("sessionId", sessionId);
         return listBy(sc);
+    }
+
+    @Override
+    public List<DrTestDiskVO> listActiveByTargetVolumeId(long targetVolumeId) {
+        SearchCriteria<DrTestDiskVO> criteria = byTargetVolumeId.create();
+        criteria.setParameters("targetVolumeId", targetVolumeId);
+        return listBy(criteria);
     }
 }
