@@ -57,7 +57,7 @@ sudo python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.p
 ## 2. Mold에서 장치와 오퍼링 준비
 
 1. **인프라스트럭쳐 → 호스트 → 호스트 상세 → GPU**에서 **장치 검색**을 실행한다. 호스트 준비 상태와 장치가 실제 상태에 맞는지 확인한다.
-2. vGPU는 **vGPU 장치 관리**에서 물리 GPU를 선택한다. 드라이버와 IOMMU 그룹을 확인하고 현재 VF가 0개이며 준비 버튼을 제공하면 **GPU VF 준비**를 실행한다. 완료 후 활성 VF 수와 프로필의 가용 수량을 확인한다. 레거시 mdev는 프로필이 제공되는 PF에서 장치를 생성한다.
+2. vGPU는 **vGPU 장치 관리**에서 물리 GPU를 선택한다. 드라이버와 IOMMU 그룹을 확인하고 현재 VF가 0개이며 준비 버튼을 제공하면 **GPU VF 준비**를 실행한다. 완료 후 활성 VF 수와 프로필별 추가 생성 수량 또는 최대 상한을 확인한다. PF 전체 수량을 계산할 근거가 부족하면 수량 산정 불가가 표시된다. 이미 등록된 장치 중 VM에 할당할 수 있는 수량도 개별 항목에서 확인한다. 레거시 mdev는 프로필이 제공되는 PF에서 장치를 생성한다.
 3. 프로필, 수량과 재부팅 복원 옵션을 선택하고 **vGPU 생성**을 실행한다. 성공 알림과 인벤토리의 `Free` 장치를 확인한다. 전체 패스스루는 유휴 물리 장치의 `passthrough` 프로필을 사용한다.
 4. **서비스 오퍼링 → 컴퓨트 오퍼링 → 컴퓨트 오퍼링 추가 → 고급 옵션 → GPU 및 배포 플래너**에서 GPU 카드, 프로필과 수량을 고른다. 필요한 접근 범위 및 공유 스토리지 조건을 설정한다.
 5. **컴퓨트 → 가상머신 → 가상머신 추가**에서 대상 Zone, 이미지, 오퍼링과 네트워크를 선택한다. 관리자는 인수 중 호스트를 명시할 수 있다. VM이 실행되면 VM과 호스트 GPU 탭에서 할당을 확인한다. API `listGpuDevices`와 해당 VM의 `virsh dumpxml`에서 mdev UUID 또는 PCI 주소를 대조한다.
@@ -79,7 +79,7 @@ sudo python3 /usr/share/cloudstack-common/scripts/vm/hypervisor/kvm/gpu-device.p
 
 | 조합 | Mold와 호스트 대조 | 게스트 결과 |
 | --- | --- | --- |
-| SR-IOV + mdev | 호스트 GPU 화면에서 선택한 PF를 VF 0개에서 16개로 준비하고 `GRID A100-20C`를 생성했다. 오퍼링과 VM을 UI에서 생성했고, API의 장치 UUID와 libvirt의 mdev UUID가 일치했다. | Rocky Linux 게스트에서 NVIDIA 580.173.02, 20GiB 장치 및 실제 CUDA 카운터 1–119를 확인했다. DLS와 통신한 뒤 서버가 Compute Server 풀 없음으로 라이선스 요청을 거부했다. 라이선스가 적용된 vGPU 검증은 대기 중이다. |
+| SR-IOV + mdev | 호스트 GPU 화면에서 선택한 PF를 VF 0개에서 16개로 준비하고 `GRID A100-20C`를 생성했다. 오퍼링과 VM을 UI에서 생성했고, API의 장치 UUID와 libvirt의 mdev UUID가 일치했다. | Rocky Linux 게스트에서 NVIDIA 580.173.02, 20GiB 장치 및 실제 CUDA 카운터 1–119를 확인했다. DLS와 통신한 뒤 서버가 Compute Server 풀 없음으로 라이선스 요청을 거부했다. 게스트 장치 인수는 완료했으며, 드라이버·라이선스 최종 검증은 #2075에서 진행한다. |
 | 전체 PCI 패스스루 | GPU의 `passthrough` 프로필로 Mold에서 VM을 시작했다. 호스트의 물리 PCI 주소와 libvirt `hostdev`를 대조했다. | NVIDIA 580.173.02가 A100 40GiB를 인식했다. MIG가 꺼진 장치에서 CUDA 카운터가 1–132까지 일치했다. MIG가 켜진 장치에서는 `cuInit`이 `CUDA_ERROR_NO_DEVICE`를 반환했다. 두 카드의 기존 MIG 상태를 보존했다. |
 | 벤더별 VFIO | 테스트 물리 호스트를 iDRAC의 1회 ISO 부팅으로 Ubuntu 24.04.5 KVM에서 켰다. 커널은 `6.8.0-151-generic`, libvirt는 `10.0.0`, NVIDIA Virtual GPU Manager는 `580.159.01`이었다. 유휴 PF의 VF 16개를 준비하고 드라이버가 제공한 프로필을 한 VF에 설정했다. Mold 검색 스크립트가 같은 VF 주소와 프로필을 반환했다. | libvirt의 실제 테스트 VM에서 NVIDIA PCI 장치가 보였다. 실행 중에는 제거가 거부됐고 VM 종료 후 제거 시 드라이버와 Mold 검색에서 프로필이 사라졌다. 이 시험은 별도 Ubuntu 호스트의 장치 연결을 확인했으며, 기존 EL9 테스트 클러스터에서는 Mold UI의 mdev 및 물리 GPU 작업을 검증했다. |
 

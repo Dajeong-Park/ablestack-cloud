@@ -18,9 +18,15 @@
 <template>
   <div>
     <div v-if="resourceType === 'Host'" class="host-gpu-layout">
-      <GPUDevicesTab ref="devicesTab" :resource="resource" :resource-type="resourceType" :loading="loading" @refresh="refresh(true)">
+      <GPUDevicesTab ref="devicesTab" :resource="resource" :resource-type="resourceType" :loading="loading" @refresh="refresh(true)" @inspect-gpu="address => $refs.gpuRegistration?.open(address)">
         <template #actions>
-          <a-button v-if="isAdmin && $store.getters.apis?.createGpuDevice" type="primary" @click="showAddGpuDeviceModal">
+          <HostGpuRegistrationPanel
+            v-if="isAdmin && $store.getters.apis?.discoverGpuDevices && $store.getters.apis?.getHostGpuCapabilities"
+            ref="gpuRegistration"
+            :key="resource.id"
+            :host-id="resource.id"
+            @refresh="refresh()" />
+          <a-button v-if="isAdmin && $store.getters.apis?.createGpuDevice" @click="showAddGpuDeviceModal">
             {{ $t('label.gpu.devices.add') }}
           </a-button>
           <a-button
@@ -163,6 +169,7 @@ import { getAPI, postAPI } from '@/api'
 import MoldDialog from '@/components/view/MoldDialog'
 import MoldDialogActions from '@/components/view/MoldDialogActions'
 import GPUSummaryTab from '@/components/view/GPUSummaryTab'
+import HostGpuRegistrationPanel from '@/components/view/HostGpuRegistrationPanel'
 import HostGpuPartitionPanel from '@/components/view/HostGpuPartitionPanel'
 import GPUDevicesTab from '@/components/view/GPUDevicesTab'
 
@@ -170,6 +177,7 @@ export default {
   mixins: [mixinDevice],
   name: 'GPUTab',
   components: {
+    HostGpuRegistrationPanel,
     GPUSummaryTab,
     MoldDialog,
     MoldDialogActions,

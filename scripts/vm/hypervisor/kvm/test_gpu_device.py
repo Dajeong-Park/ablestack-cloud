@@ -61,6 +61,28 @@ class GpuReadinessTest(unittest.TestCase):
         self.assertEqual(8, gpu.capabilities(standby)["sriov_total"])
         self.assertEqual(0, gpu.capabilities(standby)["sriov_enabled"])
 
+    def test_driver_profile_limit_accepts_a_line_terminated_mig_query(self):
+        pf = self.directory / "0000:10:00.0"
+        result = "GPU 00000000:10:00.0\n    vGPU Type ID : 0x34\n        Max Instances : 2\n"
+        with patch.object(gpu, "invoke", side_effect=[result, "Disabled\n"]):
+            self.assertEqual(({"52": 2}, True), gpu.nvidia_profile_limits(pf))
+
+    def test_shared_vf_capacity_is_bounded_by_the_driver_and_configured_devices(self):
+        pf = self.directory / "0000:10:00.0"
+        vf_a = self.directory / "0000:10:00.1"
+        vf_b = self.directory / "0000:10:00.2"
+        rows = [{"parent": vf.name, "type": "nvidia-52", "name": "test", "available": 1} for vf in (vf_a, vf_b)]
+        limits = patch.object(gpu, "nvidia_profile_limits", return_value=({"52": 2}, True))
+        configured = patch.object(gpu, "configured_partitions", return_value={"mdev": ["nvidia-52"]})
+        with patch.object(gpu, "linked_name", return_value="17"), limits, configured:
+            profile, = gpu.profile_capacities(pf, [vf_a, vf_b], rows, [], "nvidia", "17")
+        self.assertEqual(2, profile["candidate_capacity"])
+        self.assertEqual(1, profile["additional_capacity"])
+        self.assertTrue(profile["capacity_is_upper_bound"])
+        with patch.object(gpu, "linked_name", return_value="17"):
+            profile, = gpu.profile_capacities(pf, [vf_a, vf_b], rows, [], "other-driver", "17")
+        self.assertIsNone(profile["additional_capacity"])
+
     def test_nvidia_retries_busy_and_validates_actual_vf_count(self):
         device = self.pci("0000:30:00.0", "0x030200", sriov_numvfs="0")
         attempts = []

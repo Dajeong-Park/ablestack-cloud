@@ -16,7 +16,12 @@
 // under the License.
 package org.apache.cloudstack.gpu;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.GetGPUStatsAnswer;
+import com.cloud.agent.api.GetGPUStatsCommand;
 import com.cloud.agent.api.VgpuTypesInfo;
+import com.cloud.hypervisor.Hypervisor;
+import com.cloud.resource.ResourceState;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.gpu.GpuCardVO;
@@ -151,6 +156,9 @@ public class GpuServiceImplTest {
     private static final Long PARENT_GPU_DEVICE_ID = 2L;
     private static final Long DIFFERENT_HOST_ID = 99L;
     private static final Long DIFFERENT_CARD_ID = 99L;
+
+    @Mock
+    private AgentManager agentManager;
 
     @Mock
     private GpuCardDao gpuCardDao;
@@ -740,6 +748,29 @@ public class GpuServiceImplTest {
 
         assertNotNull(result);
         verify(resourceManager).getGPUStatistics(mockHost);
+    }
+
+    @Test
+    public void testGpuRegistrationPreviewDoesNotReconcileHostInventory() {
+        DiscoverGpuDevicesCmd cmd = mock(DiscoverGpuDevicesCmd.class);
+        when(cmd.getId()).thenReturn(HOST_ID);
+        when(cmd.isPreview()).thenReturn(true);
+        when(hostDao.findById(HOST_ID)).thenReturn(mockHost);
+        when(mockHost.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(mockHost.getResourceState()).thenReturn(ResourceState.Enabled);
+        when(gpuDeviceDao.listByHostId(HOST_ID)).thenReturn(List.of());
+        GetGPUStatsAnswer answer = mock(GetGPUStatsAnswer.class);
+        when(answer.getResult()).thenReturn(true);
+        VgpuTypesInfo detected = mock(VgpuTypesInfo.class);
+        when(detected.getBusAddress()).thenReturn(GPU_BUS_ADDRESS);
+        when(answer.getGpuDevices()).thenReturn(List.of(detected));
+        when(agentManager.easySend(eq(HOST_ID), any(GetGPUStatsCommand.class))).thenReturn(answer);
+
+        ListResponse<GpuDeviceResponse> response = gpuService.discoverGpuDevices(cmd);
+
+        assertEquals(GPU_BUS_ADDRESS, response.getResponses().get(0).getBussAddress());
+        verify(resourceManager, never()).getGPUStatistics(any());
+        verify(gpuDeviceDao, never()).persist(any(GpuDeviceVO.class));
     }
 
     @Test(expected = com.cloud.utils.exception.CloudRuntimeException.class)

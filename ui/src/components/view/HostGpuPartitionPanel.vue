@@ -35,14 +35,21 @@
             </a-descriptions-item>
           </a-descriptions>
           <a-alert v-if="readinessMessage" type="info" show-icon :message="readinessMessage" />
+          <a-button size="small" :disabled="busy || loading" @click="load">{{ $t('label.refresh') }}</a-button>
           <a-button v-if="canPrepare" :disabled="busy || loading" :loading="busy" @click="prepare">
             {{ $t('label.gpu.partition.prepare') }}
           </a-button>
         </template>
+        <div v-if="selectedDevice">
+          {{ $t('message.gpu.partition.profile.counts', { supported: profiles.length, creatable: creatableProfiles }) }}
+        </div>
         <label for="mold-gpu-profile">{{ $t('label.vgpu.profile') }}</label>
         <a-select id="mold-gpu-profile" v-model:value="profileKey" :aria-label="$t('label.vgpu.profile')" :options="profileOptions" :disabled="!profiles.length" style="width: 100%" />
+        <div v-if="profile">
+          {{ $t('message.gpu.partition.registered.free', { count: registeredFree }) }}
+        </div>
         <label for="mold-gpu-count">{{ $t('label.gpu.partition.count') }}</label>
-        <a-input-number id="mold-gpu-count" v-model:value="count" :min="1" :precision="0" style="width: 100%" />
+        <a-input-number id="mold-gpu-count" v-model:value="count" :min="1" :max="profile?.additional_capacity ?? undefined" :precision="0" style="width: 100%" />
         <a-checkbox v-if="profile?.mode === 'mdev'" v-model:checked="persistent">
           {{ $t('label.gpu.partition.persistent') }}
         </a-checkbox>
@@ -85,6 +92,7 @@ export default {
       loading: false,
       busy: false,
       devices: [],
+      inventory: [],
       managedOptions: [],
       address: undefined,
       profileKey: undefined,
@@ -117,39 +125,52 @@ export default {
       if (device.sriov_total && !device.sriov_enabled) {
         return this.$t(device.can_enable_sriov ? 'message.gpu.partition.vf.required' : 'message.gpu.partition.no.initializer')
       }
-      return this.profiles.length ? '' : this.$t('message.gpu.partition.no.profile')
+      return this.creatableProfiles ? '' : this.$t('message.gpu.partition.no.profile')
     },
     profiles () {
-      const device = this.selectedDevice
-      if (!device) return []
-      const available = new Map()
-      const profiles = [
-        ...device.mdev_profiles.map(profile => ({ ...profile, mode: 'mdev' })),
-        ...device.vfio_profiles.map(profile => ({ ...profile, mode: 'vendor-vfio' }))
-      ]
-      for (const profile of profiles.filter(item => item.available > 0)) {
-        const key = profile.mode + ':' + profile.type
-        if (!available.has(key) || available.get(key).available < profile.available) {
-          available.set(key, { ...profile, key })
-        }
-      }
-      return [...available.values()]
+      return (this.selectedDevice?.profile_capacities || []).map(profile => ({
+        ...profile,
+        key: profile.mode + ':' + profile.type
+      }))
+    },
+    creatableProfiles () {
+      return this.profiles.filter(profile => this.canUseProfile(profile)).length
     },
     profileOptions () {
-      return this.profiles.map(p => ({
-        value: p.key,
-        label: [p.name, p.mode, this.$t('label.gpu.partition.available.per.function', { number: p.available })].join(' · ')
-      }))
+      return this.profiles.map(profile => {
+        let capacity = this.$t('label.gpu.partition.capacity.unknown')
+        if (profile.additional_capacity != null) {
+          const label = profile.capacity_is_upper_bound ? 'label.gpu.partition.capacity.upper' : 'label.gpu.partition.capacity.exact'
+          capacity = this.$t(label, { count: profile.additional_capacity })
+        }
+        return {
+          value: profile.key,
+          label: [profile.name, profile.mode, capacity].join(' · '),
+          disabled: !this.canUseProfile(profile)
+        }
+      })
+    },
+    registeredFree () {
+      const parent = this.inventory.find(row => {
+        const address = row.busaddress?.toLowerCase()
+        return !row.parentgpudeviceid && [address, '0000:' + address].includes(this.address)
+      })
+      return parent ? this.inventory.filter(row => row.parentgpudeviceid === parent.id &&
+        row.vgpuprofilename === this.profile?.name && row.state === 'Free' && row.managedstate === 'Managed').length : 0
     },
     profile () {
       return this.profiles.find(p => p.key === this.profileKey)
     },
     canCreate () {
-      return !!this.address && !!this.profile && Number.isInteger(this.count) && this.count > 0 &&
+      return !!this.address && this.canUseProfile(this.profile) && Number.isInteger(this.count) && this.count > 0 &&
+        (this.profile.additional_capacity == null || this.count <= this.profile.additional_capacity) &&
         !this.loading && !this.busy
     }
   },
   methods: {
+    canUseProfile (profile) {
+      return !!profile && profile.candidate_capacity > 0 && profile.additional_capacity !== 0
+    },
     open () {
       this.visible = true
       this.load()
@@ -168,6 +189,7 @@ export default {
         const snapshot = JSON.parse(caps.gethostgpucapabilitiesresponse.hostgpucapabilities.capabilities)
         const records = inventory.listgpudevicesresponse.gpudevice || []
         this.devices = snapshot.devices
+        this.inventory = records
         this.managedOptions = snapshot.managed_partitions.flatMap(partition => {
           const record = records.find(item => item.busaddress === partition.identifier ||
             item.busaddress === partition.identifier.replace(/^0000:/, ''))
@@ -184,6 +206,7 @@ export default {
         }
       } catch (error) {
         this.devices = []
+        this.inventory = []
         this.managedOptions = []
         this.$notifyError(error)
       } finally {
@@ -191,8 +214,10 @@ export default {
       }
     },
     selectParent () {
+      this.count = 1
       this.profileKey = undefined
       this.operationMessage = ''
+      this.load()
     },
     prepare () {
       this.submit({ operation: 'prepare', busaddress: this.address })

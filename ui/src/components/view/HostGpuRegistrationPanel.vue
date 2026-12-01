@@ -1,0 +1,200 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+<template>
+  <a-button type="primary" @click="open()">{{ $t('label.gpu.registration') }}</a-button>
+  <mold-dialog
+    size="lg"
+    focus-guard
+    form-actions
+    :visible="visible"
+    :title="$t('label.gpu.registration')"
+    @cancel="close">
+    <a-alert v-if="failed" type="error" show-icon :message="$t('message.gpu.registration.lookup.failed')" />
+    <a-table
+      v-else
+      size="small"
+      row-key="busaddress"
+      :columns="columns"
+      :data-source="shownRows"
+      :loading="loading"
+      :row-selection="confirming ? null : selection"
+      :pagination="false"
+      :scroll="{ x: 650, y: 430 }">
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'physical'">
+          <div>{{ record.parentbusaddress || record.busaddress }}</div>
+          <small>{{ record.gpucardname }}</small>
+        </template>
+        <template v-else-if="column.key === 'readiness'">
+          {{ hostReadiness(record) }}
+        </template>
+        <template v-else-if="column.key === 'registration'">
+          {{ status(record) }}
+        </template>
+      </template>
+    </a-table>
+    <mold-dialog-actions :busy="saving">
+      <a-button v-if="!confirming" :disabled="loading || saving" @click="load">{{ $t('label.refresh') }}</a-button>
+      <a-button v-if="confirming" :disabled="saving" @click="confirming = false">{{ $t('label.back') }}</a-button>
+      <a-button :disabled="saving" @click="close">{{ $t('label.cancel') }}</a-button>
+      <a-button v-if="confirming" type="primary" :loading="saving" @click="register">{{ $t('label.gpu.registration') }}</a-button>
+      <a-button v-else type="primary" :disabled="loading || failed || !selected.length" @click="confirming = true">
+        {{ $t('label.review') }}
+      </a-button>
+    </mold-dialog-actions>
+  </mold-dialog>
+</template>
+
+<script>
+import { getAPI, postAPI } from '@/api'
+import MoldDialog from '@/components/view/MoldDialog'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
+
+const keyFor = address => address?.toLowerCase().replace(/^([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$/, '0000:$1')
+
+export default {
+  name: 'HostGpuRegistrationPanel',
+  components: { MoldDialog, MoldDialogActions },
+  props: { hostId: { type: String, required: true } },
+  emits: ['refresh'],
+  data () {
+    return {
+      visible: false,
+      loading: false,
+      saving: false,
+      failed: false,
+      confirming: false,
+      focusAddress: undefined,
+      rows: [],
+      selected: [],
+      capabilities: []
+    }
+  },
+  computed: {
+    columns () {
+      return [
+        { title: this.$t('label.busaddress'), dataIndex: 'busaddress', width: 155 },
+        { title: this.$t('label.gpu.partition.physical'), key: 'physical', width: 110 },
+        { title: this.$t('label.vgpu.profile'), dataIndex: 'vgpuprofilename', width: 145 },
+        { title: this.$t('label.gpu.registration.readiness'), key: 'readiness', width: 135 },
+        { title: this.$t('label.state'), key: 'registration', width: 190 }
+      ]
+    },
+    shownRows () {
+      if (this.confirming) return this.rows.filter(row => this.selected.includes(row.busaddress))
+      return this.rows
+    },
+    selection () {
+      return {
+        selectedRowKeys: this.selected,
+        hideSelectAll: true,
+        getCheckboxProps: row => ({ disabled: !this.canRegister(row) }),
+        onChange: addresses => {
+          const keys = new Set(addresses)
+          for (const address of addresses) {
+            const row = this.rows.find(d => d.busaddress === address)
+            const parent = this.parentRow(row)
+            if (parent?.registrationstatus === 'discovered') keys.add(parent.busaddress)
+          }
+          this.selected = [...keys]
+        }
+      }
+    }
+  },
+  methods: {
+    open (address) {
+      this.visible = true
+      this.focusAddress = address
+      this.load()
+    },
+    close () {
+      if (!this.saving) this.visible = false
+    },
+    async load () {
+      this.loading = true
+      this.failed = false
+      this.confirming = false
+      this.selected = []
+      try {
+        const [result, host] = await Promise.all([
+          getAPI('discoverGpuDevices', { id: this.hostId, preview: true }, { preserveOnFailure: true }),
+          getAPI('getHostGpuCapabilities', { hostid: this.hostId }, { preserveOnFailure: true })
+        ])
+        const devices = result.discovergpudevicesresponse.gpudevice || []
+        this.capabilities = JSON.parse(host.gethostgpucapabilitiesresponse.hostgpucapabilities.capabilities).devices
+        const focus = keyFor(this.focusAddress)
+        this.rows = focus ? [...devices.filter(row => keyFor(row.busaddress) === focus),
+          ...devices.filter(row => keyFor(row.busaddress) !== focus)] : devices
+      } catch (error) {
+        this.failed = true
+        this.rows = []
+        this.capabilities = []
+        this.$notifyError(error)
+      } finally {
+        this.loading = false
+      }
+    },
+    parentRow (record) {
+      const address = keyFor(record?.parentbusaddress)
+      return address ? this.rows.find(row => keyFor(row.busaddress) === address) : undefined
+    },
+    canRegister (row) {
+      if (row.registrationstatus !== 'discovered') return false
+      const parent = this.parentRow(row)
+      return !row.parentbusaddress || !!parent?.id || parent?.registrationstatus === 'discovered'
+    },
+    capability (row) {
+      return this.capabilities.find(device => keyFor(device.address) === keyFor(row.parentbusaddress || row.busaddress))
+    },
+    hostReadiness (row) {
+      const device = this.capability(row)
+      if (!device) return '—'
+      return [device.driver, device.iommu_group && 'IOMMU ' + device.iommu_group,
+        device.sriov_total && 'VF ' + device.sriov_enabled + '/' + device.sriov_total].filter(Boolean).join(' · ')
+    },
+    status (row) {
+      if (row.registrationstatus === 'external-domain') {
+        return this.$t('message.gpu.registration.external.domain', { domain: row.hostdomain })
+      }
+      const device = this.capability(row)
+      if (row.registrationstatus === 'missing' && row.parentbusaddress && device?.sriov_total && !device.sriov_enabled) {
+        return this.$t('message.gpu.partition.vf.required')
+      }
+      if (row.state === 'Error' && row.registrationstatus === 'registered') {
+        const child = this.rows.find(device => keyFor(device.parentbusaddress) === keyFor(row.busaddress) &&
+          ['missing', 'external-domain'].includes(device.registrationstatus))
+        if (child) return this.$t('message.gpu.registration.child.error', { address: child.busaddress, reason: this.status(child) })
+      }
+      return this.$t('label.gpu.registration.' + row.registrationstatus)
+    },
+    async register () {
+      this.saving = true
+      try {
+        await postAPI('discoverGpuDevices', { id: this.hostId, addresses: this.selected.join(',') }, { preserveOnFailure: true })
+        this.$emit('refresh')
+        this.$notification.success({ message: this.$t('message.gpu.registration.complete') })
+        await this.load()
+      } catch (error) {
+        this.$notifyError(error)
+      } finally {
+        this.saving = false
+      }
+    }
+  }
+}
+</script>

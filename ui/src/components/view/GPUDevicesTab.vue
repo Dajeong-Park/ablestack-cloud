@@ -148,6 +148,13 @@
             :displayText="true"
           />
           <span v-else></span>
+          <a-button
+            v-if="resourceType === 'Host' && record.state === 'Error' && gpuActionAllowed('discoverGpuDevices') && gpuActionAllowed('getHostGpuCapabilities')"
+            size="small"
+            type="link"
+            @click="$emit('inspect-gpu', record.busaddress)">
+            {{ $t('label.gpu.registration.inspect') }}
+          </a-button>
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-space v-if="!record.children || record.children.length === 0">
@@ -356,7 +363,7 @@ export default {
     PlayCircleOutlined,
     PauseCircleOutlined
   },
-  emits: ['refresh'],
+  emits: ['refresh', 'inspect-gpu'],
   props: {
     resource: {
       type: Object,

@@ -91,6 +91,91 @@ def functions(device):
     return [link.resolve() for link in sorted(device.glob("virtfn*")) if link.is_symlink() and link.is_dir()]
 
 
+def nvidia_profile_limits(device):
+    try:
+        supported = invoke("nvidia-smi", "vgpu", "-s", "-v", "-i", device.name, timeout=4)
+        mig_mode = invoke("nvidia-smi", "-i", device.name, "--query-gpu=mig.mode.current",
+                          "--format=csv,noheader", timeout=4)
+    except GpuError:
+        return {}, False
+    profile = None
+    limits = {}
+    for line in supported.splitlines():
+        key, separator, value = line.partition(":")
+        if not separator:
+            continue
+        key, value = key.strip(), value.strip()
+        if key == "vGPU Type ID":
+            profile = None
+            if re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", value):
+                profile = str(int(value, 16 if value.lower().startswith("0x") else 10))
+        elif key == "Max Instances" and profile and value.isdecimal():
+            limits[profile] = int(value)
+    return limits, mig_mode.strip() == "Disabled"
+
+
+def configured_partitions(pf, vfs):
+    parents = {pf.name, *(vf.name for vf in vfs)}
+    mdev_types = {}
+    defined = json.loads(invoke("mdevctl", "list", "--defined", "--dumpjson", timeout=4))
+    for record in defined:
+        for parent, devices in record.items():
+            if parent in parents:
+                for device in devices:
+                    for identifier, config in device.items():
+                        mdev_types[identifier] = config["mdev_type"]
+    for device in MDEVS.iterdir() if MDEVS.is_dir() else ():
+        node = device.resolve()
+        if node.parent.name in parents:
+            profile = linked_name(node / "mdev_type")
+            if not profile:
+                raise GpuError("A configured mdev profile could not be determined")
+            mdev_types[device.name] = profile
+    vfio_types = []
+    for vf in vfs:
+        value = read(vf / "nvidia" / "current_vgpu_type")
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+|[0-9]+", value):
+            profile = int(value, 16 if value.lower().startswith("0x") else 10)
+            if profile:
+                vfio_types.append(str(profile))
+    return {"mdev": list(mdev_types.values()), "vendor-vfio": vfio_types}
+
+
+def profile_capacities(pf, vfs, mdev, vfio, driver, group):
+    profiles = {}
+    for mode, rows in (("mdev", mdev), ("vendor-vfio", vfio)):
+        for row in rows:
+            key = (mode, row["type"])
+            profile = profiles.setdefault(key, {"mode": mode, "type": row["type"], "name": row["name"],
+                                                "candidate_capacity": 0})
+            if group and linked_name(PCI / row["parent"] / "iommu_group"):
+                profile["candidate_capacity"] += row["available"]
+
+    limits, configured = {}, {}
+    if vfs and driver == "nvidia" and any(p["candidate_capacity"] for p in profiles.values()):
+        try:
+            reported, homogeneous_limits = nvidia_profile_limits(pf)
+            if homogeneous_limits:
+                configured = configured_partitions(pf, vfs)
+                limits = reported
+        except (GpuError, OSError, ValueError, KeyError, TypeError):
+            # The VF counters alone do not establish a PF-wide capacity.
+            pass
+
+    for (mode, type_id), profile in profiles.items():
+        candidates = profile["candidate_capacity"]
+        bound = 0 if not candidates else None
+        if candidates and not vfs:
+            bound = candidates
+        elif candidates:
+            limit = limits.get(type_id.removeprefix("nvidia-"))
+            if limit is not None:
+                bound = min(candidates, max(0, limit - configured[mode].count(type_id)))
+        profile["additional_capacity"] = bound
+        profile["capacity_is_upper_bound"] = bool(vfs and bound is not None and bound > 0)
+    return list(profiles.values())
+
+
 def capabilities(device):
     total = number(device / "sriov_totalvfs")
     enabled = number(device / "sriov_numvfs")
@@ -109,6 +194,7 @@ def capabilities(device):
         modes.append("mdev")
     if any((vf / "nvidia" / "creatable_vgpu_types").is_file() for vf in vfs):
         modes.append("vendor-vfio")
+    vfio = [{"parent": vf.name, **profile} for vf in vfs for profile in vfio_profiles(vf)]
     return {
         "address": device.name,
         "vendor": read(device / "vendor"),
@@ -121,7 +207,8 @@ def capabilities(device):
                                  driver == "nvidia" and os.access(NVIDIA_SRIOV, os.X_OK)),
         "modes": modes,
         "mdev_profiles": profiles,
-        "vfio_profiles": [{"parent": vf.name, **profile} for vf in vfs for profile in vfio_profiles(vf)],
+        "vfio_profiles": vfio,
+        "profile_capacities": profile_capacities(device, vfs, profiles, vfio, driver, group),
     }
 
 
@@ -332,6 +419,10 @@ def create_partitions(args):
             if len(old["devices"]) == args.count:
                 return old["devices"]
             raise GpuError("The previous GPU operation is incomplete")
+        profile = next((item for item in capabilities(pf)["profile_capacities"]
+                        if item["mode"] == args.mode and item["type"] == args.profile), None)
+        if profile is not None and profile["additional_capacity"] is not None and args.count > profile["additional_capacity"]:
+            raise GpuError("Requested profile has insufficient live capacity")
         devices = []
         try:
             for slot in range(args.count):
