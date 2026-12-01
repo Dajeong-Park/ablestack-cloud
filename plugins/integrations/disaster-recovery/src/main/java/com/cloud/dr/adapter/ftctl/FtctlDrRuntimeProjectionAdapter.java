@@ -335,7 +335,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     GSON.toJson(details));
         }
         Long hostId = isTargetRecoveryRun(projectionRun) && drWorkerPlacementService != null
-                ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
+                && !DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection()) ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
                 : resolveCoordinatorHostId(plan, projectionRun);
         if (hostId == null) {
             String message = "FTCTL_DR projection requires a coordinator, source, or target worker host";
@@ -2468,7 +2468,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private Answer sendCutoverCommit(DrPlanVO plan, DrRunVO run, DrCutoverSessionVO session,
             DrTargetPowerOnResult powerOnResult, JsonObject runtime, long generation) {
         Long hostId = isTargetRecoveryRun(run) && drWorkerPlacementService != null
-                ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
+                && !DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection()) ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
                 : resolveCoordinatorHostId(plan);
         if (hostId == null) {
             return null;

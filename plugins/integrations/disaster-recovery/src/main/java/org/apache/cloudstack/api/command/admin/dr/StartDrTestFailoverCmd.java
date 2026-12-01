@@ -28,6 +28,8 @@ import org.apache.cloudstack.api.response.NetworkResponse;
 import org.apache.cloudstack.api.response.dr.DrRunResponse;
 import org.apache.commons.lang3.StringUtils;
 
+import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.cluster.DisasterRecoveryClusterEventTypes;
@@ -61,7 +63,7 @@ public class StartDrTestFailoverCmd extends AbstractDrRecoveryActionCmd {
 
     @Override
     protected boolean validatesCapabilitiesAtTargetDispatch() {
-        return Boolean.TRUE.equals(sourceIndependent);
+        return Boolean.TRUE.equals(sourceIndependent) || isNutanixPlan();
     }
 
     @Override
@@ -77,14 +79,15 @@ public class StartDrTestFailoverCmd extends AbstractDrRecoveryActionCmd {
     @Override
     protected void addRecoveryRequestProperties(JsonObject request) {
         String normalizedNetworkMode = StringUtils.defaultIfBlank(StringUtils.upperCase(networkMode), "ISOLATED_NETWORK");
-        if (!StringUtils.equals(normalizedNetworkMode, "NO_NIC") && networkId == null) {
+        boolean independent = Boolean.TRUE.equals(sourceIndependent) || isNutanixPlan();
+        if (!StringUtils.equalsAny(normalizedNetworkMode, "NO_NIC", "NIC_DISABLED") && networkId == null) {
             throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
                     "networkid is required for Cloud-managed DR test failover unless networkmode is NO_NIC");
         }
-        if (Boolean.TRUE.equals(sourceIndependent) && !StringUtils.equalsAny(normalizedNetworkMode, "ISOLATED_NETWORK", "ISOLATED", "NO_NIC", "NIC_DISABLED")) {
+        if (independent && !StringUtils.equalsAny(normalizedNetworkMode, "ISOLATED_NETWORK", "ISOLATED", "NO_NIC", "NIC_DISABLED")) {
             throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Source-independent tests require an isolated network or NIC_DISABLED (legacy NO_NIC is accepted as disabled adapters)");
         }
-        request.addProperty("sourceIndependent", Boolean.TRUE.equals(sourceIndependent));
+        request.addProperty("sourceIndependent", independent);
         addProperty(request, "networkMode", normalizedNetworkMode);
         addProperty(request, "networkId", networkId);
         addProperty(request, "testBootValidationMode", StringUtils.upperCase(bootValidationMode));
@@ -104,11 +107,25 @@ public class StartDrTestFailoverCmd extends AbstractDrRecoveryActionCmd {
     private DrRestorePointVO resolveRestorePoint() {
         DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(getPlanId());
         Long restorePointId = getRestorePointId();
+        if (isNutanixPlan() && restorePointId != null) {
+            DrRestorePointVO selected = drRestorePointDao.findById(restorePointId);
+            if (selected == null || selected.getPlanId() != getPlanId() || selected.getTargetReadyAt() == null
+                    || !"READY".equalsIgnoreCase(selected.getState())
+                    || !"FTCTL_DR_IMMUTABLE_CHECKPOINT".equals(selected.getRestorePointType())) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Select a ready immutable restore point for this Plan");
+            }
+            return selected;
+        }
         if (restorePointId != null && (latest == null || latest.getId() != restorePointId.longValue())) {
             throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
                     "DR test failover uses the latest synchronized target checkpoint; historical checkpoint selection is not supported");
         }
         return latest;
+    }
+
+    private boolean isNutanixPlan() {
+        DrPlanVO plan = drPlanService.getPlan(getPlanId());
+        return plan != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
     }
 
     @Override

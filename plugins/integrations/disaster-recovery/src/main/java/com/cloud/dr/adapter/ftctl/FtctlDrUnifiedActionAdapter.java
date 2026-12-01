@@ -256,9 +256,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
 
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())
-                && (action == FtctlDrActionCommand.Action.TEST_PREPARE
-                        || action == FtctlDrActionCommand.Action.TEST_CLEANUP
-                        || action == FtctlDrActionCommand.Action.FAILOVER
+                && (action == FtctlDrActionCommand.Action.FAILOVER
                         || action == FtctlDrActionCommand.Action.FAILBACK
                         || action == FtctlDrActionCommand.Action.REPROTECT)) {
             return DrAdapterResult.failure(DrConstants.ERROR_ACTION_UNSUPPORTED,
@@ -679,7 +677,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrPlanVO plan = context.getPlan();
         boolean immutableFileCheckpoint = DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan);
         boolean independent = sourceIndependentTest(context.getRun());
-        if (!independent) {
+        if (!independent || DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
             FtctlDrActionAnswer pause = transitionTestCheckpointScheduler(context,
                     FtctlDrActionCommand.Action.PAUSE_SYNC, command.getProfileJson());
             if (pause == null || !pause.getResult()) {
@@ -687,7 +685,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             }
         }
         try {
-            DrRestorePointVO checkpoint = drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
+            DrRestorePointVO checkpoint = resolveRecoveryCheckpoint(context, FtctlDrActionCommand.Action.TEST_PREPARE);
             Long checkpointSequence = checkpoint != null ? checkpoint.getCheckpointSequence() : null;
             if (checkpointSequence == null || checkpointSequence <= 0L) {
                 throw new CloudRuntimeException("A positive durable checkpoint sequence is required for Test Failover");
@@ -837,7 +835,8 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     }
 
     private boolean requiresTestCheckpointBarrier(DrPlanVO plan) {
-        return DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan) || isRemoteKvmToKvmPlan(plan);
+        return DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || DrFailoverExecutionPolicy.hasSharedMountPointTarget(plan) || isRemoteKvmToKvmPlan(plan);
     }
 
     private void prepareReversePlanOwnedTransport(DrExecutionContext context,
@@ -936,12 +935,17 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             }
         }
         DrRestorePointVO latestCheckpoint = usesLatestCheckpointEvidence(action)
-                ? drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId()) : null;
+                ? resolveRecoveryCheckpoint(context, action) : null;
         redactedRequest.remove("restorePointId");
         String transitionScope = DrFailoverExecutionPolicy.schedulerTransitionScope(plan, run,
                 isRemoteKvmToKvmPlan(plan));
         if (action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP && requiresTestCheckpointBarrier(plan)) {
-            transitionScope = "REMOTE_SOURCE"; // Cloud owns post-cleanup restore, including local FILE sources.
+            transitionScope = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                    ? "TARGET_CHECKPOINT" : "REMOTE_SOURCE"; // Cloud owns post-cleanup restore.
+        }
+        if (action == FtctlDrActionCommand.Action.TEST_PREPARE
+                && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            transitionScope = "TARGET_CHECKPOINT";
         }
         if (StringUtils.isNotBlank(transitionScope)) {
             redactedRequest.addProperty("schedulerTransitionScope", transitionScope);
@@ -1210,11 +1214,25 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
     }
 
+    private DrRestorePointVO resolveRecoveryCheckpoint(DrExecutionContext context, FtctlDrActionCommand.Action action) {
+        DrPlanVO plan = context.getPlan();
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                && action == FtctlDrActionCommand.Action.TEST_PREPARE) {
+            String ref = requestString(requestJson(context.getRun()), "restorePointRef");
+            if (StringUtils.isNotBlank(ref)) {
+                DrRestorePointVO point = drRestorePointDao.findByPlanIdAndSourceSnapshotRef(plan.getId(), ref);
+                return isImmutableCheckpoint(point) && point.getTargetReadyAt() != null
+                        && "READY".equalsIgnoreCase(point.getState()) ? point : null;
+            }
+        }
+        return drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
+    }
+
     private DrAdapterResult validateLatestCheckpoint(DrExecutionContext context, FtctlDrActionCommand.Action action) {
         if (!requiresLatestCheckpoint(action)) {
             return null;
         }
-        DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(context.getPlan().getId());
+        DrRestorePointVO latest = resolveRecoveryCheckpoint(context, action);
         if (latest != null && StringUtils.isNotBlank(latest.getSourceSnapshotRef())) {
             return null;
         }
@@ -1301,6 +1319,10 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             requiredFeatures.add("dr-nutanix-snapshot-nfs-full-seed-v1");
             requiredFeatures.add("dr-nutanix-checkpoint-floor-v1");
             requiredFeatures.add("dr-nutanix-changed-regions-v1");
+            if (action == FtctlDrActionCommand.Action.TEST_PREPARE
+                    || action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP) {
+                requiredFeatures.add("dr-nutanix-target-test-v1");
+            }
         }
         command.setRequiredFeatures(requiredFeatures);
         try {

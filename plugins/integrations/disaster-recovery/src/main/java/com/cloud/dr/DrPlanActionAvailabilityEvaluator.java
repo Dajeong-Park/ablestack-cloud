@@ -55,9 +55,9 @@ class DrPlanActionAvailabilityEvaluator {
         add(result, eligibility, context, "resumeSync",
                 context.ftctlDrPlan && context.sourceAuthority && context.syncPaused);
         add(result, eligibility, context, "testFailover",
-                !context.nutanixPlan && context.ftctlDrPlan && context.sourceAuthority && !context.testRunning);
+                context.ftctlDrPlan && context.sourceAuthority && !context.testRunning);
         add(result, eligibility, context, "stopTestFailover",
-                !context.nutanixPlan && context.ftctlDrPlan && context.testRunning);
+                context.ftctlDrPlan && context.testRunning);
         add(result, eligibility, context, "failover",
                 !context.nutanixPlan && context.sourceAuthority && !context.testRunning);
         add(result, eligibility, context, "confirmFenceClear",

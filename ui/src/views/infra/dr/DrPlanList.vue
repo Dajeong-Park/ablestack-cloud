@@ -963,7 +963,7 @@
           :label="$t('label.dr.action.force')">
           <a-switch v-model:checked="actionForm.force" />
         </a-form-item>
-        <a-form-item v-if="isTestFailoverAction" :label="$t('label.dr.test.source.independent')">
+        <a-form-item v-if="isTestFailoverAction && !isNutanixRecovery" :label="$t('label.dr.test.source.independent')">
           <a-switch v-model:checked="actionForm.sourceindependent" />
         </a-form-item>
         <a-alert
@@ -1055,8 +1055,8 @@
             allowClear
             :loading="actionRestorePointLoading"
             :placeholder="$t('label.dr.restore.point.automatic')">
-            <a-select-option v-if="actionRestorePoint.id" :value="actionRestorePoint.id">
-              {{ [actionRestorePoint.checkpointsequence, actionRestorePoint.targetreadyat].filter(Boolean).join(' · ') }}
+            <a-select-option v-for="point in actionRestorePoints" :key="point.id" :value="point.id">
+              {{ [point.checkpointsequence, point.targetreadyat].filter(Boolean).join(' · ') }}
             </a-select-option>
           </a-select>
           <p>{{ $t('message.dr.restore.point.latest.only') }}</p>
@@ -1397,7 +1397,7 @@ export default {
       actionComputeOptions: [],
       actionComputeLoading: false,
       actionComputeError: '',
-      actionRestorePoint: {},
+      actionRestorePoints: [],
       actionRestorePointError: '',
       actionRestorePointLoading: false,
       actionForm: this.defaultActionForm(),
@@ -1977,6 +1977,9 @@ export default {
     },
     failoverRequiresDisasterMode () {
       return this.isFailoverAction && requiresDisasterFailover(this.selectedActionPlan)
+    },
+    isNutanixRecovery () {
+      return this.selectedActionPlan.direction === 'NUTANIX_TO_KVM'
     },
     isTestFailoverAction () {
       return this.selectedAction.command === 'startDrTestFailover'
@@ -3581,6 +3584,7 @@ export default {
       this.selectedActionPlan = Object.freeze(Object.assign({}, plan))
       this.actionRequestKey = this.createActionRequestKey(action, plan)
       this.actionForm = this.defaultActionForm()
+      if (this.isTestFailoverAction && this.isNutanixRecovery) this.actionForm.sourceindependent = true
       if (action.command === 'startDrFailover' && requiresDisasterFailover(plan)) {
         this.actionForm.disaster = true
         this.actionForm.finalsync = false
@@ -3613,7 +3617,7 @@ export default {
       this.actionComputeOptions = []
       this.actionComputeLoading = false
       this.actionComputeError = ''
-      this.actionRestorePoint = {}
+      this.actionRestorePoints = []
       this.actionRestorePointError = ''
       this.actionRestorePointLoading = false
       this.actionNetworkOptions = []
@@ -3674,7 +3678,7 @@ export default {
           if (!field.fixed) payload[field.key] = this.actionForm[field.key]
         }
       }
-      if (this.canPickActionRestorePoint && this.actionForm.restorepointid === this.actionRestorePoint.id) {
+      if (this.canPickActionRestorePoint && this.actionRestorePoints.some(point => point.id === this.actionForm.restorepointid)) {
         payload.restorepointid = this.actionForm.restorepointid
       }
       if (this.isFailoverAction) {
@@ -3715,14 +3719,18 @@ export default {
       this.actionRestorePointLoading = true
       return listDrRestorePoints({ planid: this.selectedActionPlan.id }).then(result => {
         if (key !== this.actionRequestKey) return
-        const point = latestSelectableDrRestorePoint(result.items)
-        if (this.actionForm.restorepointid && this.actionForm.restorepointid !== point?.id) {
+        const latest = latestSelectableDrRestorePoint(result.items)
+        const points = this.isNutanixRecovery && this.isTestFailoverAction
+          ? result.items.filter(point => point.id && point.targetreadyat && point.sourcesnapshotref &&
+            point.state === 'READY' && point.restorepointtype === 'FTCTL_DR_IMMUTABLE_CHECKPOINT')
+          : (latest ? [latest] : [])
+        if (this.actionForm.restorepointid && !points.some(point => point.id === this.actionForm.restorepointid)) {
           this.actionForm.restorepointid = undefined
           this.actionRestorePointError = this.$t('message.dr.restore.point.changed')
         } else {
           this.actionRestorePointError = ''
         }
-        this.actionRestorePoint = point || {}
+        this.actionRestorePoints = points
       }).catch(error => {
         if (key === this.actionRequestKey) this.actionRestorePointError = this.errorMessage(error)
       }).finally(() => {

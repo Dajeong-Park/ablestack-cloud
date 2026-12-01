@@ -370,7 +370,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         eligibility.put("cancelRun", activeRun);
         boolean nutanixPlan = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
         if (nutanixPlan) {
-            for (String action : List.of("testFailover", "stopTestFailover", "failover", "disasterFailover", "failback", "reprotect")) {
+            for (String action : List.of("failover", "disasterFailover", "failback", "reprotect")) {
                 eligibility.put(action, false);
             }
         }
