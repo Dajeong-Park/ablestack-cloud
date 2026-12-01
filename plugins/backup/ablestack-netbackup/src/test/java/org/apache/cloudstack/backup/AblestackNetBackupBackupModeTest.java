@@ -363,6 +363,33 @@ public class AblestackNetBackupBackupModeTest {
         verify(backups, never()).listByVmIdAndOffering(1L, 10L, 2L);
     }
 
+    @Test public void v2kAbsolutePathIsPreservedForSourceValidationAndBackupDispatch() {
+        when(root.getPath()).thenReturn("/mnt/primary/v2k-root");
+        AblestackNetBackupTakeBackupCommand command = start(false);
+        List<String> expectedPaths = List.of("/mnt/primary/v2k-root");
+        verify(staging).validateBackupSources(host, expectedPaths, List.of(Storage.StoragePoolType.SharedMountPoint));
+        assertEquals(expectedPaths, command.getVolumePaths());
+        assertEquals(List.of("root.root-volume.qcow2"), command.getBackupFiles());
+    }
+
+    @Test public void normalAndImportedVolumesKeepTheirSourcePathsAndDeviceOrder() {
+        VolumeVO data = mock(VolumeVO.class);
+        when(data.getUuid()).thenReturn("imported-data");
+        when(data.getVolumeType()).thenReturn(Volume.Type.DATADISK);
+        when(data.getState()).thenReturn(Volume.State.Ready);
+        when(data.getPoolId()).thenReturn(20L);
+        when(data.getDeviceId()).thenReturn(1L);
+        when(data.getSize()).thenReturn(10L << 30);
+        when(data.getPath()).thenReturn("/mnt/primary/v2k-data");
+        when(volumes.findByInstance(10L)).thenAnswer(call -> new ArrayList<>(List.of(data, root)));
+        AblestackNetBackupTakeBackupCommand command = start(false);
+        List<String> expectedPaths = List.of("/mnt/primary/root-volume", "/mnt/primary/v2k-data");
+        verify(staging).validateBackupSources(host, expectedPaths,
+                List.of(Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.SharedMountPoint));
+        assertEquals(expectedPaths, command.getVolumePaths());
+        assertEquals(List.of("root.root-volume.qcow2", "datadisk.imported-data.qcow2"), command.getBackupFiles());
+    }
+
     @Test public void enabledIncrementalStillStartsWithFullWhenNoParentExists() {
         enabled();
         assertFull(start(false), ".qcow2");

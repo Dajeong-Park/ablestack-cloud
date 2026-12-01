@@ -17,8 +17,10 @@
 package org.apache.cloudstack.backup;
 
 import com.cloud.vm.VirtualMachine;
+import com.cloud.storage.Storage.StoragePoolType;
 import org.apache.commons.lang3.StringUtils;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
@@ -81,6 +83,14 @@ public final class AblestackBackupFrameworkUtils {
     public static final String RESTORE_OPERATION_VOLUME_ATTACH = "VOLUME_ATTACH";
 
     private AblestackBackupFrameworkUtils() {
+    }
+
+    /** Imported file volumes may already have an absolute host path; RBD paths remain pool/image identifiers. */
+    public static String resolveBackupVolumePath(final String poolPathPrefix, final String volumePath, final StoragePoolType poolType) {
+        if (poolType == StoragePoolType.RBD) {
+            return String.format("%s/%s", poolPathPrefix, volumePath);
+        }
+        return Path.of(poolPathPrefix).resolve(volumePath).toString();
     }
 
     public static boolean isBackingUp(final Backup backup) {
