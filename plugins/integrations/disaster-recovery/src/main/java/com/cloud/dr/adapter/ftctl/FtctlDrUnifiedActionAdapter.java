@@ -55,6 +55,7 @@ import com.cloud.dr.DrReplicaVO;
 import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrRunVO;
 import com.cloud.dr.DrSyncCycleVO;
+import com.cloud.dr.DrTestSessionVO;
 import com.cloud.dr.DrWorkerPlacementService;
 import com.cloud.dr.DrWorkerRole;
 import com.cloud.dr.DrSiteCredentialService;
@@ -67,6 +68,7 @@ import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrPlanRuntimeDao;
 import com.cloud.dr.dao.DrSyncCycleDao;
+import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.dr.health.DrSiteProbeSupport;
 import com.cloud.dr.inventory.DrSourceHardwareInventoryService;
 import com.cloud.dr.inventory.DrSourceVmHardware;
@@ -91,6 +93,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     @Inject private com.cloud.dr.DrTestCleanupRecoveryStore testCleanupRecovery;
     @Inject private com.cloud.dr.dao.DrRunDao cleanupRecoveryRunDao;
     @Inject private com.cloud.dr.dao.DrPlanDao cleanupRecoveryPlanDao;
+    @Inject private DrTestSessionDao drTestSessionDao;
 
     private static final Logger LOGGER = LogManager.getLogger(FtctlDrUnifiedActionAdapter.class);
     private static final Gson GSON = new Gson();
@@ -309,6 +312,11 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                     GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)));
         } catch (CloudRuntimeException e) {
             compensateTestCheckpointBarrier(context, testCheckpointBarrierAcquired);
+            String code = StringUtils.substringBefore(e.getMessage(), ":");
+            if (StringUtils.equalsAny(code, "DR_TARGET_ARTIFACT_CHANGED", "DR_WORKER_LEASE_LOST")) {
+                return DrAdapterResult.failure(code, e.getMessage(),
+                        GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)));
+            }
             return DrAdapterResult.retryable(DrConstants.ERROR_ENGINE_UNAVAILABLE,
                     "Unable to prepare remote DR transport: " + e.getMessage(),
                     GSON.toJson(buildExecutionDetails(context, action, coordinatorHostId)), 10);
@@ -851,6 +859,16 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                 || action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP) {
             redactedRequest.addProperty("sourceSchedulerRestoreManagedByCloud", true);
         }
+        if (action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP && drTestSessionDao != null) {
+            DrTestSessionVO testSession = drTestSessionDao.findActiveByPlanId(plan.getId());
+            if (testSession != null) {
+                DrRunVO owner = cleanupRecoveryRunDao.findById(testSession.getRunId());
+                if (owner == null || owner.getPlanId() != plan.getId()) {
+                    throw new IllegalArgumentException("The cleanup session does not identify its original Plan and Run");
+                }
+                redactedRequest.addProperty("testOwnerRunUuid", owner.getUuid());
+            }
+        }
         DrRestorePointVO latestCheckpoint = usesLatestCheckpointEvidence(action)
                 ? drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId()) : null;
         redactedRequest.remove("restorePointId");
@@ -1361,6 +1379,10 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                     StringUtils.defaultIfBlank(stringValue(parseObject(actionAnswer.getStatusJson()), "error_code"),
                             DrConstants.ERROR_ENGINE_ACTION_FAILED));
             String message = StringUtils.defaultIfBlank(actionAnswer.getDetails(), "FTCTL_DR Agent command failed");
+            if (StringUtils.equalsAny(errorCode, "DR_TEST_ARTIFACT_CLEANUP_PENDING", "DR_RELEASE_DRAIN_PENDING",
+                    "DR_RELEASE_RECEIPT_WRITE_FAILED")) {
+                return DrAdapterResult.retryable(errorCode, message, GSON.toJson(details), 2);
+            }
             return DrAdapterResult.failure(errorCode, message, GSON.toJson(details));
         }
 
@@ -1374,10 +1396,21 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
 
         String externalJobRef = StringUtils.defaultIfBlank(actionAnswer.getExternalJobRef(), context.getRun().getUuid());
+        if (action == FtctlDrActionCommand.Action.RELEASE && !isCompletedRelease(context, actionAnswer)) {
+            return DrAdapterResult.accepted("Waiting for FTCTL_DR release confirmation", GSON.toJson(details), externalJobRef);
+        }
         if (isTerminalControlAction(context.getRun())) {
             return DrAdapterResult.success("FTCTL_DR control action " + action + " accepted by Agent", GSON.toJson(details));
         }
         return DrAdapterResult.accepted("FTCTL_DR action " + action + " accepted by Agent", GSON.toJson(details), externalJobRef);
+    }
+
+    private boolean isCompletedRelease(DrExecutionContext context, FtctlDrActionAnswer answer) {
+        JsonObject status = parseObject(answer.getStatusJson());
+        return context.getPlan().getUuid().equals(firstNonBlank(answer.getPlanUuid(), stringValue(status, "plan_uuid")))
+                && context.getRun().getUuid().equals(firstNonBlank(answer.getRunUuid(), stringValue(status, "run_uuid")))
+                && StringUtils.equalsIgnoreCase(firstNonBlank(answer.getState(), stringValue(status, "state")), "RELEASED")
+                && StringUtils.equalsIgnoreCase(firstNonBlank(answer.getStep(), stringValue(status, "step")), "release-completed");
     }
 
     private boolean isAcceptedStatus(FtctlDrStatusAnswer status) {

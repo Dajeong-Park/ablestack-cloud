@@ -967,8 +967,13 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         planRuntime.setTransferPercent(75D);
         planRuntime.setStatusJson("{\"state\":\"READY\",\"control_state\":\"RUNNING\"," +
                 "\"scheduler_pid_alive\":true,\"active_worker_pid\":1234}");
+        DrRunVO release = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_RELEASE);
+        release.setState(DrConstants.RUN_STATE_SUCCEEDED);
+        release.setCompleted(new Date());
+        Mockito.when(drRunDao.findLatestByPlanId(plan.getId())).thenReturn(release);
         String statusJson = "{\"command\":\"dr-status\",\"result\":\"ok\","
-                + "\"plan_uuid\":\"release-plan\",\"state\":\"RELEASED\","
+                + "\"plan_uuid\":\"" + plan.getUuid() + "\",\"state\":\"RELEASED\","
+                + "\"release_run_uuid\":\"" + release.getUuid() + "\","
                 + "\"step\":\"release-completed\",\"active_side\":\"SOURCE\","
                 + "\"protection_state\":\"UNPROTECTED\",\"scheduler_state\":\"STOPPED\"}";
         Mockito.when(agentManager.easySend(Mockito.eq(103L), Mockito.any(FtctlDrStatusCommand.class)))
@@ -1025,7 +1030,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         DrPlanRuntimeVO planRuntime = new DrPlanRuntimeVO(plan.getId());
         planRuntime.setStatusJson("{\"state\":\"READY\",\"control_state\":\"RUNNING\"}");
         String detailsJson = "{\"agentAnswer\":{\"action\":\"RELEASE\","
-                + "\"planUuid\":\"release-answer-plan\",\"runUuid\":\"release-run\","
+                + "\"planUuid\":\"" + plan.getUuid() + "\",\"runUuid\":\"" + run.getUuid() + "\","
                 + "\"state\":\"RELEASED\",\"step\":\"release-completed\","
                 + "\"status\":{\"active_side\":\"SOURCE\",\"protection_state\":\"UNPROTECTED\","
                 + "\"scheduler_state\":\"STOPPED\",\"profile_removed\":true}}}";
@@ -1102,6 +1107,8 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Mockito.when(drPlanRuntimeDao.findByPlanId(plan.getId())).thenReturn(runtime);
         JsonObject answer = new JsonObject();
         answer.addProperty("state", "RELEASED");
+        answer.addProperty("step", "release-completed");
+        answer.addProperty("planUuid", plan.getUuid());
         answer.addProperty("runUuid", run.getUuid());
         JsonObject details = new JsonObject();
         details.add("agentAnswer", answer);
@@ -1128,6 +1135,22 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertFalse(result.isSuccess());
         Assert.assertEquals(DrConstants.ERROR_PROJECTION_UNAVAILABLE, result.getErrorCode());
         Mockito.verifyNoInteractions(drPlanDao, drPlanRuntimeDao, drReplicaDao, drRestorePointDao);
+    }
+
+    @Test
+    public void staleReleaseReceiptCannotDisableCurrentProtection() {
+        DrPlanVO plan = new DrPlanVO("release-answer-stale", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_RELEASE);
+        JsonObject answer = new JsonObject();
+        answer.addProperty("planUuid", plan.getUuid());
+        answer.addProperty("runUuid", "older-release");
+        answer.addProperty("state", "RELEASED");
+        answer.addProperty("step", "release-completed");
+        JsonObject details = new JsonObject();
+        details.add("agentAnswer", answer);
+
+        Assert.assertFalse(adapter.projectTerminalActionResult(plan, run, details.toString()).isSuccess());
+        Mockito.verifyNoInteractions(drPlanDao, drPlanRuntimeDao, drReplicaDao, drRestorePointDao, drRemoteAgentClient);
     }
 
     @Test

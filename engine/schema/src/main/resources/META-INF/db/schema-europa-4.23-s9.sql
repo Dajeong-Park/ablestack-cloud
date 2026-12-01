@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS `cloud`.`dr_export_host_history` (
   PRIMARY KEY (`plan_id`,`host_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
+-- Physical target identities survive worker placement changes.
+CREATE TABLE IF NOT EXISTS cloud.dr_export_backing_receipt (
+  plan_id BIGINT UNSIGNED NOT NULL,
+  direction VARCHAR(8) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  device VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  fingerprint CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  PRIMARY KEY (plan_id,direction,device)
+) ENGINE=InnoDB;
+
 -- #970: remote site journal keyed by globally unique owning Plan, not local plan id.
 CREATE TABLE IF NOT EXISTS `cloud`.`ftctl_dr_reverse_export` (
   `plan_uuid` varchar(40) NOT NULL,

@@ -40,7 +40,7 @@ public final class EuropaSchemaUpgrade {
     public static final String S6 = "europa-4.23-s6-v1";
     public static final String S7 = "europa-4.23-s7-v1";
     public static final String S8 = "europa-4.23-s8-v1";
-    public static final String S9 = "europa-4.23-s9-v1";
+    public static final String S9 = "europa-4.23-s9-v2";
     public static final String S11 = "europa-4.23-s11-vm-process-config-v1";
 
     public static final String ASYNC_JOB_RESULT = "europa-4.23-async-job-result-v1";
