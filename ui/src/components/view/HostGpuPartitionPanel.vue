@@ -55,7 +55,10 @@
         <a-button danger :disabled="!deviceId || loading || busy" :loading="busy" @click="remove">
           {{ $t('label.gpu.partition.remove') }}
         </a-button>
-        <a-alert v-if="busy || operationMessage" :type="operationStatus" show-icon
+        <a-alert
+          v-if="busy || operationMessage"
+          :type="operationStatus"
+          show-icon
           :message="busy ? $t('message.gpu.partition.working') : operationMessage" />
       </a-space>
     </a-spin>
