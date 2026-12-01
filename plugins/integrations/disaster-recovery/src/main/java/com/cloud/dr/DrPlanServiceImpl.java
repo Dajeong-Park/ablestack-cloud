@@ -293,6 +293,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         boolean ftctlDrPlan = isFtctlDrPlan(plan);
         DrPlanReadiness targetReadiness = drPlanReadinessValidator != null ? drPlanReadinessValidator.validateTargetReadiness(plan) : null;
         boolean targetReady = targetReadiness != null ? targetReadiness.isTargetMaterialized() : plan.getTargetReadyAt() != null;
+        boolean cutoverTargetReady = targetReady || targetReadiness != null && targetReadiness.isTargetRecoverable();
         boolean failedOver = StringUtils.equals(DrConstants.PLAN_STATE_FAILED_OVER, plan.getState());
         boolean lifecycleTransition = StringUtils.equals(DrConstants.PLAN_STATE_COMMIT_VERIFYING, plan.getState());
         boolean targetActive = StringUtils.equalsIgnoreCase("TARGET", plan.getActiveSide());
@@ -353,9 +354,9 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         eligibility.put("stopTestFailover", enabled && !activeRun && hasEngine && ftctlDrPlan && ftctlDrControlReady && testRunning);
         eligibility.put("failover", enabled && !activeRun && hasEngine
                 && sourceAuthority
-                && (legacyFtctlPlan || (ftctlDrPlan && ftctlDrControlReady && targetReady && normalCutoverReady)));
+                && (legacyFtctlPlan || (ftctlDrPlan && ftctlDrControlReady && cutoverTargetReady && normalCutoverReady)));
         eligibility.put("disasterFailover", enabled && !activeRun && hasEngine
-                && sourceAuthority && ftctlDrPlan && ftctlDrControlReady && targetReady);
+                && sourceAuthority && ftctlDrPlan && ftctlDrControlReady && cutoverTargetReady);
         eligibility.put("confirmFenceClear", enabled && !activeRun && hasEngine && legacyFtctlPlan && failedOver);
         eligibility.put("failback", enabled && !activeRun && hasEngine
                 && (legacyFtctlPlan || (ftctlDrPlan && ftctlDrControlReady && (failedOver || targetActive))));
@@ -407,6 +408,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         context.recoverSyncRequired = recoverSyncRequired;
         context.testRunning = testRunning;
         context.targetReady = targetReady;
+        context.targetRecoverable = cutoverTargetReady;
         context.normalCutoverReady = normalCutoverReady;
         context.failedOver = failedOver || targetNeedsReprotect;
         context.committedTargetAuthority = committedTargetAuthority;

@@ -96,6 +96,8 @@ public class DrPlanReadinessValidator extends ManagerBase {
     private VolumeDao volumeDao;
     @Inject
     private DrProtectionAuthorityService drProtectionAuthorityService;
+    @Inject
+    private DrTargetResourceOwnershipService targetResourceOwnershipService;
 
     public DrPlanReadiness validate(DrPlanVO plan) {
         DrPlanReadiness readiness = validateForExecution(plan);
@@ -418,6 +420,10 @@ public class DrPlanReadinessValidator extends ManagerBase {
             readiness.setMessage("DR target resource ownership conflicts with another plan");
         }
         boolean targetVmPresent = hasTargetReference(plan, replica);
+        if (targetVmPresent && replica.getTargetVmId() != null
+                && StringUtils.endsWithIgnoreCase(plan.getDirection(), "_KVM") && targetResourceOwnershipService != null) {
+            targetVmPresent = targetResourceOwnershipService.findPresentVm(replica.getTargetVmId()) != null;
+        }
         boolean targetStoragePresent = restorePoint != null
                 || plan.getLastTargetDurableAt() != null
                 || hasMaterializedReplicaDisks(plan, replica);
@@ -438,6 +444,10 @@ public class DrPlanReadinessValidator extends ManagerBase {
         readiness.setRestorePointPresent(restorePointPresent);
         readiness.setDurableCheckpointPresent(durableCheckpointPresent);
         readiness.setTargetMaterialized(targetMaterialized);
+        readiness.setTargetRecoverable(!targetVmPresent && targetStoragePresent && manifestConverged
+                && restorePointPresent && durableCheckpointPresent
+                && StringUtils.endsWithIgnoreCase(plan.getDirection(), "_KVM") && targetResourceOwnershipService != null
+                && targetResourceOwnershipService.canRecoverVm(plan, replica));
         readiness.setEngineAccepted(isProtectedPlanState(plan) || replica != null);
         if (targetMaterialized) {
             readiness.setReasonCode(null);

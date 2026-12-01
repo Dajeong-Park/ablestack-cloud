@@ -129,7 +129,8 @@ class DrPlanActionAvailabilityEvaluator {
         if (requiresTargetAuthority(action) && !context.targetAuthority) {
             return TARGET_AUTHORITY_REQUIRED;
         }
-        if (requiresTargetReady(action) && !context.targetReady) {
+        if (requiresTargetReady(action) && !context.targetReady
+                && !("failover".equals(action) && context.targetRecoverable)) {
             return TARGET_NOT_READY;
         }
         if (requiresTargetReady(action) && !context.normalCutoverReady) {

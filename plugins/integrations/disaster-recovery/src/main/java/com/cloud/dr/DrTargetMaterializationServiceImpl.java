@@ -248,6 +248,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         }
         DrReplicaVO replica = DrConstants.RUN_TYPE_FAILOVER.equalsIgnoreCase(runType) ? firstActiveReplica(plan) : null;
         UserVmVO vm = replica != null && replica.getTargetVmId() != null ? userVmDao.findById(replica.getTargetVmId()) : null;
+        if (vm != null && vm.getRemoved() != null) {
+            vm = null;
+        }
         validateTargetComputePlacement(plan, placement, compute, offering, vm);
         request.add(DrRunTargetCompute.SNAPSHOT, compute.json());
         return request.toString();
@@ -365,6 +368,122 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     }
 
     @Override
+    public void prepareFailoverTarget(DrPlanVO plan, DrRunVO run) {
+        if (run.getPlanId() != plan.getId()) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_PLAN_MISMATCH");
+        }
+        if ((!StringUtils.equalsIgnoreCase(plan.getEngineType(), DrConstants.ENGINE_TYPE_FTCTL_DR)
+                && !StringUtils.equalsIgnoreCase(plan.getEngineBindingType(), DrConstants.ENGINE_BINDING_TYPE_FTCTL_DR))
+                || !StringUtils.endsWithIgnoreCase(plan.getDirection(), "_KVM")) {
+            return;
+        }
+        DrReplicaVO replica = firstActiveReplica(plan);
+        if (replica == null) {
+            return;
+        }
+        UserVmVO target = targetResourceOwnershipService.findPresentVm(replica.getTargetVmId());
+        JsonObject state = parseObject(replica.getRuntimeStateJson());
+        if (target != null && (!run.getUuid().equals(firstString(state, "recoveryRunUuid"))
+                || run.getUuid().equals(firstString(state, "recoveryAcknowledgedRunUuid")))) {
+            return;
+        }
+
+        if (!StringUtils.equalsIgnoreCase(DrConstants.AUTHORITY_SIDE_SOURCE, plan.getActiveSide())
+                || plan.getLastTargetDurableAt() == null
+                || !"VALID".equals(replica.getOwnershipState()) || StringUtils.isBlank(replica.getMaterializationDigest())) {
+            throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: missing durable owned replica");
+        }
+        var disks = drReplicaDiskDao.listActiveByReplicaId(replica.getId());
+        var volumeIds = disks.stream().map(DrReplicaDiskVO::getTargetVolumeId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toList());
+        var vmIds = replica.getTargetVmId() == null ? List.<Long>of() : List.of(replica.getTargetVmId());
+        try (var lock = DrVmOperationLocks.lockResources(vmIds, volumeIds)) {
+            materializeFailoverTarget(plan, replica, run, disks, state);
+        }
+    }
+
+    private void materializeFailoverTarget(DrPlanVO plan, DrReplicaVO replica, DrRunVO run,
+            List<DrReplicaDiskVO> disks, JsonObject state) {
+        DrResolvedTargetPlacement placement = resolvePlacement(plan, run, new JsonObject());
+        if (placement == null || !placement.getBlockingReasons().isEmpty() || disks.size() != placement.getDisks().size()) {
+            throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: target placement or disk mapping is incomplete");
+        }
+        AccountVO owner = resolveOwner(plan);
+        String vmName = targetVmName(plan, placement);
+        VMInstanceVO collision = vmInstanceDao.findVMByHostNameInZone(vmName, placement.getZoneId());
+        UserVmVO recovered = collision == null ? null : targetResourceOwnershipService.findPresentVm(collision.getId());
+        if (recovered != null) {
+            targetResourceOwnershipService.assertVmOwnedBy(plan, replica, recovered);
+            Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(recovered.getId());
+            if (details == null || !run.getUuid().equals(details.get("dr.recovery.run.uuid"))
+                    || recovered.getState() != VirtualMachine.State.Stopped) {
+                throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: existing VM is outside the recovery run");
+            }
+        }
+
+        DrResolvedDiskMapping root = resolveRootDisk(placement);
+        Map<DrResolvedDiskMapping, VolumeVO> volumes = new java.util.LinkedHashMap<>();
+        Set<Long> seen = new java.util.HashSet<>();
+        for (DrResolvedDiskMapping mapping : placement.getDisks()) {
+            DrReplicaDiskVO disk = requireReplicaDisk(disks, mapping);
+            VolumeVO volume = targetResourceOwnershipService.recoverableVolume(plan, replica, disk,
+                    recovered == null ? null : recovered.getId());
+            StoragePoolVO pool = storagePoolForDisk(placement, mapping);
+            if (volume == null || !seen.add(volume.getId()) || volume.getAccountId() != owner.getId()
+                    || !java.util.Objects.equals(volume.getPoolId(), pool.getId())
+                    || !StringUtils.equals(volume.getPath(), cloudVolumePath(mapping.getTargetRef(), pool))
+                    || volume.getVolumeType() != (mapping == root ? Volume.Type.ROOT : Volume.Type.DATADISK)) {
+                throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: replica volume does not match the recovery mapping");
+            }
+            volumes.put(mapping, volume);
+        }
+
+        if (!run.getUuid().equals(firstString(state, "recoveryRunUuid"))) {
+            targetResourceOwnershipService.retireMissingVmClaim(plan, replica);
+            replica.setOwnershipGeneration(replica.getOwnershipGeneration() == null ? 2L : replica.getOwnershipGeneration() + 1L);
+            state.addProperty("recoveryRunUuid", run.getUuid());
+            replica.setRuntimeStateJson(GSON.toJson(state));
+            replica.markUpdated();
+            drReplicaDao.update(replica.getId(), replica);
+        }
+        if (recovered == null) {
+            recovered = ensureTargetVm(plan, replica, run, placement, owner, volumes.get(root), new JsonObject());
+        }
+        targetResourceOwnershipService.claimVm(plan, replica, run, recovered);
+        verifyTargetVmHardware(plan, recovered);
+        if (recovered.getState() != VirtualMachine.State.Stopped
+                || !computeMatches(recovered, DrRunTargetCompute.fromRun(run))) {
+            throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: recovered VM is not stopped with the Run sizing");
+        }
+        int device = 1;
+        for (var entry : volumes.entrySet()) {
+            if (entry.getKey() != root) {
+                attachDataVolumeIfNeeded(recovered, entry.getValue(), (long) device++);
+            }
+        }
+        for (VolumeVO volume : volumes.values()) {
+            VolumeVO linked = volumeDao.findById(volume.getId());
+            if (linked == null || !Long.valueOf(recovered.getId()).equals(linked.getInstanceId())) {
+                throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: recovered VM does not own every replica volume");
+            }
+        }
+        replica.setTargetVmId(recovered.getId());
+        replica.setTargetExternalRef(recovered.getUuid());
+        replica.setTargetVmName(recovered.getDisplayName());
+        observeReplicaPowerState(replica, recovered);
+        replica.markUpdated();
+        drReplicaDao.update(replica.getId(), replica);
+        // The recovery only changes the VM registration. Preserve the Plan's disk order and locators.
+        updatePlanMapping(plan, recovered, List.of());
+        notifyFtctlTargetMaterialized(plan, run, buildResult(plan, replica, recovered, disks));
+        DrReplicaVO acknowledged = drReplicaDao.findById(replica.getId());
+        state.addProperty("recoveryAcknowledgedRunUuid", run.getUuid());
+        acknowledged.setRuntimeStateJson(GSON.toJson(state));
+        acknowledged.markUpdated();
+        drReplicaDao.update(acknowledged.getId(), acknowledged);
+    }
+
+    @Override
     public DrTargetPowerOnResult ensureTargetPoweredOn(long planId, long runId) {
         DrPlanVO plan = drPlanDao.findById(planId);
         if (plan == null) {
@@ -380,12 +499,6 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 .findFirst().orElse(replicas.isEmpty() ? null : replicas.get(0));
         UserVmVO targetVm = targetReplica != null && targetReplica.getTargetVmId() != null
                 ? userVmDao.findById(targetReplica.getTargetVmId()) : null;
-        if (targetVm == null && compute != null && targetReplica != null) {
-            JsonObject runtime = parseObject(run.getLastStatusJson());
-            if (StringUtils.equals(run.getUuid(), firstString(runtime, "run_uuid")) && hasDurableCheckpoint(plan, runtime)) {
-                targetVm = userVmDao.findById(materializeTarget(plan, run, runtime, true).targetVmId);
-            }
-        }
         if (targetVm == null || targetVm.getRemoved() != null) {
             throw new CloudRuntimeException("DR target VM is not materialized");
         }
@@ -1703,9 +1816,13 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         return chain.entrySet().isEmpty() ? null : GSON.toJson(chain);
     }
 
+    private String targetVmName(DrPlanVO plan, DrResolvedTargetPlacement placement) {
+        return StringUtils.defaultIfBlank(placement.getTargetVmName(), StringUtils.defaultIfBlank(plan.getName(), "dr-target") + "-target");
+    }
+
     private UserVmVO ensureTargetVm(DrPlanVO plan, DrReplicaVO replica, DrRunVO run, DrResolvedTargetPlacement placement,
             AccountVO owner, VolumeVO rootVolume, JsonObject runtime) {
-        String vmName = StringUtils.defaultIfBlank(placement.getTargetVmName(), StringUtils.defaultIfBlank(plan.getName(), "dr-target") + "-target");
+        String vmName = targetVmName(plan, placement);
         VMInstanceVO existing = vmInstanceDao.findVMByHostNameInZone(vmName, placement.getZoneId());
         if (existing != null && existing.getRemoved() == null) {
             UserVmVO existingUserVm = userVmDao.findById(existing.getId());
@@ -1731,6 +1848,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             throw new CloudRuntimeException("DR target hardware is not ready: " + StringUtils.join(placement.getBlockingReasons(), ","));
         }
         Map<String, String> details = buildTargetVmDetails(plan, replica, placement, serviceOffering, rootVolume, hardware);
+        if (DrConstants.RUN_TYPE_FAILOVER.equals(run.getRunType())) {
+            details.put("dr.recovery.run.uuid", run.getUuid());
+        }
         DrReplicaDeployVMVolumeCmd deployCmd = new DrReplicaDeployVMVolumeCmd(
                 owner.getId(),
                 owner.getAccountName(),

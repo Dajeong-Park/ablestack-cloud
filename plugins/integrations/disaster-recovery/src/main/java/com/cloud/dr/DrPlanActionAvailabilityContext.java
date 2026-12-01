@@ -35,6 +35,7 @@ class DrPlanActionAvailabilityContext {
     boolean recoverSyncRequired;
     boolean testRunning;
     boolean targetReady;
+    boolean targetRecoverable;
     boolean normalCutoverReady;
     boolean failedOver;
     boolean committedTargetAuthority;

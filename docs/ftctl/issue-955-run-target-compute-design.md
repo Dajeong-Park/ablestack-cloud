@@ -6,3 +6,9 @@
 - Cloud가 FTCTL에 전달하는 기존 profile의 `request.targetCompute`에는 `serviceOfferingId`(UUID), `cpuNumber`, `cpuSpeed`, `memoryMiB`를 넣는다. FTCTL은 해당 Plan/Run의 동일 스냅샷을 게스트 준비 manifest의 `target.compute`에 기록한다. 소스 사양 및 boot hardware와 별개다. 실행 전용 정보는 Plan 매핑과 역방향 재복제의 기본 사양에 반영하지 않는다.
 - 기존 테스트 세션은 동일 Run이 소유한 VM만 다시 사용한다. 신규 테스트 VM과 해당 세션 자원만 변경·정리한다. 정리 후 Plan과 운영 replica 설정을 비교한다.
 - 검증은 두 실행 유형에서 신규·기존 및 고정형·가변형, 작고 큰 사양, 충돌·실패·재시작과 원본 단절을 포함한다. 실제 VM XML의 CPU·메모리, Cloud Run, FTCTL manifest를 대조한다. 기존 DR lifecycle 및 release tombstone도 확인한다.
+
+### 운영 페일오버의 신규 대상 VM
+
+- 기존 보호 복제 VM이 사라졌을 때 대상 저장소에 내구성 있는 복원점과 같은 Plan·replica의 분리된 볼륨 세트가 남아 있으면 운영 페일오버에서 VM을 생성할 수 있다. 정상 보호 준비와 테스트 페일오버 조건은 기존대로 유지한다.
+- 등록 전에 원본 권위와 대상의 디스크별 claim·UUID·경로·형식 및 root 볼륨을 확인한다. 다른 VM에 연결된 볼륨, 누락된 볼륨과 이미 존재하는 다른 VM은 재등록하지 않는다. 기존 VM claim은 삭제가 확인된 VM에 한해 교체한다.
+- 같은 Run에서 등록한 VM을 재사용한다. 변경된 VM identity를 새 소유권 세대로 FTCTL에 확인받고 Run의 확정 사양과 디스크를 갖춘 정지 VM을 일반 cutover에 넘긴다. Plan에는 기본 사양을 유지한다.

@@ -41,6 +41,7 @@ import com.cloud.dr.DrFailbackSessionVO;
 import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrProjectionService;
 import com.cloud.dr.DrRunStepVO;
+import com.cloud.dr.DrRunTargetCompute;
 import com.cloud.dr.DrRunVO;
 import com.cloud.dr.DrTargetMaterializationService;
 import com.cloud.dr.DrTestSessionState;
@@ -232,6 +233,11 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
         DrAdapterResult result;
         try {
             plan = prepareProtectionResources(plan, latestRun);
+            if (DrRunTargetCompute.fromRun(latestRun) != null && drTargetMaterializationService != null
+                    && DrConstants.RUN_TYPE_FAILOVER.equals(latestRun.getRunType())) {
+                drTargetMaterializationService.prepareFailoverTarget(plan, latestRun);
+                plan = drPlanDao.findById(plan.getId());
+            }
             cleanupCloudTestResourcesBeforeEngine(plan, latestRun);
             recordStep(latestRun.getId(), STEP_PREPARE, STEP_ORDER_PREPARE, DrConstants.STEP_STATE_SUCCEEDED, 20, latestRun.getRequestJson(), null, null);
             markRunDispatching(latestRun);
