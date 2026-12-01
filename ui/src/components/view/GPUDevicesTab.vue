@@ -340,48 +340,50 @@
   </mold-dialog>
 
   <!-- Update GPU Device Modal -->
-  <a-modal
+  <mold-dialog
+    size="md"
+    focus-guard
+    form-actions
     :visible="updateGpuDeviceModalVisible"
     :title="$t('label.update.gpu.device')"
-    @ok="updateGpuDevice"
-    @cancel="updateGpuDeviceModalVisible = false"
-  >
+    @cancel="closeGpuDeviceUpdate">
     <a-form layout="vertical">
       <a-form-item
         v-for="field in updateFormFields"
         :key="field.key"
         :label="field.label"
+        :html-for="'gpu-device-update-' + field.key"
         :required="field.required"
       >
         <!-- Input field -->
         <a-input
           v-if="field.type === 'input'"
+          :id="'gpu-device-update-' + field.key"
           v-model:value="gpuDeviceForm[field.key]"
+          :disabled="editSaving"
           :placeholder="field.placeholder"
         />
 
         <!-- Select field -->
         <a-select
           v-else-if="field.type === 'select'"
+          :id="'gpu-device-update-' + field.key"
           v-model:value="gpuDeviceForm[field.key]"
           :placeholder="field.placeholder"
-          :loading="field.loading"
+          :options="getFieldOptions(field.key)"
+          :loading="getFieldLoading(field.key)"
+          :disabled="editSaving"
           :show-search="field.showSearch"
           :filter-option="filterOption"
           :allow-clear="field.allowClear"
-          @change="field.onChange"
-        >
-          <a-select-option
-            v-for="option in field.options"
-            :key="option.value"
-            :value="option.value"
-          >
-            {{ option.label }}
-          </a-select-option>
-        </a-select>
+          @change="field.onChange" />
       </a-form-item>
     </a-form>
-  </a-modal>
+    <mold-dialog-actions :busy="editSaving">
+      <a-button :disabled="editSaving" @click="closeGpuDeviceUpdate">{{ $t('label.cancel') }}</a-button>
+      <a-button type="primary" :loading="editSaving" @click="updateGpuDevice">{{ $t('label.save') }}</a-button>
+    </mold-dialog-actions>
+  </mold-dialog>
 </template>
 
 <script>
@@ -467,6 +469,9 @@ export default {
       rowOperationBusy: false,
       rowOperationError: '',
       updateGpuDeviceModalVisible: false,
+      editSaving: false,
+      editRevision: 0,
+      profileRevision: 0,
       selectedGpuDevice: null,
       gpuDeviceForm: {},
       gpuCards: [],
@@ -515,6 +520,7 @@ export default {
           this.selectedGpuDeviceIds = []
           this.items = []
           this.rowOperation = null
+          this.closeGpuDeviceUpdate()
         }
         this.fetchDevicesData()
       }
@@ -850,7 +856,7 @@ export default {
       })
     },
     filterOption (input, option) {
-      return option.children.toLowerCase().indexOf(input.toLowerCase()) >= 0
+      return String(option?.label || '').toLowerCase().includes(input.toLowerCase())
     },
     fetchUpdateApiParams () {
       this.updateApiParams = this.$getApiParams('updateGpuDevice') || {}
@@ -880,8 +886,6 @@ export default {
 
         // Add special configurations for dropdown fields
         if (field.type === 'select') {
-          field.options = this.getFieldOptions(paramName)
-          field.loading = this.getFieldLoading(paramName)
           field.showSearch = true
           field.allowClear = true
 
@@ -935,77 +939,84 @@ export default {
     onGpuCardChange (gpucardid) {
       // Clear the selected vGPU profile when GPU card changes
       this.gpuDeviceForm.vgpuprofileid = null
+      this.vgpuProfiles = []
       // Fetch vGPU profiles for the selected GPU card
       if (gpucardid) {
         this.fetchVgpuProfiles(gpucardid)
       } else {
-        this.vgpuProfiles = []
+        this.profileRevision++
+        this.loadingVgpuProfiles = false
       }
     },
     fetchGpuCards () {
+      const revision = this.editRevision
       this.loadingGpuCards = true
-      getAPI('listGpuCards').then(json => {
-        this.gpuCards = json?.listgpucardsresponse?.gpucard || []
-        this.generateUpdateFormFields() // Refresh form fields with new data
+      getAPI('listGpuCards', {}, { preserveOnFailure: true }).then(json => {
+        if (revision === this.editRevision) this.gpuCards = json?.listgpucardsresponse?.gpucard || []
       }).catch(error => {
-        this.$notifyError(error)
+        if (revision === this.editRevision) this.$notifyError(error)
       }).finally(() => {
-        this.loadingGpuCards = false
+        if (revision === this.editRevision) this.loadingGpuCards = false
       })
     },
-    fetchVgpuProfiles (gpucardid = null) {
+    fetchVgpuProfiles (gpucardid) {
+      const revision = ++this.profileRevision
       this.loadingVgpuProfiles = true
-      const params = {}
-      if (gpucardid) {
-        params.gpucardid = gpucardid
-      }
-      getAPI('listVgpuProfiles', params).then(json => {
-        this.vgpuProfiles = json?.listvgpuprofilesresponse?.vgpuprofile || []
-        this.generateUpdateFormFields() // Refresh form fields with new data
+      getAPI('listVgpuProfiles', { gpucardid }, { preserveOnFailure: true }).then(json => {
+        if (revision === this.profileRevision) this.vgpuProfiles = json?.listvgpuprofilesresponse?.vgpuprofile || []
       }).catch(error => {
-        this.$notifyError(error)
+        if (revision === this.profileRevision) this.$notifyError(error)
       }).finally(() => {
-        this.loadingVgpuProfiles = false
+        if (revision === this.profileRevision) this.loadingVgpuProfiles = false
       })
     },
     fetchParentGpuDevices () {
-      if (!this.resource.id || this.resourceType !== 'Host') {
-        return
-      }
+      const hostid = this.resource.id
+      if (!hostid || this.resourceType !== 'Host') return
+      const revision = this.editRevision
       this.loadingParentDevices = true
-      getAPI('listGpuDevices', { hostid: this.resource.id }).then(json => {
+      getAPI('listGpuDevices', { hostid, page: 1, pagesize: 500 }, { preserveOnFailure: true }).then(json => {
+        if (revision !== this.editRevision || hostid !== this.resource.id) return
         const devices = json?.listgpudevicesresponse?.gpudevice || []
-        // Only include devices that can be parent devices (not virtual GPU devices)
-        this.parentGpuDevices = devices.filter(device => !device.parentgpudeviceid)
-        this.generateUpdateFormFields() // Refresh form fields with new data
+        this.parentGpuDevices = devices.filter(device => !this.isVirtualGpu(device) && device.id !== this.selectedGpuDevice.id)
       }).catch(error => {
-        this.$notifyError(error)
+        if (revision === this.editRevision) this.$notifyError(error)
       }).finally(() => {
-        this.loadingParentDevices = false
+        if (revision === this.editRevision) this.loadingParentDevices = false
       })
     },
-
+    closeGpuDeviceUpdate () {
+      if (this.editSaving) return
+      this.updateGpuDeviceModalVisible = false
+      this.editRevision++
+      this.profileRevision++
+      this.loadingGpuCards = false
+      this.loadingVgpuProfiles = false
+      this.loadingParentDevices = false
+    },
     showUpdateGpuDeviceModal (record) {
+      this.editRevision++
+      this.profileRevision++
       this.selectedGpuDevice = record
+      this.gpuCards = []
+      this.vgpuProfiles = []
+      this.parentGpuDevices = []
       this.gpuDeviceForm = {
         gpucardid: record.gpucardid,
         vgpuprofileid: record.vgpuprofileid,
-        type: record.type,
+        type: record.gpudevicetype || record.type,
         numanode: record.numanode,
         parentgpudeviceid: record.parentgpudeviceid
       }
-      this.fetchGpuCards()
-      // Fetch vGPU profiles for the selected card if available
-      if (record.gpucardid) {
-        this.fetchVgpuProfiles(record.gpucardid)
-      } else {
-        this.vgpuProfiles = []
-      }
-      this.fetchParentGpuDevices()
       this.updateGpuDeviceModalVisible = true
+      this.fetchGpuCards()
+      if (record.gpucardid) this.fetchVgpuProfiles(record.gpucardid)
+      this.fetchParentGpuDevices()
     },
 
     updateGpuDevice () {
+      if (this.editSaving || !this.selectedGpuDevice || !this.gpuActionAllowed('updateGpuDevice')) return
+      const hostId = this.resource.id
       const params = {
         id: this.selectedGpuDevice.id
       }
@@ -1027,15 +1038,20 @@ export default {
         params.parentgpudeviceid = this.gpuDeviceForm.parentgpudeviceid
       }
 
-      postAPI('updateGpuDevice', params).then(() => {
+      this.editSaving = true
+      postAPI('updateGpuDevice', params, { preserveOnFailure: true }).then(() => {
+        if (this.resource.id !== hostId) return
         this.$notification.success({
           message: this.$t('label.success'),
           description: this.$t('message.success.update.gpu.device')
         })
-        this.updateGpuDeviceModalVisible = false
+        this.editSaving = false
+        this.closeGpuDeviceUpdate()
         this.refresh()
       }).catch(error => {
         this.$notifyError(error)
+      }).finally(() => {
+        this.editSaving = false
       })
     },
     deleteGpuDevice (record) {

@@ -847,6 +847,11 @@ for LINE in "${LINES[@]}"; do
 		continue
 	fi
 
+	# Only process PCI classes - 3D controller, Processing accelerators, Display controller
+	if [[ ! "$PCI_CLASS" =~ (3D\ controller|Processing\ accelerators|Display\ controller|VGA\ compatible\ controller) ]]; then
+		continue
+	fi
+
 	# sysfs paths always require the full domain-qualified form. PCI_ADDR may
 	# be short ("00:02.0") for domain 0 or full ("0001:65:00.0") otherwise, so
 	# we derive a separate SYSFS_ADDR just for filesystem lookups.
@@ -854,11 +859,6 @@ for LINE in "${LINES[@]}"; do
 
 	# If this is a VF, skip it. It will be processed under its PF.
 	if [[ -e "/sys/bus/pci/devices/$SYSFS_ADDR/physfn" ]]; then
-		continue
-	fi
-
-	# Only process PCI classes - 3D controller, Processing accelerators, Display controller
-	if [[ ! "$PCI_CLASS" =~ (3D\ controller|Processing\ accelerators|Display\ controller|VGA\ compatible\ controller) ]]; then
 		continue
 	fi
 

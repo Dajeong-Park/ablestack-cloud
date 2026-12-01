@@ -50,6 +50,7 @@
         ref="gpuRegistration"
         :key="resource.id"
         :host-id="resource.id"
+        :host-capabilities="hostCapabilities"
         @refresh="refresh()" />
       <HostGpuPartitionPanel
         v-if="canReadCapabilities"
@@ -184,6 +185,12 @@ export default {
         this.hostCapabilities = {}
         this.loadCapabilities()
         this.loadUsage()
+        const hostId = this.hostScope
+        this.$nextTick(() => {
+          if (hostId && this.hostScope === hostId && this.$refs.gpuRegistration) {
+            this.$refs.gpuRegistration.prefetch()
+          }
+        })
       }
     }
   },
@@ -244,6 +251,7 @@ export default {
       const summary = this.$refs.summaryTab || this.$refs.summaryTabSimple
       if (summary?.refresh) summary.refresh()
       if (!skipDevicesTab && this.$refs.devicesTab?.refresh) this.$refs.devicesTab.refresh()
+      if (this.$refs.gpuRegistration) this.$refs.gpuRegistration.invalidatePreview()
       this.loadCapabilities()
       this.loadUsage()
       this.$emit('refresh')

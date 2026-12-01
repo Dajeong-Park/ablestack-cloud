@@ -56,7 +56,7 @@
       </template>
     </a-table>
     <mold-dialog-actions :busy="saving">
-      <a-button v-if="!confirming && !manual" :disabled="loading || saving" @click="load">{{ $t('label.host.gpu.register.rescan') }}</a-button>
+      <a-button v-if="!confirming && !manual" :disabled="loading || saving" @click="load(true)">{{ $t('label.host.gpu.register.rescan') }}</a-button>
       <a-button v-if="confirming" :disabled="saving" @click="confirming = false">{{ $t('label.back') }}</a-button>
       <a-button :disabled="saving" @click="close">{{ $t('label.cancel') }}</a-button>
       <a-button v-if="confirming" type="primary" :loading="saving" @click="register">{{ $t('label.host.gpu.register.count', { count: selected.length }) }}</a-button>
@@ -78,7 +78,10 @@ const keyFor = address => address?.toLowerCase().replace(/^([0-9a-f]{2}:[0-9a-f]
 export default {
   name: 'HostGpuRegistrationPanel',
   components: { MoldDialog, MoldDialogActions },
-  props: { hostId: { type: String, required: true } },
+  props: {
+    hostId: { type: String, required: true },
+    hostCapabilities: { type: Object, default: () => ({}) }
+  },
   emits: ['refresh'],
   data () {
     return {
@@ -94,7 +97,10 @@ export default {
       focusAddress: undefined,
       rows: [],
       selected: [],
-      capabilities: []
+      previewRows: null,
+      previewUntil: 0,
+      previewRequest: null,
+      previewRevision: 0
     }
   },
   computed: {
@@ -137,7 +143,7 @@ export default {
       this.lookupAddress = ''
       this.manualError = ''
       this.failed = false
-      if (!manual) this.load()
+      if (!manual) this.load(!!address)
     },
     close () {
       if (!this.saving) {
@@ -150,7 +156,7 @@ export default {
       if (this.loading || !this.lookupAddress.trim()) return
       this.manualError = ''
       const address = keyFor(this.lookupAddress.trim())
-      if (!(await this.load())) return
+      if (!(await this.load(true))) return
       const match = this.rows.find(row => keyFor(row.busaddress) === address)
       if (!match || !this.canRegister(match)) {
         this.manualError = match ? this.status(match) : this.$t('message.host.gpu.register.no.match')
@@ -159,20 +165,41 @@ export default {
       this.selection.onChange([match.busaddress])
       this.confirming = true
     },
-    async load () {
+    preview (fresh) {
+      if (this.previewRequest) return this.previewRequest
+      if (!fresh && this.previewRows && Date.now() < this.previewUntil) return Promise.resolve(this.previewRows)
+      const revision = this.previewRevision
+      const request = getAPI('discoverGpuDevices', { id: this.hostId, preview: true }, { preserveOnFailure: true }).then(result => {
+        const rows = result.discovergpudevicesresponse.gpudevice || []
+        if (revision === this.previewRevision) {
+          this.previewRows = rows
+          this.previewUntil = Date.now() + 20000
+        }
+        return rows
+      }).finally(() => {
+        if (this.previewRequest === request) this.previewRequest = null
+      })
+      this.previewRequest = request
+      return request
+    },
+    prefetch () {
+      this.preview(false).catch(() => {})
+    },
+    invalidatePreview () {
+      this.previewRevision++
+      this.previewRequest = null
+      this.previewRows = null
+      this.previewUntil = 0
+    },
+    async load (fresh = false) {
       const request = ++this.revision
       this.loading = true
       this.failed = false
       this.confirming = false
       this.selected = []
       try {
-        const [result, host] = await Promise.all([
-          getAPI('discoverGpuDevices', { id: this.hostId, preview: true }, { preserveOnFailure: true }),
-          getAPI('getHostGpuCapabilities', { hostid: this.hostId }, { preserveOnFailure: true })
-        ])
+        const devices = await this.preview(fresh)
         if (request !== this.revision) return false
-        const devices = result.discovergpudevicesresponse.gpudevice || []
-        this.capabilities = JSON.parse(host.gethostgpucapabilitiesresponse.hostgpucapabilities.capabilities).devices
         const focus = keyFor(this.focusAddress)
         this.rows = focus ? [...devices.filter(row => keyFor(row.busaddress) === focus),
           ...devices.filter(row => keyFor(row.busaddress) !== focus)] : devices
@@ -181,7 +208,6 @@ export default {
         if (request !== this.revision) return false
         this.failed = true
         this.rows = []
-        this.capabilities = []
         this.$notifyError(error)
         return false
       } finally {
@@ -198,7 +224,7 @@ export default {
       return !row.parentbusaddress || !!parent?.id || parent?.registrationstatus === 'discovered'
     },
     capability (row) {
-      return this.capabilities.find(device => keyFor(device.address) === keyFor(row.parentbusaddress || row.busaddress))
+      return this.hostCapabilities.devices?.find(device => keyFor(device.address) === keyFor(row.parentbusaddress || row.busaddress))
     },
     hostReadiness (row) {
       const device = this.capability(row)
@@ -226,6 +252,7 @@ export default {
       this.saving = true
       try {
         await postAPI('discoverGpuDevices', { id: this.hostId, addresses: this.selected.join(',') }, { preserveOnFailure: true })
+        this.invalidatePreview()
         this.$emit('refresh')
         this.$notification.success({ message: this.$t('message.gpu.registration.complete') })
         this.visible = false
