@@ -20,15 +20,13 @@
   <a-spin :spinning="loading">
     <div class="cross-dr-page cross-dr-vm-plan-view">
       <div class="cross-dr-tab-toolbar">
-        <router-link
-          v-if="associations.length === 1"
-          :to="{ path: '/drplan/' + associations[0].planid }">
+        <router-link v-if="openableAssociations.length === 1" :to="planRoute(openableAssociations[0])">
           <a-button type="primary" size="small">
             <template #icon><BranchesOutlined /></template>
             {{ $t('label.dr.plan.open') }}
           </a-button>
         </router-link>
-        <router-link v-else :to="{ path: '/drplan' }">
+        <router-link v-else-if="canReadPlans && !loadError && view" :to="{ path: '/drplan' }">
           <a-button type="primary" size="small">
             <template #icon><BranchesOutlined /></template>
             {{ $t('label.dr.plan.list.open') }}
@@ -39,10 +37,9 @@
           {{ $t('label.refresh') }}
         </a-button>
       </div>
-      <a-alert type="info" show-icon :message="$t('message.dr.vm.local.scope')" />
 
       <a-alert
-        v-if="view.relationconflict"
+        v-if="view?.relationconflict"
         type="error"
         show-icon
         :message="$t('message.dr.vm.relationship.conflict')" />
@@ -51,16 +48,15 @@
         v-if="loadError"
         type="error"
         show-icon
-        :message="$t('message.dr.vm.view.load.failed')" />
+        :message="$t(view ? 'message.dr.vm.view.stale' : 'message.dr.vm.view.load.failed')" />
 
-      <div v-if="!view.configured" class="cross-dr-vm-empty">
-        <a-alert
-          type="info"
-          show-icon
-          :message="$t('message.dr.vm.not.managed.here')" />
-      </div>
-
-      <template v-else>
+      <a-skeleton v-if="loading && !view" active />
+      <a-empty v-else-if="view && !view.configured && !loadError" :description="$t('message.dr.vm.not.managed.here')" />
+      <template v-else-if="view?.configured">
+        <div v-if="vmRestrictions || volumeRestrictions" class="cross-dr-vm-policy">
+          <p v-if="vmRestrictions">{{ $t('label.dr.vm.restricted.vm.operations') }} · {{ vmRestrictions }}</p>
+          <p v-if="volumeRestrictions">{{ $t('label.dr.vm.restricted.volume.operations') }} · {{ volumeRestrictions }}</p>
+        </div>
         <section
           v-for="association in associations"
           :key="association.planid + ':' + association.relationshiprole"
@@ -70,9 +66,10 @@
             <span :class="['cross-dr-vm-role', roleClass(association.relationshiprole)]">
               {{ relationshipLabel(association.relationshiprole) }}
             </span>
-            <router-link class="cross-dr-vm-plan-link" :to="{ path: '/drplan/' + association.planid }">
+            <router-link v-if="canOpenPlan(association)" class="cross-dr-vm-plan-link" :to="planRoute(association)">
               {{ association.planname || association.planid }}
             </router-link>
+            <span v-else class="cross-dr-vm-plan-link">{{ association.planname || association.planid }}</span>
           </div>
           <div class="cross-dr-vm-association__states">
             <span class="cross-dr-vm-authority">{{ authorityLabel(association.authorityrole) }}</span>
@@ -80,6 +77,12 @@
           </div>
         </header>
 
+        <a-alert
+          v-if="association.localplan === false"
+          type="info"
+          show-icon
+          :message="$t('message.dr.vm.remote.scope')" />
+        <template v-else>
         <div class="cross-dr-vm-topology">
           <div :class="endpointClass(association, 'SOURCE')">
             <div class="cross-dr-vm-endpoint__role">{{ $t('label.dr.source.vm') }}</div>
@@ -115,6 +118,19 @@
           </div>
         </div>
 
+        <div v-if="association.recoverypointid" class="cross-dr-vm-recovery-point">
+          <router-link v-if="canOpenPlan(association)" :to="planRoute(association, true)">
+            {{ $t('label.dr.restore.points') }} #{{ association.checkpointsequence }}
+          </router-link>
+          <span v-else>{{ $t('label.dr.restore.points') }} #{{ association.checkpointsequence }}</span>
+          <span>{{ association.recoverypointreadyat }}</span>
+        </div>
+        <a-alert
+          v-if="association.projectionstate === 'UNKNOWN'"
+          type="info"
+          show-icon
+          :message="$t('message.dr.vm.projection.pending')" />
+
         <div v-if="association.latestrunid" class="cross-dr-vm-latest-run">
           <span class="cross-dr-vm-latest-run__label">{{ $t('label.dr.latest.operation') }}</span>
           <span>{{ association.latestruntype || '-' }}</span>
@@ -124,6 +140,7 @@
         <footer class="cross-dr-vm-association__footer">
           <span>{{ $t('label.dr.persisted.at') }}: {{ association.dataupdatedat || '-' }}</span>
         </footer>
+        </template>
         </section>
       </template>
     </div>
@@ -133,6 +150,30 @@
 <script>
 import DrRpoKpi from '@/components/dr/DrRpoKpi.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
+
+const VM_OPERATIONS = {
+  start: 'label.action.start.instance',
+  stop: 'label.action.stop.instance',
+  reboot: 'label.action.reboot.instance',
+  destroy: 'label.action.destroy.instance',
+  expunge: 'label.action.expunge.instance',
+  restore: 'label.reinstall.vm',
+  change_offering: 'label.change.service.offering',
+  migrate: 'label.migrate.instance.to.host',
+  change_nic: 'label.nics'
+}
+
+const VOLUME_OPERATIONS = {
+  attach: 'label.action.attach.disk',
+  detach: 'label.action.detach.disk',
+  destroy: 'label.action.destroy.volume',
+  expunge: 'label.action.delete.volume',
+  resize: 'label.action.resize.volume',
+  migrate: 'label.migrate.volume',
+  snapshot: 'label.action.take.snapshot',
+  revert: 'label.action.revert.snapshot',
+  replace_root: 'label.reinstall.vm'
+}
 
 export default {
   name: 'DrPlanVmTab',
@@ -144,7 +185,7 @@ export default {
   props: {
     view: {
       type: Object,
-      required: true
+      default: null
     },
     loading: {
       type: Boolean,
@@ -156,11 +197,24 @@ export default {
     }
   },
   computed: {
-    associations () {
-      return this.view.association || []
-    }
+    associations () { return this.view?.association || [] },
+    canReadPlans () { return 'listDrPlans' in this.$store.getters.apis },
+    openableAssociations () { return this.associations.filter(this.canOpenPlan) },
+    vmRestrictions () { return this.restrictedLabels(this.view?.vmoperationrestrictions, VM_OPERATIONS) },
+    volumeRestrictions () { return this.restrictedLabels(this.view?.volumeoperationrestrictions, VOLUME_OPERATIONS) }
   },
   methods: {
+    canOpenPlan (association) {
+      return this.canReadPlans && !this.loadError && association.localplan !== false && !!association.planid
+    },
+    planRoute (association, points = false) {
+      const query = { ...(this.view?.virtualmachineid ? { fromvm: this.view.virtualmachineid } : {}) }
+      if (points) Object.assign(query, { tab: 'history', mode: 'restorepoints' })
+      return { path: '/drplan/' + association.planid, query }
+    },
+    restrictedLabels (restrictions, operations) {
+      return Object.keys(restrictions || {}).filter(key => operations[key]).map(key => this.$t(operations[key])).join(', ')
+    },
     relationshipLabel (role) {
       const labels = {
         SOURCE: 'label.dr.vm.role.source',
@@ -173,7 +227,8 @@ export default {
       const labels = {
         ACTIVE: 'label.dr.vm.authority.active',
         STANDBY: 'label.dr.vm.authority.standby',
-        TEST_ISOLATED: 'label.dr.vm.authority.test'
+        TEST_ISOLATED: 'label.dr.vm.authority.test',
+        RELEASED: 'label.dr.vm.authority.released'
       }
       return this.$t(labels[role] || 'label.dr.vm.authority.unknown')
     },
@@ -206,8 +261,20 @@ export default {
   color: var(--cross-dr-text);
 }
 
-.cross-dr-vm-empty {
-  width: 100%;
+.cross-dr-vm-policy,
+.cross-dr-vm-recovery-point {
+  overflow-wrap: anywhere;
+}
+
+.cross-dr-vm-policy p {
+  margin: 0;
+  color: var(--cross-dr-text-secondary);
+}
+
+.cross-dr-vm-recovery-point {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
 }
 
 .cross-dr-vm-association {

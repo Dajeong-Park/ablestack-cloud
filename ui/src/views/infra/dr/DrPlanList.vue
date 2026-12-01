@@ -24,6 +24,9 @@
           <a-col class="breadcrumb-toolbar-path">
             <breadcrumb :resource="breadcrumbResource">
               <template #end>
+                <router-link v-if="detailPlan.id && fromVmRoute" :to="fromVmRoute">
+                  {{ $t('label.dr.vm.return') }}
+                </router-link>
                 <a-button
                   :loading="loading || detailRefreshing || protectionRefreshing || !!listRefreshing"
                   shape="round"
@@ -1394,6 +1397,12 @@ export default {
     }
   },
   computed: {
+    fromVmRoute () {
+      const id = this.$route.query.fromvm
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+          !('getDrVmProtectionView' in this.$store.getters.apis)) return null
+      return { path: '/vm/' + id, query: { tab: 'drplans' } }
+    },
     tabScrollSelector () { return tabScrollSelector },
     targetSizingFields () {
       if (!this.directionUsesKvmTarget || !this.createForm.targetcomputeref) return []

@@ -26,6 +26,8 @@ jest.mock('@/api/dr', () => ({
 const translations = {
   'message.dr.vm.not.managed.here': 'Not managed here',
   'message.dr.vm.view.load.failed': 'Local view failed',
+  'message.dr.vm.view.stale': 'Last confirmed view',
+  'message.dr.vm.remote.scope': 'The plan is managed remotely',
   'label.dr.vm.role.recovery.target': 'Recovery target',
   'label.dr.source.vm': 'Source virtual machine',
   'label.dr.target.vm': 'Target virtual machine',
@@ -34,13 +36,13 @@ const translations = {
 
 const createWrapper = (view, loadError = false) => shallowMount(DrPlanVmTab, {
   props: {
-    view: view || { configured: false, association: [] },
+    view,
     loadError,
     loading: false
   },
   global: {
     mocks: {
-      $store: { getters: { apis: { getDrVmProtectionView: {} } } },
+      $store: { getters: { apis: { getDrVmProtectionView: {}, listDrPlans: {} } } },
       $t: key => translations[key] || key
     },
     stubs: {
@@ -105,8 +107,20 @@ describe('DrPlanVmTab local DB projection', () => {
     const wrapper = createWrapper({ configured: true, association: [{ planid: 'p', sourcevmname: 'original' }] }, true)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Local view failed')
+    expect(wrapper.text()).toContain('Last confirmed view')
     expect(wrapper.text()).toContain('original')
     expect(wrapper.text()).not.toContain('Not managed here')
+  })
+  test('an initial outage has a retry and no confirmed-empty state', () => {
+    const wrapper = createWrapper(null, true)
+    expect(wrapper.text()).toContain('Local view failed')
+    expect(wrapper.text()).not.toContain('Not managed here')
+    expect(wrapper.findAll('button')).toHaveLength(1)
+  })
+
+  test('foreign plans display the source relationship without a local detail route', () => {
+    const wrapper = createWrapper({ configured: true, association: [{ planid: 'foreign', localplan: false }] })
+    expect(wrapper.text()).toContain('The plan is managed remotely')
+    expect(wrapper.find('.cross-dr-vm-plan-link').element.tagName).toBe('SPAN')
   })
 })
