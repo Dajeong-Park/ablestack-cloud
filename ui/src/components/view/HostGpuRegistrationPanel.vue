@@ -16,7 +16,6 @@
 // under the License.
 
 <template>
-  <a-button type="primary" @click="open()">{{ $t('label.gpu.registration') }}</a-button>
   <mold-dialog
     size="lg"
     focus-guard

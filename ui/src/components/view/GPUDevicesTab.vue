@@ -152,7 +152,7 @@
             v-if="resourceType === 'Host' && record.state === 'Error' && gpuActionAllowed('discoverGpuDevices') && gpuActionAllowed('getHostGpuCapabilities')"
             size="small"
             type="link"
-            @click="$emit('inspect-gpu', record.busaddress)">
+            @click.stop="$emit('inspect-gpu', record.busaddress)">
             {{ $t('label.gpu.registration.inspect') }}
           </a-button>
         </template>

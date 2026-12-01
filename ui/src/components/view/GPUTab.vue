@@ -18,14 +18,11 @@
 <template>
   <div>
     <div v-if="resourceType === 'Host'" class="host-gpu-layout">
-      <GPUDevicesTab ref="devicesTab" :resource="resource" :resource-type="resourceType" :loading="loading" @refresh="refresh(true)" @inspect-gpu="address => $refs.gpuRegistration?.open(address)">
+      <GPUDevicesTab ref="devicesTab" :resource="resource" :resource-type="resourceType" :loading="loading" @refresh="refresh(true)" @inspect-gpu="openGpuRegistration">
         <template #actions>
-          <HostGpuRegistrationPanel
-            v-if="isAdmin && $store.getters.apis?.discoverGpuDevices && $store.getters.apis?.getHostGpuCapabilities"
-            ref="gpuRegistration"
-            :key="resource.id"
-            :host-id="resource.id"
-            @refresh="refresh()" />
+          <a-button v-if="canRegisterGpu" type="primary" @click="openGpuRegistration()">
+            {{ $t('label.gpu.registration') }}
+          </a-button>
           <a-button v-if="isAdmin && $store.getters.apis?.createGpuDevice" @click="showAddGpuDeviceModal">
             {{ $t('label.gpu.devices.add') }}
           </a-button>
@@ -45,6 +42,12 @@
           </a-button>
         </template>
       </GPUDevicesTab>
+      <HostGpuRegistrationPanel
+        v-if="canRegisterGpu"
+        ref="gpuRegistration"
+        :key="resource.id"
+        :host-id="resource.id"
+        @refresh="refresh()" />
       <mold-dialog
         size="lg"
         focus-guard
@@ -217,6 +220,9 @@ export default {
     }
   },
   computed: {
+    canRegisterGpu () {
+      return this.isAdmin && this.$store.getters.apis?.discoverGpuDevices && this.$store.getters.apis?.getHostGpuCapabilities
+    },
     isAdmin () {
       return this.$store.getters.userInfo.roletype === 'Admin'
     }
@@ -225,6 +231,9 @@ export default {
     this.fetchApiParams()
   },
   methods: {
+    openGpuRegistration (address) {
+      if (this.$refs.gpuRegistration) this.$refs.gpuRegistration.open(address)
+    },
     async discoverGpuDevices () {
       const id = this.resource.id
       if (!id || this.discoveringGpuDevices || !this.$store.getters.apis?.discoverGpuDevices) return
