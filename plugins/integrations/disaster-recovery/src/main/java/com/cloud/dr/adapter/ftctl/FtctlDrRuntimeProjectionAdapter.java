@@ -198,9 +198,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         copyTerminalProperty(agentAnswer, runtime, "step", "step");
         copyTerminalProperty(agentAnswer, runtime, "planUuid", "plan_uuid");
         copyTerminalProperty(agentAnswer, runtime, "runUuid", "run_uuid");
-        if (!isReleasedRuntime(null, runtime)) {
+        if (!isReleasedRuntime(null, runtime)
+                || !plan.getUuid().equals(stringValue(runtime, "plan_uuid"))
+                || !run.getUuid().equals(stringValue(runtime, "run_uuid"))) {
             return DrAdapterResult.failure(DrConstants.ERROR_PROJECTION_UNAVAILABLE,
-                    "FTCTL_DR release answer does not contain RELEASED / release-completed terminal evidence",
+                    "FTCTL_DR release answer does not contain terminal evidence for the current Plan and Run",
                     detailsJson);
         }
         if (!runtime.has("active_side")) {
@@ -348,6 +350,33 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     DrConstants.EVENT_SEVERITY_WARN,
                     "Ignored FTCTL_DR authority status for a different plan", GSON.toJson(authorityDetails));
             return DrAdapterResult.success("Ignored stale FTCTL_DR authority status", GSON.toJson(authorityDetails));
+        }
+        // A completed release supersedes an earlier committed cutover.
+        if (authorityStatus.getResult() && isReleasedRuntime(authorityStatus, authorityRuntime)) {
+            DrRunVO release = projectionRun != null ? projectionRun : drRunDao.findLatestByPlanId(plan.getId());
+            if (!matchesReleaseRun(plan, release, authorityStatus, authorityRuntime)) {
+                authorityDetails.addProperty("projectionIgnored", true);
+                authorityDetails.addProperty("reason", "STALE_RELEASE_EVIDENCE_IGNORED");
+                return DrAdapterResult.success("Ignored release evidence for a different Plan or Run", GSON.toJson(authorityDetails));
+            }
+            if (release != null) {
+                // Synchronous release still owns the Cloud cleanup while dispatching.
+                if (release.getCompleted() == null && DrConstants.RUN_STATE_DISPATCHING.equals(release.getState())) {
+                    return DrAdapterResult.success("Cloud release resource disposition is still pending", GSON.toJson(authorityDetails));
+                }
+                if (release.getCompleted() != null && !DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState())) {
+                    return DrAdapterResult.failure(DrConstants.ERROR_RELEASE_TARGET_NOT_DELETABLE,
+                            "Cloud release resource disposition requires another attempt", GSON.toJson(authorityDetails));
+                }
+                if (release.getCompleted() == null) {
+                    applyReleasedResourceDisposition(plan, release);
+                }
+            }
+            cleanupReleasedProjection(plan, authorityStatus, authorityRuntime);
+            reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
+            authorityDetails.addProperty("releaseTerminalCommitted", true);
+            return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
+                    GSON.toJson(authorityDetails));
         }
         DrCutoverSessionVO reconciledTargetAuthority = reconcileAcknowledgedTargetAuthority(
                 plan, authorityStatus, authorityRuntime);
@@ -1661,6 +1690,13 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return;
         }
         if (isReleasedRuntime(status, runtime)) {
+            if (!matchesReleaseRun(plan, projectionRun, status, runtime)) {
+                return;
+            }
+            if (projectionRun != null && DrConstants.RUN_TYPE_RELEASE.equals(projectionRun.getRunType())
+                    && DrConstants.RUN_STATE_DISPATCHING.equals(projectionRun.getState())) {
+                return;
+            }
             applyReleasedResourceDisposition(plan, projectionRun);
             cleanupReleasedProjection(plan, status, runtime);
             reconcileAcceptedRunFromStatus(plan, status, runtime);
@@ -2655,7 +2691,21 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String runtimeState = StringUtils.upperCase(StringUtils.defaultIfBlank(statusState, stringValue(runtime, "state")), Locale.ROOT);
         String step = StringUtils.defaultIfBlank(statusStep, stringValue(runtime, "step"));
         return StringUtils.equals(runtimeState, "RELEASED")
-                || StringUtils.equalsIgnoreCase(step, "release-completed");
+                && StringUtils.equalsIgnoreCase(step, "release-completed");
+    }
+
+    private boolean matchesReleaseRun(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status, JsonObject runtime) {
+        if (run == null || run.getPlanId() != plan.getId() || !DrConstants.RUN_TYPE_RELEASE.equals(run.getRunType())
+                || !StringUtils.equals(plan.getUuid(), status.getPlanUuid())) {
+            return false;
+        }
+        String owner = StringUtils.firstNonBlank(stringValue(runtime, "release_run_uuid"),
+                stringValue(runtime, "run_uuid"), status.getRunUuid());
+        if (StringUtils.isNotBlank(owner)) {
+            return run.getUuid().equals(owner);
+        }
+        // A previously completed legacy release may have no owner in a Plan-only reply.
+        return run.getCompleted() != null && DrConstants.RUN_STATE_SUCCEEDED.equals(run.getState());
     }
 
     private void cleanupReleasedProjection(DrPlanVO plan, FtctlDrStatusAnswer status, JsonObject runtime) {
