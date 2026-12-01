@@ -834,7 +834,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             request.addProperty("minimumCompletedCheckpointSequence", minimumCompletedCheckpointSequence);
         }
         String profileJson = buildProfileJson(plan, run, request);
-        JsonArray exports = drPlanOwnedTransportService.startForwardTargetExport(plan, run, profileJson);
+        JsonArray exports = DrConstants.RUN_TYPE_FAILBACK.equalsIgnoreCase(run.getRunType())
+                ? drPlanOwnedTransportService.restoreForwardTargetExport(plan, run, profileJson)
+                : drPlanOwnedTransportService.startForwardTargetExport(plan, run, profileJson);
         return drRemoteAgentClient.transitionSourceScheduler(plan,
                 FtctlDrActionCommand.Action.RESUME_SYNC, run.getUuid(),
                 withPlanOwnedExports(profileJson, exports),

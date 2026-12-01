@@ -253,7 +253,7 @@ public class DrFailbackLifecycleServiceImplTest {
 
         service.restoreForwardPlanOwnedExport(plan, run);
 
-        Mockito.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, "current plan profile");
+        Mockito.verify(drPlanOwnedTransportService).restoreForwardTargetExport(plan, run, "current plan profile");
     }
 
     @Test
@@ -267,7 +267,7 @@ public class DrFailbackLifecycleServiceImplTest {
 
         service.ensureForwardPlanOwnedExportForProtectionResume(plan, run);
 
-        Mockito.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, "current plan profile");
+        Mockito.verify(drPlanOwnedTransportService).restoreForwardTargetExport(plan, run, "current plan profile");
     }
 
     @Test
@@ -277,7 +277,7 @@ public class DrFailbackLifecycleServiceImplTest {
         service.ensureForwardPlanOwnedExportForProtectionResume(plan, run);
 
         Mockito.verify(drPlanOwnedTransportService, Mockito.never())
-                .startForwardTargetExport(Mockito.any(), Mockito.any(), Mockito.any());
+                .restoreForwardTargetExport(Mockito.any(), Mockito.any(), Mockito.any());
     }
 
     @Test
@@ -468,6 +468,27 @@ public class DrFailbackLifecycleServiceImplTest {
         plan.setPolicyJson("{\"testBootValidationMode\":\"QGA_REQUIRED\"}");
 
         Assert.assertEquals("GUEST_HEARTBEAT_REQUIRED", service.resolveFailbackBootValidationMode(plan));
+    }
+
+    @Test
+    public void resumeSchedulerErrorAfterSourcePowerOnDoesNotAbortToTarget() {
+        plan.setState(DrConstants.PLAN_STATE_SYNCING);
+        plan.setActiveSide("SOURCE");
+        session.setState("PROTECTION_RESUMING");
+        session.setCommitOutcome("ACKNOWLEDGED");
+        session.setSourcePowerState("POWERED_ON");
+        session.setTargetPowerState("POWERED_OFF");
+        JsonObject runtime = runtime("ACKNOWLEDGED");
+        runtime.addProperty("state", "ERROR");
+        runtime.addProperty("step", "replication-cycle-failed");
+        runtime.addProperty("error_code", "DR_REPLICATION_CYCLE_FAILED");
+
+        Assert.assertSame(session, service.reconcile(plan, run, runtime));
+
+        Assert.assertEquals("PROTECTION_RESUMING", session.getState());
+        Assert.assertEquals("ACKNOWLEDGED", session.getCommitOutcome());
+        Assert.assertEquals("SOURCE", plan.getActiveSide());
+        Mockito.verify(drEventDao, Mockito.never()).persist(Mockito.any());
     }
 
     @Test

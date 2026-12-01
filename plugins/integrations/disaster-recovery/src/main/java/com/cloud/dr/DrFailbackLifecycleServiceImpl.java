@@ -260,6 +260,12 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             return session;
         }
         if (isEarlyRuntimeFailure(runtime, runtimeState) && !isTerminal(session.getState())) {
+            if (StringUtils.equalsAny(session.getState(), COMMIT_VERIFYING, PROTECTION_RESUMING)) {
+                // A scheduler error after source power-on is not a reverse-copy failure.
+                // Reconcile through the power-aware commit and protection-resume paths.
+                submitLifecycle(run.getId());
+                return session;
+            }
             String errorCode = defaultValue(stringValue(runtime, "error_code"), "DR_FAILBACK_WORKER_EXITED");
             String errorMessage = defaultValue(stringValue(runtime, "error_message"),
                     "Failback worker terminated before reverse data became durable");
@@ -777,7 +783,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         }
         // The host-local profile might describe the reverse export on a shared worker.
         String profileJson = adapter.buildForwardExportRecoveryProfile(plan, run);
-        drPlanOwnedTransportService.startForwardTargetExport(plan, run, profileJson);
+        drPlanOwnedTransportService.restoreForwardTargetExport(plan, run, profileJson);
     }
 
     void ensureForwardPlanOwnedExportForProtectionResume(DrPlanVO plan, DrRunVO run) {
