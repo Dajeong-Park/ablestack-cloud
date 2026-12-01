@@ -930,6 +930,9 @@ public class GpuServiceImplTest {
         List<GpuDeviceVO> availableDevices = List.of(mockGpuDevice);
         // Setup mocks before transaction execution
         when(gpuDeviceDao.listDevicesForAllocation(HOST_ID, VGPU_PROFILE_ID)).thenReturn(availableDevices);
+        when(gpuDeviceDao.lockRow(mockGpuDevice.getId(), true)).thenReturn(mockGpuDevice);
+        when(mockGpuDevice.getState()).thenReturn(GpuDevice.State.Free);
+        when(mockGpuDevice.getManagedState()).thenReturn(GpuDevice.ManagedState.Managed);
         when(gpuCardDao.findById(GPU_CARD_ID)).thenReturn(mockGpuCard);
         when(gpuDeviceDao.persist(any(GpuDeviceVO.class))).thenReturn(mockGpuDevice);
         when(gpuDeviceDao.listByHostId(HOST_ID)).thenReturn(availableDevices);

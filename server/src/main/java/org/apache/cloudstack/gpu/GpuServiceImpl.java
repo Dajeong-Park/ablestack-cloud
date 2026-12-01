@@ -79,6 +79,16 @@ import org.springframework.stereotype.Component;
 
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GpuPartitionAnswer;
+import com.cloud.agent.api.GpuPartitionCommand;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import org.apache.cloudstack.api.command.admin.gpu.GetHostGpuCapabilitiesCmd;
+import org.apache.cloudstack.api.command.admin.gpu.ManageHostGpuPartitionCmd;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -115,6 +125,9 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     @Inject
     private ResourceManager resourceManager;
 
+    @Inject
+    private AgentManager agentManager;
+
     @Override
     public boolean configure(String name, java.util.Map<String, Object> params) throws ConfigurationException {
         logger.info("Configuring GpuServiceImpl: {}", name);
@@ -143,10 +156,139 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         cmdList.add(ManageGpuDeviceCmd.class);
         cmdList.add(DiscoverGpuDevicesCmd.class);
         cmdList.add(CreateGpuDeviceCmd.class);
+        cmdList.add(GetHostGpuCapabilitiesCmd.class);
+        cmdList.add(ManageHostGpuPartitionCmd.class);
         cmdList.add(UpdateGpuDeviceCmd.class);
         cmdList.add(DeleteGpuDeviceCmd.class);
 
         return cmdList;
+    }
+
+    @Override
+    public String getHostGpuCapabilities(long id) {
+        return runHostGpuCommand(requireGpuHost(id), "inspect", List.of());
+    }
+
+    @Override
+    public void manageHostGpuPartition(long hostId, String operation, String busAddress, String type, String profile,
+            Integer count, String requestId, boolean persistent, Long deviceId) {
+        HostVO host = requireGpuHost(hostId);
+        if ("remove".equals(operation)) {
+            removeHostGpuPartition(host, deviceId);
+        } else if ("create".equals(operation)) {
+            createHostGpuPartitions(host, busAddress, type, profile, count, requestId, persistent);
+        } else {
+            throw new InvalidParameterValueException("Unsupported GPU partition operation");
+        }
+    }
+
+    private HostVO requireGpuHost(long hostId) {
+        HostVO host = hostDao.findById(hostId);
+        if (host == null || host.getHypervisorType() != com.cloud.hypervisor.Hypervisor.HypervisorType.KVM ||
+                !Status.Up.equals(host.getStatus()) || !com.cloud.resource.ResourceState.Enabled.equals(host.getResourceState())) {
+            throw new InvalidParameterValueException("An enabled KVM host in Up state is required");
+        }
+        return host;
+    }
+
+    private String runHostGpuCommand(HostVO host, String operation, List<String> arguments) {
+        Answer answer = agentManager.easySend(host.getId(), new GpuPartitionCommand(operation, arguments));
+        if (!(answer instanceof GpuPartitionAnswer) || !answer.getResult()) {
+            String details = answer == null ? "host did not reply" : answer.getDetails();
+            throw new CloudRuntimeException("Host GPU operation failed: " + details);
+        }
+        String result = ((GpuPartitionAnswer) answer).getOutput();
+        if (StringUtils.isBlank(result)) {
+            throw new CloudRuntimeException("Host GPU operation returned no result");
+        }
+        return result;
+    }
+
+    private void createHostGpuPartitions(HostVO host, String busAddress, String type, String profile,
+            Integer count, String requestId, boolean persistent) {
+        if (!StringUtils.defaultString(busAddress).matches("(?i)([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]") ||
+                !List.of("mdev", "vendor-vfio").contains(StringUtils.defaultString(type)) ||
+                !StringUtils.defaultString(profile).matches("[A-Za-z0-9_-]+") || count == null || count < 1 ||
+                StringUtils.isBlank(requestId)) {
+            throw new InvalidParameterValueException("Parent PCI address, host profile, device count and request ID are required");
+        }
+
+        String id;
+        try {
+            id = java.util.UUID.fromString(requestId).toString();
+        } catch (IllegalArgumentException error) {
+            throw new InvalidParameterValueException("Request ID must be a UUID");
+        }
+
+        List<String> arguments = new ArrayList<>(List.of(busAddress, type, profile, count.toString(), id));
+        if (persistent) {
+            arguments.add("--persistent");
+        }
+        JsonArray result = JsonParser.parseString(runHostGpuCommand(host, "create-partitions", arguments)).getAsJsonArray();
+        if (result.size() != count) {
+            throw new CloudRuntimeException("The host returned an incomplete GPU partition operation");
+        }
+        refreshHostGpuInventory(host);
+        for (JsonElement item : result) {
+            String identifier = item.getAsJsonObject().get("identifier").getAsString();
+            GpuDeviceVO record = gpuDeviceDao.findByHostIdAndBusAddress(host.getId(), identifier);
+            if (record == null && identifier.startsWith("0000:")) {
+                record = gpuDeviceDao.findByHostIdAndBusAddress(host.getId(), identifier.substring(5));
+            }
+            if (record == null) {
+                throw new CloudRuntimeException("The created GPU partition is not yet present in the inventory");
+            }
+        }
+    }
+
+    private void removeHostGpuPartition(HostVO host, Long deviceId) {
+        if (deviceId == null) {
+            throw new InvalidParameterValueException("A GPU device is required");
+        }
+        GpuDeviceVO candidate = gpuDeviceDao.findById(deviceId);
+        if (candidate == null || candidate.getHostId() != host.getId() ||
+                candidate.getVmId() != null || candidate.getState() != GpuDevice.State.Free) {
+            throw new InvalidParameterValueException("Only an unused GPU partition on this host can be removed");
+        }
+        final String identifier = candidate.getType() == GpuDevice.DeviceType.PCI && candidate.getBusAddress().length() == 7
+                ? "0000:" + candidate.getBusAddress() : candidate.getBusAddress();
+        JsonArray owned = JsonParser.parseString(getHostGpuCapabilities(host.getId())).getAsJsonObject()
+                .getAsJsonArray("managed_partitions");
+        boolean managed = false;
+        for (JsonElement partition : owned) {
+            if (identifier.equals(partition.getAsJsonObject().get("identifier").getAsString())) {
+                managed = true;
+                break;
+            }
+        }
+        if (!managed) {
+            throw new InvalidParameterValueException("This GPU partition is not owned by Mold");
+        }
+
+        Transaction.execute(new TransactionCallback<GpuDeviceVO>() {
+            @Override
+            public GpuDeviceVO doInTransaction(TransactionStatus status) {
+                GpuDeviceVO device = gpuDeviceDao.lockRow(deviceId, true);
+                if (device == null || device.getHostId() != host.getId() ||
+                        device.getVmId() != null || device.getState() != GpuDevice.State.Free) {
+                    throw new InvalidParameterValueException("Only an unused GPU partition on this host can be removed");
+                }
+                device.setManagedState(GpuDevice.ManagedState.Unmanaged);
+                gpuDeviceDao.update(deviceId, device);
+                return device;
+            }
+        });
+        runHostGpuCommand(host, "remove-partition", List.of(identifier));
+        gpuDeviceDao.remove(deviceId);
+        refreshHostGpuInventory(host);
+    }
+
+    private void refreshHostGpuInventory(HostVO host) {
+        HashMap<String, HashMap<String, VgpuTypesInfo>> details = resourceManager.getGPUStatistics(host);
+        if (details == null) {
+            throw new CloudRuntimeException("Host GPU inventory refresh did not complete");
+        }
+        resourceManager.updateGPUDetails(host.getId(), details);
     }
 
     @Override
@@ -786,7 +928,12 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
 
                 ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(vm.getServiceOfferingId());
                 List<VgpuTypesInfo> vgpuInfoList = new ArrayList<>();
-                for (GpuDeviceVO gpuDevice : finalGpuDevices) {
+                for (GpuDeviceVO selectedDevice : finalGpuDevices) {
+                    GpuDeviceVO gpuDevice = gpuDeviceDao.lockRow(selectedDevice.getId(), true);
+                    if (gpuDevice == null || gpuDevice.getState() != GpuDevice.State.Free ||
+                            gpuDevice.getManagedState() != GpuDevice.ManagedState.Managed) {
+                        throw new CloudRuntimeException("GPU device is no longer available for allocation");
+                    }
                     gpuDevice.setState(GpuDevice.State.Allocated);
                     gpuDevice.setVmId(vm.getId());
                     gpuDeviceDao.persist(gpuDevice);

@@ -50,6 +50,11 @@ public interface GpuService extends Manager {
     ConfigKey<Boolean> GpuDetachOnStop = new ConfigKey<>(Boolean.class, "gpu.detach.on.stop", "Advanced", "false",
             "Whether to detach GPU devices from VM on stop or keep them allocated", true, ConfigKey.Scope.Domain, null);
 
+    String getHostGpuCapabilities(long hostId);
+
+    void manageHostGpuPartition(long hostId, String operation, String busAddress, String type, String profile,
+            Integer count, String requestId, boolean persistent, Long deviceId);
+
     GpuCard createGpuCard(CreateGpuCardCmd cmd);
 
     GpuCard updateGpuCard(UpdateGpuCardCmd cmd);

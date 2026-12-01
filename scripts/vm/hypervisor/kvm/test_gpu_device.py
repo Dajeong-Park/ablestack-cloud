@@ -85,5 +85,41 @@ class GpuReadinessTest(unittest.TestCase):
         enable.assert_not_called()
 
 
+    def test_retries_do_not_create_another_partition(self):
+        pf = self.pci("0001:81:00.0", "0x038000")
+        (pf / "iommu_group").symlink_to(self.directory / "20")
+        request = gpu.uuid.uuid4()
+        args = gpu.argparse.Namespace(request=str(request), address=pf.name, mode="mdev",
+                                      profile="vendor-profile", count=1, persistent=True)
+        active = set()
+        with patch.object(gpu, "PCI", self.directory), patch.object(gpu, "REQUESTS", self.directory / "records"), \
+                patch.object(gpu, "LOCKS", self.directory / "locks"), patch.object(gpu, "ensure_unused"), \
+                patch.object(gpu, "available_targets", side_effect=lambda *_: iter([pf])), \
+                patch.object(gpu, "active_device", side_effect=lambda e: e["identifier"] in active), \
+                patch.object(gpu, "create_device", side_effect=lambda e, _: active.add(e["identifier"])) as create:
+            original = gpu.create_partitions(args)
+            self.assertEqual(original, gpu.create_partitions(args))
+        create.assert_called_once()
+        self.assertEqual(1, len(active))
+
+    def test_failed_batch_removes_only_the_current_requests_devices(self):
+        pf = self.pci("0000:90:00.0", "0x030200")
+        (pf / "iommu_group").symlink_to(self.directory / "30")
+        args = gpu.argparse.Namespace(request=str(gpu.uuid.uuid4()), address=pf.name, mode="mdev",
+                                      profile="test", count=2, persistent=False)
+        targets = iter([pf])
+        active = {"manual-partition"}
+        with patch.object(gpu, "PCI", self.directory), patch.object(gpu, "REQUESTS", self.directory / "records"), \
+                patch.object(gpu, "LOCKS", self.directory / "locks"), patch.object(gpu, "ensure_unused"), \
+                patch.object(gpu, "available_targets", return_value=targets), \
+                patch.object(gpu, "active_device", side_effect=lambda entry: entry["identifier"] in active), \
+                patch.object(gpu, "create_device", side_effect=lambda e, _: active.add(e["identifier"])), \
+                patch.object(gpu, "remove_device", side_effect=lambda e, _: active.discard(e["identifier"])):
+            with self.assertRaises(gpu.GpuError):
+                gpu.create_partitions(args)
+        self.assertEqual({"manual-partition"}, active)
+        self.assertEqual([], list((self.directory / "records").glob("*.json")))
+
+
 if __name__ == "__main__":
     unittest.main()

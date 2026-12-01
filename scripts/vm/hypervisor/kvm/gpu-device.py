@@ -28,13 +28,16 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 import xml.etree.ElementTree as ET
 
 
 PCI = Path("/sys/bus/pci/devices")
 MDEVS = Path("/sys/bus/mdev/devices")
 LOCKS = Path("/run/lock/cloudstack/gpu")
+REQUESTS = Path("/var/lib/cloudstack/gpu/requests")
 NVIDIA_SRIOV = "/usr/lib/nvidia/sriov-manage"
 PCI_ADDRESS = re.compile(r"(?:(?P<domain>[0-9a-f]{4}):)?(?P<device>[0-9a-f]{2}:[0-9a-f]{2}\.[0-7])")
 
@@ -116,6 +119,7 @@ def capabilities(device):
         "sriov_enabled": enabled,
         "modes": modes,
         "mdev_profiles": profiles,
+        "vfio_profiles": [{"parent": vf.name, **profile} for vf in vfs for profile in vfio_profiles(vf)],
     }
 
 
@@ -141,6 +145,8 @@ def inspect():
         "os": read(Path("/etc/os-release")),
         "services": services,
         "devices": [capabilities(device) for device in gpu_devices()],
+        "managed_partitions": [entry for path in REQUESTS.glob("*.json")
+                               for entry in json.loads(path.read_text())["devices"] if active_device(entry)],
     }
 
 
@@ -162,17 +168,18 @@ def pci_source(node):
     return "%04x:%02x:%02x.%x" % tuple(int(node.get(key), 16) for key in parts)
 
 
-def ensure_unused(device):
+def ensure_unused(device, identifiers=None):
     pci_ids = {device.name, *(vf.name for vf in functions(device))}
     for uuid in MDEVS.glob("*"):
         if uuid.is_symlink() and pci_ids.intersection(part.name for part in uuid.resolve().parents):
             pci_ids.add(uuid.name)
+    keys = pci_ids if identifiers is None else identifiers
     for name in invoke("virsh", "--connect", "qemu:///system", "list", "--name").splitlines():
         if not name:
             continue
         xml = ET.fromstring(invoke("virsh", "--connect", "qemu:///system", "dumpxml", name))
         for source in xml.findall("./devices/hostdev/source/address"):
-            if (source.get("uuid") or pci_source(source)) in pci_ids:
+            if (source.get("uuid") or pci_source(source)) in keys:
                 raise GpuError(f"GPU {device.name} is attached to active domain {name}")
 
 
@@ -231,20 +238,167 @@ def configured_devices(path):
         raise GpuError("; ".join(errors))
 
 
+def vfio_profiles(device):
+    state = device / "nvidia" / "current_vgpu_type"
+    if read(state) != "0":
+        return
+    for line in read(device / "nvidia" / "creatable_vgpu_types").splitlines():
+        parts = line.rsplit(None, 1)
+        if len(parts) == 2 and parts[1].isdecimal() and int(parts[1]) > 0:
+            yield {"type": parts[1], "name": parts[0].strip(), "available": 1}
+
+
+def available_targets(parent, mode, type_id):
+    for device in (parent, *functions(parent)):
+        if not linked_name(device / "iommu_group"):
+            continue
+        profiles = mdev_profiles(device) if mode == "mdev" else vfio_profiles(device)
+        if any(p["type"] == type_id and p["available"] > 0 for p in profiles):
+            yield device
+
+
+def write_request(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        json.dump(data, stream)
+        temp = Path(stream.name)
+    try:
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def active_device(entry):
+    if entry["mode"] == "mdev":
+        node = MDEVS / entry["identifier"]
+        return node.is_dir() and node.resolve().parent.name == entry["parent"]
+    return read(PCI / entry["parent"] / "nvidia" / "current_vgpu_type") == entry["type"]
+
+
+def create_device(entry, persistent):
+    device = entry["parent"]
+    if entry["mode"] == "mdev":
+        invoke("mdevctl", "start", "--uuid", entry["identifier"], "--parent", device, "--type", entry["type"])
+        if persistent:
+            invoke("mdevctl", "define", "--auto", "--uuid", entry["identifier"],
+                   "--parent", device, "--type", entry["type"])
+    else:
+        (PCI / device / "nvidia" / "current_vgpu_type").write_text(entry["type"] + "\n")
+    if not active_device(entry):
+        raise GpuError(f"Missing host device after creating {entry['identifier']}")
+
+
+def remove_device(entry, persistent):
+    if entry["mode"] == "mdev":
+        if active_device(entry):
+            invoke("mdevctl", "stop", "--uuid", entry["identifier"])
+        if persistent:
+            # --defined treats inactive definitions separately from running vGPUs.
+            definitions = invoke("mdevctl", "list", "--defined").splitlines()
+            if any(line.split()[:2] == [entry["identifier"], entry["parent"]] for line in definitions):
+                invoke("mdevctl", "undefine", "--uuid", entry["identifier"], "--parent", entry["parent"])
+    elif active_device(entry):
+        (PCI / entry["parent"] / "nvidia" / "current_vgpu_type").write_text("0\n")
+    if active_device(entry):
+        raise GpuError(f"Host device {entry['identifier']} is still active")
+
+
+def create_partitions(args):
+    request = uuid.UUID(args.request)
+    target = address(args.address)
+    if args.count < 1 or not re.fullmatch(r"[A-Za-z0-9_-]+", args.profile):
+        raise GpuError("A valid profile and positive device count are required")
+    if args.mode == "vendor-vfio" and args.persistent:
+        raise GpuError("Persistent restore is not available for the vendor VFIO adapter")
+    path = REQUESTS / f"{request}.json"
+    signature = [target, args.mode, args.profile, args.count, args.persistent]
+    with device_lock(f"request-{request}"), device_lock(target):
+        pf = (PCI / target).resolve()
+        if pf not in gpu_devices() or not linked_name(pf / "iommu_group"):
+            raise GpuError(f"{target} is not an isolated physical GPU")
+        ensure_unused(pf, {pf.name})
+        if path.exists():
+            old = json.loads(path.read_text())
+            if old["parameters"] != signature or any(not active_device(e) for e in old["devices"]):
+                raise GpuError("The previous GPU operation needs reconciliation before reusing its request ID")
+            if len(old["devices"]) == args.count:
+                return old["devices"]
+            raise GpuError("The previous GPU operation is incomplete")
+        devices = []
+        try:
+            for slot in range(args.count):
+                candidate = next(available_targets(pf, args.mode, args.profile), None)
+                if candidate is None:
+                    raise GpuError("Requested profile has insufficient live capacity")
+                identifier = str(uuid.uuid5(request, str(slot))) if args.mode == "mdev" else candidate.name
+                entry = {"identifier": identifier, "mode": args.mode, "type": args.profile, "parent": candidate.name}
+                if active_device(entry):
+                    raise GpuError(f"Device {identifier} already exists outside this request")
+                devices.append(entry)
+                write_request(path, {"parameters": signature, "devices": devices})
+                create_device(entry, args.persistent)
+        except (GpuError, OSError) as original:
+            leftovers = []
+            for entry in reversed(devices):
+                try:
+                    remove_device(entry, args.persistent)
+                except (GpuError, OSError) as cleanup:
+                    leftovers.append(entry)
+                    print(cleanup, file=sys.stderr)
+            if leftovers:
+                write_request(path, {"parameters": signature, "devices": leftovers})
+                raise GpuError(f"{original}; host cleanup incomplete for {len(leftovers)} device(s)") from original
+            path.unlink(missing_ok=True)
+            raise
+        return devices
+
+
+def remove_partition(identifier):
+    for path in REQUESTS.glob("*.json"):
+        record = json.loads(path.read_text())
+        for entry in record["devices"]:
+            if entry["identifier"] != identifier:
+                continue
+            target, _, _, _, persistent = record["parameters"]
+            with device_lock(target):
+                current = json.loads(path.read_text())
+                if entry not in current["devices"]:
+                    return
+                ensure_unused((PCI / target).resolve(), {identifier})
+                remove_device(entry, persistent)
+                current["devices"].remove(entry)
+                write_request(path, current)
+            return
+    raise GpuError("This GPU partition is not owned by Mold")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect")
     commands.add_parser("enable-sriov").add_argument("address")
     commands.add_parser("enable-configured").add_argument("config", type=Path)
+    create = commands.add_parser("create-partitions")
+    create.add_argument("address")
+    create.add_argument("mode", choices=("mdev", "vendor-vfio"))
+    create.add_argument("profile")
+    create.add_argument("count", type=int)
+    create.add_argument("request")
+    create.add_argument("--persistent", action="store_true")
+    commands.add_parser("remove-partition").add_argument("identifier")
     args = parser.parse_args()
     try:
         if args.command == "inspect":
             print(json.dumps(inspect()))
         elif args.command == "enable-sriov":
             enable(args.address)
-        else:
+        elif args.command == "enable-configured":
             configured_devices(args.config)
+        elif args.command == "create-partitions":
+            print(json.dumps(create_partitions(args)))
+        else:
+            remove_partition(args.identifier)
+            print("{}")
     except (GpuError, OSError, ValueError, ET.ParseError) as error:
         print(error, file=sys.stderr)
         return 1

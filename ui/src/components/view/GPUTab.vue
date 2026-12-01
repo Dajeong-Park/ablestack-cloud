@@ -30,6 +30,10 @@
             @click="discoverGpuDevices">
             {{ $t('label.discover.gpu.devices') }}
           </a-button>
+          <HostGpuPartitionPanel
+            v-if="isAdmin && $store.getters.apis?.getHostGpuCapabilities && $store.getters.apis?.manageHostGpuPartition"
+            :host-id="resource.id"
+            @refresh="refresh()" />
           <a-button aria-haspopup="dialog" @click="hostSummaryVisible = true">
             {{ $t('label.host.gpu.capacity.summary') }}
           </a-button>
@@ -159,6 +163,7 @@ import { getAPI, postAPI } from '@/api'
 import MoldDialog from '@/components/view/MoldDialog'
 import MoldDialogActions from '@/components/view/MoldDialogActions'
 import GPUSummaryTab from '@/components/view/GPUSummaryTab'
+import HostGpuPartitionPanel from '@/components/view/HostGpuPartitionPanel'
 import GPUDevicesTab from '@/components/view/GPUDevicesTab'
 
 export default {
@@ -168,7 +173,8 @@ export default {
     GPUSummaryTab,
     MoldDialog,
     MoldDialogActions,
-    GPUDevicesTab
+    GPUDevicesTab,
+    HostGpuPartitionPanel
   },
   props: {
     resource: {
