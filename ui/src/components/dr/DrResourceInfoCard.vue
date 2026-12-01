@@ -22,7 +22,7 @@
     :class="{ 'workspace-fill': viewportScroll }"
     :loading="loading"
     :bordered="true"
-    @contextmenu.stop.prevent="$emit('contextmenu', $event, resource)">
+    @contextmenu="$emit('contextmenu', $event)">
     <div class="card-body" :class="{ 'workspace-fill': viewportScroll }">
       <div class="resource-summary-header">
         <div class="resource-details">

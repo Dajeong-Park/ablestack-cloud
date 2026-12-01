@@ -83,7 +83,6 @@
               v-if="detailId && detailSite.id"
               :actions="siteActions"
               :resource="detailSite"
-              :triggerStyle="{ float: device === 'mobile' ? 'left' : 'right' }"
               @exec-action="execSiteAction" />
             <action-button
               breadcrumb-toolbar
@@ -157,7 +156,7 @@
               :tags="siteInfoTags"
               :summaryFields="siteSummaryFields"
               :loading="loading"
-              @contextmenu="openSiteContextMenu" />
+              @contextmenu="openSiteContextMenu($event, detailSite)" />
           </template>
 
           <template #right>
@@ -166,7 +165,7 @@
               :loading="loading && !breadcrumbResource.id"
               :bordered="true"
               style="width: 100%"
-              @contextmenu.stop.prevent="openSiteContextMenu($event, detailSite)">
+              @contextmenu.capture.stop>
               <a-tabs
                 class="workspace-tabset resource-detail-tabset cross-dr-detail-tabs"
                 v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
@@ -533,10 +532,10 @@
         </a-form>
       </div>
     </dr-form-modal>
-    <dr-resource-context-menu
-      :visible="contextMenuVisible"
+    <dr-action-menu-content
+      v-if="contextMenuVisible"
       :actions="siteActions"
-      :resource="contextMenuSite"
+      :resource="detailId ? detailSite : contextMenuSite"
       :position="contextMenuPosition"
       @close="closeContextMenu"
       @exec-action="execSiteAction" />
@@ -555,7 +554,7 @@ import DrFormModal from '@/components/dr/DrFormModal.vue'
 import DrResourceDetailsTab from '@/components/dr/DrResourceDetailsTab.vue'
 import DrResourceInfoCard from '@/components/dr/DrResourceInfoCard.vue'
 import DrResourceActionMenu from '@/components/dr/DrResourceActionMenu.vue'
-import DrResourceContextMenu from '@/components/dr/DrResourceContextMenu.vue'
+import DrActionMenuContent from '@/components/dr/DrActionMenuContent.vue'
 import ResourceLayout from '@/layouts/ResourceLayout'
 import SearchFilter from '@/components/view/SearchFilter'
 import SearchView from '@/components/view/SearchView'
@@ -590,7 +589,7 @@ export default {
     DrResourceDetailsTab,
     DrResourceInfoCard,
     DrResourceActionMenu,
-    DrResourceContextMenu,
+    DrActionMenuContent,
     Empty,
     GlobalOutlined,
     ResourceLayout,
@@ -968,6 +967,7 @@ export default {
   watch: {
     $route (route, previous) {
       if (route.params.id !== previous.params.id) {
+        this.closeContextMenu()
         this.activeTab = this.normalizeDetailTab(route.query.tab)
         this.resetHealthHistory()
         this.detailSite = {}
@@ -1671,6 +1671,7 @@ export default {
         return
       }
       event.preventDefault()
+      event.stopPropagation()
       this.contextMenuSite = site
       this.contextMenuPosition = { x: event.clientX, y: event.clientY }
       this.contextMenuVisible = true

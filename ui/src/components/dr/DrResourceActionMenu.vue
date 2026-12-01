@@ -17,7 +17,7 @@
   under the License.
 -->
 <template>
-  <div class="autogen-action-dropdown__trigger" :style="triggerStyle">
+  <div class="autogen-action-dropdown__trigger">
     <a-dropdown
       v-model:visible="open"
       :trigger="['click']"
@@ -55,10 +55,6 @@ export default {
       default: () => []
     },
     resource: {
-      type: Object,
-      default: () => ({})
-    },
-    triggerStyle: {
       type: Object,
       default: () => ({})
     }

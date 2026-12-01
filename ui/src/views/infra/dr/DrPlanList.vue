@@ -72,7 +72,6 @@
               :actions="planActions"
               :resource="detailPlan"
               show-disabled-reasons
-              :triggerStyle="{ float: device === 'mobile' ? 'left' : 'right' }"
               @exec-action="runPlanAction" />
             <action-button
               breadcrumb-toolbar
@@ -129,7 +128,7 @@
               :tags="planInfoTags"
               :summaryFields="planSummaryFields"
               :loading="loading"
-              @contextmenu="openPlanContextMenu" />
+              @contextmenu="openPlanContextMenu($event, detailPlan)" />
           </template>
 
           <template #right>
@@ -138,7 +137,7 @@
               :loading="loading && !breadcrumbResource.id && activeTab !== 'history'"
               :bordered="true"
               style="width: 100%"
-              @contextmenu.stop.prevent="openPlanContextMenu($event, detailPlan)">
+              @contextmenu.capture.stop>
               <a-alert
                 v-if="detailLoadWarning"
                 type="warning"
@@ -914,8 +913,8 @@
         </div>
       </div>
     </dr-form-modal>
-    <dr-resource-context-menu
-      :visible="contextMenuVisible"
+    <dr-action-menu-content
+      v-if="contextMenuVisible && (!detailId || detailActionsReady)"
       :actions="contextMenuActions"
       :resource="contextMenuResource"
       :position="contextMenuPosition"
@@ -1323,7 +1322,7 @@ import DrPlanOverview from '@/views/infra/dr/DrPlanOverview.vue'
 import DrPlanTopologyTab from '@/views/infra/dr/DrPlanTopologyTab.vue'
 import DrProtectionInfoTab from '@/views/infra/dr/DrProtectionInfoTab.vue'
 import DrResourceActionMenu from '@/components/dr/DrResourceActionMenu.vue'
-import DrResourceContextMenu from '@/components/dr/DrResourceContextMenu.vue'
+import DrActionMenuContent from '@/components/dr/DrActionMenuContent.vue'
 import DrResourceInfoCard from '@/components/dr/DrResourceInfoCard.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import ResourceLayout from '@/layouts/ResourceLayout'
@@ -1356,7 +1355,7 @@ export default {
     DrPlanTopologyTab,
     DrProtectionInfoTab,
     DrResourceActionMenu,
-    DrResourceContextMenu,
+    DrActionMenuContent,
     DrResourceInfoCard,
     DrStatusPill,
     ApartmentOutlined,
@@ -1736,7 +1735,8 @@ export default {
       ]
     },
     contextMenuResource () {
-      return this.contextMenuMode === 'multiple' ? {} : this.contextMenuPlan
+      if (this.contextMenuMode === 'multiple') return {}
+      return this.detailId ? this.detailPlan : this.contextMenuPlan
     },
     contextMenuTitle () {
       if (this.contextMenuMode === 'multiple') {
@@ -4039,6 +4039,7 @@ export default {
         return
       }
       event.preventDefault()
+      event.stopPropagation()
       this.contextMenuMode = 'single'
       this.contextMenuPlan = plan
       this.contextMenuPosition = { x: event.clientX, y: event.clientY }
