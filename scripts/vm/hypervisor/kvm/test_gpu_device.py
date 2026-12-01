@@ -121,5 +121,21 @@ class GpuReadinessTest(unittest.TestCase):
         self.assertEqual([], list((self.directory / "records").glob("*.json")))
 
 
+    def test_vendor_vfio_adapter_uses_driver_supplied_profile_ids(self):
+        vf = self.pci("0000:83:00.4", "0x030200")
+        driver = vf / "nvidia"
+        driver.mkdir()
+        current = driver / "current_vgpu_type"
+        current.write_text("0")
+        (driver / "creatable_vgpu_types").write_text("Any profile 42\nOther profile\t117\n")
+        profiles = list(gpu.vfio_profiles(vf))
+        self.assertEqual(["42", "117"], [value["type"] for value in profiles])
+        part = {"mode": "vendor-vfio", "parent": vf.name, "identifier": vf.name, "type": "117"}
+        with patch.object(gpu, "PCI", self.directory):
+            gpu.create_device(part, False)
+            self.assertTrue(gpu.active_device(part))
+            gpu.remove_device(part, False)
+            self.assertEqual("0", current.read_text().strip())
+
 if __name__ == "__main__":
     unittest.main()
