@@ -120,7 +120,7 @@ export default {
           getAPI('getHostGpuCapabilities', { hostid: this.hostId }, { preserveOnFailure: true }),
           getAPI('listGpuDevices', { hostid: this.hostId, page: 1, pagesize: 500 }, { preserveOnFailure: true })
         ])
-        const snapshot = JSON.parse(caps.gethostgpucapabilitiesresponse.capabilities)
+        const snapshot = JSON.parse(caps.gethostgpucapabilitiesresponse.hostgpucapabilities.capabilities)
         const records = inventory.listgpudevicesresponse.gpudevice || []
         this.devices = snapshot.devices
         this.managedOptions = snapshot.managed_partitions.flatMap(partition => {
