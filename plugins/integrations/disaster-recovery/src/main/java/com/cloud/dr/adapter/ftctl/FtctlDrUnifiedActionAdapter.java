@@ -256,8 +256,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
 
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())
-                && (action == FtctlDrActionCommand.Action.FAILOVER
-                        || action == FtctlDrActionCommand.Action.FAILBACK
+                && (action == FtctlDrActionCommand.Action.FAILBACK
                         || action == FtctlDrActionCommand.Action.REPROTECT)) {
             return DrAdapterResult.failure(DrConstants.ERROR_ACTION_UNSUPPORTED,
                     "This Nutanix DR action is not supported", GSON.toJson(buildExecutionDetails(context, action, null)));
@@ -644,6 +643,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         }
         if (action == FtctlDrActionCommand.Action.FAILOVER
                 && DrFailoverExecutionPolicy.isDisaster(context.getRun())) {
+            if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+                return; // The worker fences and restores the shared target set before guest preparation.
+            }
             DrRestorePointVO checkpoint = drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
             drPlanOwnedTransportService.stopForwardTargetExport(plan, context.getRun(),
                     sourceCommand.getProfileJson(), null);
@@ -937,6 +939,13 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrRestorePointVO latestCheckpoint = usesLatestCheckpointEvidence(action)
                 ? resolveRecoveryCheckpoint(context, action) : null;
         redactedRequest.remove("restorePointId");
+        if (action == FtctlDrActionCommand.Action.FAILOVER
+                && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            redactedRequest.addProperty("nutanixOperationalCutover", true);
+            if (DrFailoverExecutionPolicy.isDisaster(run)) {
+                redactedRequest.add("nutanixRestore", buildCheckpointRestoreSpec(context, latestCheckpoint));
+            }
+        }
         String transitionScope = DrFailoverExecutionPolicy.schedulerTransitionScope(plan, run,
                 isRemoteKvmToKvmPlan(plan));
         if (action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP && requiresTestCheckpointBarrier(plan)) {
@@ -1013,7 +1022,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         return checkpoint != null && "FTCTL_DR_IMMUTABLE_CHECKPOINT".equals(checkpoint.getRestorePointType());
     }
 
-    private void restoreDurableCheckpoint(DrExecutionContext context, DrRestorePointVO checkpoint) {
+    private JsonObject buildCheckpointRestoreSpec(DrExecutionContext context, DrRestorePointVO checkpoint) {
         DrPlanVO plan = context.getPlan();
         JsonObject spec = parseObject(buildTestArtifactSpec(plan, context.getRun(), checkpoint));
         JsonObject request = new JsonObject();
@@ -1040,6 +1049,12 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             disks.add(target);
         }
         request.add("disks", disks);
+        return request;
+    }
+
+    private void restoreDurableCheckpoint(DrExecutionContext context, DrRestorePointVO checkpoint) {
+        DrPlanVO plan = context.getPlan();
+        JsonObject request = buildCheckpointRestoreSpec(context, checkpoint);
         Long hostId = drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET);
         if (hostId == null) {
             throw new CloudRuntimeException("DR_CHECKPOINT_TARGET_UNAVAILABLE");
@@ -1217,12 +1232,12 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     private DrRestorePointVO resolveRecoveryCheckpoint(DrExecutionContext context, FtctlDrActionCommand.Action action) {
         DrPlanVO plan = context.getPlan();
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
-                && action == FtctlDrActionCommand.Action.TEST_PREPARE) {
+                && (action == FtctlDrActionCommand.Action.TEST_PREPARE
+                    || action == FtctlDrActionCommand.Action.FAILOVER && DrFailoverExecutionPolicy.isDisaster(context.getRun()))) {
             String ref = requestString(requestJson(context.getRun()), "restorePointRef");
             if (StringUtils.isNotBlank(ref)) {
                 DrRestorePointVO point = drRestorePointDao.findByPlanIdAndSourceSnapshotRef(plan.getId(), ref);
-                return isImmutableCheckpoint(point) && point.getTargetReadyAt() != null
-                        && "READY".equalsIgnoreCase(point.getState()) ? point : null;
+                return point != null && point.isReadyImmutablePointForPlan(plan.getId()) ? point : null;
             }
         }
         return drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());
@@ -1233,7 +1248,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             return null;
         }
         DrRestorePointVO latest = resolveRecoveryCheckpoint(context, action);
-        if (latest != null && StringUtils.isNotBlank(latest.getSourceSnapshotRef())) {
+        if (latest != null && StringUtils.isNotBlank(latest.getSourceSnapshotRef())
+                && (!DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(context.getPlan().getDirection())
+                    || isImmutableCheckpoint(latest))) {
             return null;
         }
         return DrAdapterResult.failure(DrConstants.ERROR_TARGET_NOT_READY,
@@ -1319,9 +1336,12 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             requiredFeatures.add("dr-nutanix-snapshot-nfs-full-seed-v1");
             requiredFeatures.add("dr-nutanix-checkpoint-floor-v1");
             requiredFeatures.add("dr-nutanix-changed-regions-v1");
+            if (action == FtctlDrActionCommand.Action.FAILOVER) {
+                requiredFeatures.add(DrConstants.FTCTL_NUTANIX_OPERATIONAL_CUTOVER_CAPABILITY);
+            }
             if (action == FtctlDrActionCommand.Action.TEST_PREPARE
                     || action == FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP) {
-                requiredFeatures.add("dr-nutanix-target-test-v1");
+                requiredFeatures.add(DrConstants.FTCTL_NUTANIX_TARGET_TEST_CAPABILITY);
             }
         }
         command.setRequiredFeatures(requiredFeatures);
@@ -1604,6 +1624,10 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
     }
 
     private Long resolveCoordinatorHostId(DrPlanVO plan, DrRunVO run) {
+        if (plan != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                && DrFailoverExecutionPolicy.isDisaster(run)) {
+            return resolveWorkerHostId(plan, run, DrWorkerRole.TARGET);
+        }
         DrWorkerRole role = !targetOnlyRecovery(run) && StringUtils.startsWithIgnoreCase(plan != null ? plan.getDirection() : null, "VMWARE_")
                 ? DrWorkerRole.VDDK_DATA_PLANE : DrWorkerRole.COORDINATOR;
         return resolveWorkerHostId(plan, run, role);

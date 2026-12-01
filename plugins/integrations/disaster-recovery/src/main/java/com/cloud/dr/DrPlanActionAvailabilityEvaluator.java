@@ -59,7 +59,7 @@ class DrPlanActionAvailabilityEvaluator {
         add(result, eligibility, context, "stopTestFailover",
                 context.ftctlDrPlan && context.testRunning);
         add(result, eligibility, context, "failover",
-                !context.nutanixPlan && context.sourceAuthority && !context.testRunning);
+                context.sourceAuthority && !context.testRunning);
         add(result, eligibility, context, "confirmFenceClear",
                 context.legacyFtctlPlan && context.targetAuthority);
         add(result, eligibility, context, "failback",

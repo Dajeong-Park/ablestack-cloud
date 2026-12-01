@@ -987,12 +987,12 @@
         <a-form-item
           v-if="isFailoverAction && !actionForm.disaster"
           :label="$t('label.dr.action.final.sync')">
-          <a-switch v-model:checked="actionForm.finalsync" />
+          <a-switch v-model:checked="actionForm.finalsync" :disabled="isNutanixRecovery" />
         </a-form-item>
         <a-form-item
           v-if="isFailoverAction && !actionForm.disaster"
           :label="$t('label.dr.action.skip.source.fence')">
-          <a-switch v-model:checked="actionForm.skipsourcefencerequest" />
+          <a-switch v-model:checked="actionForm.skipsourcefencerequest" :disabled="isNutanixRecovery" />
         </a-form-item>
         <template v-if="isRecoveryComputeAction">
           <a-form-item :label="$t('label.dr.target.compute')" required>
@@ -1059,7 +1059,7 @@
               {{ [point.checkpointsequence, point.targetreadyat].filter(Boolean).join(' · ') }}
             </a-select-option>
           </a-select>
-          <p>{{ $t('message.dr.restore.point.latest.only') }}</p>
+          <p v-if="!isNutanixRecovery">{{ $t('message.dr.restore.point.latest.only') }}</p>
           <a-alert v-if="actionRestorePointError" type="warning" show-icon :message="actionRestorePointError">
             <template #description>
               <a-button size="small" :loading="actionRestorePointLoading" @click="loadActionRestorePoint">{{ $t('label.retry') }}</a-button>
@@ -3584,7 +3584,10 @@ export default {
       this.selectedActionPlan = Object.freeze(Object.assign({}, plan))
       this.actionRequestKey = this.createActionRequestKey(action, plan)
       this.actionForm = this.defaultActionForm()
-      if (this.isTestFailoverAction && this.isNutanixRecovery) this.actionForm.sourceindependent = true
+      if (this.isNutanixRecovery) {
+        if (this.isTestFailoverAction) this.actionForm.sourceindependent = true
+        if (this.isFailoverAction) this.actionForm.force = false
+      }
       if (action.command === 'startDrFailover' && requiresDisasterFailover(plan)) {
         this.actionForm.disaster = true
         this.actionForm.finalsync = false
@@ -3720,7 +3723,7 @@ export default {
       return listDrRestorePoints({ planid: this.selectedActionPlan.id }).then(result => {
         if (key !== this.actionRequestKey) return
         const latest = latestSelectableDrRestorePoint(result.items)
-        const points = this.isNutanixRecovery && this.isTestFailoverAction
+        const points = this.isNutanixRecovery
           ? result.items.filter(point => point.id && point.targetreadyat && point.sourcesnapshotref &&
             point.state === 'READY' && point.restorepointtype === 'FTCTL_DR_IMMUTABLE_CHECKPOINT')
           : (latest ? [latest] : [])

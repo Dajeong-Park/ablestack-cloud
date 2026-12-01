@@ -31,6 +31,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.dr.DrActionAvailability;
 import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.cluster.DisasterRecoveryClusterEventTypes;
 import com.cloud.dr.dao.DrRestorePointDao;
@@ -114,7 +115,12 @@ public class StartDrFailoverCmd extends AbstractDrRecoveryActionCmd {
             throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
                     "Disaster failover requires source isolation acknowledgement and a reason");
         }
-        DrRestorePointVO restorePoint = resolveRestorePoint();
+        DrPlanVO plan = drPlanService.getPlan(getPlanId());
+        boolean nutanix = plan != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
+        if (nutanix && !disasterFailover && (Boolean.FALSE.equals(finalSync) || Boolean.TRUE.equals(skipSourceFenceRequest))) {
+            throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Nutanix planned failover requires final synchronization and source fencing");
+        }
+        DrRestorePointVO restorePoint = resolveRestorePoint(nutanix && disasterFailover);
         addProperty(request, "disaster", disaster);
         addProperty(request, "mode", disasterFailover ? "disaster" : "planned");
         addProperty(request, "finalSync", finalSync != null ? finalSync : !disasterFailover);
@@ -132,9 +138,16 @@ public class StartDrFailoverCmd extends AbstractDrRecoveryActionCmd {
         addProperty(request, "restorePointTargetReadyRpoSeconds", restorePoint.getTargetReadyRpoSeconds());
     }
 
-    private DrRestorePointVO resolveRestorePoint() {
+    private DrRestorePointVO resolveRestorePoint(boolean historicalAllowed) {
         DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(getPlanId());
         Long restorePointId = getRestorePointId();
+        if (historicalAllowed && restorePointId != null) {
+            DrRestorePointVO selected = drRestorePointDao.findById(restorePointId);
+            if (selected == null || !selected.isReadyImmutablePointForPlan(getPlanId())) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Select a ready immutable restore point for this Plan");
+            }
+            return selected;
+        }
         if (restorePointId != null && (latest == null || latest.getId() != restorePointId.longValue())) {
             throw new ServerApiException(ApiErrorCode.PARAM_ERROR,
                     "DR failover uses the latest synchronized target checkpoint; historical checkpoint selection is not supported");

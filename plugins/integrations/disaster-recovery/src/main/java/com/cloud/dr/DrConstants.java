@@ -42,6 +42,8 @@ public final class DrConstants {
     public static final String DIRECTION_KVM_TO_VMWARE = "KVM_TO_VMWARE";
     public static final String DIRECTION_VMWARE_TO_VMWARE = "VMWARE_TO_VMWARE";
     public static final String DIRECTION_NUTANIX_TO_KVM = "NUTANIX_TO_KVM";
+    public static final String FTCTL_NUTANIX_TARGET_TEST_CAPABILITY = "dr-nutanix-target-test-v1";
+    public static final String FTCTL_NUTANIX_OPERATIONAL_CUTOVER_CAPABILITY = "dr-nutanix-operational-cutover-v1";
     public static final String DIRECTION_VMWARE_TO_KVM = "VMWARE_TO_KVM";
     public static final String PROVIDER_PAIR_ABLESTACK_TO_ABLESTACK = "ABLESTACK_TO_ABLESTACK";
     public static final String PROVIDER_PAIR_ABLESTACK_TO_VMWARE = "ABLESTACK_TO_VMWARE";

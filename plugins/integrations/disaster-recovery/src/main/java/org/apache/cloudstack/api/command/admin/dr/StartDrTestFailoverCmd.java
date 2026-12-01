@@ -109,9 +109,7 @@ public class StartDrTestFailoverCmd extends AbstractDrRecoveryActionCmd {
         Long restorePointId = getRestorePointId();
         if (isNutanixPlan() && restorePointId != null) {
             DrRestorePointVO selected = drRestorePointDao.findById(restorePointId);
-            if (selected == null || selected.getPlanId() != getPlanId() || selected.getTargetReadyAt() == null
-                    || !"READY".equalsIgnoreCase(selected.getState())
-                    || !"FTCTL_DR_IMMUTABLE_CHECKPOINT".equals(selected.getRestorePointType())) {
+            if (selected == null || !selected.isReadyImmutablePointForPlan(getPlanId())) {
                 throw new ServerApiException(ApiErrorCode.PARAM_ERROR, "Select a ready immutable restore point for this Plan");
             }
             return selected;
