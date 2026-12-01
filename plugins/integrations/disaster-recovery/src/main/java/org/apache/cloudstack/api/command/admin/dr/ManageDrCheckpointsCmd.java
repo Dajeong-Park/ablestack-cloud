@@ -40,8 +40,14 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
     private String selection;
     @Parameter(name = "reason", type = CommandType.STRING, length = 1024, description = "Cleanup reason")
     private String reason;
-    @Parameter(name = "savepolicy", type = CommandType.BOOLEAN, description = "Persist manual retention selection policy, without automatic deletion")
+    @Parameter(name = "savepolicy", type = CommandType.BOOLEAN, description = "Persist the plan checkpoint retention policy")
     private Boolean savePolicy;
+    @Parameter(name = "automaticcleanup", type = CommandType.BOOLEAN, description = "Explicitly enable or disable scheduled cleanup for this plan")
+    private Boolean automaticCleanup;
+    @Parameter(name = "automaticintervalminutes", type = CommandType.INTEGER, description = "Minimum minutes between automatic cleanup attempts, 1–10080")
+    private Integer automaticIntervalMinutes;
+    @Parameter(name = "automaticmaxsets", type = CommandType.INTEGER, description = "Maximum sets selected per automatic attempt, 1–10")
+    private Integer automaticMaxSets;
     @Parameter(name = "recorduuid", type = CommandType.STRING, description = "Independent unregistered Plan record UUID")
     private String recordUuid;
     @Parameter(name = "recordaction", type = CommandType.STRING, description = "Inspect, retire, cleanup or manually confirm detached resources")
@@ -51,7 +57,8 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
                 ? service.reconcileUnregistered(recordUuid, recordAction == null ? "inspect" : recordAction,
                         selection, reason, CallContext.current().getCallingUserId())
                 : planUuid == null ? service.records()
-                : service.manage(planUuid, keepCount, keepDays, selection, reason, Boolean.TRUE.equals(savePolicy))).toString();
+                : service.manage(planUuid, keepCount, keepDays, selection, reason, Boolean.TRUE.equals(savePolicy),
+                        automaticCleanup, automaticIntervalMinutes, automaticMaxSets, CallContext.current().getCallingUserId())).toString();
         DrCheckpointManagementResponse response = new DrCheckpointManagementResponse(details);
         response.setResponseName(getCommandName());
         setResponseObject(response);

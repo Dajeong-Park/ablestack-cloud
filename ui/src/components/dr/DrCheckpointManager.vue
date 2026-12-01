@@ -30,15 +30,59 @@ under the License.
       {{ planId ? '체크포인트 관리' : '미정리 자원' }}
     </a-button>
   </template>
-  <a-modal v-model:visible="visible" :title="planId ? '체크포인트 보존 및 수동 정리' : '등록 해제 후 미정리 자원'" :width="1100" :footer="null">
-    <a-alert type="info" show-icon :message="planId ? '최신·사용 중 복구 지점은 보존합니다. 아래 정책은 수동 정리 후보를 계산하며 자동 삭제하지 않습니다.' : '등록 해제한 계획의 원격 상태를 조회하고, 선택한 체크포인트를 정리합니다. 운영 VM과 볼륨은 보존됩니다.'" />
+  <a-modal v-model:visible="visible" :title="planId ? '체크포인트 보존 및 정리' : '등록 해제 후 미정리 자원'" :width="1100" :footer="null">
+    <a-alert type="info" show-icon :message="planId ? '최근 보존 개수나 기간에 포함된 지점, 최신 복구 지점과 사용 중인 지점은 정리에서 제외됩니다.' : '등록 해제한 계획의 원격 상태를 조회하고, 선택한 체크포인트를 정리합니다. 운영 VM과 볼륨은 보존됩니다.'" />
     <a-space v-if="planId" style="margin: 16px 0">
       <span>최근 보존 개수</span><a-input-number v-model:value="keepCount" :min="2" :max="10000" />
       <span>보존 기간(일)</span><a-input-number v-model:value="keepDays" :min="0" :max="36500" />
       <a-button :loading="loading" @click="fetch(false)">미리보기</a-button>
-      <a-button :loading="loading" @click="fetch(true)">정책 저장</a-button>
       <a-button danger :disabled="!selected.length || loading" @click="confirm = true">선택한 세트 정리</a-button>
     </a-space>
+    <a-card v-if="planId" size="small" style="margin-bottom: 12px">
+      <a-space wrap>
+        <span>자동 정리</span>
+        <a-switch v-model:checked="automaticCleanup" aria-label="자동 정리" />
+        <span>실행 간격(분)</span>
+        <a-input-number
+          v-model:value="automaticIntervalMinutes"
+          :disabled="!automaticCleanup"
+          :min="1"
+          :max="10080"
+          aria-label="실행 간격(분)" />
+        <span>회당 최대 정리 개수</span>
+        <a-input-number
+          v-model:value="automaticMaxSets"
+          :disabled="!automaticCleanup"
+          :min="1"
+          :max="10"
+          aria-label="회당 최대 정리 개수" />
+        <a-button
+          :loading="loading"
+          :disabled="automaticCleanup && (!automaticIntervalMinutes || !automaticMaxSets)"
+          @click="fetch(true)">정책 저장</a-button>
+      </a-space>
+      <a-descriptions
+        v-if="lastAutomaticCleanup.state"
+        size="small"
+        :column="{ xs: 1, sm: 2 }"
+        style="margin-top: 12px">
+        <a-descriptions-item label="마지막 자동 정리">
+          {{ automaticState(lastAutomaticCleanup.state) }} · {{ formatCheckTime(lastAutomaticCleanup.finishedAt || lastAutomaticCleanup.startedAt) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="lastAutomaticCleanup.reason" label="대기 또는 재시도 사유">
+          {{ lastAutomaticCleanup.reason }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="lastAutomaticCleanup.receipt" label="실행 결과" :span="2">
+          <div>정리 {{ automaticDeletedCount }}개 / 선택 {{ lastAutomaticCleanup.receipt.selected.length }}개</div>
+          <div v-for="item in lastAutomaticCleanup.receipt.results" :key="item.checkpointRef">
+            {{ item.checkpointRef }} · {{ item.state === 'DELETED' ? '정리 완료' : formatProtectionReasons(item.reasons) }}
+          </div>
+        </a-descriptions-item>
+        <a-descriptions-item v-if="automaticProtectionSummary" label="보존 사유" :span="2">
+          {{ automaticProtectionSummary }}
+        </a-descriptions-item>
+      </a-descriptions>
+    </a-card>
     <a-alert v-if="error" type="error" show-icon :message="error" style="margin: 12px 0" />
     <a-table
 v-if="planId"
@@ -155,6 +199,10 @@ export default {
       error: '',
       keepCount: 5,
       keepDays: 0,
+      automaticCleanup: false,
+      automaticIntervalMinutes: 1440,
+      automaticMaxSets: 1,
+      lastAutomaticCleanup: {},
       sets: [],
       records: [],
       selected: [],
@@ -188,6 +236,13 @@ export default {
     }
   },
   computed: {
+    automaticDeletedCount () {
+      return (this.lastAutomaticCleanup.receipt?.results || []).filter(item => item.state === 'DELETED').length
+    },
+    automaticProtectionSummary () {
+      return Object.entries(this.lastAutomaticCleanup.receipt?.retainedByReason || {})
+        .map(([reason, count]) => this.formatProtectionReasons([reason]) + ' ' + count + '개').join(', ')
+    },
     residualActionTitle () {
       return {
         retire: '원격 작업 중지',
@@ -263,6 +318,20 @@ export default {
     formatCheckTime (value) {
       return value ? new Date(value).toLocaleString() : '—'
     },
+    automaticState (state) {
+      return { WAITING: '대기 중', RUNNING: '실행 중', RETRY: '재시도 예정', COMPLETED: '정리 실행 완료' }[state] || state
+    },
+    formatProtectionReasons (reasons) {
+      const labels = {
+        RETENTION_COUNT: '최근 보존 개수',
+        RETENTION_AGE: '보존 기간',
+        ACTIVE_REFERENCE: '최신 복구 지점',
+        TEST_OVERLAY: '테스트에 사용 중',
+        RBD_CLONE: '복제에 사용 중',
+        ARTIFACT_UNVERIFIED: '소유권 확인 불가'
+      }
+      return (reasons || []).map(reason => labels[reason] || reason).join(', ') || '—'
+    },
     open () { this.visible = true; this.fetch(false, true) },
     async fetch (savePolicy = false, initial = false) {
       this.loading = true
@@ -270,11 +339,26 @@ export default {
       this.selected = []
       try {
         const params = this.planId ? { planuuid: this.planId, ...(initial ? {} : { keepcount: this.keepCount, keepdays: this.keepDays }), savepolicy: savePolicy } : {}
+        if (savePolicy) {
+          params.automaticcleanup = this.automaticCleanup
+          params.automaticintervalminutes = this.automaticIntervalMinutes || 1440
+          params.automaticmaxsets = this.automaticMaxSets || 1
+        }
         const response = await (savePolicy ? postAPI : getAPI)('manageDrCheckpoints', params)
         const details = JSON.parse(response.managedrcheckpointsresponse.checkpointmanagement.details)
-        if (details.policy) { this.keepCount = details.policy.keepCount; this.keepDays = details.policy.keepDays }
+        if (details.policy) {
+          this.keepCount = details.policy.keepCount
+          this.keepDays = details.policy.keepDays
+          if (initial || savePolicy) {
+            this.automaticCleanup = details.policy.automaticCleanup
+            this.automaticIntervalMinutes = details.policy.automaticIntervalMinutes
+            this.automaticMaxSets = details.policy.automaticMaxSets
+          }
+        }
+        this.lastAutomaticCleanup = details.lastAutomaticCleanup || {}
         this.sets = details.sets || []
         this.records = details.records || []
+        this.error = details.inventoryError || ''
       } catch (e) { this.error = e?.response?.data?.managedrcheckpointsresponse?.errortext || e?.response?.data?.errorresponse?.errortext || e.message || String(e) } finally { this.loading = false }
     },
     async remove () {
