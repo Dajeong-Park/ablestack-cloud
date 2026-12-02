@@ -45,16 +45,19 @@ node docs/design/epic-2080/build.cjs <출력 경로>/epic-2080-mold-preview.html
 | --- | --- | --- | --- | --- |
 | 1 | P0 | [#2082](https://github.com/ablecloud-team/ablestack-cloud/issues/2082) Europa 호스트 로컬 디스크 오퍼링 추가·복제 | — | [라이트](previews/offering.png) · [다크](previews/offering-dark.png) |
 | 2 | P0 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) 호스트 로컬 볼륨 실행·배치와 Mold 선택 화면 | [#2082](https://github.com/ablecloud-team/ablestack-cloud/issues/2082) | [라이트](previews/placement.png) · [다크](previews/placement-dark.png) |
-| 3 | P1 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084) 정지 VM의 로컬·GFS2 교차 풀 Full 복제 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) | [라이트](previews/clone.png) · [다크](previews/clone-dark.png) |
-| 4 | P1 | [#2085](https://github.com/ablecloud-team/ablestack-cloud/issues/2085) 라이브 마이그레이션의 호스트·볼륨별 사전 검증 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) | [라이트](previews/preflight.png) · [다크](previews/preflight-dark.png) |
-| 5 | P1 | [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) 호스트 간 라이브 스토리지 전송·전환·복구 | [#2085](https://github.com/ablecloud-team/ablestack-cloud/issues/2085) | [라이트](previews/live.png) · [다크](previews/live-dark.png) |
-| 6 | P2 | [#2087](https://github.com/ablecloud-team/ablestack-cloud/issues/2087) 실행 중 VM의 스토리지 간 Full 복제 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084) | [라이트](previews/running-clone.png) · [다크](previews/running-clone-dark.png) |
-| 7 | P2 | [#2088](https://github.com/ablecloud-team/ablestack-cloud/issues/2088) RBD 교차 풀 복제·라이브 이동의 지원 조합 확대 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084), [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/rbd.png) · [다크](previews/rbd-dark.png) |
-| 8 | P2 | [#2089](https://github.com/ablecloud-team/ablestack-cloud/issues/2089) 같은 호스트에서의 라이브 스토리지 이동 타당성 검증 | [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/same-host.png) · [다크](previews/same-host-dark.png) |
+| 3 | P1 | [#2090](https://github.com/ablecloud-team/ablestack-cloud/issues/2090) 기존 VM 복제·마이그레이션 UI·API 개선 | — | [라이트](previews/legacy-ops.png) · [다크](previews/legacy-ops-dark.png) |
+| 4 | P1 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084) 정지 VM의 로컬·GFS2 교차 풀 Full 복제 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) | [라이트](previews/clone.png) · [다크](previews/clone-dark.png) |
+| 5 | P1 | [#2085](https://github.com/ablecloud-team/ablestack-cloud/issues/2085) 라이브 마이그레이션의 호스트·볼륨별 사전 검증 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) | [라이트](previews/preflight.png) · [다크](previews/preflight-dark.png) |
+| 6 | P1 | [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) 호스트 간 라이브 스토리지 전송·전환·복구 | [#2085](https://github.com/ablecloud-team/ablestack-cloud/issues/2085) | [라이트](previews/live.png) · [다크](previews/live-dark.png) |
+| 7 | P1 | [#2091](https://github.com/ablecloud-team/ablestack-cloud/issues/2091) 이벤트에서 VM 복제·마이그레이션 진행도 확인과 안전한 작업 중단 | [#2090](https://github.com/ablecloud-team/ablestack-cloud/issues/2090), [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/operation-events.png) · [다크](previews/operation-events-dark.png) |
+| 8 | P2 | [#2087](https://github.com/ablecloud-team/ablestack-cloud/issues/2087) 실행 중 VM의 스토리지 간 Full 복제 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084) | [라이트](previews/running-clone.png) · [다크](previews/running-clone-dark.png) |
+| 9 | P2 | [#2088](https://github.com/ablecloud-team/ablestack-cloud/issues/2088) RBD 교차 풀 복제·라이브 이동의 지원 조합 확대 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084), [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/rbd.png) · [다크](previews/rbd-dark.png) |
+| 10 | P2 | [#2092](https://github.com/ablecloud-team/ablestack-cloud/issues/2092) QCOW2 ↔ RBD RAW 양방향 VM 복제·마이그레이션 | [#2088](https://github.com/ablecloud-team/ablestack-cloud/issues/2088), [#2091](https://github.com/ablecloud-team/ablestack-cloud/issues/2091) | [QCOW2 → RBD](previews/qcow2-to-rbd.png) · [다크](previews/qcow2-to-rbd-dark.png) · [RBD → QCOW2](previews/rbd-to-qcow2.png) · [다크](previews/rbd-to-qcow2-dark.png) |
+| 11 | P2 | [#2089](https://github.com/ablecloud-team/ablestack-cloud/issues/2089) 같은 호스트에서의 라이브 스토리지 이동 타당성 검증 | [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/same-host.png) · [다크](previews/same-host-dark.png) |
 
-P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복제·마이그레이션에 적용한다. P1은 정지 VM의 독립 Full 복제와 다른 호스트에서의 라이브 스토리지 이동을 먼저 검증한다. P2는 실행 중 원본 복제와 RBD의 RAW `off` 조합으로 확대하며, 같은 호스트 이동의 실행 여부는 다중 디스크 부분 전환 복구를 검증한 뒤 결정한다.
+P0에서 호스트 로컬 오퍼링과 볼륨 배치를 해결한다. P1의 기존 경로 개선은 독립적으로 시작할 수 있다. 볼륨 배치와 라이브 전송 기반을 완성하면서 공통 진행·중단 계약을 연결한다. P2에서 실행 중 복제, RBD 지원 조합과 양방향 형식 변환을 넓히고, 같은 호스트 이동은 부분 전환 복구를 검증한 뒤 활성화를 결정한다.
 
-## 1. Europa 호스트 로컬 디스크 오퍼링 추가·복제
+## Europa 호스트 로컬 디스크 오퍼링 추가·복제
 
 **화면** 서비스 오퍼링 > 디스크 오퍼링
 
@@ -68,7 +71,7 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 [현행·개선 비교](previews/offering.png) · [다크 비교](previews/offering-dark.png)
 
-## 2. 호스트 로컬 볼륨 실행·배치와 Mold 선택 화면
+## 호스트 로컬 볼륨 실행·배치와 Mold 선택 화면
 
 **화면** 가상머신 > 볼륨 > 생성 및 연결 · 가상머신 생성
 
@@ -82,7 +85,13 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 [현행·개선 비교](previews/placement.png) · [다크 비교](previews/placement-dark.png)
 
-## 3. 정지 VM의 로컬·GFS2 교차 풀 Full 복제
+## 기존 VM 복제·마이그레이션 UI·API 개선
+
+기존 기본·동일 풀 Full/Linked 및 GFS2 빠른 복제·Flatten, 배치 복제·부분 재시도, 호스트만 이동, 실행 중 스토리지 동반 이동, 정지 VM의 단일·볼륨별 이동을 검토한다. 기본값·실제 디스크 매핑·권한을 사전 검증하고 기존 API와 진입점의 동작을 확인한다.
+
+[복제 라이트](previews/legacy-ops.png) · [복제 다크](previews/legacy-ops-dark.png) · [정지 VM 이동 라이트](previews/legacy-offline.png) · [정지 VM 이동 다크](previews/legacy-offline-dark.png)
+
+## 정지 VM의 로컬·GFS2 교차 풀 Full 복제
 
 **화면** 가상머신 > 작업 > 복제
 
@@ -96,7 +105,7 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 [현행·개선 비교](previews/clone.png) · [다크 비교](previews/clone-dark.png)
 
-## 4. 라이브 마이그레이션의 호스트·볼륨별 사전 검증
+## 라이브 마이그레이션의 호스트·볼륨별 사전 검증
 
 **화면** 가상머신 > 작업 > 마이그레이션
 
@@ -110,7 +119,7 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 [현행·개선 비교](previews/preflight.png) · [다크 비교](previews/preflight-dark.png)
 
-## 5. 호스트 간 라이브 스토리지 전송·전환·복구
+## 호스트 간 라이브 스토리지 전송·전환·복구
 
 **화면** 가상머신 > 작업 > 마이그레이션 진행
 
@@ -124,7 +133,13 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 [현행·개선 비교](previews/live.png) · [다크 비교](previews/live-dark.png)
 
-## 6. 실행 중 VM의 스토리지 간 Full 복제
+## 이벤트에서 VM 복제·마이그레이션 진행도 확인과 안전한 작업 중단
+
+이벤트, VM 이벤트 탭과 최근 이벤트 및 경보에서 같은 작업을 조회한다. 확인 가능한 단계와 볼륨별 진행도, 최근 갱신 시각을 표시한다. 작업 중단은 권한과 안전한 작업 단계가 확인되면 제공하며 요청 접수, 중단 확인, 전환 중 및 복구 확인 상태를 표시한다.
+
+[이벤트 라이트](previews/operation-events.png) · [이벤트 다크](previews/operation-events-dark.png) · [경보 라이트](previews/operation-alert.png) · [경보 다크](previews/operation-alert-dark.png) · [중단 확인 라이트](previews/operation-cancel.png) · [중단 확인 다크](previews/operation-cancel-dark.png)
+
+## 실행 중 VM의 스토리지 간 Full 복제
 
 **화면** 가상머신 > 작업 > 복제 · 작업 결과
 
@@ -138,21 +153,27 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 [현행·개선 비교](previews/running-clone.png) · [다크 비교](previews/running-clone-dark.png)
 
-## 7. RBD 교차 풀 복제·라이브 이동의 지원 조합 확대
+## RBD 교차 풀 복제·라이브 이동의 지원 조합 확대
 
 **화면** 가상머신 복제·마이그레이션 > 대상 스토리지
 
 **현행** 명시적 RBD 복제는 동일 풀 UUID가 필요하고, 기존 비관리 파일 이동 경로는 RBD용 형식/정책 결과 검증을 제공하지 않는다.
 
-**개선** RBD↔파일 풀과 RBD 풀 간 후보를 작업별 검증된 조합에 한해 표시한다. QCOW2→RBD는 현재 지원되지 않는 형식으로 명시한다.
+**개선** RBD↔파일 풀과 RBD 풀 간 후보를 작업별 검증된 조합에 한해 표시한다. 형식 변환이 필요한 요청에는 양방향 변환 이슈 #2092의 경로를 안내한다.
 
 - Local↔RBD, GFS2↔RBD, 서로 다른 RBD 풀을 방향·작업 단위로 검증한다. 공통 RAW `off`의 독립 Full 복제와 라이브 이동을 각기 독립적으로 개방한다.
 - RBD 이미지의 pool/namespace/인증과 실제 KVM 디스크 정의를 확인한다. RAW `full`은 양쪽에서 물리 할당과 결과 증거가 확인될 때 별도로 활성화한다.
-- QCOW2↔RAW 또는 정책 전환은 사용자에게 기존 형식과 차단 사유를 보여 주고 이 단계의 자동 변환을 막는다.
+- 동일 형식 작업은 현재 형식·정책을 유지한다. 사용자가 대상 형식·정책을 고르는 양방향 변환은 #2092에서 검증한다.
 
 [현행·개선 비교](previews/rbd.png) · [다크 비교](previews/rbd-dark.png)
 
-## 8. 같은 호스트에서의 라이브 스토리지 이동 타당성 검증
+## QCOW2 ↔ RBD RAW 양방향 VM 복제·마이그레이션
+
+호스트 로컬·GFS2 QCOW2 `metadata`와 RBD RAW `off` 사이에서 대상 계약을 선택한다. 정지 VM의 독립 Full 복제와 스토리지 이동을 우선 검증하고, 실행 중 복제와 라이브 이동은 각 원본 스냅샷·전환 및 복구 조건을 검증한 방향과 작업부터 활성화한다. ROOT/DATA별 대상 포맷·풀·정책과 차단 사유를 표시한다.
+
+[QCOW2 → RBD 라이트](previews/qcow2-to-rbd.png) · [QCOW2 → RBD 다크](previews/qcow2-to-rbd-dark.png) · [RBD → QCOW2 라이트](previews/rbd-to-qcow2.png) · [RBD → QCOW2 다크](previews/rbd-to-qcow2-dark.png) · [라이브 검증 전 라이트](previews/conversion-live-validation.png) · [라이브 검증 전 다크](previews/conversion-live-validation-dark.png)
+
+## 같은 호스트에서의 라이브 스토리지 이동 타당성 검증
 
 **화면** 가상머신 > 작업 > 마이그레이션
 
@@ -168,10 +189,13 @@ P0의 오퍼링·로컬 실행을 완료한 뒤 볼륨 배치가 필요한 복�
 
 ## 목업 검증
 
-Windows Chrome에서 오퍼링 유형 전환, 로컬 풀 배치 차단, 복제 부분 실패, 사전 검사 재실행, 라이브 이동 응답 유실과 같은 호스트 부분 전환을 검증했다. 라이트·다크 비교 16장과 1024·390·320px 예시 상태를 확인했다.
+Windows Chrome에서 오퍼링 유형 전환, 로컬 풀 배치 차단, 복제 부분 실패, 사전 검사 재실행, 라이브 이동 응답 유실과 같은 호스트 부분 전환을 검증했다. 기존 라이트·다크 16장을 보존했고, v2에서 16장을 추가했다. Chrome에서 기존 작업, 이벤트의 중단 확인·요청·완료, 경보와 양방향 변환을 1024·390·320px에서 확인했다. [v2 목업 커밋](https://github.com/dhslove/ablestack-cloud/tree/a6caf6a86b724f2365962e2bf5f6fe9549dc1e94/docs/design/epic-2080)
 
 ## 통합 완료 기준
 
 - 로컬 RAW `off`와 QCOW2 `metadata`는 실제 KVM 배포 증거로 확인한다. `falloc`·`full` 및 RBD 조합은 작업/방향별 검증을 통과한 조합을 표시한다.
 - ROOT·DATA의 장치 순서, 데이터, 요청/적용 정책을 대조한다. 복제는 새 UUID와 독립 이미지, 라이브 이동은 공개 UUID 유지와 단일 실행 호스트, 검증 이후 원본 정리를 확인한다.
-- 기존 호스트 전용 이동, Local·GFS2·RBD, 동일 풀 Full/Linked 및 정지 VM 스토리지 이동을 회귀 검증한다. 기존 [로컬 오퍼링 설계](../issue-2080-europa-local-disk-offering.ko.md)와 [교차 풀 작업 설계](../issue-2080-vm-cross-storage.ko.md)를 따른다.
+- 기존 호스트 전용 이동, Local·GFS2·RBD, 동일 풀 Full/Linked, GFS2 빠른 복제·Flatten 및 정지 VM 스토리지 이동에서 개선과 회귀를 확인한다. 기존 [로컬 오퍼링 설계](../issue-2080-europa-local-disk-offering.ko.md)와 [교차 풀 작업 설계](../issue-2080-vm-cross-storage.ko.md)를 따른다.
+
+- 이벤트와 최근 이벤트 및 경보에서 작업 단계·확인 가능한 진행도·갱신 시각을 대조한다. 중단 요청과 실제 종료, 권한 제한, 전환 후 비활성, 복구 확인에서 결과가 일치하는지 검증한다.
+- QCOW2 `metadata` ↔ RBD RAW `off`의 두 방향을 각각 정지 VM에서 먼저 검증한다. 라이브 이동은 검증된 방향·환경에서만 실행할 수 있고, 연속 I/O·단일 실행 상태와 원본 보존·정리를 확인한다.
