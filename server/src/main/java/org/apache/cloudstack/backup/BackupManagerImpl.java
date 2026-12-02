@@ -7771,6 +7771,19 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 && StringUtils.isBlank(backup.getDetail(ThirdPartyBackupManifest.DELETE_PROGRESS_KEY))
                 && !java.util.Set.of("WAITING", "RUNNING").contains(StringUtils.defaultString(
                         backup.getDetail(ThirdPartyBackupRestore.CLEANUP_STATE_KEY))));
+        try {
+            ThirdPartyBackupCopies.State copies = ThirdPartyBackupCopies.read(backup);
+            if (copies != null) {
+                response.setCopyStatus(new org.apache.cloudstack.api.response.BackupCopyStatusResponse(copies));
+                if (!copies.restoreAvailable || copies.verifiedUntil == null
+                        || !java.time.Instant.parse(copies.verifiedUntil).isAfter(java.time.Instant.now())) { response.setRestoreAvailable(false); }
+            }
+        } catch (RuntimeException e) {
+            response.setRestoreAvailable(false);
+            ThirdPartyBackupCopies.State unknown = new ThirdPartyBackupCopies.State();
+            unknown.primaryReason = e.getMessage(); unknown.offsiteReason = e.getMessage();
+            response.setCopyStatus(new org.apache.cloudstack.api.response.BackupCopyStatusResponse(unknown));
+        }
         String json = backup.getDetail(ThirdPartyBackupManifest.CATALOG_KEY);
         try {
             ThirdPartyBackupManifest.Catalog catalog = new Gson().fromJson(json, ThirdPartyBackupManifest.Catalog.class);

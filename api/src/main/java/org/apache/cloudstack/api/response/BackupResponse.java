@@ -132,6 +132,12 @@ public class BackupResponse extends BaseResponse {
     @Param(description = "External artifact inventory: AVAILABLE, PARTIAL, EXPIRED, UNKNOWN or PENDING")
     private String catalogState;
 
+    @SerializedName("copystatus")
+    @Param(description = "Primary recovery availability and independent secondary duplication outcomes")
+    private BackupCopyStatusResponse copyStatus;
+
+    public void setCopyStatus(BackupCopyStatusResponse value) { copyStatus = value; }
+
     @SerializedName("catalogchecked")
     @Param(description = "Time of the last confirmed external artifact inventory")
     private Date catalogChecked;

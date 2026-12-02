@@ -147,10 +147,11 @@
           </template>
           <template v-else>
             <p>{{ $t('message.backup.image.saved.references') }}</p>
+            <backup-copy-status v-if="copyStatus" :status="copyStatus" />
             <a-descriptions bordered :column="1" size="small" class="staging-catalog">
               <a-descriptions-item :label="$t('label.backup.catalog.state')">{{ resource.catalogstate || 'UNKNOWN' }}</a-descriptions-item>
               <a-descriptions-item :label="$t('label.backup.catalog.checked')">{{ resource.catalogchecked ? $toLocaleDate(resource.catalogchecked) : $t('label.backup.staging.file.not.checked') }}</a-descriptions-item>
-              <a-descriptions-item v-if="info.retentionstate" :label="$t('label.backup.retention.protection')">
+              <a-descriptions-item v-if="info.retentionstate && !copyStatus" :label="$t('label.backup.retention.protection')">
                 {{ $t(retentionLabel) }}
                 <div v-if="info.retentionuntil">{{ $t('label.backup.retention.until') }}: {{ info.retentionuntil }}</div>
                 <div v-if="retentionHistorical">{{ $t('message.backup.retention.historical') }}</div>
@@ -215,9 +216,11 @@
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import BackupCopyStatus from '@/components/view/BackupCopyStatus.vue'
 
 export default {
   name: 'BackupStagingManagement',
+  components: { BackupCopyStatus },
   props: {
     resource: { type: Object, required: true },
     readOnly: { type: Boolean, default: false },
@@ -228,13 +231,14 @@ export default {
     return { operation: this.readOnly ? 'BACKUP' : this.resource.stagingqueue?.operation || 'BACKUP', selectedRestoreJobId: '', info: null, selectedKeys: [], externalJobId: '', loading: false, busy: false, error: '', requestToken: 0, disposed: false }
   },
   computed: {
+    copyStatus () { return this.operation === 'BACKUP' ? this.info?.copystatus || this.resource.copystatus : null },
     inspectionSections () { return this.readOnly ? ['images', 'staging'] : ['staging', 'images'] },
     restoreEntryPath () { return !this.isExpired && this.resource.catalogstate !== 'PARTIAL' ? this.resource.externalrestoreentrypath : '' },
     displaySituation () {
       if (!this.readOnly || this.deletionPending) return this.situation
       if (this.isExpired) return { type: 'warning', title: 'state.expired', description: 'message.backup.image.expired' }
       if (this.endedNetBackup) return { type: 'warning', title: 'message.backup.staging.backup.ended.title', description: 'message.backup.image.ended' }
-      if (this.info?.retentionstate && this.info.retentionstate !== 'COMPLETED') {
+      if (!this.copyStatus && this.info?.retentionstate && this.info.retentionstate !== 'COMPLETED') {
         return { type: 'warning', title: 'label.backup.retention.pending', description: 'message.backup.retention.pending' }
       }
       if (this.availabilityErrors.length) {
@@ -313,7 +317,7 @@ export default {
         key = 'history'
       } else if (this.endedNetBackup) {
         key = 'backup.ended'; type = 'warning'
-      } else if (this.info?.retentionstate && this.info.retentionstate !== 'COMPLETED') {
+      } else if (!this.copyStatus && this.info?.retentionstate && this.info.retentionstate !== 'COMPLETED') {
         return { type: 'warning', title: 'label.backup.retention.pending', description: 'message.backup.retention.pending' }
       } else if (this.diagnosticErrors || this.availabilityErrors.length) {
         key = 'query.failed'; type = 'warning'

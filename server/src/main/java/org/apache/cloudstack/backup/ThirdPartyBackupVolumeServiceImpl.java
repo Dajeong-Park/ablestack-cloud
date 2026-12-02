@@ -63,9 +63,11 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
     private final Map<Long, java.util.concurrent.ScheduledFuture<?>> pending = new ConcurrentHashMap<>();
     private final Map<String, java.util.concurrent.ScheduledFuture<?>> restores = new ConcurrentHashMap<>();
     private final Map<Long, java.util.concurrent.ScheduledFuture<?>> sourceCleanups = new ConcurrentHashMap<>();
+    private final Map<Long, java.util.concurrent.ScheduledFuture<?>> completedCopies = new ConcurrentHashMap<>();
     private ScheduledExecutorService executor;
     private ScheduledExecutorService restoreExecutor;
     private ScheduledExecutorService cleanupExecutor;
+    private ScheduledExecutorService copyExecutor;
     private boolean recoveredCompletedJobRecords;
 
     private static final String MANUAL_INSPECTION_KEY = "thirdparty.staging.manual.inspection";
@@ -680,6 +682,14 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                     info.retentionreason = "NetBackup retention protection record cannot be read";
                 }
             }
+            try {
+                ThirdPartyBackupCopies.State copies = ThirdPartyBackupCopies.read(backup);
+                if (copies != null) { info.copystatus = new org.apache.cloudstack.api.response.BackupCopyStatusResponse(copies); }
+            } catch (RuntimeException e) {
+                ThirdPartyBackupCopies.State unknown = new ThirdPartyBackupCopies.State();
+                unknown.primaryReason = e.getMessage(); unknown.offsiteReason = e.getMessage();
+                info.copystatus = new org.apache.cloudstack.api.response.BackupCopyStatusResponse(unknown);
+            }
         }
         ThirdPartyBackupAdmission.Entry entry = info.historical ? null : readAdmission(backup.getId(), operation);
         if (entry != null && info.stagingjobid.equals(entry.jobId)) {
@@ -999,6 +1009,11 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
 
     private void manageBackup(BackupVO backup, Host host, String action, Integer index, String jobId, Transfer transfer) throws Exception {
         ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.fromJson(backup.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+        if ("RECHECK".equals(action) && backup.getStatus() == Backup.Status.BackingUp
+                && localFinalizationCompleted(backup) && ThirdPartyBackupManifest.hasCompletedTransfers(backup)) {
+            finalizeBackup(backup, host, manifest, transfer);
+            return;
+        }
         if (!"LINK_JOB".equals(action) && backup.getStatus() == Backup.Status.BackedUp
                 && ThirdPartyBackupManifest.hasCompletedTransfers(backup)
                 && "COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.FINALIZATION_STATE_KEY))
@@ -2405,6 +2420,11 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             thread.setDaemon(true);
             return thread;
         });
+        copyExecutor = Executors.newScheduledThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "thirdparty-copy-status");
+            thread.setDaemon(true);
+            return thread;
+        });
         cleanupExecutor.scheduleWithFixedDelay(() -> {
             try {
                 externalRestoreCleanup().resumePending();
@@ -2438,17 +2458,24 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         if (executor != null) { executor.shutdownNow(); }
         if (restoreExecutor != null) { restoreExecutor.shutdownNow(); }
         if (cleanupExecutor != null) { cleanupExecutor.shutdownNow(); }
+        if (copyExecutor != null) { copyExecutor.shutdownNow(); }
         pending.clear();
         restores.clear();
         sourceCleanups.clear();
+        completedCopies.clear();
         return true;
     }
 
     @Override
     public void track(Backup backup, Host host, Transfer transfer) {
-        if (backup == null || host == null || executor == null) { return; }
-        requireBackupWorker(backup, host);
-        registerAdmission(backup.getId(), host, backup.getUuid(), "BACKUP");
+        if (backup == null || executor == null) { return; }
+        if (backup.getStatus() == Backup.Status.BackedUp) {
+            if (transfer.needsCompletedReconciliation(backup)) { trackCompletedCopies(backup.getId(), transfer); }
+            return;
+        }
+        if (host == null && !localFinalizationCompleted(backup)) { return; }
+        if (host != null) { requireBackupWorker(backup, host); }
+        if (!localFinalizationCompleted(backup)) { registerAdmission(backup.getId(), host, backup.getUuid(), "BACKUP"); }
         pending.computeIfAbsent(backup.getId(), id -> executor.scheduleWithFixedDelay(() -> {
             try {
                 BackupVO current = backupDao.findById(backup.getId());
@@ -2457,6 +2484,9 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 } else {
                     backupDao.loadDetails(current);
                     boolean cleanupReleased = !ThirdPartyBackupVolumeService.needsBackupCleanup(current);
+                    if (current.getStatus() == Backup.Status.BackedUp && transfer.needsCompletedReconciliation(current)) {
+                        trackCompletedCopies(current.getId(), transfer);
+                    }
                     if (current.getStatus() != Backup.Status.BackingUp && (!isFailedPipeline(current) || cleanupReleased)) {
                         finishBackupTracking(backup.getId());
                         return;
@@ -2470,6 +2500,21 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
     private void finishBackupTracking(long backupId) {
         java.util.concurrent.ScheduledFuture<?> task = pending.remove(backupId);
         if (task != null) { task.cancel(false); }
+    }
+
+    private void trackCompletedCopies(long backupId, Transfer transfer) {
+        if (copyExecutor == null) { return; }
+        completedCopies.computeIfAbsent(backupId, id -> copyExecutor.scheduleWithFixedDelay(() -> {
+            try {
+                BackupVO backup = backupDao.findById(id);
+                if (backup != null) { backupDao.loadDetails(backup); }
+                if (backup == null || backup.getStatus() != Backup.Status.BackedUp
+                        || ThirdPartyBackupVolumeService.isDeletionPending(backup) || !transfer.reconcileCompleted(backup)) {
+                    java.util.concurrent.ScheduledFuture<?> task = completedCopies.remove(id);
+                    if (task != null) { task.cancel(false); }
+                }
+            } catch (RuntimeException e) { logger.warn("Secondary copy inspection remains pending for backup [{}]: {}", id, e.getMessage()); }
+        }, 1, 30, TimeUnit.SECONDS));
     }
 
     private void trackSourceCleanup(long backupId) {
@@ -3635,11 +3680,11 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         if (!ThirdPartyBackupManifest.VOLUME_MODE.equals(tracked.getDetail(ThirdPartyBackupManifest.MODE_KEY))) {
             return false;
         }
-        if (host == null) {
+        if (host == null && !localFinalizationCompleted(tracked)) {
             return true;
         }
         // Check ownership before entering the failure handler: a wrong Host must never fail/cancel this pipeline.
-        requireBackupWorker(tracked, host);
+        if (host != null) { requireBackupWorker(tracked, host); }
         GlobalLock lock = GlobalLock.getInternLock("backup.volume." + tracked.getUuid());
         boolean acquired = false;
         try {
@@ -3653,6 +3698,11 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             }
             backupDao.loadDetails(tracked);
             ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.fromJson(tracked.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+            if (tracked.getStatus() == Backup.Status.BackingUp && localFinalizationCompleted(tracked)
+                    && ThirdPartyBackupManifest.hasCompletedTransfers(tracked)) {
+                finalizeBackup(tracked, host, manifest, transfer);
+                return true;
+            }
             RuntimeException retentionFailure = null;
             if (tracked.getStatus() == Backup.Status.BackingUp && !ThirdPartyBackupManifest.hasCompletedTransfers(tracked)) {
                 try {
@@ -4102,31 +4152,31 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
 
     /** All transfers are confirmed; failures here retry finalization, never submit or delete artifacts. */
     private void finalizeBackup(BackupVO backup, Host host, ThirdPartyBackupManifest manifest, Transfer transfer) {
+        boolean locallyCompleted = localFinalizationCompleted(backup);
         try {
             manifest.validate(true);
             long size = manifest.getCurrentArtifacts().stream().mapToLong(artifact -> artifact.size).reduce(0L, Math::addExact);
-            validateCleanupMount(backup, host, manifest);
-            // The Host engine may already be finalized, but metadata must survive
-            // until the provider durably records the checkpoint needed for retries/incrementals.
-            transfer.completed(backup);
-            Answer finalized = agentManager.send(host.getId(), new AblestackVolumeStagingCommand(backup.getUuid(), "FINALIZE_BACKUP", -1, manifest.toJson()));
-            if (finalized == null || !finalized.getResult()) {
-                throw new CloudRuntimeException(finalized == null ? "Host finalization returned no response" : finalized.getDetails());
+            if (!locallyCompleted) {
+                validateCleanupMount(backup, host, manifest);
+                // Opted-in providers persist their checkpoint first and may then wait for
+                // server-side copies without retaining the Host's staging execution slot.
+                boolean releaseBeforeCompletion = transfer.prepareStagingRelease(backup);
+                if (!releaseBeforeCompletion) { transfer.completed(backup); }
+                finalizeStaging(backup, host, manifest);
+                if (releaseBeforeCompletion) {
+                    com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Boolean>) status -> {
+                        saveCleanupState(backup.getId(), "COMPLETED", null);
+                        backupDetailsDao.addDetail(backup.getId(), ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY, "COMPLETED", false);
+                        return true;
+                    });
+                    backup.getDetails().put(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY, "COMPLETED");
+                    backup.getDetails().put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "COMPLETED");
+                    locallyCompleted = true;
+                    transfer.completed(backup);
+                }
+            } else {
+                transfer.completed(backup);
             }
-            com.google.gson.JsonObject result = new Gson().fromJson(finalized.getDetails(), com.google.gson.JsonObject.class);
-            if (result == null || !result.has("backupUuid") || !backup.getUuid().equals(result.get("backupUuid").getAsString())
-                    || !result.has("stagingCleanupState") || !"COMPLETED".equals(result.get("stagingCleanupState").getAsString())) {
-                throw new CloudRuntimeException("Host has not confirmed complete staging directory removal");
-            }
-            if (manifest.getVolumes().stream().anyMatch(volume ->
-                    StringUtils.isNotBlank(volume.chain.get(volume.chain.size() - 1).parentCheckpointName))
-                    && !"COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.SOURCE_CLEANUP_STATE_KEY))) {
-                backupDetailsDao.addDetail(backup.getId(), ThirdPartyBackupManifest.SOURCE_CLEANUP_STATE_KEY, "WAITING", false);
-                trackSourceCleanup(backup.getId());
-            }
-            if (manifest.getOfflineGuard() != null || backupDetailsDao.findDetail(backup.getId(), AblestackSharedRawBackup.BACKUP_KEY) != null)
-                volumeAllocationService.releaseBackup(backup);
-            releaseAdmission(backup.getId(), "BACKUP", backup.getUuid());
             com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Boolean>) status -> {
                 backup.setStatus(Backup.Status.BackedUp);
                 backup.setSize(size);
@@ -4142,13 +4192,39 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             // Keep completed transfers and the durable checkpoint available for
             // retries, including repairs of an older BackedUp record. Never replay a child transfer.
             saveFinalizationWaiting(backup, e.getMessage());
-            saveCleanupState(backup.getId(), "WAITING", e.getMessage());
+            if (!locallyCompleted) { saveCleanupState(backup.getId(), "WAITING", e.getMessage()); }
             logger.warn("Logical backup [{}] transfers are complete; finalization will be retried: {}", backup.getUuid(), e.getMessage());
             return;
         }
         // Record deletion failures do not reopen physical finalization or replay transfers.
         backupDao.loadDetails(backup);
         cleanupSuccessfulBackupRecords(backup, host);
+    }
+
+    private boolean localFinalizationCompleted(Backup backup) {
+        return "COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
+    }
+
+    private void finalizeStaging(BackupVO backup, Host host, ThirdPartyBackupManifest manifest)
+            throws com.cloud.exception.AgentUnavailableException, com.cloud.exception.OperationTimedoutException {
+        Answer finalized = agentManager.send(host.getId(), new AblestackVolumeStagingCommand(backup.getUuid(), "FINALIZE_BACKUP", -1, manifest.toJson()));
+        if (finalized == null || !finalized.getResult()) {
+            throw new CloudRuntimeException(finalized == null ? "Host finalization returned no response" : finalized.getDetails());
+        }
+        com.google.gson.JsonObject result = new Gson().fromJson(finalized.getDetails(), com.google.gson.JsonObject.class);
+        if (result == null || !result.has("backupUuid") || !backup.getUuid().equals(result.get("backupUuid").getAsString())
+                || !result.has("stagingCleanupState") || !"COMPLETED".equals(result.get("stagingCleanupState").getAsString())) {
+            throw new CloudRuntimeException("Host has not confirmed complete staging directory removal");
+        }
+        if (manifest.getVolumes().stream().anyMatch(volume ->
+                StringUtils.isNotBlank(volume.chain.get(volume.chain.size() - 1).parentCheckpointName))
+                && !"COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.SOURCE_CLEANUP_STATE_KEY))) {
+            backupDetailsDao.addDetail(backup.getId(), ThirdPartyBackupManifest.SOURCE_CLEANUP_STATE_KEY, "WAITING", false);
+            trackSourceCleanup(backup.getId());
+        }
+        if (manifest.getOfflineGuard() != null || backupDetailsDao.findDetail(backup.getId(), AblestackSharedRawBackup.BACKUP_KEY) != null)
+            volumeAllocationService.releaseBackup(backup);
+        releaseAdmission(backup.getId(), "BACKUP", backup.getUuid());
     }
 
     private void reconcileSuccessfulBackupRecords(long id) {

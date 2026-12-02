@@ -125,6 +125,7 @@
           </div>
         </template>
       </status>
+      <backup-copy-status v-if="!isExpired" :status="record.copystatus" compact />
       <a-tag v-if="externalSelectionWaiting" color="orange">{{ $t('label.backup.external.selection.waiting') }}</a-tag>
       <a-tooltip v-if="showRestoreFailure" placement="top" color="#333333" overlay-class-name="backup-progress-tooltip-overlay">
         <template #title>
@@ -175,6 +176,7 @@
 <script>
 import { getAPI } from '@/api'
 import Status from '@/components/widgets/Status'
+import BackupCopyStatus from './BackupCopyStatus.vue'
 
 const POLL_INTERVAL_MS = 5000
 const VM_NOT_STOPPED_REASON = 'The original VM must be Stopped before restoring metadata in the external UI'
@@ -184,7 +186,8 @@ export default {
   name: 'BackupProgress',
   emits: ['capabilities-change', 'restore-finished', 'cancellation-change'],
   components: {
-    Status
+    Status,
+    BackupCopyStatus
   },
   props: {
     record: {

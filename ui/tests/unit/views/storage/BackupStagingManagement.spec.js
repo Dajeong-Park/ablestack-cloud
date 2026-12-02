@@ -398,3 +398,20 @@ test('shows external selection reason and restore entry even without a VM restor
   expect(postAPI).not.toHaveBeenCalled()
   wrapper.unmount()
 })
+
+test('copy protection outcomes replace the legacy combined retention warning without changing cleanup', async () => {
+  const copystatus = { primarystate: 'VERIFIED', offsiteconfigured: true, offsitestate: 'RETRYING', restoreavailable: true }
+  const w = await mount({
+    provider: 'ablestack-netbackup',
+    hoststate: 'COMPLETED',
+    cleanupstate: 'COMPLETED',
+    stagingqueue: { state: 'RELEASED' },
+    retentionstate: 'WAITING',
+    copystatus
+  }, 'BACKUP', { status: 'BackedUp' }, ko, { readOnly: true })
+  expect(w.vm.copyStatus).toEqual(copystatus)
+  expect(w.vm.displaySituation).toBeNull()
+  expect(w.vm.successfulBackup).toBe(true)
+  expect(w.text()).not.toContain(ko['message.backup.retention.pending'])
+  w.unmount()
+})

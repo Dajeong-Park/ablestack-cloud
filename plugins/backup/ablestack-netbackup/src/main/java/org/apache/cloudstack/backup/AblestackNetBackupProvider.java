@@ -56,6 +56,7 @@ import org.apache.cloudstack.backup.dao.BackupDetailsDao;
 import org.apache.cloudstack.backup.dao.BackupOfferingDao;
 import org.apache.cloudstack.backup.netbackup.AblestackNetBackupClient;
 import org.apache.cloudstack.backup.netbackup.NetBackupChainRetention;
+import org.apache.cloudstack.backup.netbackup.NetBackupCopyProtection;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
 import org.apache.cloudstack.framework.config.ConfigKey;
@@ -2341,6 +2342,10 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
         loadBackupDetailsIfNeeded(backup);
         if (ThirdPartyBackupManifest.VOLUME_MODE.equals(getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))) {
             ThirdPartyBackupManifest.fromJson(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY)).validate(true);
+            ThirdPartyBackupCopies.State copies = copyProtection(backup).refresh(backup, true);
+            if (!copies.restoreAvailable) {
+                throw new CloudRuntimeException("NETBACKUP_RECOVERY_CHAIN_UNCONFIRMED: " + copies.primaryReason);
+            }
             return;
         }
         if (isLegacyBackup(backup)) {
@@ -2448,10 +2453,13 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
             if (isNetBackupBackup(backup) && ThirdPartyBackupManifest.VOLUME_MODE.equals(
                     getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))) {
                 if (Backup.Status.BackedUp.equals(backup.getStatus()) && !BackupDeletionService.isPending(backup)
-                        && StringUtils.isBlank(getBackupDetail(backup, ThirdPartyBackupManifest.DELETE_PROGRESS_KEY))
-                        && NetBackupChainRetention.needsReconciliation(backup)) {
+                        && StringUtils.isBlank(getBackupDetail(backup, ThirdPartyBackupManifest.DELETE_PROGRESS_KEY))) {
                     try {
-                        protectVolumeRetention(backup, 0, true);
+                        copyProtection(backup).refresh(backup, false);
+                        if (NetBackupCopyProtection.needsPolling(backup)) {
+                            Host host = findBackupJobHost(backup, vm);
+                            thirdPartyBackupVolumeService.track(backup, host, volumeTransfer(vm, backup, host));
+                        }
                     } catch (RuntimeException e) {
                         LOG.warn("NetBackup chain retention protection remains pending for backup [{}]: {}", backup.getUuid(), e.getMessage());
                     }
@@ -2514,7 +2522,7 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
                 return false;
             }
             final Host host = findBackupJobHost(backup, vm);
-            if (host != null) {
+            if (host != null || "COMPLETED".equals(getBackupDetail(backup, ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY))) {
                 final ThirdPartyBackupVolumeService.Transfer transfer = volumeTransfer(vm, backup, host);
                 thirdPartyBackupVolumeService.track(backup, host, transfer);
                 thirdPartyBackupVolumeService.reconcile(backup, host, transfer);
@@ -2564,7 +2572,7 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
         }
         if ("BACKUP".equals(operation) && "RECHECK".equals(action) && backup.getStatus() == Backup.Status.BackedUp
                 && !BackupDeletionService.isPending(backup)) {
-            try { protectVolumeRetention(backup, 0, true); }
+            try { copyProtection(backup).refresh(backup, true); }
             catch (RuntimeException e) { LOG.warn("NetBackup retention recheck is pending [{}]: {}", backup.getUuid(), e.getMessage()); }
         }
         return thirdPartyBackupVolumeService.manage(backup, host, operation, jobId, action, artifactIndex, externalJobId,
@@ -2636,8 +2644,12 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
             }
 
             @Override
-            public void completed(final Backup current) {
-                protectVolumeRetention(current, 0, true);
+            public boolean prepareStagingRelease(final Backup current) {
+                persistCheckpointMetadata(current);
+                return true;
+            }
+
+            private void persistCheckpointMetadata(final Backup current) {
                 if (ThirdPartyBackupManifest.fromJson(current.getDetail(ThirdPartyBackupManifest.DETAIL_KEY)).getOfflineGuard() == null
                         && BACKUP_ENGINE_QCOW2.equals(getBackupDetail(current, DETAIL_BACKUP_ENGINE))
                         && StringUtils.isBlank(getBackupDetail(current, DETAIL_CHECKPOINT_XML))) {
@@ -2648,6 +2660,27 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
                     backupDetailsDao.addDetail(current.getId(), DETAIL_CHECKPOINT_XML, xml, false);
                     current.getDetails().put(DETAIL_CHECKPOINT_XML, xml);
                 }
+            }
+
+            @Override
+            public void completed(final Backup current) {
+                ThirdPartyBackupCopies.State copies = copyProtection(current).refresh(current, true);
+                if (!copies.restoreAvailable) {
+                    throw new CloudRuntimeException("NETBACKUP_RECOVERY_CHAIN_UNCONFIRMED: " + copies.primaryReason);
+                }
+                persistCheckpointMetadata(current);
+            }
+
+            @Override
+            public boolean needsCompletedReconciliation(Backup current) {
+                return !ThirdPartyBackupVolumeService.isDeletionPending(current) && NetBackupCopyProtection.needsPolling(current);
+            }
+
+            @Override
+            public boolean reconcileCompleted(Backup current) {
+                if (ThirdPartyBackupVolumeService.isDeletionPending(current)) { return false; }
+                copyProtection(current).refresh(current, false);
+                return NetBackupCopyProtection.needsPolling(current);
             }
 
             @Override
@@ -2663,8 +2696,21 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
     }
 
     private void protectVolumeRetention(Backup backup, int preparationSeconds, boolean finalizing) {
-        new NetBackupChainRetention(getClient(backup.getZoneId()), backupDao, backupDetailsDao)
-                .protect(backup, preparationSeconds, finalizing);
+        NetBackupChainRetention retention = new NetBackupChainRetention(getClient(backup.getZoneId()), backupDao, backupDetailsDao);
+        ThirdPartyBackupCopies.State copies = ThirdPartyBackupCopies.read(backup);
+        retention.protectRecovery(backup, preparationSeconds, finalizing, copies == null ? null : copies.restoreScope);
+        if (ThirdPartyBackupManifest.fromJson(backup.getDetail(ThirdPartyBackupManifest.DETAIL_KEY)).isComplete()
+                && StringUtils.isNotBlank(backup.getDetail(ThirdPartyBackupRestore.PLAN_KEY))) {
+            retention.protectRestoreDefaults(backup, preparationSeconds);
+        }
+        if (backup.getStatus() == Backup.Status.BackingUp && !finalizing) {
+            try { retention.protect(backup, preparationSeconds, false); }
+            catch (RuntimeException e) { LOG.warn("Secondary preparation protection remains pending [{}]: {}", backup.getUuid(), e.getMessage()); }
+        }
+    }
+
+    private NetBackupCopyProtection copyProtection(Backup backup) {
+        return new NetBackupCopyProtection(getClient(backup.getZoneId()), backupDao, backupDetailsDao);
     }
 
     private ThirdPartyBackupManifest.Artifact transferUserBackupArtifact(Backup backup, Host host,
