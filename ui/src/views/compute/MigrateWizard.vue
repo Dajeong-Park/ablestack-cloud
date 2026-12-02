@@ -22,6 +22,14 @@
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
       </template>
     </a-alert>
+    <div v-if="hasLivePlan" class="top-spaced same-host-storage-migration">
+      <a-radio disabled>{{ $t('label.vm.storage.migration.same.host') }}</a-radio>
+      <a-alert
+        type="info"
+        show-icon
+        class="top-spaced"
+        :message="migrationReason('LIVE_MIGRATION_SAME_HOST_UNSUPPORTED')" />
+    </div>
     <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="top-spaced">
       <template #description><a-button size="small" @click="fetchData">{{ $t('label.retry') }}</a-button></template>
     </a-alert>

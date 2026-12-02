@@ -9301,9 +9301,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             response.setResult(false, "LIVE_MIGRATION_RECOVERY_REQUIRED");
             return response;
         }
-        if (vm.getState() != State.Running || vm.getHostId() == null || vm.getHostId() == hostId ||
-                !isAvailableCloneHost(host, vm.getDataCenterId())) {
+        if (vm.getState() != State.Running || vm.getHostId() == null || !isAvailableCloneHost(host, vm.getDataCenterId())) {
             response.setResult(false, "LIVE_MIGRATION_HOST_UNAVAILABLE");
+            return response;
+        }
+        if (vm.getHostId() == hostId) {
+            response.setResult(true, "LIVE_MIGRATION_SAME_HOST_UNSUPPORTED");
             return response;
         }
         boolean storageRequired = false;

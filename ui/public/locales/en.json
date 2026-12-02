@@ -11433,6 +11433,8 @@
   "message.live.migration.blocked": "One or more disks cannot migrate with the selected placement.",
   "message.live.migration.lookup.failed": "Could not verify live migration placement. Retry to refresh the plan.",
   "message.live.migration.changed": "The migration plan changed. Refresh and review the destination before submitting.",
+  "label.vm.storage.migration.same.host": "Same-host storage migration",
+  "message.live.migration.reason.LIVE_MIGRATION_SAME_HOST_UNSUPPORTED": "Same-host storage migration is unavailable until automatic recovery after a partial disk switch is verified. Select a different host.",
   "message.live.migration.reason.LIVE_MIGRATION_HOST_UNAVAILABLE": "The selected host is unavailable or the VM is no longer running on its original host.",
   "message.live.migration.reason.LIVE_MIGRATION_HOST_UNSUITABLE": "The selected host is incompatible or lacks CPU, memory, or network capacity for this VM.",
   "message.live.migration.reason.LIVE_MIGRATION_STORAGE_UNRESOLVED": "A destination could not be resolved for every disk.",
