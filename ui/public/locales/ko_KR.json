@@ -1,5 +1,8 @@
 {
-  "label.backup.copy.outcomes": "저장소별 백업 결과",
+  "label.backup.image.source.job.id": "백업 생성 Job ID",
+  "label.backup.image.source.jobs": "이미지별 백업 파일·생성 작업",
+  "label.backup.copy.job.id": "SLP 참조 Job ID",
+  "label.backup.copy.outcomes": "저장소별 복사본 상태",
   "label.backup.copy.primary": "1차 백업",
   "label.backup.copy.offsite": "소산",
   "label.backup.copy.additional": "추가 복사본",

@@ -147,7 +147,6 @@
           </template>
           <template v-else>
             <p>{{ $t('message.backup.image.saved.references') }}</p>
-            <backup-copy-status v-if="copyStatus" :status="copyStatus" />
             <a-descriptions bordered :column="1" size="small" class="staging-catalog">
               <a-descriptions-item :label="$t('label.backup.catalog.state')">{{ resource.catalogstate || 'UNKNOWN' }}</a-descriptions-item>
               <a-descriptions-item :label="$t('label.backup.catalog.checked')">{{ resource.catalogchecked ? $toLocaleDate(resource.catalogchecked) : $t('label.backup.staging.file.not.checked') }}</a-descriptions-item>
@@ -164,6 +163,7 @@
                 <small>{{ $t('message.backup.netbackup.restore.entry') }}</small>
               </a-descriptions-item>
             </a-descriptions>
+            <h4 v-if="info.artifact?.length" class="staging-files-title">{{ $t(operation === 'BACKUP' ? 'label.backup.image.source.jobs' : 'label.backup.staging.external.job') }}</h4>
             <p v-if="info.artifact?.length" class="staging-files-guide">{{ $t('message.backup.staging.files') }}</p>
             <a-table
               v-if="info.artifact?.length"
@@ -206,6 +206,7 @@
               </template>
             </a-table>
             <p v-else class="staging-files-guide">{{ $t('message.backup.image.no.artifacts') }}</p>
+            <backup-copy-status v-if="copyStatus" :status="copyStatus" />
           </template>
         </a-collapse-panel>
       </a-collapse>
@@ -346,7 +347,7 @@ export default {
     },
     columns () {
       return [{ key: 'volume', title: this.$t('label.backup.image.volume.file'), width: 350 },
-        { key: 'job', title: this.$t('label.backup.staging.external.job'), width: 220 },
+        { key: 'job', title: this.$t(this.operation === 'BACKUP' ? 'label.backup.image.source.job.id' : 'label.backup.staging.external.job'), width: 220 },
         { key: 'state', title: this.$t('label.backup.staging.external.state'), width: 140 },
         { key: 'availability', title: this.$t('label.backup.image.availability'), width: 200, fixed: 'right' }]
     },
@@ -462,6 +463,7 @@ export default {
 </script>
 
 <style scoped>
+.staging-files-title { margin: 24px 0 12px; font-size: 14px; line-height: 22px; font-weight: 600; }
 .staging-header, .staging-status, .staging-alert, .staging-artifacts, .staging-actions { margin-bottom: 16px; }
 .staging-header { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 24px; }
 .staging-purpose { flex: 1 1 320px; margin: 0; color: var(--ant-text-color-secondary, #666); line-height: 1.7; }

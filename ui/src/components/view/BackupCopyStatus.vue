@@ -18,11 +18,9 @@
 -->
 <template>
   <template v-if="status">
-    <a-tooltip v-if="compact && status.offsiteconfigured !== false" :title="status.offsitereason || $t('message.backup.copy.native.retries')">
-      <a-tag :color="color(status.offsitestate)">{{ $t('label.backup.copy.offsite') }} · {{ label(status.offsitestate) }}</a-tag>
-    </a-tooltip>
-    <div v-else-if="!compact" class="backup-copy-status">
-      <a-descriptions :title="$t('label.backup.copy.outcomes')" bordered :column="1" size="small">
+    <div class="backup-copy-status">
+      <h4 class="backup-copy-section-title">{{ $t('label.backup.copy.outcomes') }}</h4>
+      <a-descriptions bordered :column="1" size="small">
         <a-descriptions-item :label="$t('label.backup.copy.primary')">
           <a-tag :color="color(status.primarystate)">{{ label(status.primarystate) }}</a-tag>
           <small v-if="status.primaryreason">{{ status.primaryreason }}</small>
@@ -57,13 +55,13 @@
           </template>
           <template v-else-if="column.key === 'expiration'">
             <div>{{ $t('label.backup.copy.actual.expiration') }}: {{ date(record.expiration) }}</div>
-            <small v-if="record.plannedexpiration">{{ $t('label.backup.copy.planned.expiration') }}: {{ date(record.plannedexpiration) }}</small>
+            <small v-if="hasDate(record.plannedexpiration)">{{ $t('label.backup.copy.planned.expiration') }}: {{ date(record.plannedexpiration) }}</small>
             <small v-if="record.copydate">{{ $t('label.backup.copy.created') }}: {{ date(record.copydate) }}</small>
           </template>
           <template v-else>
             <div>{{ record.jobid || '—' }}<span v-if="record.jobstate"> · {{ record.jobstate }}</span><span v-if="record.jobstatus != null"> ({{ record.jobstatus }})</span></div>
             <small v-if="record.retrycount">{{ $t('label.backup.copy.retry.count') }}: {{ record.retrycount }}</small>
-            <small v-if="record.lastretryat">{{ date(record.lastretryat) }}</small>
+            <small v-if="hasDate(record.lastretryat)">{{ date(record.lastretryat) }}</small>
           </template>
         </template>
       </a-table>
@@ -75,7 +73,7 @@
 const STATES = ['UNKNOWN', 'VERIFIED', 'UNPROTECTED', 'UNAVAILABLE', 'NOT_CONFIGURED', 'PENDING', 'RUNNING', 'RETRYING', 'PAUSED', 'FAILED', 'CANCELED', 'COMPLETED', 'VERIFYING', 'PARTIAL', 'EXPIRED']
 export default {
   name: 'BackupCopyStatus',
-  props: { status: { type: Object, default: null }, compact: { type: Boolean, default: false } },
+  props: { status: { type: Object, default: null } },
   computed: {
     recoveryAvailable () {
       return this.status?.restoreavailable === true && Date.parse(this.status?.verifieduntil) > Date.now()
@@ -85,7 +83,7 @@ export default {
         { key: 'storage', title: this.$t('label.backup.copy.destination'), width: 220 },
         { key: 'state', title: this.$t('label.state'), width: 180 },
         { key: 'expiration', title: this.$t('label.backup.copy.expiration'), width: 260 },
-        { key: 'job', title: this.$t('label.backup.image.netbackup.job.id'), width: 160 }]
+        { key: 'job', title: this.$t('label.backup.copy.job.id'), width: 160 }]
     }
   },
   methods: {
@@ -97,12 +95,14 @@ export default {
       if (['EXPIRED', 'CANCELED', 'NOT_CONFIGURED'].includes(state)) return undefined
       return 'orange'
     },
-    date (value) { return value ? this.$toLocaleDate(value) : '—' }
+    hasDate (value) { return Date.parse(value) > 0 },
+    date (value) { return this.hasDate(value) ? this.$toLocaleDate(value) : '—' }
   }
 }
 </script>
 
 <style scoped>
-.backup-copy-status { margin-top: 16px; }
+.backup-copy-status { margin-top: 24px; margin-bottom: 24px; }
+.backup-copy-section-title { margin: 0 0 12px; font-size: 14px; line-height: 22px; font-weight: 600; }
 small { display: block; overflow-wrap: anywhere; }
 </style>

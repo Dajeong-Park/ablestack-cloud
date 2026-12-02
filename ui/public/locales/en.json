@@ -1,5 +1,8 @@
 {
-  "label.backup.copy.outcomes": "Backup copy outcomes",
+  "label.backup.image.source.job.id": "Backup creation Job ID",
+  "label.backup.image.source.jobs": "Backup files and creation jobs by image",
+  "label.backup.copy.job.id": "SLP reference Job ID",
+  "label.backup.copy.outcomes": "Copy status by storage",
   "label.backup.copy.primary": "Primary backup",
   "label.backup.copy.offsite": "Offsite",
   "label.backup.copy.additional": "Additional copy",

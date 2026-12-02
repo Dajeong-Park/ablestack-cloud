@@ -19,9 +19,9 @@ import { shallowMount } from '@vue/test-utils'
 import BackupCopyStatus from '@/components/view/BackupCopyStatus.vue'
 import ko from '@public/locales/ko_KR.json'
 
-function mount (status, compact = false) {
+function mount (status) {
   return shallowMount(BackupCopyStatus, {
-    props: { status, compact },
+    props: { status },
     global: {
       stubs: {
         ATooltip: { template: '<span><slot /></span>' },
@@ -34,18 +34,6 @@ function mount (status, compact = false) {
     }
   })
 }
-
-test.each(['PENDING', 'RETRYING', 'COMPLETED', 'FAILED', 'CANCELED', 'PAUSED', 'UNKNOWN'])('the list shows the independent native offsite state %s in English', state => {
-  const w = mount({ offsiteconfigured: true, offsitestate: state, primarystate: 'VERIFIED' }, true)
-  expect(w.text()).toBe('소산 · ' + state)
-  w.unmount()
-})
-
-test('no offsite configuration adds no list warning', () => {
-  const w = mount({ offsiteconfigured: false, offsitestate: 'NOT_CONFIGURED' }, true)
-  expect(w.text()).toBe('')
-  w.unmount()
-})
 
 test('a planned expiration never presents an actual completed copy or a verified restore', () => {
   const w = mount({
@@ -82,5 +70,13 @@ test('an elapsed copy proof is not described as verified recovery', () => {
   const w = mount({ restoreavailable: true, verifieduntil: '2000-01-01T00:00:00Z' })
   expect(w.vm.recoveryAvailable).toBe(false)
   expect(w.text()).toContain(ko['message.backup.copy.recovery.unconfirmed'])
+  w.unmount()
+})
+
+test('unset SLP dates do not render as January 1970', () => {
+  const w = mount({ copy: [{ imageid: 'host_123', number: 1, role: 'PRIMARY', state: 'COMPLETED', plannedexpiration: '1970-01-01T00:00:00.000Z', lastretryat: '1970-01-01T00:00:00.000Z', expiration: '2030-01-01T00:00:00Z' }] })
+  expect(w.text()).not.toContain('1970')
+  expect(w.find('table').text()).not.toContain(ko['label.backup.copy.planned.expiration'])
+  expect(w.text()).toContain('2030-01-01T00:00:00Z')
   w.unmount()
 })
