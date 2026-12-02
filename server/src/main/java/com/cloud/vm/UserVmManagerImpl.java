@@ -8315,6 +8315,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     @Override
     public VirtualMachine vmStorageMigration(Long vmId, Map<String, String> volumeToPool) {
         VMInstanceVO vm = preVmStorageMigrationCheck(vmId);
+        Map<String, String> fileOfferings = choosePreservedFileOfferings(vm, volumeToPool);
+        if (!fileOfferings.isEmpty()) {
+            return submitOfflineStoragePlacement(vm, volumeToPool, fileOfferings, true);
+        }
         Map<Long, Long> volumeToPoolIds = new HashMap<>();
         Long poolClusterId = null;
         for (Map.Entry<String, String> entry : volumeToPool.entrySet()) {
@@ -8347,17 +8351,66 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return findMigratedVm(vm.getId(), vm.getType());
     }
 
+    private Map<String, String> choosePreservedFileOfferings(VMInstanceVO vm, Map<String, String> volumeToPool) {
+        Map<String, String> result = new HashMap<>();
+        if (vm.getHypervisorType() != HypervisorType.KVM || vm.getType() != VirtualMachine.Type.User || volumeToPool.isEmpty()) {
+            return result;
+        }
+        Map<String, Map<String, String>> intents = new HashMap<>();
+        Map<String, VolumeVO> sources = new HashMap<>();
+        Map<String, StoragePoolVO> targets = new HashMap<>();
+        for (Map.Entry<String, String> placement : volumeToPool.entrySet()) {
+            VolumeVO source = _volsDao.findByUuid(placement.getKey());
+            StoragePoolVO target = _storagePoolDao.findByUuid(placement.getValue());
+            if (source == null || !Objects.equals(vm.getId(), source.getInstanceId()) || source.getPoolId() == null || target == null || Objects.equals(source.getPoolId(), target.getId())) {
+                return Collections.emptyMap();
+            }
+            StoragePoolVO origin = _storagePoolDao.findById(source.getPoolId());
+            Map<String, String> details = volumeDetailsDao.listDetailsKeyPairs(source.getId());
+            if (!VolumeAllocationLifecycle.supportsLocalLiveMigration(details, origin, target, source.getFormat(), source.getEncryptFormat())) {
+                return Collections.emptyMap();
+            }
+            sources.put(placement.getKey(), source);
+            targets.put(placement.getKey(), target);
+            intents.put(placement.getKey(), VolumeAllocationLifecycle.intent(details));
+        }
+
+        List<DiskOfferingVO> offerings = _diskOfferingDao.listAllActiveAndNonComputeDiskOfferings();
+        for (Map.Entry<String, VolumeVO> entry : sources.entrySet()) {
+            String volumeUuid = entry.getKey();
+            VolumeVO volume = entry.getValue();
+            StoragePoolVO target = targets.get(volumeUuid);
+            List<String> poolTags = _storagePoolDao.searchForStoragePoolTags(target.getId());
+            DiskOfferingVO offering = offerings.stream()
+                    .filter(candidate -> candidate.isUseLocalStorage() == target.isLocal() && !candidate.getEncrypt()
+                            && !candidate.getShareable() && !candidate.getKvdoEnable()
+                            && (candidate.getDiskSize() == 0 || candidate.getDiskSize() == volume.getSize())
+                            && intents.get(volumeUuid).equals(VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(candidate.getId())))
+                            && (candidate.getTagsArray() == null || candidate.getTagsArray().length == 0 ||
+                                poolTags != null && poolTags.containsAll(Arrays.asList(candidate.getTagsArray()))))
+                    .min(Comparator.comparing((DiskOfferingVO candidate) -> candidate.getId() != volume.getDiskOfferingId())
+                            .thenComparingLong(DiskOfferingVO::getId))
+                    .orElseThrow(() -> new InvalidParameterValueException("OFFLINE_MIGRATION_ALLOCATION_OFFERING_UNAVAILABLE"));
+            result.put(volumeUuid, offering.getUuid());
+        }
+        return result;
+    }
+
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "converting VM storage", async = true)
     public VirtualMachine convertVmStorage(Long vmId, Map<String, String> volumeToPool, Map<String, String> conversionOfferings) {
-        VMInstanceVO vm = preVmStorageMigrationCheck(vmId);
+        return submitOfflineStoragePlacement(preVmStorageMigrationCheck(vmId), volumeToPool, conversionOfferings, false);
+    }
+
+    private VirtualMachine submitOfflineStoragePlacement(VMInstanceVO vm, Map<String, String> volumeToPool,
+            Map<String, String> targetOfferings, boolean preserveFormat) {
         AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
         if (context.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
             throw new CloudRuntimeException("Cannot enqueue format conversion from a nested VM work job");
         }
         CallContext caller = CallContext.current();
         VmWorkRbdStorageConversion work = new VmWorkRbdStorageConversion(caller.getCallingUserId(), caller.getCallingAccountId(),
-                vmId, VM_WORK_JOB_HANDLER, volumeToPool, conversionOfferings);
+                vm.getId(), VM_WORK_JOB_HANDLER, volumeToPool, targetOfferings, preserveFormat);
         VmWorkJobVO job = submitVmStorageWork(work);
         AsyncJob result;
         try {
@@ -8372,7 +8425,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             throw new CloudRuntimeException("Unable to convert stopped VM storage", failure instanceof Throwable ? (Throwable) failure : null);
         }
-        return findMigratedVm(vmId, vm.getType());
+        return findMigratedVm(vm.getId(), vm.getType());
     }
 
     @com.cloud.utils.ReflectionUse
@@ -8423,7 +8476,18 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             _accountMgr.checkAccess(owner, offering, zone);
             Map<String, String> intent = VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(offering.getId()));
-            requireRbdConversionSource(vm.getId(), source, origin, target, volumeDetailsDao.listDetailsKeyPairs(source.getId()), intent);
+            Map<String, String> sourceDetails = volumeDetailsDao.listDetailsKeyPairs(source.getId());
+            if (work.isPreserveFormat()) {
+                if (!VolumeAllocationLifecycle.supportsLocalLiveMigration(sourceDetails, origin, target, source.getFormat(), source.getEncryptFormat()) ||
+                        !VolumeAllocationLifecycle.intent(sourceDetails).equals(intent) || source.getPassphraseId() != null ||
+                        source.getKmsKeyId() != null || CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(source.getId()))) {
+                    throw new InvalidParameterValueException("OFFLINE_MIGRATION_ALLOCATION_UNSUPPORTED");
+                }
+                DrVmOperationGuard.check(vm.getId(), Operation.MIGRATE);
+                ablestackBackupOperationGuard.checkLiveMigration(vm.getId());
+            } else {
+                requireRbdConversionSource(vm.getId(), source, origin, target, sourceDetails, intent);
+            }
             afterPools.add(target);
             plan.add(new CloneStorageDisk(source, target, offering, intent));
         }

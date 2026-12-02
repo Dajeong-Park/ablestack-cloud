@@ -21,16 +21,22 @@ import java.util.Map;
 public final class VmWorkRbdStorageConversion extends VmWork {
     private final Map<String, String> volumeToPool;
     private final Map<String, String> conversionOfferings;
+    private final boolean preserveFormat;
 
     public VmWorkRbdStorageConversion(long userId, long accountId, long vmId, String handlerName,
-            Map<String, String> volumeToPool, Map<String, String> conversionOfferings) {
+            Map<String, String> volumeToPool, Map<String, String> conversionOfferings, boolean preserveFormat) {
         super(userId, accountId, vmId, handlerName);
         this.volumeToPool = volumeToPool;
         this.conversionOfferings = conversionOfferings;
+        this.preserveFormat = preserveFormat;
     }
 
     public Map<String, String> getVolumeToPool() {
         return volumeToPool;
+    }
+
+    public boolean isPreserveFormat() {
+        return preserveFormat;
     }
 
     public Map<String, String> getConversionOfferings() {

@@ -2106,11 +2106,10 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 Map<String, String> allocation = explicitAllocations.get(srcVolumeInfo.getId());
                 Long targetOffering = conversionOfferings.get(srcVolumeInfo.getId());
                 boolean convertsFormat = targetOffering != null;
-                if (!convertsFormat && allocation != null && VolumeAllocationLifecycle.usesRbd(sourceStoragePool, destStoragePool) &&
-                        sourceStoragePool.isLocal() != destStoragePool.isLocal()) {
+                if (!convertsFormat && allocation != null && sourceStoragePool.isLocal() != destStoragePool.isLocal()) {
                     targetOffering = getSuitableDiskOfferingForVolumeOnPool(srcVolume, destStoragePool, allocation);
                     if (targetOffering == null) {
-                        throw new CloudRuntimeException("LIVE_MIGRATION_RBD_OFFERING_UNAVAILABLE");
+                        throw new CloudRuntimeException("LIVE_MIGRATION_ALLOCATION_OFFERING_UNAVAILABLE");
                     }
                 }
                 VolumeVO destVolume = duplicateVolumeOnAnotherStorage(srcVolume, destStoragePool, targetOffering);

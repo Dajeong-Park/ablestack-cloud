@@ -33,20 +33,18 @@ public final class VolumeAllocationLifecycle {
         return result;
     }
 
-    /** File-backed Local live migration preserves the declared format and prepares a new image on its owning host. */
+    /** File-backed Local and shared GFS2 live migration preserves the verified format and policy. */
     public static boolean supportsLocalLiveMigration(Map<String, String> details, StoragePool source, StoragePool destination,
             Storage.ImageFormat actualFormat, String encryption) {
-        if (source == null || destination == null || !source.isLocal() || !destination.isLocal()
-                || source.isManaged() || destination.isManaged()
-                || source.getPoolType() != Storage.StoragePoolType.Filesystem
-                || destination.getPoolType() != Storage.StoragePoolType.Filesystem || actualFormat == null
+        if (!isFileMigrationEndpoint(source) || !isFileMigrationEndpoint(destination) || actualFormat == null
                 || (encryption != null && !encryption.isBlank())) {
             return false;
         }
         Map<String, String> intent = intent(details);
         String policy = intent.get(VolumeAllocationPolicy.POLICY);
         String format = intent.get(VolumeAllocationPolicy.FORMAT);
-        return actualFormat.name().equalsIgnoreCase(format) && "LOCAL".equals(details.get(VolumeAllocationPolicy.BACKEND))
+        return actualFormat.name().equalsIgnoreCase(format) &&
+                VolumeAllocationPolicy.executionBackend(source.getPoolType()).equals(details.get(VolumeAllocationPolicy.BACKEND))
                 && ((actualFormat == Storage.ImageFormat.RAW && "off".equals(policy))
                     || (actualFormat == Storage.ImageFormat.QCOW2 && "metadata".equals(policy)))
                 && "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
@@ -105,10 +103,13 @@ public final class VolumeAllocationLifecycle {
                 "verified".equals(VolumeAllocationPolicy.describe(sourceDetails, null, sourceFormat).get("evidence"));
     }
 
-    private static boolean isRbdLiveMigrationEndpoint(StoragePool pool) {
-        return pool != null && !pool.isManaged() && (isRbdLiveMigrationPool(pool) ||
-                (pool.isLocal() && pool.getPoolType() == Storage.StoragePoolType.Filesystem) ||
+    private static boolean isFileMigrationEndpoint(StoragePool pool) {
+        return pool != null && !pool.isManaged() && ((pool.isLocal() && pool.getPoolType() == Storage.StoragePoolType.Filesystem) ||
                 pool.getPoolType() == Storage.StoragePoolType.SharedMountPoint);
+    }
+
+    private static boolean isRbdLiveMigrationEndpoint(StoragePool pool) {
+        return isRbdLiveMigrationPool(pool) || isFileMigrationEndpoint(pool);
     }
 
     public static String liveMigrationDiskPath(StoragePool pool, String image) {

@@ -514,7 +514,17 @@ export default {
         ? { autoselect: true, virtualmachineid: this.resource.id }
         : { hostid: this.selectedHost.id, virtualmachineid: this.resource.id }
       if (this.useLivePlan && this.migrationPlan) {
-        const moves = (this.migrationPlan.volume || []).filter(row => row.move).map(row => ({ volume: row.id, pool: row.targetpoolid }))
+        const selected = this.volumeToPoolSelection || []
+        const moves = (this.migrationPlan.volume || []).filter(row => row.move).map(row => ({
+          ...selected.find(mapping => mapping.volume === row.id && mapping.pool === row.targetpoolid),
+          volume: row.id,
+          pool: row.targetpoolid
+        }))
+        if (selected.some(row => row.convertsFormat && !moves.some(move => move.volume === row.volume && move.convertsFormat))) {
+          this.planError = this.$t('message.live.migration.changed')
+          this.submitting = false
+          return
+        }
         Object.assign(params, this.migrationMappingParams(moves))
       } else if (this.migrateWithStorage) {
         Object.assign(params, this.migrationMappingParams(this.volumeToPoolSelection))

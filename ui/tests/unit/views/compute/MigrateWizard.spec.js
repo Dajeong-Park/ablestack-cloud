@@ -113,7 +113,7 @@ it('reads the serialized live migration plan for the selected host and VM', asyn
   })
 })
 
-it('sends only volumes that the rechecked plan actually moves', async () => {
+it('submits the selected conversion for each moved volume and omits volumes staying in place', async () => {
   const plan = {
     supported: true,
     requiresstoragemotion: true,
@@ -132,6 +132,7 @@ it('sends only volumes that the rechecked plan actually moves', async () => {
     livePlanParams: { hostid: 'target', virtualmachineid: 'source' },
     selectedHost: { id: 'target' },
     resource: { id: 'source', name: 'Test VM' },
+    volumeToPoolSelection: [{ volume: 'root', pool: 'new-pool', convertsFormat: true, targetOffering: { id: 'raw-off' } }],
     requiresStorageMigration: () => true,
     migrationMappingParams: MigrateWizard.methods.migrationMappingParams,
     $t: key => key,
@@ -143,6 +144,8 @@ it('sends only volumes that the rechecked plan actually moves', async () => {
   await flushPromises()
   const params = mockAxios.mock.calls.at(-1)[0].data
   expect(params.get('migrateto[0].volume')).toBe('root')
+  expect(params.get('migrateto[0].convertformat')).toBe('true')
+  expect(params.get('migrateto[0].diskofferingid')).toBe('raw-off')
   expect(params.get('migrateto[1].volume')).toBeNull()
 })
 

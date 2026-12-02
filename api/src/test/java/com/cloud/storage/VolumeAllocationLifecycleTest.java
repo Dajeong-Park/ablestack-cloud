@@ -78,6 +78,22 @@ public class VolumeAllocationLifecycleTest {
     }
 
     @Test
+    public void gfsAndHostLocalPreserveVerifiedQcow2InBothDirections() {
+        StoragePool local = mock(StoragePool.class);
+        StoragePool gfs = mock(StoragePool.class);
+        when(local.isLocal()).thenReturn(true);
+        when(local.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        when(gfs.getPoolType()).thenReturn(Storage.StoragePoolType.SharedMountPoint);
+        when(gfs.isLocal()).thenReturn(false);
+        assertTrue(VolumeAllocationLifecycle.supportsLocalLiveMigration(verified("LOCAL", "metadata", "qcow2"),
+                local, gfs, Storage.ImageFormat.QCOW2, null));
+        assertTrue(VolumeAllocationLifecycle.supportsLocalLiveMigration(verified("GFS2", "metadata", "qcow2"),
+                gfs, local, Storage.ImageFormat.QCOW2, null));
+        assertFalse(VolumeAllocationLifecycle.supportsLocalLiveMigration(verified("LOCAL", "metadata", "qcow2"),
+                gfs, local, Storage.ImageFormat.QCOW2, null));
+    }
+
+    @Test
     public void rbdLiveMigrationRequiresVerifiedRawOffAndAnExactKrbdPoolPath() {
         StoragePool file = mock(StoragePool.class);
         StoragePool rbd = mock(StoragePool.class);
