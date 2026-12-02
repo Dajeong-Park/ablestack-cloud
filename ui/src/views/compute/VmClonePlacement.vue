@@ -32,7 +32,15 @@ option-filter-prop="label"
 :placeholder="$t(conversionOnly ? 'label.vm.storage.conversion.worker' : 'label.clone.placement.host')"
 @change="selectHost" />
     </a-form-item>
-    <a-table v-if="hostId" size="small" table-layout="fixed" row-key="id" :columns="columns" :data-source="volumes" :pagination="false" :scroll="{ x: 620 }">
+    <a-table
+      v-if="hostId"
+      size="small"
+      table-layout="fixed"
+      row-key="id"
+      :columns="columns"
+      :data-source="volumes"
+      :pagination="false"
+      :scroll="{ x: 620 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'volume'">
           <strong class="placement-volume-name">{{ record.name || record.id }}</strong>

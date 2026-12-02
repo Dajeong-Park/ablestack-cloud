@@ -36,7 +36,7 @@
         v-model:checked="applyToAll" />
     </a-form-item>
 
-    <a-divider />
+    <a-divider v-if="!dialogLayout" />
 
     <component :is="dialogLayout ? 'MoldDialogActions' : 'div'" :class="{ actions: !dialogLayout }">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>

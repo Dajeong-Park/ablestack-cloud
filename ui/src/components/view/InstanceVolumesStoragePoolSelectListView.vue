@@ -52,7 +52,7 @@
       :title="$t('label.select.ps')"
       :closable="true"
       :maskClosable="false"
-      :footer="null"
+      :footer="dialogLayout ? undefined : null"
       :cancelText="$t('label.cancel')"
       @cancel="closeVolumeStoragePoolSelector()"
       centered
