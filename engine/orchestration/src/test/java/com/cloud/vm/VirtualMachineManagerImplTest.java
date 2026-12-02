@@ -660,7 +660,7 @@ public class VirtualMachineManagerImplTest {
     public void liveStorageMigrationKeepsSharedKvmVolumesOutOfTheCopyMap() {
         StoragePool sharedPool = Mockito.mock(StoragePool.class);
         when(sharedPool.getId()).thenReturn(14L);
-        when(sharedPool.getScope()).thenReturn(ScopeType.CLUSTER);
+        when(sharedPool.isShared()).thenReturn(true);
         when(sharedPool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
         Volume retained = Mockito.mock(Volume.class);
         when(retained.getPoolId()).thenReturn(14L);

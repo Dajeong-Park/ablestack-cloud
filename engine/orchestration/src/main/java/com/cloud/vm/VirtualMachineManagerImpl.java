@@ -4131,7 +4131,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         // Do not let a retained shared disk determine the data-motion strategy for disks being copied.
         volumeToPoolMap.entrySet().removeIf(entry -> {
             StoragePool pool = entry.getValue();
-            return Objects.equals(entry.getKey().getPoolId(), pool.getId()) && !ScopeType.HOST.equals(pool.getScope()) &&
+            return Objects.equals(entry.getKey().getPoolId(), pool.getId()) && pool.isShared() &&
                     !shouldMapVolume(profile, pool);
         });
     }
