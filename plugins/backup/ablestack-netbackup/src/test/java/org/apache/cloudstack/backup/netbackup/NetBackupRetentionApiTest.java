@@ -55,6 +55,7 @@ public class NetBackupRetentionApiTest {
     private AblestackNetBackupClient client;
     private JSONObject image;
     private int postStatus = 204;
+    private String postBody;
     private boolean requireV13;
     private boolean loseResponse;
 
@@ -73,7 +74,7 @@ public class NetBackupRetentionApiTest {
             if (requireV13 && old) { return response(request instanceof HttpPost ? 415 : 406, null); }
             if (request instanceof HttpPost) {
                 if (loseResponse) { throw new IOException("Response lost"); }
-                BasicHttpResponse response = response(postStatus, null);
+                BasicHttpResponse response = response(postStatus, postBody);
                 if (postStatus == 202) { response.setHeader("X-NetBackup-MPA-Ticket", "ticket-1"); }
                 return response;
             }
@@ -109,6 +110,79 @@ public class NetBackupRetentionApiTest {
         assertFalse(result.isCompleted());
         assertEquals("ticket-1", result.getMpaTicket());
         assertEquals(1, posts().size());
+    }
+
+    @Test public void incompleteSlpDefersBeforeCreatingAnyRetentionWrite() {
+        JSONObject attributes = image.getJSONObject("data").getJSONObject("attributes");
+        attributes.put("slpName", "primary-offsite").put("slpCompleted", 2);
+        assertThrows(AblestackNetBackupClient.RetentionUpdateDeferred.class,
+                () -> client.extendImageRetention(artifact(), false, "host-policy", 1, target));
+        assertTrue(posts().isEmpty());
+        attributes.put("slpCompleted", 3);
+        assertTrue(client.extendImageRetention(artifact(), false, "host-policy", 1, target).isCompleted());
+        assertEquals(1, posts().size());
+    }
+
+    @Test public void preparationCanVerifyAnExistingLongEnoughCopyWhileSlpIsRunning() {
+        image.getJSONObject("data").getJSONObject("attributes").put("slpName", "primary-offsite").put("slpCompleted", 2);
+        assertFalse(client.imageRetention(artifact(), false, "host-policy").slpComplete);
+        assertTrue(client.extendImageRetention(artifact(), false, "host-policy", 1, early.minusSeconds(60)).isCompleted());
+        assertTrue(posts().isEmpty());
+    }
+
+    @Test public void slpRejectionAfterPreflightIsRetryableButUnknownServerErrorsStayUnconfirmed() {
+        postStatus = 500;
+        postBody = new JSONObject().put("errorCode", 1573).put("errorMessage", "SLP is incomplete").toString();
+        assertThrows(AblestackNetBackupClient.RetentionUpdateDeferred.class,
+                () -> client.extendImageRetention(artifact(), false, "host-policy", 1, target));
+        postBody = new JSONObject().put("errorCode", 130).put("errorMessage", "System error").toString();
+        CloudRuntimeException failure = assertThrows(CloudRuntimeException.class,
+                () -> client.extendImageRetention(artifact(), false, "host-policy", 1, target));
+        assertFalse(failure instanceof AblestackNetBackupClient.RetentionUpdateDeferred);
+        assertFalse(failure instanceof AblestackNetBackupClient.RetentionUpdateRejected);
+    }
+
+    @Test public void copyStorageIdentityIncludesTheDiskPoolAndIgnoresAnIndividualDiskVolume() {
+        JSONArray fragments = image.getJSONObject("data").getJSONObject("attributes").getJSONArray("fragments");
+        fragments.getJSONObject(0).put("mediaDesc", "1;AdvancedDisk;primary;pool;/disk-a;0");
+        fragments.getJSONObject(1).put("mediaDesc", "1;AdvancedDisk;primary;offsite;/nas;0");
+        java.util.Map<Integer, String> scopes = client.imageRetention(artifact(), false, "host-policy").copyScopes;
+        assertFalse(scopes.get(1).equals(scopes.get(2)));
+        fragments.getJSONObject(0).put("mediaDesc", "1;AdvancedDisk;primary;pool;/disk-b;0");
+        assertEquals(scopes, client.imageRetention(artifact(), false, "host-policy").copyScopes);
+        fragments.getJSONObject(0).put("mediaDesc", "1;AdvancedDisk;primary;other-pool;/disk-b;0");
+        assertFalse(scopes.get(1).equals(client.imageRetention(artifact(), false, "host-policy").copyScopes.get(1)));
+    }
+
+    @Test public void copyDatesIdentifyARecreatedCopyWithoutMixingItsStorageScope() {
+        JSONArray fragments = image.getJSONObject("data").getJSONObject("attributes").getJSONArray("fragments");
+        Instant first = Instant.now().minusSeconds(120);
+        fragments.getJSONObject(0).put("copyDate", first.toString());
+        fragments.getJSONObject(1).put("copyDate", first.plusSeconds(1).toString());
+        fragments.put(fragment(1, early).put("copyDate", first.plusSeconds(2).toString()));
+        AblestackNetBackupClient.ImageRetention before = client.imageRetention(artifact(), false, "host-policy");
+        assertEquals(first, before.copyDates.get(1));
+        fragments.getJSONObject(0).put("copyDate", first.plusSeconds(60).toString());
+        fragments.getJSONObject(2).put("copyDate", first.plusSeconds(61).toString());
+        AblestackNetBackupClient.ImageRetention after = client.imageRetention(artifact(), false, "host-policy");
+        assertEquals(before.copyScopes, after.copyScopes);
+        assertEquals(first.plusSeconds(60), after.copyDates.get(1));
+    }
+
+    @Test public void offsiteOnlyImagesRemainRestorableButCannotContinueAnOriginallyTwoCopyBaseline() {
+        assertTrue(client.backupImageHasFutureRetention("host_123", java.util.Set.of(1, 2)));
+        image.getJSONObject("data").getJSONObject("attributes").put("numCopies", 1).put("primaryCopy", 2)
+                .put("fragments", new JSONArray().put(fragment(2, early)));
+        assertFalse(client.backupImageHasFutureRetention("host_123", java.util.Set.of(1, 2)));
+        assertEquals(java.util.Map.of(2, early), client.imageRetention(artifact(), false, "host-policy").copies);
+    }
+
+    @Test public void conflictingStorageForOneCopyIsRejectedBeforeWriting() {
+        JSONArray fragments = image.getJSONObject("data").getJSONObject("attributes").getJSONArray("fragments");
+        fragments.getJSONObject(0).put("mediaDesc", "1;AdvancedDisk;primary;pool;/disk-a;0");
+        fragments.put(fragment(1, early).put("mediaDesc", "1;AdvancedDisk;primary;another;/disk-b;0"));
+        assertThrows(CloudRuntimeException.class, () -> client.imageRetention(artifact(), false, "host-policy"));
+        assertTrue(posts().isEmpty());
     }
 
     @Test public void fractionalProtectionDateIsRoundedUpToCatalogSecondsAndSentInTheDocumentedFormat() throws Exception {
@@ -195,13 +269,15 @@ public class NetBackupRetentionApiTest {
         assertThrows(CloudRuntimeException.class, () -> client.imageRetention(artifact(), false, "host-policy"));
     }
 
-    @Test public void expiredCopyStillInCatalogCannotAnchorANewIncremental() {
+    @Test public void expiredPrimaryDoesNotBlockProtectingALiveOffsiteRestore() {
         assertTrue(client.backupImageHasFutureRetention("host_123"));
         image.getJSONObject("data").getJSONObject("attributes").getJSONArray("fragments").getJSONObject(0)
                 .put("expiration", Instant.now().minusSeconds(60).toString());
         assertTrue(client.backupImageExists("host_123"));
         assertFalse(client.backupImageHasFutureRetention("host_123"));
-        assertThrows(CloudRuntimeException.class, () -> client.imageRetention(artifact(), false, "host-policy"));
+        assertEquals(java.util.Map.of(2, early), client.imageRetention(artifact(), false, "host-policy").copies);
+        assertThrows(AblestackNetBackupClient.RetentionUpdateRejected.class,
+                () -> client.extendImageRetention(artifact(), false, "host-policy", 1, target));
         assertTrue(posts().isEmpty());
     }
 

@@ -955,7 +955,11 @@ public class ThirdPartyBackupArtifactPersistenceTest {
     }
 
     private void prepareFinalization() throws Exception {
-        prepare("ablestack-commvault");
+        prepareFinalization("ablestack-commvault");
+    }
+
+    private void prepareFinalization(String provider) throws Exception {
+        prepare(provider);
         manifest.getCurrentArtifacts().forEach(artifact -> {
             artifact.completed = true;
             artifact.jobId = "1127";
@@ -974,7 +978,7 @@ public class ThirdPartyBackupArtifactPersistenceTest {
         loaded.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
         ThirdPartyBackupStagingService staging = mock(ThirdPartyBackupStagingService.class);
         ReflectionTestUtils.setField(service, "stagingService", staging);
-        when(staging.getStageRootPath("ablestack-commvault")).thenReturn("/staging/ablestack-commvault");
+        when(staging.getStageRootPath(provider)).thenReturn("/staging/" + provider);
         when(backupDao.update(BACKUP_ID, backup)).thenReturn(true);
         when(agentManager.send(eq(HOST_ID), any(AblestackVolumeStagingCommand.class))).thenAnswer(invocation ->
                 new Answer(invocation.getArgument(1), true,
@@ -1054,6 +1058,183 @@ public class ThirdPartyBackupArtifactPersistenceTest {
         order.verify(backup).setStatus(Backup.Status.BackedUp);
         assertEquals("COMPLETED", persisted.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
         assertEquals("RELEASED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+    }
+
+    @Test public void completedCopyTrackingUsesItsOwnPoolWithoutAHostOrAnotherAdmission() throws Exception {
+        prepare("ablestack-netbackup");
+        when(backup.getStatus()).thenReturn(Backup.Status.BackedUp);
+        java.util.concurrent.ScheduledExecutorService source = mock(java.util.concurrent.ScheduledExecutorService.class);
+        java.util.concurrent.ScheduledExecutorService copies = mock(java.util.concurrent.ScheduledExecutorService.class);
+        java.util.concurrent.ScheduledFuture<?> future = mock(java.util.concurrent.ScheduledFuture.class);
+        Mockito.doReturn(future).when(copies).scheduleWithFixedDelay(any(Runnable.class), eq(1L), eq(30L), eq(java.util.concurrent.TimeUnit.SECONDS));
+        ReflectionTestUtils.setField(service, "executor", source);
+        ReflectionTestUtils.setField(service, "copyExecutor", copies);
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.needsCompletedReconciliation(backup)).thenReturn(true);
+        when(transfer.reconcileCompleted(backup)).thenReturn(true, false);
+        service.track(backup, null, transfer);
+        service.track(backup, null, transfer);
+        org.mockito.ArgumentCaptor<Runnable> task = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(copies).scheduleWithFixedDelay(task.capture(), eq(1L), eq(30L), eq(java.util.concurrent.TimeUnit.SECONDS));
+        task.getValue().run();
+        verify(future, never()).cancel(false);
+        task.getValue().run();
+        verify(future).cancel(false);
+        verify(transfer, Mockito.times(2)).reconcileCompleted(backup);
+        Mockito.verifyNoInteractions(source, agentManager);
+        assertEquals("ADMITTED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+        verify(detailsDao, never()).addDetail(eq(BACKUP_ID), eq(ThirdPartyBackupAdmission.BACKUP_KEY), anyString(), eq(false));
+    }
+
+    @Test public void existingProvidersDoNotStartCompletedCopyPollingByDefault() throws Exception {
+        prepare("ablestack-veeam");
+        when(backup.getStatus()).thenReturn(Backup.Status.BackedUp);
+        java.util.concurrent.ScheduledExecutorService source = mock(java.util.concurrent.ScheduledExecutorService.class);
+        java.util.concurrent.ScheduledExecutorService copies = mock(java.util.concurrent.ScheduledExecutorService.class);
+        ReflectionTestUtils.setField(service, "executor", source);
+        ReflectionTestUtils.setField(service, "copyExecutor", copies);
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class, Mockito.CALLS_REAL_METHODS);
+        service.track(backup, null, transfer);
+        Mockito.verifyNoInteractions(source, copies, agentManager);
+    }
+
+    private void finalizeUnderLock(ThirdPartyBackupVolumeService.Transfer transfer) {
+        GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(Mockito.anyInt())).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = Mockito.mockStatic(GlobalLock.class);
+                MockedStatic<Transaction> transactions = Mockito.mockStatic(Transaction.class)) {
+            locks.when(() -> GlobalLock.getInternLock(anyString())).thenReturn(lock);
+            transactions.when(() -> Transaction.execute(Mockito.<TransactionCallback<Boolean>>any()))
+                    .thenAnswer(invocation -> invocation.<TransactionCallback<Boolean>>getArgument(0).doInTransaction(null));
+            ReflectionTestUtils.invokeMethod(service, "finalizeBackup", backup, host, manifest, transfer);
+        }
+    }
+
+    @Test
+    public void offsiteWaitReleasesOnlyConfirmedLocalStagingAndRetainsLogicalFinalization() throws Exception {
+        prepareFinalization("ablestack-netbackup");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.prepareStagingRelease(backup)).thenReturn(true);
+        doThrow(new CloudRuntimeException("NETBACKUP_SLP_PENDING: duplication is pending")).when(transfer).completed(backup);
+        finalizeUnderLock(transfer);
+        assertEquals("RELEASED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+        assertEquals("COMPLETED", persisted.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+        assertEquals("COMPLETED", persisted.get(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
+        assertEquals("WAITING", persisted.get(ThirdPartyBackupManifest.FINALIZATION_STATE_KEY));
+        assertTrue(persisted.get(ThirdPartyBackupManifest.FINALIZATION_DETAILS_KEY).contains("NETBACKUP_SLP_PENDING"));
+        verify(backup, never()).setStatus(Backup.Status.BackedUp);
+        InOrder order = inOrder(transfer, agentManager, detailsDao);
+        order.verify(transfer).prepareStagingRelease(backup);
+        order.verify(agentManager).send(eq(HOST_ID), Mockito.<Command>argThat(command -> command instanceof AblestackVolumeStagingCommand
+                && "FINALIZE_BACKUP".equals(((AblestackVolumeStagingCommand) command).getAction())));
+        order.verify(detailsDao).addDetail(BACKUP_ID, ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY, "COMPLETED", false);
+        order.verify(transfer).completed(backup);
+        verify(transfer, never()).backup(any(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void offsiteWaitResumesFromPersistedLocalCompletionWithoutContactingTheHost() throws Exception {
+        prepareFinalization("ablestack-netbackup");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.prepareStagingRelease(backup)).thenReturn(true);
+        doThrow(new CloudRuntimeException("NETBACKUP_SLP_PENDING: duplication is pending")).when(transfer).completed(backup);
+        finalizeUnderLock(transfer);
+        loaded.clear();
+        loaded.putAll(persisted);
+        Mockito.clearInvocations(agentManager);
+        ThirdPartyBackupVolumeService.Transfer resumed = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        // A fresh service has no in-memory knowledge of the prior Host cleanup.
+        ThirdPartyBackupVolumeServiceImpl restarted = new ThirdPartyBackupVolumeServiceImpl();
+        ReflectionTestUtils.setField(restarted, "backupDao", backupDao);
+        ReflectionTestUtils.setField(restarted, "backupDetailsDao", detailsDao);
+        ReflectionTestUtils.setField(restarted, "agentManager", agentManager);
+        GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(Mockito.anyInt())).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = Mockito.mockStatic(GlobalLock.class);
+                MockedStatic<Transaction> transactions = Mockito.mockStatic(Transaction.class)) {
+            locks.when(() -> GlobalLock.getInternLock(anyString())).thenReturn(lock);
+            transactions.when(() -> Transaction.execute(Mockito.<TransactionCallback<Boolean>>any()))
+                    .thenAnswer(invocation -> invocation.<TransactionCallback<Boolean>>getArgument(0).doInTransaction(null));
+            assertTrue(restarted.reconcile(backup, null, resumed));
+        }
+        verify(resumed).completed(backup);
+        verify(resumed, never()).prepareStagingRelease(any());
+        verify(resumed, never()).backup(any(), Mockito.anyBoolean());
+        Mockito.verifyNoInteractions(agentManager);
+        verify(backup).setStatus(Backup.Status.BackedUp);
+        assertEquals("COMPLETED", persisted.get(ThirdPartyBackupManifest.FINALIZATION_STATE_KEY));
+        assertEquals("RELEASED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+    }
+
+    @Test
+    public void checkpointFailureBeforeEarlyStagingReleaseKeepsTheSlot() throws Exception {
+        prepareFinalization("ablestack-netbackup");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.prepareStagingRelease(backup)).thenThrow(new CloudRuntimeException("Checkpoint DB write failed"));
+        finalizeUnderLock(transfer);
+        Mockito.verifyNoInteractions(agentManager);
+        verify(transfer, never()).completed(any());
+        assertNull(persisted.get(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
+        assertEquals("ADMITTED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+    }
+
+    @Test
+    public void earlyReleaseRequiresTheHostsDirectoryRemovalProof() throws Exception {
+        prepareFinalization("ablestack-netbackup");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.prepareStagingRelease(backup)).thenReturn(true);
+        when(agentManager.send(eq(HOST_ID), any(AblestackVolumeStagingCommand.class))).thenAnswer(call ->
+                new Answer(call.getArgument(1), true, "{\"backupUuid\":\"backup-id\",\"stagingCleanupState\":\"WAITING\"}"));
+        finalizeUnderLock(transfer);
+        verify(transfer, never()).completed(any());
+        assertNull(persisted.get(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
+        assertEquals("WAITING", persisted.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+        assertEquals("ADMITTED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+    }
+
+    @Test
+    public void completedTransfersWithoutHostTerminationDoNotReleaseTheSlot() throws Exception {
+        prepareFinalization("ablestack-netbackup");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.prepareStagingRelease(backup)).thenReturn(true);
+        BackupAnswer running = new BackupAnswer(new AblestackBackupJobStatusCommand(JOB_ID), true, "Host is still finalizing");
+        running.setState("RUNNING");
+        running.setStep("FINALIZING");
+        when(agentManager.send(eq(HOST_ID), any(AblestackBackupJobStatusCommand.class))).thenReturn(running);
+        reconcileUnderLock(transfer);
+        verify(transfer, never()).prepareStagingRelease(any());
+        verify(transfer, never()).completed(any());
+        assertNull(persisted.get(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
+        assertEquals("ADMITTED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+    }
+
+    @Test
+    public void veeamCompletionFailureDoesNotReleaseItsSlotOrRemoveItsStaging() throws Exception {
+        prepareFinalization("ablestack-veeam");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        doThrow(new CloudRuntimeException("Veeam job retirement is pending")).when(transfer).completed(backup);
+        finalizeUnderLock(transfer);
+        verify(transfer).completed(backup);
+        Mockito.verifyNoInteractions(agentManager);
+        assertEquals("ADMITTED", new Gson().fromJson(persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class).state);
+        assertEquals("WAITING", persisted.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+        assertNull(persisted.get(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
+        verify(backup, never()).setStatus(Backup.Status.BackedUp);
+    }
+
+    @Test
+    public void veeamCompletionStillPrecedesHostCleanupAndSlotRelease() throws Exception {
+        prepareFinalization("ablestack-veeam");
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        finalizeUnderLock(transfer);
+        InOrder order = inOrder(transfer, agentManager, detailsDao, backup);
+        order.verify(transfer).completed(backup);
+        order.verify(agentManager).send(eq(HOST_ID), Mockito.<Command>argThat(command -> command instanceof AblestackVolumeStagingCommand
+                && "FINALIZE_BACKUP".equals(((AblestackVolumeStagingCommand) command).getAction())));
+        order.verify(detailsDao).addDetail(eq(BACKUP_ID), eq(ThirdPartyBackupAdmission.BACKUP_KEY), anyString(), eq(false));
+        order.verify(backup).setStatus(Backup.Status.BackedUp);
+        assertEquals("COMPLETED", persisted.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+        assertNull(persisted.get(ThirdPartyBackupManifest.LOCAL_FINALIZATION_STATE_KEY));
     }
 
     @Test

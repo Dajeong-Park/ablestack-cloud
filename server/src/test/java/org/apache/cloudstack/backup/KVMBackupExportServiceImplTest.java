@@ -144,6 +144,19 @@ public class KVMBackupExportServiceImplTest {
     }
 
     @Test
+    public void fileBasedTransfersUseRelativeAndImportedAbsolutePathsWithoutDuplicatingThePool() {
+        StoragePoolVO pool = mock(StoragePoolVO.class);
+        when(volume.getPoolId()).thenReturn(10L);
+        when(primaryDataStoreDao.findById(10L)).thenReturn(pool);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.SharedMountPoint);
+        when(pool.getPath()).thenReturn("/mnt/glue-gfs");
+        for (String path : List.of("v2k-volume", "/mnt/glue-gfs/v2k-volume")) {
+            when(volume.getPath()).thenReturn(path);
+            assertEquals("/mnt/glue-gfs/v2k-volume", ReflectionTestUtils.invokeMethod(service, "getVolumePathForFileBasedBackend", volume));
+        }
+    }
+
+    @Test
     public void validateVmVolumesForBackup_oneVolumeNotReady_throwsWithVolumeAndInstanceId() {
         VolumeVO vol = mock(VolumeVO.class);
         when(vol.getUuid()).thenReturn("vol-not-ready");

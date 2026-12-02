@@ -27,6 +27,7 @@ import com.cloud.dr.health.DrSiteHealthCheckResult;
 import com.cloud.dr.health.DrSiteHealthCheckService;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrSiteDao;
+import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.component.ManagerBase;
@@ -249,6 +250,16 @@ public class DrSiteServiceImpl extends ManagerBase implements DrSiteService {
         }
         if (StringUtils.isBlank(site.getSiteType())) {
             throw new InvalidParameterValueException("DR site type is required");
+        }
+        if (DrConstants.SITE_TYPE_NUTANIX_DIRECT.equalsIgnoreCase(site.getSiteType())) {
+            if (!DrNutanixInventoryClient.supports(site)) {
+                throw new InvalidParameterValueException("Nutanix DR requires an AHV site");
+            }
+            try {
+                site.setEndpoint(DrNutanixInventoryClient.endpoint(site.getEndpoint()));
+            } catch (IllegalArgumentException e) {
+                throw new InvalidParameterValueException("Prism Element HTTPS endpoint is required");
+            }
         }
         if (StringUtils.isBlank(site.getHypervisorType())) {
             throw new InvalidParameterValueException("DR site hypervisor type is required");

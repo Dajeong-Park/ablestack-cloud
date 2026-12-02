@@ -26,6 +26,8 @@ import org.apache.cloudstack.api.response.HostResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.context.CallContext;
 
+import java.util.List;
+
 
 @APICommand(name = "discoverGpuDevices", description = "Discovers available GPU devices on a host",
             responseObject = GpuDeviceResponse.class, requestHasSensitiveInfo = false, responseHasSensitiveInfo = false,
@@ -39,6 +41,15 @@ public class DiscoverGpuDevicesCmd extends BaseListCmd {
     @Parameter(name = ApiConstants.ID, type = CommandType.UUID, entityType = HostResponse.class, required = true,
                description = "ID of the host")
     private Long id;
+
+    @Parameter(name = "preview", type = CommandType.BOOLEAN,
+            description = "Preview the current KVM inventory without registering devices")
+    private Boolean preview;
+
+    @Parameter(name = "addresses", type = CommandType.LIST, collectionType = CommandType.STRING,
+            description = "PCI addresses or mdev UUIDs to register from a fresh KVM snapshot")
+    private List<String> addresses;
+
 
     /// //////////////////////////////////////////////////
     /// //////////// API Implementation //////////////////
@@ -55,6 +66,18 @@ public class DiscoverGpuDevicesCmd extends BaseListCmd {
     /// //////////////////////////////////////////////////
     /// //////////////// Accessors ///////////////////////
     /// //////////////////////////////////////////////////
+
+    public boolean isPreview() {
+        return Boolean.TRUE.equals(preview);
+    }
+
+    public boolean hasSelectedAddresses() {
+        return addresses != null;
+    }
+
+    public List<String> getAddresses() {
+        return addresses;
+    }
 
     public Long getId() {
         return id;

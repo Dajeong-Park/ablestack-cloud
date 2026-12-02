@@ -63,9 +63,9 @@ class DrPlanActionAvailabilityEvaluator {
         add(result, eligibility, context, "confirmFenceClear",
                 context.legacyFtctlPlan && context.targetAuthority);
         add(result, eligibility, context, "failback",
-                (context.ftctlDrPlan || context.legacyFtctlPlan) && context.targetAuthority);
+                !context.nutanixPlan && (context.ftctlDrPlan || context.legacyFtctlPlan) && context.targetAuthority);
         add(result, eligibility, context, "reprotect",
-                (context.ftctlDrPlan || context.legacyFtctlPlan)
+                !context.nutanixPlan && (context.ftctlDrPlan || context.legacyFtctlPlan)
                         && context.failedOver && context.targetAuthority);
         add(result, eligibility, context, "adoptReplica", context.legacyFtctlPlan);
         add(result, eligibility, context, "releaseProtection",
@@ -129,7 +129,8 @@ class DrPlanActionAvailabilityEvaluator {
         if (requiresTargetAuthority(action) && !context.targetAuthority) {
             return TARGET_AUTHORITY_REQUIRED;
         }
-        if (requiresTargetReady(action) && !context.targetReady) {
+        if (requiresTargetReady(action) && !context.targetReady
+                && !("failover".equals(action) && context.targetRecoverable)) {
             return TARGET_NOT_READY;
         }
         if (requiresTargetReady(action) && !context.normalCutoverReady) {

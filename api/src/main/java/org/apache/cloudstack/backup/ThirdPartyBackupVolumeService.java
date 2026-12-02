@@ -287,8 +287,20 @@ public interface ThirdPartyBackupVolumeService {
         /** The exact successful reference is durable; detach or retire transfer configuration before acknowledging the Host. */
         default void committed(Backup backup, ThirdPartyBackupManifest.Artifact artifact, boolean metadata) { }
 
-        /** Durably persist engine checkpoint metadata before the Host removes staging; retries must use the saved copy. */
+        /**
+         * Persist everything needed after staging removal. Return true only when provider completion
+         * may continue independently after confirmed Host cleanup and capacity release.
+         */
+        default boolean prepareStagingRelease(Backup backup) { return false; }
+
+        /** Verify provider completion; without early staging release this also persists checkpoint metadata. */
         default void completed(Backup backup) { }
+
+        /** Observe secondary work after source completion; true keeps the read-only coordinator registered. */
+        default boolean reconcileCompleted(Backup backup) { return false; }
+
+        /** Local predicate only: external observations run outside the staging execution pool. */
+        default boolean needsCompletedReconciliation(Backup backup) { return false; }
 
         /** A failed checkpoint must not be reused as a healthy incremental source. */
         default void failed(Backup backup) { }

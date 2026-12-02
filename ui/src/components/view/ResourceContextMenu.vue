@@ -28,6 +28,7 @@
       <ResourceActionMenu
         v-if="entries.length"
         :entries="menuEntries"
+        :groups="groups"
         :title="titleOverride"
         :title-suffix="titleSuffix"
         show-resource-title
@@ -60,6 +61,7 @@ export default {
   components: { ActionButton, ResourceActionMenu },
   props: {
     entries: { type: Array, default: () => [] },
+    groups: { type: Array, default: undefined },
     actions: { type: Array, default: () => [] },
     resource: { type: Object, default: () => ({}) },
     position: { type: Object, default: () => ({ x: 0, y: 0 }) },
@@ -74,7 +76,7 @@ export default {
   },
   computed: {
     menuEntries () {
-      return this.entries.map(entry => ({ ...entry, group: resolveActionMenuGroup(entry), danger: isDangerAction(entry) }))
+      return this.entries.map(entry => ({ ...entry, group: this.groups ? entry.group : resolveActionMenuGroup(entry), danger: isDangerAction(entry) }))
     },
     menuStyle () {
       return {
@@ -82,6 +84,9 @@ export default {
         left: `${this.resolvedPosition.x}px`
       }
     }
+  },
+  watch: {
+    position () { this.$nextTick(this.clampToViewport) }
   },
   mounted () {
     this.previousFocus = document.activeElement

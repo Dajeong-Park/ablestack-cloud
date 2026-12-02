@@ -517,7 +517,7 @@
           </div>
         </div>
             <div class="resource-detail-item" v-if="'gpucardname' in resource && resource.gpucardname !== ''">
-              <div class="resource-detail-item__label">{{ $t('label.gpu') }}</div>
+              <div class="resource-detail-item__label">{{ $t($route.meta.name === 'vm' ? 'label.vm.gpu.request' : 'label.gpu') }}</div>
               <div class="resource-detail-item__details">
                 <font-awesome-icon
                   :icon="['fa-solid', 'fa-microchip']"
@@ -530,8 +530,8 @@
                   <router-link v-if="resource.vgpuprofilename !== 'passthrough' && resource.vgpuprofileid" :to="{ path: '/vgpuprofile/' + resource.vgpuprofileid }">{{ ' (' + resource.vgpuprofilename + ')' }}</router-link>
                   <span v-else-if="resource.vgpuprofilename !== 'passthrough' &&resource.vgpuprofilename">{{ ' (' + resource.vgpuprofilename + ')' }}</span>
                   <span v-if="resource.videoram || (resource.maxresolutionx || resource.maxresolutiony)">
-                    <br/>{{ ' [' + (resource.videoram ? (resource.videoram + 'MB') : '') +  ((resource.videoram && resource.maxresolutionx && resource.maxresolutiony) ? ', ' : '') +
-                    (resource.maxresolutionx && resource.maxresolutiony ? resource.maxresolutionx + 'x' + resource.maxresolutiony : '') + ']' }}
+                    <br/>{{ ' [' + (resource.videoram ? profileVram(resource.videoram) : '') +  ((resource.videoram && resource.maxresolutionx && resource.maxresolutiony) ? ', ' : '') +
+                    (resource.maxresolutionx && resource.maxresolutiony ? resource.maxresolutionx + ' × ' + resource.maxresolutiony : '') + ']' }}
                   </span>
                 </span>
               </div>
@@ -1230,6 +1230,7 @@
 </template>
 
 <script>
+import { profileVram } from '@/utils/gpuPresentation'
 import scrollActivity from '@/utils/scrollActivity'
 import { hostStatusColor, hostStatusLabel } from '@/utils/hostPresentation'
 import { systemOfferingStateLabel } from '@/utils/systemOfferingTypes'
@@ -1535,6 +1536,7 @@ export default {
     }
   },
   methods: {
+    profileVram,
     systemOfferingStateLabel,
     physicalNetworkZoneLocation,
     zoneFeatureState,

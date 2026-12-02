@@ -19,10 +19,16 @@ import { vueProps } from '@/vue-app'
 import { getAPI } from '@/api'
 import { loadLanguageAsync } from '../locales'
 
-export async function applyCustomGuiTheme (accountid, domainid, allowed = true) {
-  await fetch('config.json').then(response => response.json()).then(config => {
-    vueProps.$config = config
-  })
+export async function loadUiConfig () {
+  const response = await fetch('config.json', { cache: 'no-store' })
+  if (!response.ok) {
+    throw new Error('Failed to fetch config.json: ' + response.status + ' ' + response.statusText)
+  }
+  return response.json()
+}
+
+export async function applyCustomGuiTheme (accountid, domainid, allowed = true, config) {
+  vueProps.$config = config ?? await loadUiConfig()
 
   let guiTheme
 

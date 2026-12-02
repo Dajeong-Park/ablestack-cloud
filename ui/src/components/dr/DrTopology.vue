@@ -21,22 +21,24 @@
     <div class="cross-dr-topology__node">
       <div class="cross-dr-topology__label">{{ $t('label.dr.source.site') }}</div>
       <div class="cross-dr-topology__name">{{ sourceName }}</div>
-      <div class="cross-dr-topology__meta">{{ sourceMeta }}</div>
+      <div v-if="sourceMeta" class="cross-dr-topology__meta">{{ sourceMeta }}</div>
     </div>
     <div class="cross-dr-topology__link">
       <span class="cross-dr-topology__line"></span>
-      <span class="cross-dr-topology__direction">{{ plan.direction || '-' }}</span>
+      <span v-if="hasDrValue(plan.direction)" class="cross-dr-topology__direction">{{ plan.direction }}</span>
       <span class="cross-dr-topology__line"></span>
     </div>
     <div class="cross-dr-topology__node">
       <div class="cross-dr-topology__label">{{ $t('label.dr.target.site') }}</div>
       <div class="cross-dr-topology__name">{{ targetName }}</div>
-      <div class="cross-dr-topology__meta">{{ targetMeta }}</div>
+      <div v-if="targetMeta" class="cross-dr-topology__meta">{{ targetMeta }}</div>
     </div>
   </div>
 </template>
 
 <script>
+import { hasDrValue } from '@/utils/dr/displayValue'
+
 export default {
   name: 'DrTopology',
   props: {
@@ -53,18 +55,19 @@ export default {
       default: () => ({})
     }
   },
+  methods: { hasDrValue },
   computed: {
     sourceName () {
-      return this.sourceSite.name || this.plan.sourcesiteid || '-'
+      return [this.sourceSite.name, this.plan.sourcesiteid].find(hasDrValue) || this.$t('label.dr.value.unreported')
     },
     targetName () {
-      return this.targetSite.name || this.plan.targetsiteid || '-'
+      return [this.targetSite.name, this.plan.targetsiteid].find(hasDrValue) || this.$t('label.dr.value.unreported')
     },
     sourceMeta () {
-      return [this.sourceSite.sitetype, this.sourceSite.hypervisortype].filter(Boolean).join(' / ') || this.plan.sourceexternalref || '-'
+      return [this.sourceSite.sitetype, this.sourceSite.hypervisortype].filter(hasDrValue).join(' / ')
     },
     targetMeta () {
-      return [this.targetSite.sitetype, this.targetSite.hypervisortype].filter(Boolean).join(' / ') || '-'
+      return [this.targetSite.sitetype, this.targetSite.hypervisortype].filter(hasDrValue).join(' / ')
     }
   }
 }

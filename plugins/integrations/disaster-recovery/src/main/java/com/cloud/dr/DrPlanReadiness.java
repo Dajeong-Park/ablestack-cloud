@@ -34,6 +34,7 @@ public class DrPlanReadiness {
     private boolean releaseReady;
     private boolean engineAccepted;
     private boolean targetMaterialized;
+    private boolean targetRecoverable;
     private boolean targetVmPresent;
     private boolean targetStoragePresent;
     private boolean targetNetworkPresent;
@@ -82,6 +83,14 @@ public class DrPlanReadiness {
 
     public void setTargetMaterialized(boolean targetMaterialized) {
         this.targetMaterialized = targetMaterialized;
+    }
+
+    public boolean isTargetRecoverable() {
+        return targetRecoverable;
+    }
+
+    public void setTargetRecoverable(boolean targetRecoverable) {
+        this.targetRecoverable = targetRecoverable;
     }
 
     public boolean isTargetVmPresent() {

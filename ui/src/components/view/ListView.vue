@@ -636,10 +636,12 @@
           {{ $bytesToHumanReadableSize(text) }}
         </span>
       </template>
-      <template v-if="column.key === 'videoram'">
-        <span v-if="text">
-          {{ isNaN(text) ? text : (parseFloat(text) / 1024.0).toFixed(2) + ' GB' }}
-        </span>
+      <template v-if="column.key === 'videoram'">{{ profileVram(text) }}</template>
+      <template v-if="$route.meta.name === 'gpucard' && column.key === 'deviceid'">
+        {{ record.vendorid && text ? record.vendorid + ':' + text : text || '—' }}
+      </template>
+      <template v-if="$route.meta.name === 'gpudevices' && column.key === 'gpudevicetype'">
+        {{ $t('label.vm.gpu.mode.' + gpuInventoryMode(record)) }}
       </template>
       <template v-if="column.key === 'physicalnetworkname'">
         <router-link :to="{ path: '/physicalnetwork/' + record.physicalnetworkid }">{{ text }}</router-link>
@@ -1435,6 +1437,7 @@
 </template>
 
 <script>
+import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import { runtimeCatalogListQuery } from '@/utils/runtimeCatalog'
 import { changedSelectionAnchor, defaultListContextEntries, isListRowClick, listGroupActionAvailable, listSelectionForClick, MOLD_SELECTION_WIDTH, moldListRecords, visibleListRowKeys } from '@/utils/moldListSelection'
 import { moldListColumns, moldListColumnsWithFixedSelection, moldListScroll } from '@/utils/moldListColumns'
@@ -1950,6 +1953,8 @@ export default {
     }
   },
   methods: {
+    gpuInventoryMode,
+    profileVram,
     runtimeCatalogListQuery,
     dnsServerListQuery,
     systemOfferingListQuery,

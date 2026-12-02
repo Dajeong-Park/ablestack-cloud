@@ -17,6 +17,8 @@
 package com.cloud.dr.inventory;
 
 import java.util.ArrayList;
+
+import com.google.gson.JsonObject;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,6 +66,7 @@ public class DrPlanInventoryServiceImpl extends ManagerBase implements DrPlanInv
     private DrMoldInventoryClient drMoldInventoryClient;
     @Inject
     private DrVmwareInventoryClient drVmwareInventoryClient;
+    private final DrNutanixInventoryClient drNutanixInventoryClient = new DrNutanixInventoryClient();
     @Inject
     private DrSourceHardwareInventoryService drSourceHardwareInventoryService;
     @Inject
@@ -99,8 +102,12 @@ public class DrPlanInventoryServiceImpl extends ManagerBase implements DrPlanInv
             result.setSourceSiteId(sourceSite.getUuid());
             result.setTargetSiteId(targetSite.getUuid());
             result.setDirection(resolveDirection(sourceSite, targetSite));
-            if (request.includePlacement()) {
+            if (request.includePlacement() || request.targetPlacementOnly()) {
                 populateGuidedTargetOptions(result, sourceSite, targetSite);
+            }
+            if (request.targetPlacementOnly()) {
+                return complete(result, DrConstants.HEALTH_CONNECTED, DrConstants.HEALTH_REASON_MOLD_API_OK,
+                        "target placement was discovered", started);
             }
             resolvedCredential = drSiteCredentialService != null ? drSiteCredentialService.resolveCredential(sourceSite) : null;
             if (resolvedCredential == null || !resolvedCredential.hasSecrets()) {
@@ -115,6 +122,9 @@ public class DrPlanInventoryServiceImpl extends ManagerBase implements DrPlanInv
                         sourceSite.getZoneExternalId(), sourceSite.getZoneId());
             } else if (StringUtils.equalsIgnoreCase(DrConstants.CREDENTIAL_TYPE_VCENTER, credentialType)) {
                 workloads = drVmwareInventoryClient.listVirtualMachines(resolvedCredential, request.getKeyword());
+            } else if (DrNutanixInventoryClient.supports(sourceSite) && DrConstants.CREDENTIAL_TYPE_PRISM.equals(credentialType)) {
+                drNutanixInventoryClient.checkCluster(sourceSite, resolvedCredential);
+                workloads = drNutanixInventoryClient.workloads(sourceSite, resolvedCredential, request.getKeyword());
             } else {
                 return complete(result, DrConstants.HEALTH_UNKNOWN, DrConstants.HEALTH_REASON_UNSUPPORTED_SITE_TYPE,
                         "source site credential type does not support workload discovery", started);
@@ -158,6 +168,24 @@ public class DrPlanInventoryServiceImpl extends ManagerBase implements DrPlanInv
                     result.addBlockingReason(StringUtils.defaultIfBlank(sourceHardware.getErrorCode(),
                             "SOURCE_HARDWARE_INVENTORY_REQUIRED"));
                 }
+            }
+            if (DrConstants.CREDENTIAL_TYPE_PRISM.equals(credentialType)) {
+                if (StringUtils.isNotBlank(request.getSourceExternalRef())) {
+                    JsonObject vm = drNutanixInventoryClient.workload(sourceSite, resolvedCredential, request.getSourceExternalRef());
+                    if (request.includeDisks()) {
+                        result.setSourceDisks(drNutanixInventoryClient.disks(vm));
+                        if (result.getSourceDisks().isEmpty()) {
+                            result.addBlockingReason("SOURCE_DISK_INVENTORY_REQUIRED");
+                        }
+                    }
+                    if (request.includeNetworks()) {
+                        result.setSourceNics(drNutanixInventoryClient.nics(vm));
+                    }
+                    result.setSourceHardware(drNutanixInventoryClient.hardware(vm));
+                    applySourceHardwareDetails(workloads, request.getSourceExternalRef(), result.getSourceHardware());
+                }
+                return complete(result, DrConstants.HEALTH_CONNECTED, DrConstants.HEALTH_REASON_PRISM_API_OK,
+                        "Nutanix AHV workloads were discovered", started);
             }
             return complete(result, DrConstants.HEALTH_CONNECTED, DrConstants.HEALTH_REASON_MOLD_API_OK,
                     "source workloads were discovered", started);
@@ -218,6 +246,12 @@ public class DrPlanInventoryServiceImpl extends ManagerBase implements DrPlanInv
     }
 
     private String resolveDirection(DrSiteVO sourceSite, DrSiteVO targetSite) {
+        if (DrNutanixInventoryClient.supports(sourceSite) && isKvm(targetSite)) {
+            return DrConstants.DIRECTION_NUTANIX_TO_KVM;
+        }
+        if (DrNutanixInventoryClient.supports(sourceSite) || DrNutanixInventoryClient.supports(targetSite)) {
+            throw new InvalidParameterValueException("Nutanix AHV DR supports only a Mold KVM target");
+        }
         boolean sourceVmware = isVmware(sourceSite);
         boolean targetVmware = isVmware(targetSite);
         if (sourceVmware && targetVmware) {

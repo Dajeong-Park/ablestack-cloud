@@ -27,6 +27,18 @@ import thirdparty_volume_backup as pipeline
 
 
 class SharedRawTest(unittest.TestCase):
+    def test_source_identity_accepts_imported_directories_and_rejects_other_files(self):
+        for source, identity in (("/mnt/glue-gfs/disk.raw", "disk.raw"),
+                                 ("/mnt/glue-gfs/imported/v2k.raw", "imported/v2k.raw")):
+            with self.subTest(source=source):
+                self.assertTrue(raw.source_matches(source, identity))
+        for source, identity in (("/mnt/glue-gfs/other/v2k.raw", "imported/v2k.raw"),
+                                 ("/mnt/glue-gfs/disk.raw", "../disk.raw"),
+                                 ("/mnt/glue-gfs/disk.raw", "/mnt/glue-gfs/disk.raw"),
+                                 ("disk.raw", "disk.raw")):
+            with self.subTest(source=source, identity=identity):
+                self.assertFalse(raw.source_matches(source, identity))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name); self.source = self.root / "disk.raw"

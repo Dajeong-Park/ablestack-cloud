@@ -3833,7 +3833,10 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         host.setSpeed(ssCmd.getSpeed());
         host.setHypervisorType(hyType);
         host.setHypervisorVersion(ssCmd.getHypervisorVersion());
-        host.setGpuGroups(getGroupDetails(host, ssCmd.getGpuDevices(), ssCmd.getGpuGroupDetails()));
+        // An empty startup list can also indicate an unavailable GPU snapshot on the agent.
+        if (hyType != HypervisorType.KVM || CollectionUtils.isNotEmpty(ssCmd.getGpuDevices())) {
+            host.setGpuGroups(getGroupDetails(host, ssCmd.getGpuDevices(), ssCmd.getGpuGroupDetails()));
+        }
         return host;
     }
 
@@ -4659,17 +4662,12 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
     }
 
     private HashMap<String, HashMap<String, VgpuTypesInfo>> getGroupDetails(HostVO host, List<VgpuTypesInfo> gpuDevices, HashMap<String, HashMap<String, VgpuTypesInfo>> groupDetails) {
-        HashMap<String, HashMap<String, VgpuTypesInfo>> finalGroupDetails;
-        if (host.getId() > 0) {
-            // The below method needs the host to be persisted in the DB to save the GPU devices for the host
+        if (gpuDevices != null && host.getId() > 0 &&
+                (host.getHypervisorType() == HypervisorType.KVM || !gpuDevices.isEmpty())) {
             gpuService.addGpuDevicesToHost(host, gpuDevices);
+            return gpuService.getGpuGroupDetailsFromGpuDevicesOnHost(host.getId());
         }
-        if (CollectionUtils.isNotEmpty(gpuDevices)) {
-            finalGroupDetails = gpuService.getGpuGroupDetailsFromGpuDevicesOnHost(host.getId());
-        } else {
-            finalGroupDetails = groupDetails;
-        }
-        return finalGroupDetails;
+        return groupDetails;
     }
 
     @Override

@@ -18,10 +18,13 @@
 package org.apache.cloudstack.backup;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -107,13 +110,31 @@ public class AblestackSharedRawBackupServiceImpl extends ManagerBase implements 
             if (owner != null && !owns(owner.getValue(), record, plan)) throw new CloudRuntimeException("Shared RAW ownership changed");
         }
     }
+    private String sharedPath(Long poolId, String path) {
+        if (path == null || path.isBlank()) return path;
+        var pool = poolId == null ? null : pools.findById(poolId);
+        if (pool == null || pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint) return path;
+        if (pool.getPath() == null || pool.getPath().isBlank())
+            throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: shared pool path is unavailable");
+        Path root = Path.of(pool.getPath()).normalize();
+        Path supplied = Path.of(path);
+        for (Path segment : supplied) {
+            if ("..".equals(segment.toString()))
+                throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: disk path contains parent traversal");
+        }
+        Path resolved = root.resolve(supplied).normalize();
+        if (!root.isAbsolute() || !resolved.startsWith(root) || resolved.equals(root))
+            throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: disk identity escapes its pool");
+        return root.relativize(resolved).toString();
+    }
+
     private Set<String> lockKeys(List<? extends Volume> source) {
         Set<String> keys = new TreeSet<>();
         for (Volume volume : source) {
             if (volume.getId() > 0) keys.add("volume:" + volume.getId());
             if (volume.getInstanceId() != null) keys.add("vm:" + volume.getInstanceId());
             if (sharedFile(volume) && volume.getPath() != null) {
-                keys.add("disk:" + volume.getPoolId() + ":" + volume.getPath());
+                keys.add("disk:" + volume.getPoolId() + ":" + sharedPath(volume.getPoolId(), volume.getPath()));
             }
         }
         return keys;
@@ -190,7 +211,7 @@ public class AblestackSharedRawBackupServiceImpl extends ManagerBase implements 
 
     private void checkMarker(Long pool, String path) {
         if (pool == null || path == null || path.isBlank()) return;
-        var active = poolDetails.findDetail(pool, marker(path));
+        var active = poolDetails.findDetail(pool, marker(sharedPath(pool, path)));
         if (active != null) {
             var plan = JSON.fromJson(active.getValue(), AblestackSharedRawBackup.Plan.class);
             throw new CloudRuntimeException("SHARED_RAW_PROTECTED: " + plan.operation + " job " + plan.jobId + " owns this shared file");
@@ -211,7 +232,7 @@ public class AblestackSharedRawBackupServiceImpl extends ManagerBase implements 
         Long targetPoolId = poolId != null ? poolId : selected == null ? null : selected.getPoolId();
         var targetPool = targetPoolId == null ? null : pools.findById(targetPoolId);
         if (targetPool != null && targetPool.getPoolType() == Storage.StoragePoolType.SharedMountPoint && path != null) {
-            keys.add("disk:" + targetPoolId + ":" + path);
+            keys.add("disk:" + targetPoolId + ":" + sharedPath(targetPoolId, path));
         }
         Lease lease = lock(keys);
         try {
@@ -249,9 +270,9 @@ public class AblestackSharedRawBackupServiceImpl extends ManagerBase implements 
         Set<String> identities = new HashSet<>();
         for (Volume volume : source) {
             var pool = volume.getPoolId() == null ? null : pools.findById(volume.getPoolId());
-            String path = volume.getPath();
+            String path = sharedPath(volume.getPoolId(), volume.getPath());
             if (pool == null || pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint || path == null
-                    || !path.matches("[A-Za-z0-9][A-Za-z0-9_.-]*") || pool.getClusterId() == null
+                    || !path.matches("(?:[A-Za-z0-9][A-Za-z0-9_.-]*/)*[A-Za-z0-9][A-Za-z0-9_.-]*") || pool.getClusterId() == null
                     || (volume.getFormat() != Storage.ImageFormat.RAW && volume.getFormat() != Storage.ImageFormat.QCOW2)) {
                 throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: offline RAW requires known GFS2 file identities for every target disk");
             }
@@ -262,12 +283,19 @@ public class AblestackSharedRawBackupServiceImpl extends ManagerBase implements 
             var offering = volume.getDiskOfferingId() == null ? null : offerings.findByIdIncludingRemoved(volume.getDiskOfferingId());
             if (offering == null) throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: disk offering and shareable setting are unavailable");
             disk.shareable = offering.getShareable();
-            List<VolumeVO> peers = volumes.findBySharedVolume(pool.getId(), path);
-            if (peers == null || (volume.getId() > 0 && peers.stream().noneMatch(peer -> peer.getId() == volume.getId()))) {
+            // The same shared file can be registered with relative and imported absolute paths.
+            Set<String> aliases = new LinkedHashSet<>(List.of(path, Path.of(pool.getPath()).resolve(path).toString(), volume.getPath()));
+            Map<Long, VolumeVO> peers = new LinkedHashMap<>();
+            for (String alias : aliases) {
+                List<VolumeVO> rows = volumes.findBySharedVolume(pool.getId(), alias);
+                if (rows == null) throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: connected-volume inventory is incomplete");
+                rows.forEach(peer -> peers.put(peer.getId(), peer));
+            }
+            if (volume.getId() > 0 && !peers.containsKey(volume.getId())) {
                 throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: connected-volume inventory is incomplete");
             }
             // The offering identifies shared intent; actual aliases are inspected even if a flag is stale.
-            for (Volume peer : peers) {
+            for (Volume peer : peers.values()) {
                 if (peer.getFormat() != volume.getFormat() || !Objects.equals(peer.getSize(), volume.getSize()))
                     throw new CloudRuntimeException("SHARED_RAW_UNKNOWN: aliases disagree about format or capacity");
                 disk.volumeIds.add(peer.getId());

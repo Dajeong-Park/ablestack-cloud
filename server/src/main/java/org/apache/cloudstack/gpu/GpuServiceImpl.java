@@ -17,9 +17,14 @@
 package org.apache.cloudstack.gpu;
 
 import com.cloud.agent.api.VgpuTypesInfo;
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
+import com.cloud.user.AccountManager;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.event.ActionEvent;
+import com.cloud.event.ActionEventUtils;
+import com.cloud.event.EventVO;
 import com.cloud.event.EventTypes;
+import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.gpu.GpuCardVO;
 import com.cloud.gpu.GpuDeviceVO;
@@ -30,6 +35,8 @@ import com.cloud.gpu.dao.VgpuProfileDao;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
+import com.cloud.hypervisor.Hypervisor;
+import com.cloud.resource.ResourceState;
 import com.cloud.host.dao.HostDao;
 import com.cloud.resource.ResourceManager;
 import com.cloud.service.ServiceOfferingVO;
@@ -49,6 +56,7 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
+import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.command.admin.gpu.CreateGpuCardCmd;
@@ -64,6 +72,7 @@ import org.apache.cloudstack.api.command.admin.gpu.UnmanageGpuDeviceCmd;
 import org.apache.cloudstack.api.command.admin.gpu.UpdateGpuCardCmd;
 import org.apache.cloudstack.api.command.admin.gpu.UpdateGpuDeviceCmd;
 import org.apache.cloudstack.api.command.admin.gpu.UpdateVgpuProfileCmd;
+import org.apache.cloudstack.api.command.user.gpu.GetVirtualMachineGpuUsageCmd;
 import org.apache.cloudstack.api.command.user.gpu.ListGpuCardsCmd;
 import org.apache.cloudstack.api.command.user.gpu.ListGpuDevicesCmd;
 import org.apache.cloudstack.api.command.user.gpu.ListVgpuProfilesCmd;
@@ -71,20 +80,38 @@ import org.apache.cloudstack.api.response.GpuCardResponse;
 import org.apache.cloudstack.api.response.GpuDeviceResponse;
 import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.VgpuProfileResponse;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.commons.collections.CollectionUtils;
-import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetGPUStatsAnswer;
+import com.cloud.agent.api.GetGPUStatsCommand;
+import com.cloud.agent.api.GpuPartitionAnswer;
+import com.cloud.agent.api.GpuPartitionCommand;
+import com.cloud.agent.manager.Commands;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.apache.cloudstack.api.command.admin.gpu.GetHostGpuCapabilitiesCmd;
+import org.apache.cloudstack.api.command.admin.gpu.GetHostGpuUsageCmd;
+import org.apache.cloudstack.api.command.admin.gpu.ManageHostGpuPartitionCmd;
+
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -116,6 +143,12 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     @Inject
     private ResourceManager resourceManager;
 
+    @Inject
+    private AgentManager agentManager;
+
+    @Inject
+    private AccountManager accountManager;
+
     @Override
     public boolean configure(String name, java.util.Map<String, Object> params) throws ConfigurationException {
         logger.info("Configuring GpuServiceImpl: {}", name);
@@ -144,10 +177,371 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         cmdList.add(ManageGpuDeviceCmd.class);
         cmdList.add(DiscoverGpuDevicesCmd.class);
         cmdList.add(CreateGpuDeviceCmd.class);
+        cmdList.add(GetHostGpuCapabilitiesCmd.class);
+        cmdList.add(GetHostGpuUsageCmd.class);
+        cmdList.add(GetVirtualMachineGpuUsageCmd.class);
+        cmdList.add(ManageHostGpuPartitionCmd.class);
         cmdList.add(UpdateGpuDeviceCmd.class);
         cmdList.add(DeleteGpuDeviceCmd.class);
 
         return cmdList;
+    }
+
+    @Override
+    public String getHostGpuCapabilities(long id) {
+        return runHostGpuCommand(requireGpuHost(id), "inspect", List.of());
+    }
+
+    private final HostGpuUsageCache gpuUsage = new HostGpuUsageCache(Clock.systemUTC());
+
+    @Override
+    public String getHostGpuUsage(long hostId) {
+        HostVO host = requireGpuHost(hostId);
+        return gpuUsage.read(hostId, () -> usageInventory(hostId),
+                () -> JsonParser.parseString(runHostGpuCommand(host, "usage", List.of())).getAsJsonObject()).toString();
+    }
+
+    private final HostGpuUsageCache vmGpuUsage = new HostGpuUsageCache(Clock.systemUTC(), true);
+
+    private UserVmVO requireGpuVm(long id) {
+        UserVmVO vm = userVmManager.getVirtualMachine(id);
+        if (vm == null || vm.getRemoved() != null || vm.getState() == VirtualMachine.State.Expunging) {
+            throw new InvalidParameterValueException("User VM not found");
+        }
+        accountManager.checkAccess(CallContext.current().getCallingAccount(), AccessType.ListEntry, true, vm);
+        return vm;
+    }
+
+    @Override
+    public String getVirtualMachineGpuUsage(long vmId, boolean includeUsage) {
+        UserVmVO vm = requireGpuVm(vmId);
+        List<GpuDeviceVO> devices = gpuDeviceDao.listByVmId(vmId);
+        Long hostId = vm.getHostId();
+        HostVO host = hostId == null ? null : hostDao.findById(hostId);
+        if (devices.isEmpty() || vm.getState() != VirtualMachine.State.Running || host == null ||
+                vm.getHypervisorType() != Hypervisor.HypervisorType.KVM || host.getStatus() != Status.Up) {
+            vmGpuUsage.invalidate(vmId);
+            return projectVmGpuUsage(vm, devices, null, null, "pending").toString();
+        }
+
+        List<String> arguments = List.of(vm.getInstanceName(), vm.getUuid());
+        JsonObject attached = vmGpuAttachments(host, arguments);
+        if (attached == null) {
+            vmGpuUsage.invalidate(vmId);
+            return projectVmGpuUsage(vm, devices, null, null, "failed").toString();
+        }
+
+        Set<String> addresses = attachmentAddresses(attached);
+        String generation = attached.get("generation").getAsString();
+        String owner = hostId + ":" + generation;
+        List<String> query = new ArrayList<>(arguments);
+        query.add(generation);
+        List<HostGpuUsageCache.Device> candidates = vmUsageInventory(hostId, vmId, owner, addresses);
+        query.addAll(candidates.stream().map(HostGpuUsageCache.Device::address).distinct().collect(Collectors.toList()));
+        JsonObject readings = includeUsage && !candidates.isEmpty() ? vmGpuUsage.read(vmId, () -> vmUsageInventory(hostId, vmId, owner, addresses),
+                () -> JsonParser.parseString(runHostGpuCommand(host, "vm-gpu-usage", query)).getAsJsonObject()) : null;
+        JsonObject rechecked = vmGpuAttachments(host, arguments);
+        UserVmVO current = requireGpuVm(vmId);
+        List<GpuDeviceVO> currentDevices = gpuDeviceDao.listByVmId(vmId);
+        if (!attached.equals(rechecked) || current.getState() != VirtualMachine.State.Running ||
+                !java.util.Objects.equals(hostId, current.getHostId()) || vm.getUpdated() != current.getUpdated() ||
+                !candidates.equals(vmUsageInventory(hostId, vmId, owner, addresses))) {
+            vmGpuUsage.invalidate(vmId);
+            return projectVmGpuUsage(current, currentDevices, null, null, "pending").toString();
+        }
+        return projectVmGpuUsage(current, currentDevices, addresses, readings, "pending").toString();
+    }
+
+    private JsonObject vmGpuAttachments(HostVO host, List<String> arguments) {
+        try {
+            JsonObject result = JsonParser.parseString(runHostGpuCommand(host, "vm-gpu-attachments", arguments)).getAsJsonObject();
+            if (StringUtils.isBlank(result.get("generation").getAsString()) || !result.get("addresses").isJsonArray()) {
+                return null;
+            }
+            return result;
+        } catch (RuntimeException error) {
+            logger.debug("Could not verify GPU attachments for host {}", host.getId(), error);
+            return null;
+        }
+    }
+
+    private Set<String> attachmentAddresses(JsonObject attached) {
+        Set<String> addresses = new HashSet<>();
+        attached.getAsJsonArray("addresses").forEach(value -> addresses.add(value.getAsString()));
+        return addresses;
+    }
+
+    private boolean isVirtualGpuDevice(GpuDeviceVO device) {
+        return device.getParentGpuDeviceId() != null || device.getType() == GpuDevice.DeviceType.MDEV;
+    }
+
+    private List<HostGpuUsageCache.Device> vmUsageInventory(long hostId, long vmId, String owner, Set<String> addresses) {
+        return gpuDeviceDao.listByHostAndVm(hostId, vmId).stream()
+                .filter(device -> device.getState() == GpuDevice.State.Allocated &&
+                        addresses.contains(gpuAddressKey(device.getBusAddress())))
+                .sorted(Comparator.comparing(GpuDeviceVO::getUuid))
+                .map(device -> new HostGpuUsageCache.Device(device.getUuid(), gpuAddressKey(device.getBusAddress()),
+                        isVirtualGpuDevice(device), vmId, true, true, owner))
+                .collect(Collectors.toList());
+    }
+
+    private JsonObject projectVmGpuUsage(UserVmVO vm, List<GpuDeviceVO> devices, Set<String> attached, JsonObject readings, String unverifiedStatus) {
+        JsonObject response = new JsonObject();
+        response.addProperty("vmState", vm.getState().toString());
+        response.addProperty("intervalSeconds", HostGpuUsageCache.POLL_SECONDS);
+        JsonObject entries = new JsonObject();
+        JsonObject measured = readings == null ? new JsonObject() : readings.getAsJsonObject("devices");
+        for (GpuDeviceVO device : devices) {
+            JsonObject reading = new JsonObject();
+            String connection;
+            String status;
+            if (device.getState() == GpuDevice.State.Error) {
+                connection = "unavailable";
+                status = "unavailable";
+            } else if (vm.getState() == VirtualMachine.State.Stopped) {
+                connection = "reserved";
+                status = "inactive";
+            } else if (vm.getHypervisorType() != Hypervisor.HypervisorType.KVM) {
+                connection = "checking";
+                status = "unsupported";
+            } else if (attached != null && java.util.Objects.equals(vm.getHostId(), device.getHostId()) &&
+                    device.getState() == GpuDevice.State.Allocated && attached.contains(gpuAddressKey(device.getBusAddress()))) {
+                connection = "connected";
+                if (measured.has(device.getUuid())) {
+                    reading = measured.getAsJsonObject(device.getUuid()).deepCopy();
+                }
+                status = reading.has("status") ? reading.get("status").getAsString() : "pending";
+            } else {
+                connection = "checking";
+                status = unverifiedStatus;
+            }
+            reading.addProperty("status", status);
+            reading.addProperty("connection", connection);
+            reading.addProperty("mode", isVirtualGpuDevice(device) ? "vgpu" : "passthrough");
+            JsonObject metrics = reading.getAsJsonObject("metrics");
+            if (metrics != null) {
+                metrics.remove("powerWatts");
+                metrics.remove("temperatureCelsius");
+            }
+            entries.add(device.getUuid(), reading);
+        }
+        response.add("devices", entries);
+        return response;
+    }
+
+    private List<HostGpuUsageCache.Device> usageInventory(long hostId) {
+        Map<Long, VMInstanceVO> instances = new HashMap<>();
+        List<HostGpuUsageCache.Device> devices = new ArrayList<>();
+        for (GpuDeviceVO device : gpuDeviceDao.listByHostId(hostId)) {
+            boolean virtual = isVirtualGpuDevice(device);
+            Long vmId = device.getVmId();
+            VMInstanceVO vm = virtual && vmId != null ? instances.computeIfAbsent(vmId, vmInstanceDao::findById) : null;
+            boolean active = vm != null && vm.getHostId() != null && vm.getHostId() == hostId &&
+                    vm.getState() == VirtualMachine.State.Running;
+            devices.add(new HostGpuUsageCache.Device(device.getUuid(), gpuAddressKey(device.getBusAddress()),
+                    virtual, vmId, active, device.getState() != GpuDevice.State.Error));
+        }
+        return devices;
+    }
+
+    @Override
+    public void manageHostGpuPartition(long hostId, String operation, String busAddress, String type, String profile,
+            Integer count, String requestId, boolean persistent, Long deviceId) {
+        HostVO host = requireGpuHost(hostId);
+        String eventType = ManageHostGpuPartitionCmd.eventType(operation);
+        String target = "GPU partition " + operation + " on host " + host.getUuid();
+        if (isGpuPciAddress(busAddress)) {
+            target += ", PF " + busAddress;
+        } else if (deviceId != null) {
+            target += ", device ID " + deviceId;
+        }
+        String details = target + " failed";
+        String level = EventVO.LEVEL_ERROR;
+        try {
+            if ("remove".equals(operation)) {
+                details = target + ", removed " + removeHostGpuPartition(host, deviceId);
+            } else if ("create".equals(operation)) {
+                details = target + ", created " + String.join(", ",
+                        createHostGpuPartitions(host, busAddress, type, profile, count, requestId, persistent));
+            } else if ("prepare".equals(operation)) {
+                if (!isGpuPciAddress(busAddress)) {
+                    throw new InvalidParameterValueException("A physical GPU PCI address is required");
+                }
+                runHostGpuCommand(host, "enable-sriov", List.of(busAddress));
+                refreshHostGpuInventory(host);
+                details = target + ", prepared successfully";
+            } else if (List.of("boot-enable", "boot-disable", "boot-adopt", "boot-retry")
+                    .contains(StringUtils.defaultString(operation))) {
+                configureGpuBoot(host, operation.substring("boot-".length()), busAddress);
+                details = target + ", boot configuration updated";
+            } else {
+                throw new InvalidParameterValueException("Unsupported GPU partition operation");
+            }
+            level = EventVO.LEVEL_INFO;
+        } catch (RuntimeException error) {
+            details += ": " + error.getMessage();
+            throw error;
+        } finally {
+            CallContext context = CallContext.current();
+            ActionEventUtils.onCompletedActionEvent(context.getCallingUserId(), context.getCallingAccountId(), level,
+                    eventType, StringUtils.abbreviate(details, 1024), hostId, ApiCommandResourceType.Host.toString(),
+                    context.getStartEventId());
+        }
+    }
+
+    private void configureGpuBoot(HostVO host, String operation, String busAddress) {
+        if (List.of("enable", "disable").contains(operation)) {
+            if (!isGpuPciAddress(busAddress)) {
+                throw new InvalidParameterValueException("A physical GPU PCI address is required");
+            }
+            if ("enable".equals(operation)) {
+                checkGpuBootReservation(host, busAddress);
+            }
+            runHostGpuCommand(host, "boot-policy", List.of(operation, gpuAddressKey(busAddress)));
+        } else {
+            runHostGpuCommand(host, "boot-policy", List.of(operation));
+        }
+    }
+
+    private void checkGpuBootReservation(HostVO host, String address) {
+        if (gpuDeviceDao.listByHostId(host.getId()).stream()
+                .anyMatch(device -> device.getParentGpuDeviceId() == null &&
+                        gpuAddressKey(address).equals(gpuAddressKey(device.getBusAddress())) &&
+                        (device.getVmId() != null || device.getState() == GpuDevice.State.Allocated))) {
+            throw new InvalidParameterValueException("The physical GPU is reserved for PCI passthrough");
+        }
+    }
+
+    private void reconcileGpuBoot(HostVO host) {
+        if (host.getHypervisorType() != Hypervisor.HypervisorType.KVM ||
+                host.getResourceState() != ResourceState.Enabled) {
+            return;
+        }
+        try {
+            agentManager.send(host.getId(), new Commands(new GpuPartitionCommand("boot-policy", List.of("reconcile"))), null);
+        } catch (AgentUnavailableException error) {
+            logger.debug("Could not schedule boot-time GPU configuration for host {}", host.getId(), error);
+        }
+    }
+
+    private HostVO requireGpuHost(long hostId) {
+        HostVO host = hostDao.findById(hostId);
+        if (host == null || host.getHypervisorType() != com.cloud.hypervisor.Hypervisor.HypervisorType.KVM ||
+                !Status.Up.equals(host.getStatus()) || !com.cloud.resource.ResourceState.Enabled.equals(host.getResourceState())) {
+            throw new InvalidParameterValueException("An enabled KVM host in Up state is required");
+        }
+        return host;
+    }
+
+    private String runHostGpuCommand(HostVO host, String operation, List<String> arguments) {
+        Answer answer = agentManager.easySend(host.getId(), new GpuPartitionCommand(operation, arguments));
+        if (!(answer instanceof GpuPartitionAnswer) || !answer.getResult()) {
+            String details = answer == null ? "host did not reply" : answer.getDetails();
+            throw new CloudRuntimeException("Host GPU operation failed: " + details);
+        }
+        String result = ((GpuPartitionAnswer) answer).getOutput();
+        if (StringUtils.isBlank(result)) {
+            throw new CloudRuntimeException("Host GPU operation returned no result");
+        }
+        return result;
+    }
+
+    private boolean isGpuPciAddress(String address) {
+        return StringUtils.defaultString(address).matches("(?i)([0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]");
+    }
+
+    private List<String> createHostGpuPartitions(HostVO host, String busAddress, String type, String profile,
+            Integer count, String requestId, boolean persistent) {
+        if (!isGpuPciAddress(busAddress) ||
+                !List.of("mdev", "vendor-vfio").contains(StringUtils.defaultString(type)) ||
+                !StringUtils.defaultString(profile).matches("[A-Za-z0-9_-]+") || count == null || count < 1 ||
+                StringUtils.isBlank(requestId)) {
+            throw new InvalidParameterValueException("Parent PCI address, host profile, device count and request ID are required");
+        }
+
+        String id;
+        try {
+            id = java.util.UUID.fromString(requestId).toString();
+        } catch (IllegalArgumentException error) {
+            throw new InvalidParameterValueException("Request ID must be a UUID");
+        }
+
+        if (persistent) {
+            checkGpuBootReservation(host, busAddress);
+        }
+        List<String> arguments = new ArrayList<>(List.of(busAddress, type, profile, count.toString(), id));
+        if (persistent) {
+            arguments.add("--persistent");
+        }
+        JsonArray result = JsonParser.parseString(runHostGpuCommand(host, "create-partitions", arguments)).getAsJsonArray();
+        if (result.size() != count) {
+            throw new CloudRuntimeException("The host returned an incomplete GPU partition operation");
+        }
+        refreshHostGpuInventory(host);
+        List<String> identifiers = new ArrayList<>();
+        for (JsonElement item : result) {
+            String identifier = item.getAsJsonObject().get("identifier").getAsString();
+            identifiers.add(identifier);
+            GpuDeviceVO record = gpuDeviceDao.findByHostIdAndBusAddress(host.getId(), identifier);
+            if (record == null && identifier.startsWith("0000:")) {
+                record = gpuDeviceDao.findByHostIdAndBusAddress(host.getId(), identifier.substring(5));
+            }
+            if (record == null) {
+                throw new CloudRuntimeException("The created GPU partition is not yet present in the inventory");
+            }
+        }
+        return identifiers;
+    }
+
+    private String removeHostGpuPartition(HostVO host, Long deviceId) {
+        if (deviceId == null) {
+            throw new InvalidParameterValueException("A GPU device is required");
+        }
+        GpuDeviceVO candidate = gpuDeviceDao.findById(deviceId);
+        if (candidate == null || candidate.getHostId() != host.getId() ||
+                candidate.getVmId() != null || candidate.getState() != GpuDevice.State.Free) {
+            throw new InvalidParameterValueException("Only an unused GPU partition on this host can be removed");
+        }
+        final String identifier = candidate.getType() == GpuDevice.DeviceType.PCI && candidate.getBusAddress().length() == 7
+                ? "0000:" + candidate.getBusAddress() : candidate.getBusAddress();
+        JsonArray owned = JsonParser.parseString(getHostGpuCapabilities(host.getId())).getAsJsonObject()
+                .getAsJsonArray("managed_partitions");
+        boolean managed = false;
+        for (JsonElement partition : owned) {
+            if (identifier.equals(partition.getAsJsonObject().get("identifier").getAsString())) {
+                managed = true;
+                break;
+            }
+        }
+        if (!managed) {
+            throw new InvalidParameterValueException("This GPU partition is not owned by Mold");
+        }
+
+        Transaction.execute(new TransactionCallback<GpuDeviceVO>() {
+            @Override
+            public GpuDeviceVO doInTransaction(TransactionStatus status) {
+                GpuDeviceVO device = gpuDeviceDao.lockRow(deviceId, true);
+                if (device == null || device.getHostId() != host.getId() ||
+                        device.getVmId() != null || device.getState() != GpuDevice.State.Free) {
+                    throw new InvalidParameterValueException("Only an unused GPU partition on this host can be removed");
+                }
+                device.setManagedState(GpuDevice.ManagedState.Unmanaged);
+                gpuDeviceDao.update(deviceId, device);
+                return device;
+            }
+        });
+        runHostGpuCommand(host, "remove-partition", List.of(identifier));
+        gpuDeviceDao.remove(deviceId);
+        refreshHostGpuInventory(host);
+        return identifier;
+    }
+
+    private void refreshHostGpuInventory(HostVO host) {
+        HashMap<String, HashMap<String, VgpuTypesInfo>> details = resourceManager.getGPUStatistics(host);
+        if (details == null) {
+            throw new CloudRuntimeException("Host GPU inventory refresh did not complete");
+        }
+        resourceManager.updateGPUDetails(host.getId(), details);
     }
 
     @Override
@@ -157,7 +551,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[]{GpuDetachOnStop};
+        return new ConfigKey<?>[]{GpuDetachOnStop, KvmVgpuLiveMigration};
     }
 
     @Override
@@ -632,6 +1026,12 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         }
         String keyword = cmd.getKeyword();
         Long vmId = cmd.getVmId();
+        if (!(cmd instanceof ListGpuDevicesCmdByAdmin)) {
+            if (vmId == null) {
+                throw new InvalidParameterValueException("A virtual machine ID is required");
+            }
+            requireGpuVm(vmId);
+        }
 
         Pair<List<GpuDeviceVO>, Integer> gpuDevicesAndCount = gpuDeviceDao.searchAndCountGpuDevices(id, keyword, hostId,
                 vmId, gpuCardId, vgpuProfileId, cmd.getStartIndex(), cmd.getPageSizeVal());
@@ -680,7 +1080,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     }
 
     protected void checkAndUpdateParentGpuDeviceState(GpuDeviceVO parentDevice) {
-        if (parentDevice != null) {
+        if (parentDevice != null && GpuDevice.DeviceType.VGPUOnly.equals(parentDevice.getType())) {
             List<GpuDeviceVO> childDevices = gpuDeviceDao.listByParentGpuDeviceId(parentDevice.getId());
             GpuDevice.State finalState = GpuDevice.State.Free;
             for (GpuDeviceVO childDevice : childDevices) {
@@ -734,16 +1134,210 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
             throw new InvalidParameterValueException(String.format("Host [%s] is not in Up status", host));
         }
 
-        // Get GPU stats on the host and update GPU details
-        // getGPUStatistics() fetches the stats
-        HashMap<String, HashMap<String, VgpuTypesInfo>> groupDetails = resourceManager.getGPUStatistics(host);
-        if (!MapUtils.isEmpty(groupDetails)) {
-            resourceManager.updateGPUDetails(host.getId(), groupDetails);
+        if (cmd.isPreview() || cmd.hasSelectedAddresses()) {
+            if (cmd.isPreview() && cmd.hasSelectedAddresses()) {
+                throw new InvalidParameterValueException("A discovery preview cannot register devices");
+            }
+            requireGpuHost(hostId);
+            if (cmd.isPreview()) {
+                return previewGpuRegistration(host, readGpuSnapshot(host));
+            }
+            return registerGpuSelection(cmd, host);
         }
+
+        // Reconcile the full snapshot for the existing discovery operation.
+        HashMap<String, HashMap<String, VgpuTypesInfo>> groupDetails = resourceManager.getGPUStatistics(host);
+        if (groupDetails == null) {
+            throw new CloudRuntimeException("GPU discovery did not complete on host " + host.getName() + "; inventory was preserved");
+        }
+        resourceManager.updateGPUDetails(host.getId(), groupDetails);
+        reconcileGpuBoot(host);
 
         // Return the list of GPU devices for the host
         List<GpuDeviceVO> gpuDevices = gpuDeviceDao.listByHostId(hostId);
         return getGpuDeviceResponseListResponse(cmd, gpuDevices, gpuDevices.size());
+    }
+
+    private List<VgpuTypesInfo> readGpuSnapshot(HostVO host) {
+        Answer answer = agentManager.easySend(host.getId(), new GetGPUStatsCommand(host.getGuid(), host.getName()));
+        if (!(answer instanceof GetGPUStatsAnswer) || !answer.getResult() || ((GetGPUStatsAnswer) answer).getGpuDevices() == null) {
+            throw new CloudRuntimeException("GPU discovery did not complete on host " + host.getName() + "; inventory was preserved");
+        }
+        return ((GetGPUStatsAnswer) answer).getGpuDevices();
+    }
+
+    private String gpuAddressKey(String address) {
+        String key = StringUtils.lowerCase(address, Locale.ROOT);
+        return key != null && key.matches("[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]") ? "0000:" + key : key;
+    }
+
+    private Map<String, GpuDeviceVO> indexedGpuInventory(long hostId) {
+        Map<String, GpuDeviceVO> records = new LinkedHashMap<>();
+        for (GpuDeviceVO device : gpuDeviceDao.listByHostId(hostId)) {
+            records.put(gpuAddressKey(device.getBusAddress()), device);
+        }
+        return records;
+    }
+
+    private boolean isExternalGpuDomain(VgpuTypesInfo device) {
+        return StringUtils.isNotBlank(device.getVmName()) && vmInstanceDao.findVMByInstanceName(device.getVmName()) == null;
+    }
+
+    private ListResponse<GpuDeviceResponse> previewGpuRegistration(HostVO host, List<VgpuTypesInfo> snapshot) {
+        Map<String, GpuDeviceVO> inventory = indexedGpuInventory(host.getId());
+        Map<Long, String> addresses = new HashMap<>();
+        inventory.values().forEach(device -> addresses.put(device.getId(), device.getBusAddress()));
+        List<GpuDeviceResponse> devices = new ArrayList<>();
+        for (VgpuTypesInfo detected : snapshot) {
+            GpuDeviceVO record = inventory.remove(gpuAddressKey(detected.getBusAddress()));
+            GpuDeviceResponse response = record == null ? new GpuDeviceResponse() :
+                    createGpuDeviceResponse(record, ResponseObject.ResponseView.Full);
+            response.setBussAddress(detected.getBusAddress());
+            response.setHostId(host.getUuid());
+            response.setGpuCardName(detected.getGroupName());
+            response.setVgpuProfileName(detected.getModelName());
+            response.setParentBusAddress(detected.getParentBusAddress());
+            response.setHostDomain(detected.getVmName());
+            response.setRegistrationStatus(isExternalGpuDomain(detected) ? "external-domain" :
+                    record == null ? "discovered" : "registered");
+            devices.add(response);
+        }
+        for (GpuDeviceVO missing : inventory.values()) {
+            GpuDeviceResponse response = createGpuDeviceResponse(missing, ResponseObject.ResponseView.Full);
+            response.setRegistrationStatus("missing");
+            response.setParentBusAddress(addresses.get(missing.getParentGpuDeviceId()));
+            devices.add(response);
+        }
+        ListResponse<GpuDeviceResponse> response = new ListResponse<>();
+        response.setResponses(devices);
+        return response;
+    }
+
+    private ListResponse<GpuDeviceResponse> registerGpuSelection(DiscoverGpuDevicesCmd cmd, HostVO host) {
+        if (cmd.getAddresses().isEmpty() || cmd.getAddresses().size() > 500) {
+            throw new InvalidParameterValueException("Select between 1 and 500 GPU devices");
+        }
+        Set<String> selection = cmd.getAddresses().stream().map(this::gpuAddressKey).collect(Collectors.toSet());
+        GlobalLock lock = GlobalLock.getInternLock("add-gpu-devices-to-host-" + host.getId());
+        try {
+            if (!lock.lock(30)) {
+                throw new CloudRuntimeException("Another GPU inventory operation is in progress");
+            }
+            try {
+                Map<String, GpuDeviceVO> inventory = indexedGpuInventory(host.getId());
+                Map<String, VgpuTypesInfo> discovered = new LinkedHashMap<>();
+                for (VgpuTypesInfo device : readGpuSnapshot(host)) {
+                    discovered.put(gpuAddressKey(device.getBusAddress()), device);
+                }
+                if (!discovered.keySet().containsAll(selection)) {
+                    throw new InvalidParameterValueException("A selected device is no longer present on the host");
+                }
+                List<VgpuTypesInfo> pending = discovered.entrySet().stream()
+                        .filter(entry -> selection.contains(entry.getKey()) && !inventory.containsKey(entry.getKey()))
+                        .map(Map.Entry::getValue).collect(Collectors.toList());
+                pending.sort(Comparator.comparing(device -> device.getParentBusAddress() != null));
+                for (VgpuTypesInfo device : pending) {
+                    if (isExternalGpuDomain(device)) {
+                        throw new InvalidParameterValueException("A selected device is referenced by a domain outside Mold");
+                    }
+                    String parent = gpuAddressKey(device.getParentBusAddress());
+                    if (parent != null && !inventory.containsKey(parent) && !selection.contains(parent)) {
+                        throw new InvalidParameterValueException("Select the parent GPU for " + device.getBusAddress());
+                    }
+                    if (parent != null && inventory.containsKey(parent)) {
+                        device.setParentBusAddress(inventory.get(parent).getBusAddress());
+                    }
+                }
+                if (!pending.isEmpty()) {
+                    Transaction.execute(new TransactionCallbackNoReturn() {
+                        @Override
+                        public void doInTransactionWithoutResult(TransactionStatus status) {
+                            Map<String, GpuCardVO> cards = new HashMap<>();
+                            Map<String, VgpuProfileVO> profiles = new HashMap<>();
+                            for (VgpuTypesInfo device : pending) {
+                                GpuCardVO card = getGpuCardAndUpdateMap(device, cards, profiles);
+                                VgpuProfileVO profile = getVgpuProfileAndUpdateMap(device, card, profiles);
+                                createAndAddGpuDeviceToHost(device, host, card, profile);
+                            }
+                        }
+                    });
+                    resourceManager.updateGPUDetails(host.getId(), getGpuGroupDetailsFromGpuDevicesOnHost(host.getId()));
+                    reconcileGpuBoot(host);
+                }
+                List<GpuDeviceVO> registered = indexedGpuInventory(host.getId()).entrySet().stream()
+                        .filter(entry -> selection.contains(entry.getKey())).map(Map.Entry::getValue).collect(Collectors.toList());
+                return getGpuDeviceResponseListResponse(cmd, registered, registered.size());
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
+    @Override
+    public List<String> listSourceGpuMigrationAddresses(long vmId, long sourceHostId) {
+        return gpuDeviceDao.listByHostAndVm(sourceHostId, vmId).stream()
+                .map(GpuDeviceVO::getBusAddress).sorted().collect(Collectors.toList());
+    }
+
+    @Override
+    public String getLiveGpuMigrationBlocker(VirtualMachine vm, Host source, Host destination, boolean targetReserved) {
+        ServiceOfferingVO offering = serviceOfferingDao.findById(vm.getServiceOfferingId());
+        if (vm.getHypervisorType() != Hypervisor.HypervisorType.KVM || offering == null || offering.getVgpuProfileId() == null) {
+            return null;
+        }
+        if (source == null || destination == null || source.getClusterId() == null ||
+                !source.getClusterId().equals(destination.getClusterId()) || !KvmVgpuLiveMigration.valueIn(source.getClusterId())) {
+            return "Live vGPU migration requires a verified KVM cluster with GPU live migration enabled. Use cold migration when unavailable.";
+        }
+        if (source.getStatus() != Status.Up || destination.getStatus() != Status.Up ||
+                source.getResourceState() != ResourceState.Enabled || destination.getResourceState() != ResourceState.Enabled ||
+                destination.getHypervisorType() != Hypervisor.HypervisorType.KVM) {
+            return "Live vGPU migration requires enabled KVM hosts in Up state.";
+        }
+        List<GpuDeviceVO> assigned = gpuDeviceDao.listByHostAndVm(source.getId(), vm.getId());
+        Integer count = offering.getGpuCount();
+        if (count == null || count <= 0 || assigned.size() != count ||
+                assigned.stream().anyMatch(device -> device.getState() != GpuDevice.State.Allocated ||
+                        device.getType() != GpuDevice.DeviceType.MDEV || device.getVgpuProfileId() != offering.getVgpuProfileId())) {
+            return "Live migration is unavailable for this GPU attachment. Use cold migration.";
+        }
+        List<GpuDeviceVO> targets = targetReserved ?
+                gpuDeviceDao.listByHostAndVm(destination.getId(), vm.getId()) :
+                gpuDeviceDao.listDevicesForAllocation(destination.getId(), offering.getVgpuProfileId());
+        if (targets.size() < count || (targetReserved && targets.size() != count) ||
+                targets.stream().anyMatch(device -> device.getType() != GpuDevice.DeviceType.MDEV ||
+                        device.getState() != (targetReserved ? GpuDevice.State.Allocated : GpuDevice.State.Free) ||
+                        device.getVgpuProfileId() != offering.getVgpuProfileId())) {
+            return "The destination does not have enough compatible mediated GPU devices.";
+        }
+        try {
+            Set<JsonElement> sourceFingerprints = gpuMigrationFingerprints(source.getId(), assigned);
+            Set<JsonElement> destinationFingerprints = gpuMigrationFingerprints(destination.getId(), targets);
+            if (sourceFingerprints.size() != 1 || !sourceFingerprints.equals(destinationFingerprints)) {
+                return "GPU hardware, profile, ECC, topology, driver or KVM stack differs between the source and destination.";
+            }
+        } catch (RuntimeException error) {
+            logger.warn("Unable to verify live GPU migration from {} to {}: {}", source.getId(), destination.getId(), error.getMessage());
+            return "Live migration compatibility could not be verified on both GPU hosts. Use cold migration.";
+        }
+        return null;
+    }
+
+    private Set<JsonElement> gpuMigrationFingerprints(long hostId, List<GpuDeviceVO> devices) {
+        List<String> addresses = devices.stream().map(GpuDeviceVO::getBusAddress).collect(Collectors.toList());
+        JsonObject fingerprints = JsonParser.parseString(runHostGpuCommand(requireGpuHost(hostId),
+                "migration-fingerprint", addresses)).getAsJsonObject();
+        Set<JsonElement> result = new HashSet<>();
+        for (String address : addresses) {
+            JsonElement fingerprint = fingerprints.get(StringUtils.lowerCase(address, Locale.ROOT));
+            if (fingerprint == null || !fingerprint.isJsonObject() || fingerprint.getAsJsonObject().entrySet().isEmpty()) {
+                throw new CloudRuntimeException("Incomplete host GPU migration fingerprint");
+            }
+            result.add(fingerprint);
+        }
+        return result;
     }
 
     @Override
@@ -786,7 +1380,12 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
 
                 ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(vm.getServiceOfferingId());
                 List<VgpuTypesInfo> vgpuInfoList = new ArrayList<>();
-                for (GpuDeviceVO gpuDevice : finalGpuDevices) {
+                for (GpuDeviceVO selectedDevice : finalGpuDevices) {
+                    GpuDeviceVO gpuDevice = gpuDeviceDao.lockRow(selectedDevice.getId(), true);
+                    if (gpuDevice == null || gpuDevice.getState() != GpuDevice.State.Free ||
+                            gpuDevice.getManagedState() != GpuDevice.ManagedState.Managed) {
+                        throw new CloudRuntimeException("GPU device is no longer available for allocation");
+                    }
                     gpuDevice.setState(GpuDevice.State.Allocated);
                     gpuDevice.setVmId(vm.getId());
                     gpuDeviceDao.persist(gpuDevice);
@@ -865,18 +1464,12 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     @Override
     @DB
     public void addGpuDevicesToHost(final Host host, final List<VgpuTypesInfo> newGpuDevicesInfo) {
-        List<GpuDeviceVO> existingGpuDevices = gpuDeviceDao.listByHostId(host.getId());
-        Map<String, GpuDeviceVO> existingGpuDevicesMap = new HashMap<>();
-        Map<String, GpuDeviceVO> gpuDevicesToDisableMap = new HashMap<>();
-        for (final GpuDeviceVO device : existingGpuDevices) {
-            existingGpuDevicesMap.put(device.getBusAddress(), device);
-            gpuDevicesToDisableMap.put(device.getBusAddress(), device);
-        }
-
         GlobalLock lock = GlobalLock.getInternLock("add-gpu-devices-to-host-" + host.getId());
         try {
             if (lock.lock(30)) {
                 try {
+                    Map<String, GpuDeviceVO> existingGpuDevicesMap = indexedGpuInventory(host.getId());
+                    Map<String, GpuDeviceVO> gpuDevicesToDisableMap = new HashMap<>(existingGpuDevicesMap);
                     Map<String, GpuCardVO> cardMap = new HashMap<>();
                     Map<String, VgpuProfileVO> vgpuProfileMap = new HashMap<>();
 
@@ -884,7 +1477,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                         GpuCardVO card = getGpuCardAndUpdateMap(deviceInfo, cardMap, vgpuProfileMap);
                         VgpuProfileVO vgpuProfile = getVgpuProfileAndUpdateMap(deviceInfo, card, vgpuProfileMap);
 
-                        GpuDeviceVO existingDevice = existingGpuDevicesMap.get(deviceInfo.getBusAddress());
+                        GpuDeviceVO existingDevice = existingGpuDevicesMap.get(gpuAddressKey(deviceInfo.getBusAddress()));
                         if (existingDevice == null) {
                             createAndAddGpuDeviceToHost(deviceInfo, host, card, vgpuProfile);
                         } else {
@@ -907,11 +1500,11 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                             if (existingDevice.getPciRoot() == null) {
                                 existingDevice.setPciRoot(deviceInfo.getPciRoot());
                             }
-                            setStateAndVmName(deviceInfo, existingDevice, parentGpuDevice);
+                            setStateAndVmName(deviceInfo, existingDevice);
                             gpuDeviceDao.update(existingDevice.getId(), existingDevice);
                             checkAndUpdateParentGpuDeviceState(existingDevice.getParentGpuDeviceId());
                         }
-                        gpuDevicesToDisableMap.remove(deviceInfo.getBusAddress());
+                        gpuDevicesToDisableMap.remove(gpuAddressKey(deviceInfo.getBusAddress()));
                     }
 
                     // Disable the devices that are not in the new list
@@ -1038,7 +1631,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         gpuDevice.setType(deviceInfo.getDeviceType());
         gpuDevice.setBusAddress(deviceInfo.getBusAddress());
         gpuDevice.setCardId(card.getId());
-        setStateAndVmName(deviceInfo, gpuDevice, parentGpuDevice);
+        setStateAndVmName(deviceInfo, gpuDevice);
         if (!deviceInfo.isPassthroughEnabled()) {
             gpuDevice.setType(GpuDevice.DeviceType.VGPUOnly);
         }
@@ -1048,7 +1641,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         logger.info("Added new GPU device {} to host {}", gpuDevice, host);
     }
 
-    private void setStateAndVmName(VgpuTypesInfo deviceInfo, GpuDeviceVO device, GpuDeviceVO parentGpuDevice) {
+    private void setStateAndVmName(VgpuTypesInfo deviceInfo, GpuDeviceVO device) {
         if (StringUtils.isNotBlank(deviceInfo.getVmName())) {
             VMInstanceVO vm = vmInstanceDao.findVMByInstanceName(deviceInfo.getVmName());
             if (vm != null) {
@@ -1059,22 +1652,28 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                 logger.warn("VM with name {} not found for GPU device {}. Setting state to Error.",
                         deviceInfo.getVmName(), device);
             }
-        } else {
-            // If no VM name is provided, it's possible that the device is allocated to a stopped VM or not allocated at all.
-            if (device.getVmId() == null && !device.getState().equals(GpuDevice.State.PartiallyAllocated)) {
-                device.setState(GpuDevice.State.Free);
-            } else {
-                VMInstanceVO vm = vmInstanceDao.findById(device.getVmId());
-                if (vm != null && vm.getState().equals(VirtualMachine.State.Stopped) && !GpuDetachOnStop.valueIn(vm.getDomainId())) {
-                    device.setState(GpuDevice.State.Allocated);
-                } else {
-                    logger.warn("VM with ID {} not found for GPU device {}. Allocated to a removed VM. Setting state to Free.",
-                            device.getVmId(), device);
-                    device.setState(GpuDevice.State.Free);
-                    device.setVmId(null);
-                }
-            }
+            return;
         }
+        Long vmId = device.getVmId();
+        if (vmId == null) {
+            if (device.getState() != GpuDevice.State.PartiallyAllocated) {
+                device.setState(GpuDevice.State.Free);
+            }
+            return;
+        }
+
+        // The destination can be reserved before a domain exists on that host. Keep the
+        // reservation until the VM operation releases it, even while the VM still shows Running.
+        VMInstanceVO vm = vmInstanceDao.findById(vmId);
+        VirtualMachine.State state = vm == null ? null : vm.getState();
+        if (vm != null && state != VirtualMachine.State.Destroyed && state != VirtualMachine.State.Expunging &&
+                (state != VirtualMachine.State.Stopped || !GpuDetachOnStop.valueIn(vm.getDomainId()))) {
+            device.setState(GpuDevice.State.Allocated);
+            return;
+        }
+        logger.debug("Releasing GPU device {} for VM {} based on its lifecycle state", device, vmId);
+        device.setState(GpuDevice.State.Free);
+        device.setVmId(null);
     }
 
     private boolean updateGpuDeviceManagedState(List<Long> gpuDeviceIds, GpuDevice.ManagedState managedState) {

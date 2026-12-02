@@ -16,7 +16,12 @@
 // under the License.
 package org.apache.cloudstack.gpu;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.GetGPUStatsAnswer;
+import com.cloud.agent.api.GetGPUStatsCommand;
 import com.cloud.agent.api.VgpuTypesInfo;
+import com.cloud.hypervisor.Hypervisor;
+import com.cloud.resource.ResourceState;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.gpu.GpuCardVO;
@@ -38,6 +43,13 @@ import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmManager;
+import com.cloud.vm.UserVmVO;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
+import com.cloud.exception.PermissionDeniedException;
+import com.google.gson.JsonParser;
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
+import org.apache.cloudstack.context.CallContext;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -80,6 +92,7 @@ import java.util.Map;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -151,6 +164,9 @@ public class GpuServiceImplTest {
     private static final Long PARENT_GPU_DEVICE_ID = 2L;
     private static final Long DIFFERENT_HOST_ID = 99L;
     private static final Long DIFFERENT_CARD_ID = 99L;
+
+    @Mock
+    private AgentManager agentManager;
 
     @Mock
     private GpuCardDao gpuCardDao;
@@ -614,6 +630,46 @@ public class GpuServiceImplTest {
         gpuService.updateGpuDevice(cmd);
     }
 
+    @Mock
+    private AccountManager accountManager;
+
+    @Test
+    public void testVmGpuUsageChecksReadAccessBeforeInspectingInventory() {
+        UserVmVO vm = mock(UserVmVO.class);
+        CallContext context = mock(CallContext.class);
+        Account caller = mock(Account.class);
+        when(context.getCallingAccount()).thenReturn(caller);
+        when(userVmManager.getVirtualMachine(51L)).thenReturn(vm);
+        Mockito.doThrow(new PermissionDeniedException("not this VM")).when(accountManager)
+                .checkAccess(caller, AccessType.ListEntry, true, vm);
+        try (MockedStatic<CallContext> active = Mockito.mockStatic(CallContext.class)) {
+            active.when(CallContext::current).thenReturn(context);
+            org.junit.Assert.assertThrows(PermissionDeniedException.class, () -> gpuService.getVirtualMachineGpuUsage(51L, true));
+        }
+        verify(gpuDeviceDao, never()).listByVmId(51L);
+        Mockito.verifyNoInteractions(agentManager);
+    }
+
+    @Test
+    public void testStoppedVmGpuAssignmentReportsInactiveWithoutAnAgentQuery() {
+        UserVmVO vm = mock(UserVmVO.class);
+        GpuDeviceVO allocation = mock(GpuDeviceVO.class);
+        CallContext context = mock(CallContext.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(userVmManager.getVirtualMachine(52L)).thenReturn(vm);
+        when(gpuDeviceDao.listByVmId(52L)).thenReturn(List.of(allocation));
+        when(allocation.getUuid()).thenReturn("reserved-device");
+        try (MockedStatic<CallContext> active = Mockito.mockStatic(CallContext.class)) {
+            active.when(CallContext::current).thenReturn(context);
+            var result = JsonParser.parseString(gpuService.getVirtualMachineGpuUsage(52L, true)).getAsJsonObject();
+            var record = result.getAsJsonObject("devices").getAsJsonObject("reserved-device");
+            assertEquals("reserved", record.get("connection").getAsString());
+            assertEquals("inactive", record.get("status").getAsString());
+            assertFalse(record.has("metrics"));
+        }
+        Mockito.verifyNoInteractions(agentManager);
+    }
+
     @Test
     public void testListGpuDevices_Success() {
         ListGpuDevicesCmdByAdmin cmd = mock(ListGpuDevicesCmdByAdmin.class);
@@ -742,6 +798,49 @@ public class GpuServiceImplTest {
         verify(resourceManager).getGPUStatistics(mockHost);
     }
 
+    @Test
+    public void testGpuRegistrationPreviewDoesNotReconcileHostInventory() {
+        DiscoverGpuDevicesCmd cmd = mock(DiscoverGpuDevicesCmd.class);
+        when(cmd.getId()).thenReturn(HOST_ID);
+        when(cmd.isPreview()).thenReturn(true);
+        when(hostDao.findById(HOST_ID)).thenReturn(mockHost);
+        when(mockHost.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(mockHost.getResourceState()).thenReturn(ResourceState.Enabled);
+        when(gpuDeviceDao.listByHostId(HOST_ID)).thenReturn(List.of());
+        GetGPUStatsAnswer answer = mock(GetGPUStatsAnswer.class);
+        when(answer.getResult()).thenReturn(true);
+        VgpuTypesInfo detected = mock(VgpuTypesInfo.class);
+        when(detected.getBusAddress()).thenReturn(GPU_BUS_ADDRESS);
+        when(answer.getGpuDevices()).thenReturn(List.of(detected));
+        when(agentManager.easySend(eq(HOST_ID), any(GetGPUStatsCommand.class))).thenReturn(answer);
+
+        ListResponse<GpuDeviceResponse> response = gpuService.discoverGpuDevices(cmd);
+
+        assertEquals(GPU_BUS_ADDRESS, response.getResponses().get(0).getBussAddress());
+        verify(resourceManager, never()).getGPUStatistics(any());
+        verify(gpuDeviceDao, never()).persist(any(GpuDeviceVO.class));
+    }
+
+    @Test(expected = com.cloud.utils.exception.CloudRuntimeException.class)
+    public void testDiscoverGpuDevices_UnavailableSnapshot() {
+        DiscoverGpuDevicesCmd cmd = mock(DiscoverGpuDevicesCmd.class);
+        when(cmd.getId()).thenReturn(HOST_ID);
+        when(hostDao.findById(HOST_ID)).thenReturn(mockHost);
+        when(resourceManager.getGPUStatistics(mockHost)).thenReturn(null);
+        gpuService.discoverGpuDevices(cmd);
+    }
+
+    @Test
+    public void testPassthroughParentDoesNotInheritMissingChildError() {
+        GpuDeviceVO parent = mock(GpuDeviceVO.class);
+        when(parent.getType()).thenReturn(GpuDevice.DeviceType.PCI);
+
+        gpuService.checkAndUpdateParentGpuDeviceState(parent);
+
+        verify(gpuDeviceDao, never()).listByParentGpuDeviceId(any());
+        verify(parent, never()).setState(any());
+    }
+
     @Test(expected = InvalidParameterValueException.class)
     public void testDiscoverGpuDevices_HostNotFound() {
         DiscoverGpuDevicesCmd cmd = mock(DiscoverGpuDevicesCmd.class);
@@ -865,6 +964,50 @@ public class GpuServiceImplTest {
     }
 
     @Test
+    public void testGpuDiscoveryKeepsDestinationReservationBeforeAndDuringMigration() {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running, VirtualMachine.State.Migrating);
+        when(vmInstanceDao.findById(VM_ID)).thenReturn(vm);
+        GpuDeviceVO device = inventoryDiscoveryWithoutDomain();
+        assertEquals(VM_ID, device.getVmId());
+        assertEquals(GpuDevice.State.Allocated, device.getState());
+        device = inventoryDiscoveryWithoutDomain();
+        assertEquals(VM_ID, device.getVmId());
+        assertEquals(GpuDevice.State.Allocated, device.getState());
+    }
+
+    @Test
+    public void testGpuDiscoveryReleasesReservationOfRemovedVm() {
+        GpuDeviceVO device = inventoryDiscoveryWithoutDomain();
+        assertNull(device.getVmId());
+        assertEquals(GpuDevice.State.Free, device.getState());
+    }
+
+    private GpuDeviceVO inventoryDiscoveryWithoutDomain() {
+        VgpuTypesInfo deviceInfo = mock(VgpuTypesInfo.class);
+        when(deviceInfo.getBusAddress()).thenReturn(GPU_BUS_ADDRESS);
+        when(deviceInfo.getDeviceId()).thenReturn(GPU_DEVICE_ID);
+        when(deviceInfo.getVendorId()).thenReturn(GPU_VENDOR_ID);
+        when(deviceInfo.getModelName()).thenReturn(TEST_PROFILE_NAME);
+        when(deviceInfo.isPassthroughEnabled()).thenReturn(true);
+        when(deviceInfo.getDeviceType()).thenReturn(GpuDevice.DeviceType.MDEV);
+
+        GpuDeviceVO device = new GpuDeviceVO(GPU_CARD_ID, VGPU_PROFILE_ID, GPU_BUS_ADDRESS, HOST_ID, null, null, null);
+        device.setVmId(VM_ID);
+        device.setState(GpuDevice.State.Allocated);
+        when(gpuDeviceDao.listByHostId(HOST_ID)).thenReturn(List.of(device));
+        when(gpuCardDao.findByVendorIdAndDeviceId(GPU_VENDOR_ID, GPU_DEVICE_ID)).thenReturn(mockGpuCard);
+        when(vgpuProfileDao.findByNameAndCardId(TEST_PROFILE_NAME, GPU_CARD_ID)).thenReturn(mockVgpuProfile);
+        try (MockedStatic<GlobalLock> ignored = Mockito.mockStatic(GlobalLock.class)) {
+            GlobalLock lock = mock(GlobalLock.class);
+            when(GlobalLock.getInternLock("add-gpu-devices-to-host-" + HOST_ID)).thenReturn(lock);
+            when(lock.lock(30)).thenReturn(true);
+            gpuService.addGpuDevicesToHost(mockHost, List.of(deviceInfo));
+        }
+        return device;
+    }
+
+    @Test
     public void testAddGpuDevicesToHost_WithVmName() {
         VgpuTypesInfo deviceInfo = mock(VgpuTypesInfo.class);
         when(deviceInfo.getBusAddress()).thenReturn(GPU_BUS_ADDRESS_2);
@@ -910,6 +1053,9 @@ public class GpuServiceImplTest {
         List<GpuDeviceVO> availableDevices = List.of(mockGpuDevice);
         // Setup mocks before transaction execution
         when(gpuDeviceDao.listDevicesForAllocation(HOST_ID, VGPU_PROFILE_ID)).thenReturn(availableDevices);
+        when(gpuDeviceDao.lockRow(mockGpuDevice.getId(), true)).thenReturn(mockGpuDevice);
+        when(mockGpuDevice.getState()).thenReturn(GpuDevice.State.Free);
+        when(mockGpuDevice.getManagedState()).thenReturn(GpuDevice.ManagedState.Managed);
         when(gpuCardDao.findById(GPU_CARD_ID)).thenReturn(mockGpuCard);
         when(gpuDeviceDao.persist(any(GpuDeviceVO.class))).thenReturn(mockGpuDevice);
         when(gpuDeviceDao.listByHostId(HOST_ID)).thenReturn(availableDevices);
@@ -1264,6 +1410,7 @@ public class GpuServiceImplTest {
     public void testCheckAndUpdateParentGpuDeviceState_ValidParentId() {
         Long parentDeviceId = PARENT_GPU_DEVICE_ID;
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(parentDeviceId);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1290,6 +1437,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_NoChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.PartiallyAllocated);
 
@@ -1306,6 +1454,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_AllFreeChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.PartiallyAllocated);
 
@@ -1330,6 +1479,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_SomeAllocatedChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1361,6 +1511,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_ErrorChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1392,6 +1543,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_AllAllocatedChildDevices() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1416,6 +1568,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_NoStateChange() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 
@@ -1439,6 +1592,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_MultipleErrorStates() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.PartiallyAllocated);
 
@@ -1465,6 +1619,7 @@ public class GpuServiceImplTest {
     @Test
     public void testCheckAndUpdateParentGpuDeviceState_ErrorTakesPriority() {
         GpuDeviceVO parentDevice = mock(GpuDeviceVO.class);
+        when(parentDevice.getType()).thenReturn(GpuDevice.DeviceType.VGPUOnly);
         when(parentDevice.getId()).thenReturn(PARENT_GPU_DEVICE_ID);
         when(parentDevice.getState()).thenReturn(GpuDevice.State.Free);
 

@@ -38,6 +38,7 @@ import xml.etree.ElementTree as ET
 from thirdparty_staging_cleanup import validate_job_directory
 from thirdparty_qcow2_nbd import Connection, copy_volume, preflight
 from thirdparty_backup_source_support import require_supported_sources
+from ablestack_shared_raw import source_matches
 from ablestack_backup_progress import percent
 import thirdparty_stopped_backup_guard as stopped_source
 
@@ -657,7 +658,7 @@ class Backup:
                     or len(self.offline.get("disks", [])) != len(self.plan["diskPaths"])):
                 raise RuntimeError("GFS2_RAW_INCREMENTAL_UNSUPPORTED: offline source requires a protected independent FULL plan")
             for path, disk, volume in zip(self.plan["diskPaths"], self.offline["disks"], self.manifest["volumes"]):
-                if Path(path).name != disk["path"] or disk["bytes"] != volume["provisionedBytes"]:
+                if not source_matches(path, disk["path"]) or disk["bytes"] != volume["provisionedBytes"]:
                     raise RuntimeError("Offline Full source differs from its immutable plan")
         elif not self.plan["rbd"]:
             self.preflight_qcow2()

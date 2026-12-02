@@ -35,6 +35,7 @@ public class FtctlDrStatusCommand extends Command {
     private String transitionOperation;
     private String expectedAuthoritySide;
     private Long expectedAuthorityGeneration;
+    private boolean nutanixDirectSource;
 
     public FtctlDrStatusCommand() {
     }
@@ -101,6 +102,14 @@ public class FtctlDrStatusCommand extends Command {
 
     public void setExpectedAuthorityGeneration(Long expectedAuthorityGeneration) {
         this.expectedAuthorityGeneration = expectedAuthorityGeneration;
+    }
+
+    public boolean isNutanixDirectSource() {
+        return nutanixDirectSource;
+    }
+
+    public void setNutanixDirectSource(boolean nutanixDirectSource) {
+        this.nutanixDirectSource = nutanixDirectSource;
     }
 
     @Override

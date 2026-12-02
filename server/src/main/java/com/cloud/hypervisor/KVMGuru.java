@@ -387,7 +387,8 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
                _volumeDao.update(volume.getId(), volume);
                if (VMVolToRestore.getType() == Volume.Type.ROOT) {
                    _volumeDao.update(volume.getId(), volume);
-                   _volumeDao.attachVolume(volume.getId(), vm.getId(), 0L);
+                   Long existingDeviceId = AblestackBackupRestoreDeviceIds.existingAttachment(backupProvider.getName(), vm, volume);
+                   _volumeDao.attachVolume(volume.getId(), vm.getId(), existingDeviceId != null ? existingDeviceId : 0L);
                } else if (VMVolToRestore.getType() == Volume.Type.DATADISK) {
                    List<VolumeVO> vmVolumes = _volumeDao.findByInstance(vm.getId());
                    _volumeDao.update(volume.getId(), volume);

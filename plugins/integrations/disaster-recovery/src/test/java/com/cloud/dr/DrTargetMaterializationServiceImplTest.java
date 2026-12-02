@@ -79,6 +79,37 @@ public class DrTargetMaterializationServiceImplTest {
     @InjectMocks private DrTargetMaterializationServiceImpl service;
 
     @Test
+    public void restoresUefiForAnOwnedNutanixStandbyThatNeverBootedOrLinked() {
+        DrPlanVO plan = new DrPlanVO("nutanix", 1L, 2L, DrConstants.DIRECTION_NUTANIX_TO_KVM);
+        plan.setActiveSide("SOURCE");
+        plan.setMappingJson("{\"schemaVersion\":\"" + DrPlanGuidedSpecBuilder.MAPPING_SCHEMA_VERSION + "\"}");
+        DrReplicaVO replica = Mockito.mock(DrReplicaVO.class);
+        Mockito.when(replica.getId()).thenReturn(26L);
+        Mockito.when(replica.getTargetVmId()).thenReturn(null);
+        DrRunVO run = new DrRunVO(27L, DrConstants.RUN_TYPE_SYNC);
+        UserVmVO standby = Mockito.mock(UserVmVO.class);
+        Mockito.when(standby.getId()).thenReturn(1330L);
+        Mockito.when(standby.getState()).thenReturn(VirtualMachine.State.Stopped);
+        Mockito.when(standby.getHostId()).thenReturn(null);
+        Mockito.when(standby.getLastHostId()).thenReturn(null);
+        VolumeVO root = Mockito.mock(VolumeVO.class);
+        Mockito.when(root.getInstanceId()).thenReturn(1330L);
+        DrResolvedTargetHardware hardware = new DrResolvedTargetHardware();
+        hardware.setBootType(ApiConstants.BootType.UEFI);
+        hardware.setBootMode(ApiConstants.BootMode.LEGACY);
+        Mockito.when(vmInstanceDetailsDao.listDetailsKeyPairs(1330L)).thenReturn(
+                Map.of("dr.plan.uuid", plan.getUuid(), "dr.replica.id", "26", "dr.replica.vm", "true"));
+
+        service.repairIncompleteNutanixStandbyBoot(plan, replica, run, hardware, standby, root);
+        Mockito.verify(vmInstanceDetailsDao).listDetailsKeyPairs(1330L);
+        Mockito.verify(vmInstanceDetailsDao).addDetail(1330L, "UEFI", "LEGACY", false);
+
+        Mockito.when(standby.getLastHostId()).thenReturn(4L);
+        service.repairIncompleteNutanixStandbyBoot(plan, replica, run, hardware, standby, root);
+        Mockito.verifyNoMoreInteractions(vmInstanceDetailsDao);
+    }
+
+    @Test
     public void targetReadinessDoesNotCompleteRequestedFullReseed() throws Exception {
         DrRunVO run = materializationCallback("FULL_RESEED", null);
         Assert.assertEquals(DrConstants.RUN_STATE_RUNNING, run.getState());

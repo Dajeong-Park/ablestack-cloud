@@ -50,13 +50,29 @@ final class LibvirtAblestackSharedRawGuard {
 
     private static Path resolve(LibvirtComputingResource resource, String poolUuid, String name) throws Exception {
         var storage = resource.getStoragePoolMgr().getStoragePool(Storage.StoragePoolType.SharedMountPoint, poolUuid);
-        Path root = Path.of(storage.getLocalPath()).toRealPath();
-        Path path = Path.of(name);
-        if (!path.isAbsolute()) path = root.resolve(path);
-        if (!path.getParent().toRealPath().equals(root) || Files.isSymbolicLink(path)
-                || !path.getFileName().toString().matches("[A-Za-z0-9][A-Za-z0-9_.-]*"))
+        return resolveFilePath(storage.getLocalPath(), name);
+    }
+
+    static Path resolveFilePath(String localPath, String name) throws Exception {
+        Path configuredRoot = Path.of(localPath).toAbsolutePath().normalize();
+        Path root = configuredRoot.toRealPath();
+        Path relative = Path.of(name);
+        if (relative.isAbsolute()) {
+            if (relative.startsWith(configuredRoot)) relative = configuredRoot.relativize(relative);
+            else if (relative.startsWith(root)) relative = root.relativize(relative);
+            else throw new IllegalArgumentException("SHARED_RAW_UNKNOWN: disk identity escapes its pool");
+        }
+        Path path = root;
+        for (Path segment : relative) {
+            if (!segment.toString().matches("[A-Za-z0-9][A-Za-z0-9_.-]*"))
+                throw new IllegalArgumentException("SHARED_RAW_UNKNOWN: disk identity is non-canonical");
+            path = path.resolve(segment);
+            if (Files.isSymbolicLink(path))
+                throw new IllegalArgumentException("SHARED_RAW_UNKNOWN: disk identity contains a symlink");
+        }
+        if (path.equals(root) || !path.getParent().toRealPath().equals(path.getParent()))
             throw new IllegalArgumentException("SHARED_RAW_UNKNOWN: disk identity escapes its pool or is non-canonical");
-        return root.resolve(path.getFileName());
+        return path;
     }
 
     static List<String> paths(LibvirtComputingResource resource, AblestackSharedRawBackup.Plan plan) throws Exception {

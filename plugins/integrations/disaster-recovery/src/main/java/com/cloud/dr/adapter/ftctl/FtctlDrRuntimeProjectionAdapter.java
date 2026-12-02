@@ -334,9 +334,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return DrAdapterResult.success("FTCTL_DR runtime is pending the initial synchronization",
                     GSON.toJson(details));
         }
-        Long hostId = isTargetRecoveryRun(projectionRun) && drWorkerPlacementService != null
-                ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
-                : resolveCoordinatorHostId(plan);
+        Long hostId = resolveRecoveryProjectionHost(plan, projectionRun);
         if (hostId == null) {
             String message = "FTCTL_DR projection requires a coordinator, source, or target worker host";
             return DrAdapterResult.failure(DrConstants.ERROR_TARGET_MAPPING_INVALID, message, GSON.toJson(buildDetails(plan, null, null)));
@@ -555,10 +553,19 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private Long resolveCoordinatorHostId(DrPlanVO plan) {
+        return resolveCoordinatorHostId(plan, null);
+    }
+
+    private Long resolveCoordinatorHostId(DrPlanVO plan, DrRunVO run) {
         DrWorkerRole role = StringUtils.startsWithIgnoreCase(plan != null ? plan.getDirection() : null, "VMWARE_")
                 ? DrWorkerRole.VDDK_DATA_PLANE : DrWorkerRole.COORDINATOR;
-        return drWorkerPlacementService != null
-                ? drWorkerPlacementService.resolveWorkerHostId(plan, role) : null;
+        if (drWorkerPlacementService == null) {
+            return null;
+        }
+        if (plan != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            return drWorkerPlacementService.resolveWorkerHostId(plan, run, role);
+        }
+        return drWorkerPlacementService.resolveWorkerHostId(plan, role);
     }
 
     private boolean isInitialRuntimePending(DrPlanVO plan, DrRunVO projectionRun) {
@@ -574,6 +581,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private Answer sendStatusCommand(DrPlanVO plan, DrRunVO run, FtctlDrStatusCommand command, Long localHostId) {
+        command.setNutanixDirectSource(DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection()));
         DrRunVO routingRun = command != null
                 && command.getStatusScope() == FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY
                 && !isTargetRecoveryRun(run) ? null : run;
@@ -582,6 +590,16 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     null, FtctlDrStatusAnswer.class);
         }
         return agentManager.easySend(localHostId, command);
+    }
+
+    private Long resolveRecoveryProjectionHost(DrPlanVO plan, DrRunVO run) {
+        boolean nutanix = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
+        if (isTargetRecoveryRun(run) && drWorkerPlacementService != null
+                && (!nutanix || DrFailoverExecutionPolicy.isDisaster(run))) {
+            return nutanix ? drWorkerPlacementService.resolveWorkerHostId(plan, run, DrWorkerRole.TARGET)
+                    : drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET);
+        }
+        return resolveCoordinatorHostId(plan, run);
     }
 
     private boolean isTargetRecoveryRun(DrRunVO run) {
@@ -1698,6 +1716,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 && !snapshot.getBaselineGeneration().equals(snapshot.getSequence())) {
             return false;
         }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                && snapshot.isIncrementalResult()) {
+            return snapshot.hasVerifiedNutanixDirectTransfer();
+        }
         if (StringUtils.equalsIgnoreCase(snapshot.getEffectiveMode(), "CBT_INCREMENTAL")
                 && Boolean.TRUE.equals(snapshot.getIncrementalVerified())
                 && !StringUtils.equalsIgnoreCase(snapshot.getNbdTeardownState(), "DRAINED")) {
@@ -1979,6 +2001,9 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 && StringUtils.equalsIgnoreCase(session.getSourcePowerState(), "POWERED_OFF")) {
             return;
         }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            throw new IllegalStateException("Nutanix planned cutover requires a verified offline source");
+        }
         if (StringUtils.isBlank(plan.getSourceExternalRef())) {
             throw new IllegalStateException("Planned failover source VM reference is missing");
         }
@@ -2051,7 +2076,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     : longValue(runtime, "latest_completed_checkpoint_sequence");
         }
         Integer targetDiskCount = firstInteger(status.getTargetDiskCount(), integerValue(runtime, "target_disk_count"));
-        boolean vmwareCutoverReady = StringUtils.equalsIgnoreCase(plan.getDirection(), "VMWARE_TO_KVM")
+        boolean convertedCutoverReady = StringUtils.equalsAnyIgnoreCase(plan.getDirection(),
+                    DrConstants.DIRECTION_VMWARE_TO_KVM, DrConstants.DIRECTION_NUTANIX_TO_KVM)
                 && StringUtils.equals(state, "CUTOVER_READY")
                 && StringUtils.equalsIgnoreCase(guestPreparationState, "READY")
                 && StringUtils.equals(manifestSchema, "FTCTL_GUESTPREP_MANIFEST_V2")
@@ -2060,7 +2086,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 && manifestCheckpoint != null
                 && manifestCheckpoint.equals(cutoverCheckpoint)
                 && targetDiskCount != null && targetDiskCount > 0;
-        if (vmwareCutoverReady) {
+        if (convertedCutoverReady) {
             return true;
         }
         Long checkpointSequence = longValue(runtime, "failover_restore_point_sequence");
@@ -2453,9 +2479,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
 
     private Answer sendCutoverCommit(DrPlanVO plan, DrRunVO run, DrCutoverSessionVO session,
             DrTargetPowerOnResult powerOnResult, JsonObject runtime, long generation) {
-        Long hostId = isTargetRecoveryRun(run) && drWorkerPlacementService != null
-                ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET)
-                : resolveCoordinatorHostId(plan);
+        Long hostId = resolveRecoveryProjectionHost(plan, run);
         if (hostId == null) {
             return null;
         }
@@ -4220,6 +4244,12 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         session.setErrorMessage(message);
         session.markUpdated();
         drCutoverSessionDao.update(session.getId(), session);
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            markPlanProjectionFailed(plan, errorCode, message);
+            persistRunProjectionEvent(plan, run, "DR_FAILOVER_PREPARATION_ABORTED", DrConstants.EVENT_SEVERITY_WARN,
+                    "Nutanix target is stopped and further replication is held pending recovery", session.getDetailsJson());
+            return true;
+        }
         restoreSourceAuthorityAfterFailoverAbort(plan);
         persistRunProjectionEvent(plan, run, "DR_FAILOVER_PREPARATION_ABORTED", DrConstants.EVENT_SEVERITY_WARN,
                 "Failover preparation failed before target promotion; FTCTL resumed source protection", session.getDetailsJson());

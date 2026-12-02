@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -42,7 +43,6 @@ import javax.xml.transform.TransformerException;
 import com.cloud.agent.api.VgpuTypesInfo;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.GPUDeviceTO;
-import com.cloud.hypervisor.kvm.resource.LibvirtGpuDef;
 import com.cloud.hypervisor.kvm.resource.LibvirtXMLParser;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
@@ -470,115 +470,58 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         return setOfLabels;
     }
 
-        String updateGpuDevicesIfNeeded(MigrateCommand migrateCommand, String xmlDesc, LibvirtComputingResource libvirtComputingResource)
+    String updateGpuDevicesIfNeeded(MigrateCommand migrateCommand, String xmlDesc, LibvirtComputingResource resource)
             throws ParserConfigurationException, IOException, SAXException, TransformerException {
         GPUDeviceTO gpuDevice = migrateCommand.getVirtualMachine().getGpuDevice();
         if (gpuDevice == null || CollectionUtils.isEmpty(gpuDevice.getGpuDevices())) {
-            logger.debug("No GPU device to update for VM [{}].", migrateCommand.getVmName());
             return xmlDesc;
         }
 
-        List<VgpuTypesInfo> devices = gpuDevice.getGpuDevices();
-        logger.info("Updating GPU devices for VM [{}] during migration. Number of devices: {}",
-                    migrateCommand.getVmName(), devices.size());
+        Map<String, String> mapping = migrateCommand.getGpuAddressMapping();
+        Set<String> targets = gpuDevice.getGpuDevices().stream().map(VgpuTypesInfo::getBusAddress).collect(Collectors.toSet());
+        if (mapping == null || mapping.size() != gpuDevice.getGpuDevices().size() || !targets.equals(new HashSet<>(mapping.values()))) {
+            throw new IOException("Missing or incomplete source GPU mapping for live migration");
+        }
 
-        // Parse XML and find devices element
-        DocumentBuilderFactory docFactory = ParserUtils.getSaferDocumentBuilderFactory();
-        DocumentBuilder docBuilder = docFactory.newDocumentBuilder();
+        DocumentBuilder builder = ParserUtils.getSaferDocumentBuilderFactory().newDocumentBuilder();
         Document document;
         try (InputStream inputStream = IOUtils.toInputStream(xmlDesc, StandardCharsets.UTF_8)) {
-            document = docBuilder.parse(inputStream);
+            document = builder.parse(inputStream);
         }
-
-        NodeList devicesList = document.getElementsByTagName("devices");
-        if (devicesList.getLength() == 0) {
-            logger.warn("No devices section found in XML for VM [{}]", migrateCommand.getVmName());
-            return xmlDesc;
+        NodeList devices = document.getDocumentElement().getElementsByTagName("devices");
+        if (devices.getLength() != 1) {
+            throw new IOException("Cannot identify the devices in the live domain XML");
         }
-
-        Element devicesElement = (Element) devicesList.item(0);
-
-        // Remove existing GPU hostdev elements and add new ones
-        removeExistingGpuHostdevElements(devicesElement);
-        addNewGpuHostdevElements(document, devicesElement, devices);
-
-        String newXmlDesc = LibvirtXMLParser.getXml(document);
-        logger.debug("Updated XML configuration for VM [{}] with new GPU devices", migrateCommand.getVmName());
-
-        return newXmlDesc;
-    }
-
-    /**
-     * Removes existing GPU hostdev elements from the devices section.
-     * GPU devices are identified as hostdev elements with type='pci' or type='mdev'.
-     */
-    private void removeExistingGpuHostdevElements(Element devicesElement) {
-        NodeList hostdevNodes = devicesElement.getElementsByTagName("hostdev");
-        List<Node> nodesToRemove = new ArrayList<>();
-
-        for (int i = 0; i < hostdevNodes.getLength(); i++) {
-            Node hostdevNode = hostdevNodes.item(i);
-            if (hostdevNode.getNodeType() == Node.ELEMENT_NODE) {
-                Element hostdevElement = (Element) hostdevNode;
-                String hostdevType = hostdevElement.getAttribute("type");
-
-                // Remove hostdev elements that represent GPU devices (type='pci' or type='mdev')
-                if ("pci".equals(hostdevType) || "mdev".equals(hostdevType)) {
-                    // Additional check: ensure this is actually a GPU device by checking mode='subsystem'
-                    String mode = hostdevElement.getAttribute("mode");
-                    if ("subsystem".equals(mode)) {
-                        nodesToRemove.add(hostdevNode);
-                    }
+        Element devicesElement = (Element) devices.item(0);
+        NodeList hostdevs = devicesElement.getElementsByTagName("hostdev");
+        Set<String> replaced = new HashSet<>();
+        for (int i = 0; i < hostdevs.getLength(); i++) {
+            Element hostdev = (Element) hostdevs.item(i);
+            if (hostdev.getParentNode() != devicesElement || !"mdev".equals(hostdev.getAttribute("type")) ||
+                    !"subsystem".equals(hostdev.getAttribute("mode"))) {
+                continue;
+            }
+            NodeList sources = hostdev.getElementsByTagName("source");
+            if (sources.getLength() != 1) {
+                continue;
+            }
+            NodeList addresses = ((Element) sources.item(0)).getElementsByTagName("address");
+            if (addresses.getLength() != 1) {
+                continue;
+            }
+            Element address = (Element) addresses.item(0);
+            String source = address.getAttribute("uuid");
+            if (mapping.containsKey(source)) {
+                if (!replaced.add(source)) {
+                    throw new IOException("The same GPU is referenced more than once in the live domain XML");
                 }
+                address.setAttribute("uuid", mapping.get(source));
             }
         }
-
-        // Remove the nodes
-        for (Node node : nodesToRemove) {
-            devicesElement.removeChild(node);
+        if (!replaced.equals(mapping.keySet())) {
+            throw new IOException("An allocated source GPU is absent from the live domain XML");
         }
-
-        logger.debug("Removed {} existing GPU hostdev elements", nodesToRemove.size());
-    }
-
-    /**
-     * Adds new GPU hostdev elements to the devices section based on the GPU devices
-     * allocated on the destination host.
-     */
-    private void addNewGpuHostdevElements(Document document, Element devicesElement, List<VgpuTypesInfo> devices)
-            throws ParserConfigurationException, IOException, SAXException {
-        if (devices.isEmpty()) {
-            return;
-        }
-
-        // Reuse parser for efficiency
-        DocumentBuilderFactory factory = ParserUtils.getSaferDocumentBuilderFactory();
-        DocumentBuilder builder = factory.newDocumentBuilder();
-
-        for (VgpuTypesInfo deviceInfo : devices) {
-            Element hostdevElement = createGpuHostdevElement(document, deviceInfo, builder);
-            devicesElement.appendChild(hostdevElement);
-            logger.debug("Added new GPU hostdev element for device: {} (type: {}, busAddress: {})",
-                         deviceInfo.getDeviceName(), deviceInfo.getDeviceType(), deviceInfo.getBusAddress());
-        }
-    }
-
-    /**
-     * Creates a hostdev element for a GPU device using LibvirtGpuDef.
-     */
-    private Element createGpuHostdevElement(Document document, VgpuTypesInfo deviceInfo, DocumentBuilder builder)
-            throws IOException, SAXException {
-        // Generate GPU XML using LibvirtGpuDef
-        LibvirtGpuDef gpuDef = new LibvirtGpuDef();
-        gpuDef.defGpu(deviceInfo);
-        String gpuXml = gpuDef.toString();
-
-        // Parse and import into target document
-        try (InputStream xmlStream = IOUtils.toInputStream(gpuXml, StandardCharsets.UTF_8)) {
-            Document gpuDocument = builder.parse(xmlStream);
-            Element hostdevElement = gpuDocument.getDocumentElement();
-            return (Element) document.importNode(hostdevElement, true);
-        }
+        return LibvirtXMLParser.getXml(document);
     }
 
     /**
