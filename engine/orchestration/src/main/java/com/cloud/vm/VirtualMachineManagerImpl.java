@@ -68,7 +68,13 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
+import org.apache.cloudstack.command.ReconcileMigrateAnswer;
+import org.apache.cloudstack.command.ReconcileMigrateCommand;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataMotionStrategy;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.LiveStorageMigrationJournal;
+import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
@@ -474,6 +480,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     @Inject
     private VolumeDataFactory volumeDataFactory;
+
+    @Inject
+    private StorageStrategyFactory liveStorageStrategies;
     @Inject
     ExtensionsManager extensionsManager;
     @Inject
@@ -4159,6 +4168,101 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null;
     }
 
+    private void recoverVerifiedLiveStorageMigration(VMInstanceVO reportedVm) {
+        long vmId = reportedVm.getId();
+        if (CollectionUtils.isNotEmpty(_workJobDao.listPendingWorkJobs(VirtualMachine.Type.Instance, vmId))) {
+            return;
+        }
+        try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
+                org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(reportedVm.getUuid())) {
+            VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+            ItWorkVO work = _workDao.findByOutstandingWork(vmId, State.Migrating);
+            if (detail == null || work == null) {
+                return;
+            }
+            LiveStorageMigrationJournal journal = LiveStorageMigrationJournal.decode(detail.getValue()).orElse(null);
+            VMInstanceVO vm = _vmDao.findById(vmId);
+            if (journal == null || vm == null || (vm.getState() != State.Migrating && vm.getState() != State.Running)
+                    || work.getResourceId() != journal.getDestinationHostId()
+                    || !Objects.equals(vm.getLastHostId(), journal.getSourceHostId())
+                    || !Objects.equals(vm.getHostId(), journal.getDestinationHostId())) {
+                return;
+            }
+            HostVO source = _hostDao.findById(journal.getSourceHostId());
+            HostVO destination = _hostDao.findById(journal.getDestinationHostId());
+            if (source == null || destination == null || !_hostDao.isHostUp(source.getId()) || !_hostDao.isHostUp(destination.getId())) {
+                return;
+            }
+            ReconcileMigrateCommand probe = new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid());
+            Answer targetAnswer = _agentMgr.easySend(destination.getId(), probe);
+            Answer sourceAnswer = _agentMgr.easySend(source.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
+            if (!(sourceAnswer instanceof ReconcileMigrateAnswer) || !(targetAnswer instanceof ReconcileMigrateAnswer)
+                    || !journal.confirmsDestination((ReconcileMigrateAnswer)sourceAnswer, (ReconcileMigrateAnswer)targetAnswer)
+                    || !recoverLiveStorageVolumePlacement(vm, journal, source, destination)) {
+                return;
+            }
+            if (vm.getState() == State.Migrating) {
+                moveVmOutofMigratingStateOnSuccess(vm, destination.getId(), work);
+            }
+            VirtualMachineProfile sourceProfile = new VirtualMachineProfileImpl(vm);
+            sourceProfile.setHost(source);
+            VirtualMachineProfile destinationProfile = new VirtualMachineProfileImpl(vm);
+            destinationProfile.setHost(destination);
+            for (NicProfile nic : _networkMgr.getNicProfiles(vm)) {
+                sourceProfile.addNic(nic);
+                destinationProfile.addNic(nic);
+            }
+            DeployDestination deployDestination = new DeployDestination(_dcDao.findById(vm.getDataCenterId()),
+                    _podDao.findById(destination.getPodId()), _clusterDao.findById(destination.getClusterId()), destination);
+            _networkMgr.commitNicForMigration(sourceProfile, destinationProfile);
+            volumeMgr.release(vmId, source.getId());
+            _networkMgr.setHypervisorHostname(destinationProfile, deployDestination, true);
+            vmInstanceDetailsDao.removeDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+            _workDao.updateStep(work, Step.Done);
+            logger.info("Recovered the live storage migration of {} on {}", vm, destination);
+        } catch (Exception e) {
+            logger.warn("Keeping the live storage migration record for VM {} until recovery can be confirmed", vmId, e);
+        }
+    }
+
+    private boolean recoverLiveStorageVolumePlacement(VMInstanceVO vm, LiveStorageMigrationJournal journal, Host sourceHost, Host destinationHost) {
+        Map<VolumeInfo, VolumeInfo> staged = new HashMap<>();
+        Map<VolumeInfo, DataStore> placement = new HashMap<>();
+        for (Map.Entry<Long, Long> move : journal.getVolumeIds().entrySet()) {
+            VolumeVO original = _volsDao.findByIdIncludingRemoved(move.getKey());
+            VolumeVO target = _volsDao.findById(move.getValue());
+            if (original == null || target == null || target.getLastId() != move.getKey() || target.getPoolId() == null) {
+                return false;
+            }
+            StoragePoolVO pool = _storagePoolDao.findById(target.getPoolId());
+            String expected = journal.getExpectedDestination(original.getPath()).orElse(null);
+            if (pool == null || expected == null || StringUtils.isAnyBlank(pool.getPath(), target.getPath())
+                    || !expected.equals(java.nio.file.Path.of(pool.getPath()).resolve(target.getPath()).normalize().toString())) {
+                return false;
+            }
+            if (target.getState() == Volume.State.Ready && Objects.equals(target.getInstanceId(), vm.getId()) && original.getInstanceId() == null) {
+                continue;
+            }
+            if (!Objects.equals(original.getInstanceId(), vm.getId()) || original.getState() != Volume.State.Migrating
+                    || target.getInstanceId() != null || target.getState() != Volume.State.Migrating) {
+                return false;
+            }
+            DataStore targetStore = dataStoreMgr.getPrimaryDataStore(pool.getId());
+            VolumeInfo sourceVolume = volumeDataFactory.getVolume(original.getId());
+            VolumeInfo targetVolume = volumeDataFactory.getVolume(target.getId(), targetStore);
+            if (sourceVolume == null || targetVolume == null) {
+                return false;
+            }
+            staged.put(sourceVolume, targetVolume);
+            placement.put(sourceVolume, targetStore);
+        }
+        if (staged.isEmpty()) {
+            return true;
+        }
+        DataMotionStrategy strategy = liveStorageStrategies.getDataMotionStrategy(placement, sourceHost, destinationHost);
+        return strategy != null && strategy.finalizeRecoveredLiveStorageMigration(staged, sourceHost, destinationHost);
+    }
+
     protected void removeUnchangedSharedPoolsForMigration(VirtualMachineProfile profile, Map<Volume, StoragePool> volumeToPoolMap) {
         // Do not let a retained shared disk determine the data-motion strategy for disks being copied.
         volumeToPoolMap.entrySet().removeIf(entry -> {
@@ -4427,6 +4531,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 _workDao.cleanup(VmOpCleanupWait.value());
                 final Date cutDate = new Date(DateUtil.currentGMTTime().getTime() - VmOpCleanupInterval.value() * 1000);
                 _workJobDao.expungeCompletedWorkJobs(cutDate);
+                for (VMInstanceDetailVO pending : vmInstanceDetailsDao.findDetails(VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL)) {
+                    VMInstanceVO vm = _vmDao.findById(pending.getResourceId());
+                    if (vm != null) {
+                        recoverVerifiedLiveStorageMigration(vm);
+                    }
+                }
             } catch (final Exception e) {
                 logger.error("VM Operations failed due to ", e);
             }
@@ -5894,6 +6004,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private void handlePowerOnReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
         if (isLiveStorageMigrationPending(vm.getId())) {
+            recoverVerifiedLiveStorageMigration(vm);
             return;
         }
         Host host = _hostDao.findById(vm.getHostId());
@@ -5970,6 +6081,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private void handlePowerOffReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
         if (isLiveStorageMigrationPending(vm.getId())) {
+            recoverVerifiedLiveStorageMigration(vm);
             return;
         }
         switch (vm.getState()) {

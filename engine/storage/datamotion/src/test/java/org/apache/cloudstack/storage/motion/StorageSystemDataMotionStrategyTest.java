@@ -32,6 +32,7 @@ import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.LiveStorageMigrationJournal;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.StrategyPriority;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
@@ -113,12 +114,16 @@ public class StorageSystemDataMotionStrategyTest {
                 MigrateCommand.MigrateDiskInfo.Source.FILE, targetLocal.getSource());
         ReconcileMigrateAnswer runtime = new ReconcileMigrateAnswer("i-2-3-VM", VirtualMachine.State.Running);
         runtime.setRuntimeDisks(List.of(targetLocal, shared));
-        assertTrue(strategy.matchesMigrationDisks(runtime, original, Map.of("image", move)));
+        LiveStorageMigrationJournal journal = new LiveStorageMigrationJournal(1L, 2L, original, Map.of("image", move), Map.of(11L, 12L));
+        LiveStorageMigrationJournal saved = LiveStorageMigrationJournal.decode(journal.encode()).orElseThrow();
+        ReconcileMigrateAnswer inactive = new ReconcileMigrateAnswer("i-2-3-VM", VirtualMachine.State.Stopped);
+        inactive.setRuntimeDisks(List.of());
+        assertTrue(saved.confirmsDestination(inactive, runtime));
 
         runtime.setRuntimeDisks(List.of(new RuntimeDisk("sdc", targetLocal.getSource(), "qcow2", 1024L), shared));
-        assertFalse(strategy.matchesMigrationDisks(runtime, original, Map.of("image", move)));
+        assertFalse(saved.confirmsDestination(inactive, runtime));
         runtime.setRuntimeDisks(List.of(targetLocal, new RuntimeDisk("sdb", "/different/shared", "raw", 2048L)));
-        assertFalse(strategy.matchesMigrationDisks(runtime, original, Map.of("image", move)));
+        assertFalse(saved.confirmsDestination(inactive, runtime));
     }
 
     @Test
