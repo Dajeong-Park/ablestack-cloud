@@ -789,6 +789,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     Node driverNodeAttribute = driverNodeAttributes.getNamedItem("type");
 
                                     driverNodeAttribute.setTextContent(migrateDiskInfo.getDriverType().toString());
+                                    if (migrateDiskInfo.isConvertFormat()
+                                            && migrateDiskInfo.getDriverType() == MigrateCommand.MigrateDiskInfo.DriverType.RAW) {
+                                        NodeList caches = ((Element) driverNode).getElementsByTagName("metadata_cache");
+                                        while (caches.getLength() > 0) {
+                                            Node cache = caches.item(0);
+                                            cache.getParentNode().removeChild(cache);
+                                        }
+                                    }
                                 } else if ("source".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
 

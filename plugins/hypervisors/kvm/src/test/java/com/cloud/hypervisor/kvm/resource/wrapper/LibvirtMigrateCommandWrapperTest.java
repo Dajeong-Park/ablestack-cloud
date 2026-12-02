@@ -977,7 +977,9 @@ public class LibvirtMigrateCommandWrapperTest {
         LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
         String file = "/mnt/gfs/source";
         String rbd = "/dev/rbd/test-pool/disk";
-        String qcow2Domain = "<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/>"
+        String qcow2Domain = "<domain><devices><disk type='file' device='disk'>"
+                + "<driver name='qemu' type='qcow2' cache='none'>"
+                + "<metadata_cache><max_size unit='bytes'>32768000</max_size></metadata_cache></driver>"
                 + "<source file='" + file + "'/><target dev='vda'/></disk></devices></domain>";
         MigrateDiskInfo toRbd = new MigrateDiskInfo(file, DiskType.BLOCK, DriverType.RAW, Source.DEV, rbd);
         toRbd.setConvertFormat(true);
@@ -985,6 +987,8 @@ public class LibvirtMigrateCommandWrapperTest {
         DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
         Document raw = builder.parse(IOUtils.toInputStream(rawDomain, "UTF-8"));
         assertXpath(raw, "/domain/devices/disk/driver/@type", "raw");
+        assertXpath(raw, "count(/domain/devices/disk/driver/metadata_cache)", "0");
+        assertXpath(raw, "/domain/devices/disk/driver/@cache", "none");
         assertXpath(raw, "/domain/devices/disk/source/@dev", rbd);
 
         MigrateDiskInfo toFile = new MigrateDiskInfo(rbd, DiskType.FILE, DriverType.QCOW2, Source.FILE, file);
