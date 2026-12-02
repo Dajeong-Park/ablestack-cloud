@@ -143,6 +143,7 @@ import com.cloud.storage.VMTemplateStorageResourceAssoc.Status;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeAllocationLifecycle;
+import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.Volume.State;
 import com.cloud.storage.VolumeDetailVO;
@@ -2827,13 +2828,16 @@ public class VolumeServiceImpl implements VolumeService {
 
     private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap, Host sourceHost, Host destinationHost,
             Map<Long, Long> conversions) {
+        boolean kvm = sourceHost != null && destinationHost != null &&
+                sourceHost.getHypervisorType() == HypervisorType.KVM && destinationHost.getHypervisorType() == HypervisorType.KVM;
         for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
             VolumeInfo volume = placement.getKey();
             Map<String, String> details = _volumeDetailsDao.listDetailsKeyPairs(volume.getId());
+            if (!kvm && !VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
+            }
             StoragePoolVO source = volume.getPoolId() == null ? null : storagePoolDao.findById(volume.getPoolId());
             StoragePoolVO target = storagePoolDao.findById(placement.getValue().getId());
-            boolean kvm = sourceHost != null && destinationHost != null &&
-                    sourceHost.getHypervisorType() == HypervisorType.KVM && destinationHost.getHypervisorType() == HypervisorType.KVM;
             if (VolumeAllocationLifecycle.usesRbd(source, target)) {
                 boolean supported = conversions.containsKey(volume.getId()) ?
                         VolumeAllocationLifecycle.supportsRbdFormatConversion(details, VolumeAllocationLifecycle.rbdFormatConversionTarget(target),
