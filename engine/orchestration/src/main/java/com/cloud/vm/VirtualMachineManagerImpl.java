@@ -4184,6 +4184,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final GlobalLock recoveryLock = GlobalLock.getInternLock("vmmgr.live.storage.recovery." + vmId);
         try {
             if (!recoveryLock.lock(1)) {
+                logger.debug("Another worker is reconciling live storage migration for VM {}", vmId);
                 return;
             }
             try {
@@ -4222,13 +4223,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
             HostVO source = _hostDao.findById(journal.getSourceHostId());
             HostVO destination = _hostDao.findById(journal.getDestinationHostId());
-            if (source == null || destination == null || !_hostDao.isHostUp(source.getId()) || !_hostDao.isHostUp(destination.getId())) {
+            if (source == null || destination == null || source.getStatus() != Status.Up || destination.getStatus() != Status.Up) {
+                logger.debug("Live storage migration of VM {} awaits both hosts (source: {}, destination: {})", vmId,
+                        source == null ? null : source.getStatus(), destination == null ? null : destination.getStatus());
                 return;
             }
             ReconcileMigrateCommand probe = new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid());
             Answer targetAnswer = _agentMgr.easySend(destination.getId(), probe);
             Answer sourceAnswer = _agentMgr.easySend(source.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid(), journal.getTransferId()));
             if (!(sourceAnswer instanceof ReconcileMigrateAnswer) || !(targetAnswer instanceof ReconcileMigrateAnswer)) {
+                logger.debug("Live storage migration of VM {} awaits runtime replies (source: {}, destination: {})", vmId,
+                        sourceAnswer == null ? null : sourceAnswer.getClass().getSimpleName(),
+                        targetAnswer == null ? null : targetAnswer.getClass().getSimpleName());
                 return;
             }
             ReconcileMigrateAnswer sourceProof = (ReconcileMigrateAnswer)sourceAnswer;
@@ -4591,7 +4597,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 _workDao.cleanup(VmOpCleanupWait.value());
                 final Date cutDate = new Date(DateUtil.currentGMTTime().getTime() - VmOpCleanupInterval.value() * 1000);
                 _workJobDao.expungeCompletedWorkJobs(cutDate);
-                for (VMInstanceDetailVO pending : vmInstanceDetailsDao.findDetails(VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL)) {
+                List<VMInstanceDetailVO> journals = vmInstanceDetailsDao.findDetails(VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+                logger.debug("Found {} live storage migration records awaiting reconciliation", journals.size());
+                for (VMInstanceDetailVO pending : journals) {
                     VMInstanceVO vm = _vmDao.findById(pending.getResourceId());
                     if (vm != null) {
                         recoverVerifiedLiveStorageMigration(vm);
