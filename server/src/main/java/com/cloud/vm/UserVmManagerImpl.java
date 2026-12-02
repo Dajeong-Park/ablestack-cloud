@@ -8359,7 +8359,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         VmWorkRbdStorageConversion work = new VmWorkRbdStorageConversion(caller.getCallingUserId(), caller.getCallingAccountId(),
                 vmId, VM_WORK_JOB_HANDLER, volumeToPool, conversionOfferings);
         VmWorkJobVO job = submitVmStorageWork(work);
-        AsyncJob result = waitForVmStorageWork(context, job);
+        AsyncJob result;
+        try {
+            result = waitForVmStorageWork(context, job);
+        } catch (InsufficientCapacityException | ConcurrentOperationException | ResourceUnavailableException e) {
+            throw new CloudRuntimeException("Unable to convert stopped VM storage", e);
+        }
         if (result == null || result.getStatus() != JobInfo.Status.SUCCEEDED) {
             Object failure = result == null ? null : fastCloneJobManager.unmarshallResultObject(result);
             if (failure instanceof RuntimeException) {
@@ -13616,7 +13621,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
     }
 
-    private AsyncJob waitForVmStorageWork(AsyncJobExecutionContext context, VmWorkJobVO job) {
+    private AsyncJob waitForVmStorageWork(AsyncJobExecutionContext context, VmWorkJobVO job)
+            throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
         context.joinJob(job.getId());
         try {
             fastCloneJobManager.waitAndCheck(job, new String[] {AsyncJob.Topics.JOB_STATE}, TimeUnit.SECONDS.toMillis(3), -1, () -> {
