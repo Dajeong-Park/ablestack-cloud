@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-
 <template>
   <section v-if="volumes.length" class="vm-operation-volumes" :aria-label="$t('label.vm.storage.operation.review')">
     <h4>{{ $t('label.vm.storage.operation.review') }}</h4>
