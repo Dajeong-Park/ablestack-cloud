@@ -19,7 +19,7 @@
   <a-card v-if="displayOperation" class="vm-storage-operation-details" size="small" :title="$t('label.vm.operation.details')">
     <template #extra>
       <a-space>
-        <a-button size="small" @click="refreshAll">{{ $t('label.refresh') }}</a-button>
+        <a-button size="small" @click="refreshAll">{{ $t('label.vm.operation.refresh') }}</a-button>
         <a-button
           v-if="showCancel"
           danger
@@ -43,7 +43,7 @@
         </a-descriptions-item>
       </a-descriptions>
       <a-progress v-if="hasProgress" :percent="displayOperation.progress" :status="isTerminal ? 'normal' : 'active'" />
-      <a-typography-text v-else-if="!isTerminal" type="secondary">{{ $t('message.vm.operation.progress.unavailable') }}</a-typography-text>
+      <span v-else-if="!isTerminal" class="vm-storage-operation-details__hint">{{ $t('message.vm.operation.progress.unavailable') }}</span>
       <a-collapse v-if="batch?.targets?.length" ghost>
         <a-collapse-panel key="targets" :header="$t('label.vm.operation.targets', { complete: completedTargets, total: batch.targets.length })">
           <a-list size="small" :data-source="batch.targets">
@@ -78,9 +78,9 @@
           </a-list>
         </a-collapse-panel>
       </a-collapse>
-      <a-typography-text v-if="showCancel && !displayOperation.cancelable && displayOperation.cancelreason" type="secondary">
+      <span v-if="showCancel && !displayOperation.cancelable && displayOperation.cancelreason" class="vm-storage-operation-details__hint">
         {{ $t('message.vm.operation.cancel.' + displayOperation.cancelreason.toLowerCase()) }}
-      </a-typography-text>
+      </span>
       <a-alert v-if="requestError" type="warning" show-icon :message="$t('message.vm.operation.request.failed')" />
     </a-space>
     <a-modal
@@ -249,5 +249,8 @@ export default {
 }
 .vm-storage-operation-details__id {
   overflow-wrap: anywhere;
+}
+.vm-storage-operation-details__hint {
+  color: var(--ui-text-secondary);
 }
 </style>

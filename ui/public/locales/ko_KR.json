@@ -14071,6 +14071,7 @@
   "label.vm.gpu.request": "GPU 요청",
   "label.vm.operation.details": "가상머신 작업",
   "label.vm.operation.progress": "작업 진행",
+  "label.vm.operation.refresh": "상태 새로고침",
   "label.vm.operation.cancel": "작업 중단",
   "label.vm.operation.id": "작업 ID",
   "label.vm.operation.updated": "최근 확인",

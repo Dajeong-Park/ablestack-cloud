@@ -14063,6 +14063,7 @@
   "label.vm.gpu.request": "GPU request",
   "label.vm.operation.details": "VM operation",
   "label.vm.operation.progress": "Operation progress",
+  "label.vm.operation.refresh": "Refresh status",
   "label.vm.operation.cancel": "Cancel operation",
   "label.vm.operation.id": "Operation ID",
   "label.vm.operation.updated": "Last verified",
