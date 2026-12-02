@@ -264,7 +264,10 @@ export default {
     async selectOperation (row) {
       this.selectedRowId = this.selectedRowId === row.id ? '' : row.id
       await this.$nextTick()
-      this.$refs.operationDetails?.$el?.scrollIntoView({ block: 'nearest' })
+      const details = this.$refs.operationDetails
+      if (details && details.$el && typeof details.$el.scrollIntoView === 'function') {
+        details.$el.scrollIntoView({ block: 'nearest' })
+      }
     },
     async openSidebar () {
       this.collapsed = false
