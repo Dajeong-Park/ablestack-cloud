@@ -30,12 +30,18 @@ public final class SameHostStorageMigrationCommand extends Command {
     private final String vmName;
     private final String vmUuid;
     private final List<Disk> disks;
+    private final String operationId;
 
     public SameHostStorageMigrationCommand(Action action, String vmName, String vmUuid, List<Disk> disks) {
+        this(action, vmName, vmUuid, disks, null);
+    }
+
+    public SameHostStorageMigrationCommand(Action action, String vmName, String vmUuid, List<Disk> disks, String operationId) {
         this.action = action;
         this.vmName = vmName;
         this.vmUuid = vmUuid;
         this.disks = disks;
+        this.operationId = operationId;
         setWait(45);
     }
 
@@ -54,6 +60,10 @@ public final class SameHostStorageMigrationCommand extends Command {
 
     public String getVmUuid() {
         return vmUuid;
+    }
+
+    public String getOperationId() {
+        return operationId;
     }
 
     public List<Disk> getDisks() {

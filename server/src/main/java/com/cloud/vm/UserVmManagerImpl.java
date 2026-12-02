@@ -8743,6 +8743,22 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED");
         }
         ReconcileMigrateAnswer runtime = (ReconcileMigrateAnswer) response;
+        List<SameHostStorageMigrationCommand.Disk> probes = new ArrayList<>();
+        for (CloneStorageDisk disk : plan) {
+            String path = VolumeAllocationLifecycle.liveMigrationDiskPath(
+                    _storagePoolDao.findById(disk.source.getPoolId()), disk.source.getPath());
+            var live = runtime.findLiveDisk(path, "qcow2", disk.source.getSize())
+                    .orElseThrow(() -> new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED"));
+            String probePath = VolumeAllocationLifecycle.liveMigrationDiskPath(disk.targetPool, "same-host-probe-" + disk.source.getUuid());
+            probes.add(new SameHostStorageMigrationCommand.Disk(live.getDevice(), path, probePath, disk.source.getSize()));
+        }
+        Answer proof = _agentMgr.easySend(host.getId(), new SameHostStorageMigrationCommand(
+                SameHostStorageMigrationCommand.Action.Inspect, vm.getInstanceName(), vm.getUuid(), probes));
+        if (!(proof instanceof SameHostStorageMigrationAnswer) || !proof.getResult() ||
+                ((SameHostStorageMigrationAnswer) proof).getDisks().size() != probes.size()
+                || !allSameHostDisksInState(((SameHostStorageMigrationAnswer) proof).getDisks(), SameHostStorageMigrationCommand.State.SOURCE)) {
+            throw new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED");
+        }
         SameHostStorageMigrationJournal journal = Transaction.execute((TransactionCallback<SameHostStorageMigrationJournal>) status -> {
             VMInstanceVO current = _vmInstanceDao.lockRow(vm.getId(), true);
             if (current == null || current.getState() != State.Running || !Objects.equals(current.getHostId(), host.getId())) {
@@ -8879,9 +8895,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         Map<String, SameHostStorageMigrationAnswer.Observation> observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Inspect);
         if (journal.getStage() == SameHostStorageMigrationJournal.Stage.ABORTING) {
-            if (!allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.SOURCE)) {
-                observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Abort);
-            }
+            observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Abort);
             if (!allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.SOURCE)) {
                 return false;
             }
@@ -8933,7 +8947,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         List<SameHostStorageMigrationCommand.Disk> disks = journal.getMoves().stream()
                 .map(SameHostStorageMigrationJournal.Move::getDisk).collect(Collectors.toList());
         Answer answer = _agentMgr.easySend(journal.getHostId(), new SameHostStorageMigrationCommand(
-                action, vm.getInstanceName(), vm.getUuid(), disks));
+                action, vm.getInstanceName(), vm.getUuid(), disks, journal.getOperationId()));
         if (!(answer instanceof SameHostStorageMigrationAnswer) || !answer.getResult()) {
             throw new CloudRuntimeException(answer == null ? "SAME_HOST_STORAGE_RECOVERY_REQUIRED" : answer.getDetails());
         }

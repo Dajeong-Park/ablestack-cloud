@@ -1,0 +1,107 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package com.cloud.hypervisor.kvm.resource.wrapper;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+
+import org.apache.cloudstack.command.SameHostStorageMigrationAnswer;
+import org.apache.cloudstack.command.SameHostStorageMigrationCommand;
+import org.apache.cloudstack.command.SameHostStorageMigrationCommand.Action;
+import org.apache.cloudstack.command.SameHostStorageMigrationCommand.Disk;
+import org.apache.cloudstack.command.SameHostStorageMigrationCommand.State;
+import org.junit.Before;
+import org.junit.Test;
+import org.libvirt.Connect;
+import org.libvirt.Domain;
+import org.libvirt.DomainBlockInfo;
+import org.libvirt.DomainInfo;
+
+import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+
+public class LibvirtSameHostStorageMigrationWrapperTest {
+    private static final String NAME = "i-2-1359-VM";
+    private static final String UUID = "6d07eb0b-fc4c-4277-a8bf-9f0a915776e5";
+    private static final long SIZE = 1073741824L;
+    private static final Disk ROOT = new Disk("sda", "/local/root", "/gfs/root", SIZE);
+    private static final Disk DATA = new Disk("sdb", "/local/data", "/gfs/data", SIZE);
+    private final LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
+    private final Domain domain = mock(Domain.class);
+    private final LibvirtSameHostStorageMigrationWrapper wrapper = new LibvirtSameHostStorageMigrationWrapper();
+
+    @Before
+    public void registerRuntime() throws Exception {
+        var helper = mock(LibvirtUtilitiesHelper.class);
+        var connection = mock(Connect.class);
+        when(resource.getLibvirtUtilitiesHelper()).thenReturn(helper);
+        when(helper.getConnectionByVmName(NAME)).thenReturn(connection);
+        when(connection.domainLookupByName(NAME)).thenReturn(domain);
+        when(domain.getUUIDString()).thenReturn(UUID);
+        var information = new DomainInfo();
+        information.state = DomainInfo.DomainState.VIR_DOMAIN_RUNNING;
+        when(domain.getInfo()).thenReturn(information);
+        var block = mock(DomainBlockInfo.class);
+        when(block.getCapacity()).thenReturn(SIZE);
+        when(domain.blockInfo("sda")).thenReturn(block);
+        when(domain.blockInfo("sdb")).thenReturn(block);
+    }
+
+    @Test
+    public void resumesOnlyTheUnswitchedDiskAfterALostResponse() throws Exception {
+        when(domain.getXMLDesc(0)).thenReturn(layout(ROOT.getTarget(), DATA.getSource(), "yes"), layout(ROOT.getTarget(), DATA.getTarget(), null));
+        var reply = (SameHostStorageMigrationAnswer)wrapper.execute(command(Action.Pivot), resource);
+        assertEquals(State.TARGET, reply.getDisks().get("sda").getState());
+        assertEquals(State.TARGET, reply.getDisks().get("sdb").getState());
+        verify(domain, never()).blockJobAbort("sda", Domain.BlockJobAbortFlags.PIVOT);
+        verify(domain).blockJobAbort("sdb", Domain.BlockJobAbortFlags.PIVOT);
+    }
+
+    @Test
+    public void refusesToPivotIfAnyDiskIsStillCopying() throws Exception {
+        when(domain.getXMLDesc(0)).thenReturn(layout(ROOT.getTarget(), DATA.getSource(), "no"));
+        assertFalse(wrapper.execute(command(Action.Pivot), resource).getResult());
+        verify(domain, never()).blockJobAbort("sdb", Domain.BlockJobAbortFlags.PIVOT);
+    }
+
+    @Test
+    public void aPartialSwitchCannotBeAborted() throws Exception {
+        when(domain.getXMLDesc(0)).thenReturn(layout(ROOT.getTarget(), DATA.getSource(), "yes"));
+        assertFalse(wrapper.execute(command(Action.Abort), resource).getResult());
+        verify(domain, never()).blockJobAbort("sdb", 0);
+    }
+
+    private SameHostStorageMigrationCommand command(Action action) {
+        return new SameHostStorageMigrationCommand(action, NAME, UUID, List.of(ROOT, DATA), "same-host-unit");
+    }
+
+    private String layout(String root, String data, String readiness) {
+        String mirror = readiness == null ? "" : "<mirror job='copy' ready='" + readiness + "'><source file='/gfs/data'/></mirror>";
+        return "<domain><devices>" + disk("sda", root, "") + disk("sdb", data, mirror) + "</devices></domain>";
+    }
+
+    private String disk(String device, String path, String mirror) {
+        return "<disk type='file' device='disk'><driver type='qcow2'/><source file='" + path + "'/><target dev='" + device + "'/>"
+                + mirror + "</disk>";
+    }
+}

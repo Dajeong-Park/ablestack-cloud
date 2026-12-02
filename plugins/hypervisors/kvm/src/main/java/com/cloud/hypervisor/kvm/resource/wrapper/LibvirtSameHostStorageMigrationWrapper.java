@@ -25,6 +25,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 
 import org.apache.cloudstack.command.SameHostStorageMigrationAnswer;
 import org.apache.cloudstack.command.SameHostStorageMigrationAnswer.Observation;
@@ -45,13 +47,26 @@ import com.cloud.agent.api.Answer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
+import com.google.common.util.concurrent.Striped;
 
 @ResourceWrapper(handles = SameHostStorageMigrationCommand.class)
 public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameHostStorageMigrationCommand, Answer, LibvirtComputingResource> {
+    private static final Striped<Lock> DOMAIN_LOCKS = Striped.lock(64);
+    private static final Cache<String, Boolean> ABORTED = CacheBuilder.newBuilder().maximumSize(4096).expireAfterWrite(1, TimeUnit.HOURS).build();
+
     @Override
     public Answer execute(SameHostStorageMigrationCommand command, LibvirtComputingResource resource) {
         if (command.getAction() == SameHostStorageMigrationCommand.Action.Probe) {
             return new SameHostStorageMigrationAnswer(command, Map.of());
+        }
+        if (command.getVmUuid() == null || command.getVmName() == null) {
+            return new Answer(command, false, "SAME_HOST_DISK_PLAN_INVALID");
+        }
+        Lock lock = DOMAIN_LOCKS.get(command.getVmUuid());
+        if (!lock.tryLock()) {
+            return new Answer(command, false, "SAME_HOST_DISK_OPERATION_BUSY");
         }
         Domain domain = null;
         try {
@@ -63,8 +78,15 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
             }
 
             Map<String, Observation> states = inspect(domain, disks);
+            String operation = command.getOperationId();
+            if (command.getAction() != SameHostStorageMigrationCommand.Action.Inspect && operation == null) {
+                throw new IllegalArgumentException("SAME_HOST_DISK_PLAN_INVALID");
+            }
             switch (command.getAction()) {
                 case Start:
+                    if (ABORTED.getIfPresent(operation) != null) {
+                        throw new IllegalStateException("SAME_HOST_OPERATION_ALREADY_ABORTED");
+                    }
                     for (Disk disk : disks) {
                         if (states.get(disk.getDevice()).getState() == State.SOURCE) {
                             Path target = Path.of(disk.getTarget());
@@ -79,6 +101,9 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                     }
                     break;
                 case Pivot:
+                    if (ABORTED.getIfPresent(operation) != null) {
+                        throw new IllegalStateException("SAME_HOST_OPERATION_ALREADY_ABORTED");
+                    }
                     if (states.values().stream().anyMatch(state -> state.getState() != State.TARGET && state.getState() != State.READY)) {
                         throw new IllegalStateException("SAME_HOST_MIRROR_NOT_READY");
                     }
@@ -94,6 +119,7 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                     if (states.values().stream().anyMatch(state -> state.getState() == State.TARGET)) {
                         throw new IllegalStateException("SAME_HOST_DISK_ALREADY_SWITCHED");
                     }
+                    ABORTED.put(operation, true);
                     for (Disk disk : disks) {
                         if (states.get(disk.getDevice()).getState() != State.SOURCE) {
                             domain.blockJobAbort(disk.getDevice(), 0);
@@ -115,6 +141,7 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                     logger.debug("Unable to release same-host migration domain reference", e);
                 }
             }
+            lock.unlock();
         }
     }
 
