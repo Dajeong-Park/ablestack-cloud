@@ -8605,13 +8605,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (!(capability instanceof SameHostStorageMigrationAnswer) || !capability.getResult()) {
             throw new InvalidParameterValueException("SAME_HOST_AGENT_UNSUPPORTED");
         }
+        boolean krbdAvailable = SameHostStorageMigrationCommand.KRBD_CAPABILITY.equals(capability.getDetails());
         List<VolumeVO> volumes = getSharedMountPointCloneSourceVolumes(vm.getId());
         if (mappings.isEmpty()) {
             Set<String> verified = new HashSet<>();
             List<StoragePoolVO> pools = cloneStoragePoolHostDao.listByHostId(host.getId()).stream()
                     .map(ref -> _storagePoolDao.findById(ref.getPoolId()))
-                    .filter(pool -> canAccessCloneCopyPool(pool, host, false)).collect(Collectors.toList());
-            if (volumes.stream().noneMatch(source -> pools.stream().anyMatch(pool -> sameHostDiskSupported(source, pool, host, verified)))) {
+                    .filter(pool -> canAccessCloneCopyPool(pool, host, krbdAvailable)).collect(Collectors.toList());
+            if (volumes.stream().noneMatch(source -> pools.stream().anyMatch(pool -> sameHostDiskSupported(source, pool, host, verified, krbdAvailable)))) {
                 throw new InvalidParameterValueException("SAME_HOST_NO_ELIGIBLE_TARGET");
             }
             return List.of();
@@ -8629,7 +8630,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 continue;
             }
             StoragePoolVO pool = _storagePoolDao.findByUuid(targetUuid);
-            if (!sameHostDiskSupported(source, pool, host, verified)) {
+            if (!sameHostDiskSupported(source, pool, host, verified, krbdAvailable)) {
                 throw new InvalidParameterValueException("SAME_HOST_DISK_OR_POOL_UNSUPPORTED");
             }
             var intent = VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(source.getId()));
@@ -8664,23 +8665,30 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return plan;
     }
 
-    private boolean sameHostDiskSupported(VolumeVO volume, StoragePoolVO target, HostVO host, Set<String> verified) {
+    private boolean sameHostDiskSupported(VolumeVO volume, StoragePoolVO target, HostVO host, Set<String> verified, boolean krbdAvailable) {
         StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
-        if (!canAccessCloneCopyPool(source, host, false) || !canAccessCloneCopyPool(target, host, false)
+        if (!canAccessCloneCopyPool(source, host, krbdAvailable) || !canAccessCloneCopyPool(target, host, krbdAvailable)
                 || source.getId() == target.getId() || Objects.equals(source.getPath(), target.getPath())
                 || (source.isLocal() && target.isLocal()) || volume.getState() != Volume.State.Ready
-                || volume.getFormat() != ImageFormat.QCOW2 || volume.getSize() == null || volume.getSize() <= 0
+                || volume.getSize() == null || volume.getSize() <= 0
                 || StringUtils.isBlank(volume.getPath()) || volume.getPassphraseId() != null || volume.getKmsKeyId() != null
-                || CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(volume.getId()))
-                || !VolumeAllocationLifecycle.supportsLocalLiveMigration(volumeDetailsDao.listDetailsKeyPairs(volume.getId()),
-                        source, target, volume.getFormat(), volume.getEncryptFormat())) {
+                || CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(volume.getId()))) {
             return false;
         }
         DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
         if (offering == null || offering.getEncrypt() || offering.getShareable() || offering.getKvdoEnable()) {
             return false;
         }
-        return verifySameHostFileEndpoint(source, host, verified) && verifySameHostFileEndpoint(target, host, verified);
+        Map<String, String> details = volumeDetailsDao.listDetailsKeyPairs(volume.getId());
+        if (VolumeAllocationLifecycle.usesRbd(source, target)) {
+            return krbdAvailable && VolumeAllocationLifecycle.isRbdLiveMigrationPool(source)
+                    && VolumeAllocationLifecycle.isRbdLiveMigrationPool(target)
+                    && VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat())
+                    && verifyLiveRbdEndpoints(volume, host.getId(), source, host.getId(), target, false, verified);
+        }
+        return volume.getFormat() == ImageFormat.QCOW2
+                && VolumeAllocationLifecycle.supportsLocalLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat())
+                && verifySameHostFileEndpoint(source, host, verified) && verifySameHostFileEndpoint(target, host, verified);
     }
 
     private boolean verifySameHostFileEndpoint(StoragePoolVO pool, HostVO host, Set<String> verified) {
@@ -8747,17 +8755,19 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED");
         }
         ReconcileMigrateAnswer runtime = (ReconcileMigrateAnswer) response;
-        List<SameHostStorageMigrationCommand.Disk> probes = new ArrayList<>();
+        Map<String, SameHostStorageMigrationCommand.Disk> probes = new LinkedHashMap<>();
         for (CloneStorageDisk disk : plan) {
-            String path = VolumeAllocationLifecycle.liveMigrationDiskPath(
-                    _storagePoolDao.findById(disk.source.getPoolId()), disk.source.getPath());
-            var live = runtime.findLiveDisk(path, "qcow2", disk.source.getSize())
+            StoragePoolVO source = _storagePoolDao.findById(disk.source.getPoolId());
+            String path = VolumeAllocationLifecycle.liveMigrationDiskPath(source, disk.source.getPath());
+            var live = runtime.findLiveDisk(path, disk.source.getFormat().name(), disk.source.getSize())
                     .orElseThrow(() -> new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED"));
             String probePath = VolumeAllocationLifecycle.liveMigrationDiskPath(disk.targetPool, "same-host-probe-" + disk.source.getUuid());
-            probes.add(new SameHostStorageMigrationCommand.Disk(live.getDevice(), path, probePath, disk.source.getSize()));
+            boolean krbd = VolumeAllocationLifecycle.isRbdLiveMigrationPool(source);
+            probes.put(disk.source.getUuid(), new SameHostStorageMigrationCommand.Disk(live.getDevice(), path, probePath, disk.source.getSize(),
+                    krbd ? source.getUuid() : null, krbd ? disk.targetPool.getUuid() : null));
         }
         Answer proof = _agentMgr.easySend(host.getId(), new SameHostStorageMigrationCommand(
-                SameHostStorageMigrationCommand.Action.Inspect, vm.getInstanceName(), vm.getUuid(), probes));
+                SameHostStorageMigrationCommand.Action.Inspect, vm.getInstanceName(), vm.getUuid(), new ArrayList<>(probes.values())));
         if (!(proof instanceof SameHostStorageMigrationAnswer) || !proof.getResult() ||
                 ((SameHostStorageMigrationAnswer) proof).getDisks().size() != probes.size()
                 || !allSameHostDisksInState(((SameHostStorageMigrationAnswer) proof).getDisks(), SameHostStorageMigrationCommand.State.SOURCE)) {
@@ -8775,12 +8785,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                         || !Objects.equals(source.getPath(), disk.source.getPath()) || !Objects.equals(source.getPoolId(), disk.source.getPoolId())) {
                     throw new CloudRuntimeException("SAME_HOST_DISK_PLAN_INVALID");
                 }
-                String path = VolumeAllocationLifecycle.liveMigrationDiskPath(_storagePoolDao.findById(source.getPoolId()), source.getPath());
-                var liveDisk = runtime.findLiveDisk(path, "qcow2", source.getSize())
-                        .orElseThrow(() -> new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED"));
+                var verifiedDisk = probes.get(source.getUuid());
                 VolumeVO target = allocateOfflineConversionTarget(disk);
-                var migration = new SameHostStorageMigrationCommand.Disk(liveDisk.getDevice(), path,
-                        VolumeAllocationLifecycle.liveMigrationDiskPath(disk.targetPool, target.getPath()), source.getSize());
+                var migration = new SameHostStorageMigrationCommand.Disk(verifiedDisk.getDevice(), verifiedDisk.getSource(),
+                        VolumeAllocationLifecycle.liveMigrationDiskPath(disk.targetPool, target.getPath()), source.getSize(),
+                        verifiedDisk.getSourcePool(), verifiedDisk.getTargetPool());
                 moves.add(new SameHostStorageMigrationJournal.Move(source.getId(), target.getId(), source.getUuid(), migration));
                 volFactory.getVolume(source.getId()).processEvent(Event.MigrationRequested);
             }
@@ -8834,14 +8843,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         VolumeObjectTO created = (VolumeObjectTO)((CreateObjectAnswer) reply).getData();
         var receipt = created.getAllocation();
+        boolean krbd = VolumeAllocationLifecycle.isRbdLiveMigrationPool(disk.targetPool);
+        String observedSource = krbd ? "rbd-du-exact-image-used-size" : "stat-st-blocks-times-512";
         if (!Objects.equals(volume.getPath(), created.getPath()) || !Objects.equals(volume.getSize(), created.getSize())
-                || created.getFormat() != ImageFormat.QCOW2 || !disk.intent.equals(VolumeAllocationLifecycle.intent(receipt))
+                || created.getFormat() != disk.source.getFormat() || !disk.intent.equals(VolumeAllocationLifecycle.intent(receipt))
                 || !(created.getDataStore() instanceof PrimaryDataStoreTO)
                 || !disk.targetPool.getUuid().equals(((PrimaryDataStoreTO) created.getDataStore()).getUuid())
                 || !VolumeAllocationPolicy.executionBackend(disk.targetPool.getPoolType()).equals(receipt.get(VolumeAllocationPolicy.BACKEND))
                 || !"create".equals(receipt.get(VolumeAllocationPolicy.OPERATION))
-                || !"stat-st-blocks-times-512".equals(receipt.get(VolumeAllocationPolicy.OBSERVED_SOURCE))
-                || !"verified".equals(VolumeAllocationPolicy.describe(receipt, null, "QCOW2").get("evidence"))) {
+                || !observedSource.equals(receipt.get(VolumeAllocationPolicy.OBSERVED_SOURCE))
+                || !"verified".equals(VolumeAllocationPolicy.describe(receipt, null, created.getFormat().name()).get("evidence"))) {
             throw new CloudRuntimeException("SAME_HOST_TARGET_FILE_UNVERIFIED");
         }
         Transaction.execute((TransactionCallback<Void>) status -> {
@@ -8984,6 +8995,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private boolean finishSameHostStorage(VMInstanceVO vm, SameHostStorageMigrationJournal journal, boolean switched) {
+        if (journal.getMoves().stream().anyMatch(move -> move.getDisk().isKrbd())) {
+            sameHostStorageCommand(vm, journal, switched ? SameHostStorageMigrationCommand.Action.ReleaseSources
+                    : SameHostStorageMigrationCommand.Action.ReleaseTargets);
+        }
         for (var move : journal.getMoves()) {
             if (!retireOfflineConversionVolume(switched ? move.getSourceId() : move.getTargetId())) {
                 return false;

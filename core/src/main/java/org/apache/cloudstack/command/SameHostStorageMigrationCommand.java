@@ -22,7 +22,9 @@ import java.util.List;
 import com.cloud.agent.api.Command;
 
 public final class SameHostStorageMigrationCommand extends Command {
-    public enum Action { Probe, Inspect, Start, Pivot, Abort }
+    public enum Action { Probe, Inspect, Start, Pivot, Abort, ReleaseSources, ReleaseTargets }
+
+    public static final String KRBD_CAPABILITY = "SAME_HOST_STORAGE_KRBD_V2";
 
     public enum State { SOURCE, COPYING, READY, TARGET }
 
@@ -75,12 +77,20 @@ public final class SameHostStorageMigrationCommand extends Command {
         private final String source;
         private final String target;
         private final long capacity;
+        private final String sourcePool;
+        private final String targetPool;
 
         public Disk(String device, String source, String target, long capacity) {
+            this(device, source, target, capacity, null, null);
+        }
+
+        public Disk(String device, String source, String target, long capacity, String sourcePool, String targetPool) {
             this.device = device;
             this.source = source;
             this.target = target;
             this.capacity = capacity;
+            this.sourcePool = sourcePool;
+            this.targetPool = targetPool;
         }
 
         public String getDevice() {
@@ -97,6 +107,18 @@ public final class SameHostStorageMigrationCommand extends Command {
 
         public long getCapacity() {
             return capacity;
+        }
+
+        public String getSourcePool() {
+            return sourcePool;
+        }
+
+        public String getTargetPool() {
+            return targetPool;
+        }
+
+        public boolean isKrbd() {
+            return sourcePool != null || targetPool != null;
         }
     }
 }

@@ -138,7 +138,7 @@ public class RbdVolumeAllocation {
         updateKrbdMapping(disk.getPool(), disk.getName(), disk.getVirtualSize(), RbdLiveDiskCommand.Action.Release);
     }
 
-    private Path updateKrbdMapping(KVMStoragePool pool, String name, Long size, RbdLiveDiskCommand.Action action) throws IOException {
+    public Path updateKrbdMapping(KVMStoragePool pool, String name, Long size, RbdLiveDiskCommand.Action action) throws IOException {
         if (name == null || !name.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}") || size == null || size <= 0) {
             throw new CloudRuntimeException("KRBD_IMAGE_INVALID");
         }

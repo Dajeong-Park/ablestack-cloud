@@ -110,6 +110,33 @@ public class LibvirtSameHostStorageMigrationWrapperTest {
         verify(domain, never()).blockJobAbort("sdb", 0);
     }
 
+    @Test
+    public void observesTheRawKrbdMirrorByItsBlockDevice() throws Exception {
+        String original = "/dev/rbd/old/volume";
+        String destination = "/dev/rbd/new/volume";
+        var disk = new Disk("sda", original, destination, SIZE, "source-pool", "target-pool");
+        String mirror = "<mirror job='copy' ready='yes'><source dev='" + destination + "'/></mirror>";
+        when(domain.getXMLDesc(0)).thenReturn(blockLayout(original, mirror));
+        var command = new SameHostStorageMigrationCommand(Action.Inspect, NAME, UUID, List.of(disk));
+        var answer = (SameHostStorageMigrationAnswer)wrapper.execute(command, resource);
+        assertEquals(State.READY, answer.getDisks().get("sda").getState());
+    }
+
+    @Test
+    public void prohibitsReleasingAnAttachedKrbdSource() throws Exception {
+        String original = "/dev/rbd/old/volume";
+        var disk = new Disk("sda", original, "/dev/rbd/new/volume", SIZE, "source-pool", "target-pool");
+        when(domain.getXMLDesc(0)).thenReturn(blockLayout(original, ""));
+        var command = new SameHostStorageMigrationCommand(Action.ReleaseSources, NAME, UUID, List.of(disk), "test-release");
+        assertFalse(wrapper.execute(command, resource).getResult());
+        verify(resource, never()).getStoragePoolMgr();
+    }
+
+    private String blockLayout(String path, String mirror) {
+        return "<domain><devices><disk type='block' device='disk'><driver type='raw'/><source dev='" + path
+                + "'/><target dev='sda'/>" + mirror + "</disk></devices></domain>";
+    }
+
     private SameHostStorageMigrationCommand command(Action action) {
         return new SameHostStorageMigrationCommand(action, NAME, UUID, List.of(ROOT, DATA), "same-host-unit");
     }

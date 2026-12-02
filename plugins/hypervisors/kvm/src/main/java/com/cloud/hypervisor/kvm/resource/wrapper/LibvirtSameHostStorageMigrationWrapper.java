@@ -17,6 +17,7 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.io.IOException;
 import java.io.StringReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,9 +46,13 @@ import org.w3c.dom.Node;
 import org.xml.sax.InputSource;
 
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.RbdLiveDiskCommand;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
+import com.cloud.hypervisor.kvm.storage.RbdVolumeAllocation;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
+import com.cloud.storage.Storage.StoragePoolType;
 import com.google.common.cache.Cache;
 import com.google.common.cache.CacheBuilder;
 import com.google.common.util.concurrent.Striped;
@@ -90,12 +95,7 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                     }
                     for (Disk disk : disks) {
                         if (states.get(disk.getDevice()).getState() == State.SOURCE) {
-                            Path target = Path.of(disk.getTarget());
-                            if (!Files.isRegularFile(target) || !target.toRealPath().equals(target)) {
-                                throw new IllegalStateException("SAME_HOST_TARGET_FILE_UNVERIFIED");
-                            }
-                            String xml = "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>"
-                                    + "<source file='" + disk.getTarget() + "'/></disk>";
+                            String xml = mirrorTarget(resource, disk);
                             TypedParameter[] parameters = {new TypedUlongParameter("bandwidth", 0)};
                             domain.blockCopy(disk.getDevice(), xml, parameters,
                                     Domain.BlockCopyFlags.REUSE_EXT | Domain.BlockCopyFlags.TRANSIENT_JOB);
@@ -111,6 +111,10 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                     }
                     for (Disk disk : disks) {
                         if (states.get(disk.getDevice()).getState() == State.READY) {
+                            if (disk.isKrbd()) {
+                                updateKrbd(resource, disk, false, RbdLiveDiskCommand.Action.Verify);
+                                updateKrbd(resource, disk, true, RbdLiveDiskCommand.Action.Verify);
+                            }
                             domain.blockJobAbort(disk.getDevice(), Domain.BlockJobAbortFlags.PIVOT);
                             // The manager observes each switch before requesting the next one.
                             break;
@@ -128,10 +132,19 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                         }
                     }
                     break;
+                case ReleaseSources:
+                    releaseKrbd(resource, disks, states, true);
+                    break;
+                case ReleaseTargets:
+                    releaseKrbd(resource, disks, states, false);
+                    break;
                 default:
+                    verifySwitchedKrbd(resource, disks, states);
                     return new SameHostStorageMigrationAnswer(command, states);
             }
-            return new SameHostStorageMigrationAnswer(command, inspect(domain, disks));
+            states = inspect(domain, disks);
+            verifySwitchedKrbd(resource, disks, states);
+            return new SameHostStorageMigrationAnswer(command, states);
         } catch (Exception e) {
             logger.warn("Unable to confirm same-host storage {} for {}", command.getAction(), command.getVmName(), e);
             return new Answer(command, false, "SAME_HOST_DISK_OPERATION_UNVERIFIED");
@@ -154,6 +167,8 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                 disk == null || disk.getDevice() == null || !disk.getDevice().matches("[a-z][a-z0-9]*")
                         || !devices.add(disk.getDevice()) || disk.getCapacity() <= 0
                         || !validPath(disk.getSource()) || !validPath(disk.getTarget())
+                        || (disk.isKrbd() && (disk.getSourcePool() == null || disk.getTargetPool() == null
+                            || disk.getSourcePool().equals(disk.getTargetPool())))
                         || !paths.add(disk.getSource()) || !paths.add(disk.getTarget()))) {
             throw new IllegalArgumentException("SAME_HOST_DISK_PLAN_INVALID");
         }
@@ -164,6 +179,58 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                 && path.equals(Path.of(path).normalize().toString());
     }
 
+    private String mirrorTarget(LibvirtComputingResource resource, Disk disk) throws IOException {
+        if (disk.isKrbd()) {
+            updateKrbd(resource, disk, false, RbdLiveDiskCommand.Action.Verify);
+            updateKrbd(resource, disk, true, RbdLiveDiskCommand.Action.Map);
+            return "<disk type='block' device='disk'><driver name='qemu' type='raw'/>"
+                    + "<source dev='" + disk.getTarget() + "'/></disk>";
+        }
+        Path target = Path.of(disk.getTarget());
+        if (!Files.isRegularFile(target) || !target.toRealPath().equals(target)) {
+            throw new IllegalStateException("SAME_HOST_TARGET_FILE_UNVERIFIED");
+        }
+        return "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>"
+                + "<source file='" + disk.getTarget() + "'/></disk>";
+    }
+
+    private void updateKrbd(LibvirtComputingResource resource, Disk disk, boolean target, RbdLiveDiskCommand.Action action) throws IOException {
+        String uuid = target ? disk.getTargetPool() : disk.getSourcePool();
+        Path alias = Path.of(target ? disk.getTarget() : disk.getSource());
+        KVMStoragePool pool = resource.getStoragePoolMgr().getStoragePoolByUuid(uuid);
+        String image = alias.getFileName().toString();
+        if (pool.getType() != StoragePoolType.RBD
+                || !alias.equals(Path.of("/dev/rbd", pool.getSourceDir(), image))) {
+            throw new IllegalStateException("SAME_HOST_KRBD_POOL_UNVERIFIED");
+        }
+        new RbdVolumeAllocation().updateKrbdMapping(pool, image, disk.getCapacity(), action);
+    }
+
+    private void releaseKrbd(LibvirtComputingResource resource, List<Disk> disks, Map<String, Observation> states, boolean switched)
+            throws IOException {
+        State expected = switched ? State.TARGET : State.SOURCE;
+        if (states.values().stream().anyMatch(state -> state.getState() != expected)) {
+            throw new IllegalStateException("SAME_HOST_WRITE_PATH_UNVERIFIED");
+        }
+        for (Disk disk : disks) {
+            if (disk.isKrbd()) {
+                updateKrbd(resource, disk, switched, RbdLiveDiskCommand.Action.Verify);
+                updateKrbd(resource, disk, !switched, RbdLiveDiskCommand.Action.Release);
+            }
+        }
+    }
+
+    private void verifySwitchedKrbd(LibvirtComputingResource resource, List<Disk> disks, Map<String, Observation> states)
+            throws IOException {
+        if (states.values().stream().allMatch(state -> state.getState() == State.TARGET)) {
+            for (Disk disk : disks) {
+                if (disk.isKrbd()) {
+                    updateKrbd(resource, disk, true, RbdLiveDiskCommand.Action.Verify);
+                }
+            }
+        }
+    }
+
     private Map<String, Observation> inspect(Domain domain, List<Disk> disks) throws Exception {
         var builder = ParserUtils.getSaferDocumentBuilderFactory().newDocumentBuilder();
         Element runtime = builder.parse(new InputSource(new StringReader(domain.getXMLDesc(0)))).getDocumentElement();
@@ -172,26 +239,27 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
             Element attached = findDisk(runtime, disk.getDevice());
             Element driver = directChild(attached, "driver");
             Element backing = directChild(attached, "backingStore");
-            if (!"file".equals(attached.getAttribute("type")) || driver == null || !"qcow2".equals(driver.getAttribute("type"))
+            if (!(disk.isKrbd() ? "block" : "file").equals(attached.getAttribute("type")) || driver == null
+                    || !(disk.isKrbd() ? "raw" : "qcow2").equals(driver.getAttribute("type"))
                     || (backing != null && (backing.hasAttribute("type") || directChild(backing, "source") != null))
                     || domain.blockInfo(disk.getDevice()).getCapacity() != disk.getCapacity()) {
                 throw new IllegalStateException("SAME_HOST_DISK_FORMAT_UNVERIFIED");
             }
-            String path = fileSource(attached);
+            String path = diskSource(attached, disk);
             Element mirror = directChild(attached, "mirror");
-            if (disk.getTarget().equals(path) && mirror == null) {
+            if (matchesDiskPath(disk, disk.getTarget(), path) && mirror == null) {
                 if (domain.isPersistent() == 1) {
                     Element inactive = builder.parse(new InputSource(new StringReader(domain.getXMLDesc(Domain.XMLFlags.INACTIVE)))).getDocumentElement();
-                    if (!path.equals(fileSource(findDisk(inactive, disk.getDevice())))) {
+                    if (!matchesDiskPath(disk, disk.getTarget(), diskSource(findDisk(inactive, disk.getDevice()), disk))) {
                         throw new IllegalStateException("SAME_HOST_PERSISTENT_DISK_UNVERIFIED");
                     }
                 }
                 result.put(disk.getDevice(), new Observation(State.TARGET, 0, 0));
-            } else if (disk.getSource().equals(path)) {
+            } else if (matchesDiskPath(disk, disk.getSource(), path)) {
                 if (mirror == null) {
                     result.put(disk.getDevice(), new Observation(State.SOURCE, 0, 0));
                 } else {
-                    if (!"copy".equals(mirror.getAttribute("job")) || !disk.getTarget().equals(fileSource(mirror))) {
+                    if (!"copy".equals(mirror.getAttribute("job")) || !matchesDiskPath(disk, disk.getTarget(), diskSource(mirror, disk))) {
                         throw new IllegalStateException("SAME_HOST_UNEXPECTED_BLOCK_JOB");
                     }
                     DomainBlockJobInfo info = domain.getBlockJobInfo(disk.getDevice(), 0);
@@ -220,9 +288,17 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
         throw new IllegalStateException("SAME_HOST_DISK_NOT_FOUND");
     }
 
-    private String fileSource(Element element) {
+    private boolean matchesDiskPath(Disk disk, String expected, String actual) throws IOException {
+        if (expected.equals(actual)) {
+            return true;
+        }
+        return disk.isKrbd() && actual.matches("/dev/rbd[0-9]+") && Files.exists(Path.of(expected))
+                && Files.isSameFile(Path.of(expected), Path.of(actual));
+    }
+
+    private String diskSource(Element element, Disk disk) {
         Element source = directChild(element, "source");
-        return source == null ? element.getAttribute("file") : source.getAttribute("file");
+        return (source == null ? element : source).getAttribute(disk.isKrbd() ? "dev" : "file");
     }
 
     private Element directChild(Element parent, String tag) {
