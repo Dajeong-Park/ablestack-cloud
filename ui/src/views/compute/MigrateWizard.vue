@@ -22,11 +22,13 @@
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
       </template>
     </a-alert>
-    <a-radio-group v-if="sameHostModeAvailable" v-model:value="sameHostStorage" class="top-spaced same-host-storage-migration">
-      <a-radio :value="false">{{ $t('label.vm.storage.migration.other.host') }}</a-radio>
-      <a-radio :value="true">{{ $t('label.vm.storage.migration.same.host') }}</a-radio>
-    </a-radio-group>
-    <a-form-item v-if="sameHostStorage" :label="$t('label.host')" class="top-spaced">
+    <a-form-item v-if="sameHostModeAvailable" :label="$t('label.vm.storage.migration.mode')" class="top-spaced same-host-storage-migration">
+      <a-radio-group v-model:value="sameHostStorage">
+        <a-radio :value="false">{{ $t('label.vm.storage.migration.other.host') }}</a-radio>
+        <a-radio :value="true">{{ $t('label.vm.storage.migration.same.host') }}</a-radio>
+      </a-radio-group>
+    </a-form-item>
+    <a-form-item v-if="sameHostStorage" :label="$t('label.vm.storage.migration.current.host')" class="top-spaced">
       <span>{{ resource.hostname || resource.hostid }}</span>
     </a-form-item>
     <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="top-spaced">
@@ -176,6 +178,8 @@
       :message="planError || migrationReason(migrationPlan.reason)">
       <template #description><a-button size="small" @click="refreshLivePlan">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
+    <a-alert v-else-if="sameHostStorage && migrationPlan?.supported" type="success" show-icon class="top-spaced"
+      :message="$t('message.vm.storage.migration.same.host.verified')" />
     <vm-operation-volumes
       v-if="isUserVm && selectedHost.id"
       :volumes="volumes"
@@ -355,7 +359,8 @@ export default {
     sameHostStorage (enabled) {
       this.volumeToPoolSelection = []
       this.selectedHost = enabled ? { id: this.resource.hostid, name: this.resource.hostname, suitableformigration: true } : {}
-      if (!enabled) this.fetchHostsForMigration()
+      if (enabled) this.hostRequest++
+      else this.fetchHostsForMigration()
     },
     migrateWithStorage (enabled) {
       if (!enabled) this.volumeToPoolSelection = []

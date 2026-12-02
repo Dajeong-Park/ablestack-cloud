@@ -39,6 +39,7 @@ import org.libvirt.DomainBlockJobInfo;
 import org.libvirt.DomainInfo.DomainState;
 import org.libvirt.LibvirtException;
 import org.libvirt.TypedParameter;
+import org.libvirt.TypedUlongParameter;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.xml.sax.InputSource;
@@ -95,7 +96,8 @@ public class LibvirtSameHostStorageMigrationWrapper extends CommandWrapper<SameH
                             }
                             String xml = "<disk type='file' device='disk'><driver name='qemu' type='qcow2'/>"
                                     + "<source file='" + disk.getTarget() + "'/></disk>";
-                            domain.blockCopy(disk.getDevice(), xml, new TypedParameter[0],
+                            TypedParameter[] parameters = {new TypedUlongParameter("bandwidth", 0)};
+                            domain.blockCopy(disk.getDevice(), xml, parameters,
                                     Domain.BlockCopyFlags.REUSE_EXT | Domain.BlockCopyFlags.TRANSIENT_JOB);
                         }
                     }

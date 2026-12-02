@@ -19,6 +19,9 @@ package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -32,7 +35,9 @@ import org.apache.cloudstack.command.SameHostStorageMigrationCommand.Action;
 import org.apache.cloudstack.command.SameHostStorageMigrationCommand.Disk;
 import org.apache.cloudstack.command.SameHostStorageMigrationCommand.State;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainBlockInfo;
@@ -49,6 +54,8 @@ public class LibvirtSameHostStorageMigrationWrapperTest {
     private final LibvirtComputingResource resource = mock(LibvirtComputingResource.class);
     private final Domain domain = mock(Domain.class);
     private final LibvirtSameHostStorageMigrationWrapper wrapper = new LibvirtSameHostStorageMigrationWrapper();
+    @Rule
+    public TemporaryFolder targets = new TemporaryFolder();
 
     @Before
     public void registerRuntime() throws Exception {
@@ -65,6 +72,18 @@ public class LibvirtSameHostStorageMigrationWrapperTest {
         when(block.getCapacity()).thenReturn(SIZE);
         when(domain.blockInfo("sda")).thenReturn(block);
         when(domain.blockInfo("sdb")).thenReturn(block);
+    }
+
+    @Test
+    public void startsBlockCopyWithANativeParameter() throws Exception {
+        String target = targets.newFile().getCanonicalPath();
+        when(domain.getXMLDesc(0)).thenReturn(layout(ROOT.getSource(), DATA.getSource(), null));
+        var start = new SameHostStorageMigrationCommand(Action.Start, NAME, UUID,
+                List.of(new Disk("sda", ROOT.getSource(), target, SIZE)), "start-copy");
+        assertTrue(wrapper.execute(start, resource).getResult());
+        verify(domain).blockCopy(eq("sda"), argThat(xml -> xml.contains(target)),
+                argThat(parameters -> parameters.length == 1 && "bandwidth".equals(parameters[0].field)),
+                eq(Domain.BlockCopyFlags.REUSE_EXT | Domain.BlockCopyFlags.TRANSIENT_JOB));
     }
 
     @Test
