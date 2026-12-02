@@ -18,14 +18,17 @@
 <template>
   <a-card v-if="displayOperation" class="vm-storage-operation-details" size="small" :title="$t('label.vm.operation.details')">
     <template #extra>
-      <a-button
-        v-if="showCancel"
-        danger
-        size="small"
-        :disabled="!displayOperation.cancelable || submitting"
-        @click="requestConfirmation">
-        {{ $t('label.vm.operation.cancel') }}
-      </a-button>
+      <a-space>
+        <a-button size="small" @click="refreshAll">{{ $t('label.refresh') }}</a-button>
+        <a-button
+          v-if="showCancel"
+          danger
+          size="small"
+          :disabled="!displayOperation.cancelable || submitting"
+          @click="requestConfirmation">
+          {{ $t('label.vm.operation.cancel') }}
+        </a-button>
+      </a-space>
     </template>
     <a-space direction="vertical" :size="8" style="width: 100%">
       <a-descriptions :column="{ xs: 1, md: 2, xl: 3 }" size="small">
@@ -169,6 +172,11 @@ export default {
   },
   methods: {
     phaseLabel: storageOperationPhaseLabel,
+    refreshAll () {
+      this.$emit('updated')
+      this.refresh()
+      this.refreshRelatedResources()
+    },
     restartRefresh () {
       clearInterval(this.timer)
       this.requestVersion++

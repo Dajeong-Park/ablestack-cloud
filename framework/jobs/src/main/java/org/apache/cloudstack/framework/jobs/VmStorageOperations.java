@@ -39,13 +39,13 @@ import org.apache.cloudstack.api.command.admin.vm.MigrateVirtualMachineWithVolum
 import org.apache.cloudstack.api.command.user.vm.CloneVMCmd;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
-import org.apache.cloudstack.framework.jobs.impl.VmWorkJobVO;
 import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 public class VmStorageOperations {
     private static final Logger LOGGER = LogManager.getLogger(VmStorageOperations.class);
+    private static final String VM_WORK_DISPATCHER = "VmWorkJobDispatcher";
     private static final String STOP_BEFORE_NEXT_CLONE = "STOP_BEFORE_NEXT_CLONE";
     @Inject
     private VmStorageOperationDao operations;
@@ -76,7 +76,7 @@ public class VmStorageOperations {
             if (operations.findByUuid(job.getUuid()) != null) {
                 return job.getUuid();
             }
-            if (!(job instanceof VmWorkJobVO) || job.getRelated() == null || !job.getRelated().matches("[0-9]+")) {
+            if (!VM_WORK_DISPATCHER.equals(job.getDispatcher()) || job.getRelated() == null || !job.getRelated().matches("[0-9]+")) {
                 return null;
             }
             job = jobs.findByIdIncludingRemoved(Long.valueOf(job.getRelated()));

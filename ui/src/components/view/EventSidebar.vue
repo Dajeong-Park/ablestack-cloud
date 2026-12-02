@@ -111,7 +111,9 @@
           </a-button>
         </template>
       </a-table>
-      <VmStorageOperationDetails v-if="selectedOperation" ref="operationDetails" :operation="selectedOperation" @updated="fetchActiveTab" />
+      <div v-if="selectedOperation" class="bottom-activity-panel__details">
+        <VmStorageOperationDetails :operation="selectedOperation" @updated="fetchActiveTab" />
+      </div>
     </div>
 
     <footer v-show="!collapsed" class="bottom-activity-panel__footer">
@@ -165,7 +167,7 @@ export default {
         { title: this.$t('label.level'), dataIndex: 'level', key: 'level', width: 80, ellipsis: true },
         { title: this.$t('label.type'), dataIndex: 'type', key: 'type', width: 150, ellipsis: true },
         { title: this.$t('label.state'), dataIndex: 'state', key: 'state', width: 100, ellipsis: true },
-        { title: this.$t('label.vm.operation.details'), key: 'operation', width: 160 },
+        { title: this.$t('label.vm.operation.progress'), key: 'operation', width: 160 },
         { title: this.$t('label.description'), dataIndex: 'description', key: 'description', width: 360, ellipsis: true },
         { title: this.$t('label.resource'), dataIndex: 'resourcename', key: 'resourcename', width: 160, ellipsis: true },
         { title: this.$t('label.username'), dataIndex: 'username', key: 'username', width: 120, ellipsis: true },
@@ -182,7 +184,7 @@ export default {
       ],
       alertColumns: [
         { title: this.$t('label.name'), dataIndex: 'name', key: 'name', width: 180, ellipsis: true },
-        { title: this.$t('label.vm.operation.details'), key: 'operation', width: 160 },
+        { title: this.$t('label.vm.operation.progress'), key: 'operation', width: 160 },
         { title: this.$t('label.description'), dataIndex: 'description', key: 'description', width: 420, ellipsis: true },
         { title: this.$t('label.type'), dataIndex: 'type', key: 'type', width: 120, ellipsis: true },
         {
@@ -213,7 +215,7 @@ export default {
       return Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.floor(window.innerHeight * 0.5)))
     },
     tableBodyHeight () {
-      return this.selectedOperation ? Math.max(54, Math.floor((this.expandedHeight - 94) / 2)) : Math.max(54, this.expandedHeight - 94)
+      return this.selectedOperation ? Math.max(54, Math.floor((this.expandedHeight - 94) / 3)) : Math.max(54, this.expandedHeight - 94)
     },
     activeRows () {
       return this.activeTab === 'events' ? this.events : this.alerts
@@ -261,13 +263,9 @@ export default {
     operationRow (row) {
       return row.vmStorageOperation ? { onClick: () => this.selectOperation(row), class: 'bottom-activity-panel__operation-row' } : {}
     },
-    async selectOperation (row) {
+    selectOperation (row) {
       this.selectedRowId = this.selectedRowId === row.id ? '' : row.id
-      await this.$nextTick()
-      const details = this.$refs.operationDetails
-      if (details && details.$el && typeof details.$el.scrollIntoView === 'function') {
-        details.$el.scrollIntoView({ block: 'nearest' })
-      }
+      if (this.selectedRowId) this.expandedHeight = Math.max(this.expandedHeight, this.clampHeight(340))
     },
     async openSidebar () {
       this.collapsed = false
@@ -524,10 +522,21 @@ export default {
     overflow: hidden;
 
     &.has-operation {
-      overflow: auto;
+      display: flex;
+      flex-direction: column;
 
-      .bottom-activity-panel__table { height: auto; }
+      .bottom-activity-panel__table {
+        height: auto;
+        flex: 0 0 auto;
+      }
     }
+  }
+
+  &__details {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding-inline: 8px;
   }
 
   &__table {
