@@ -59,6 +59,22 @@
           </a-list>
         </a-collapse-panel>
       </a-collapse>
+      <a-collapse v-else-if="volumes.length" ghost>
+        <a-collapse-panel key="volumes" :header="$t('label.vm.operation.volumes')">
+          <a-list size="small" :data-source="volumes">
+            <template #renderItem="{ item }">
+              <a-list-item>
+                <a-space wrap>
+                  <router-link :to="'/volume/' + item.id">{{ item.name }}</router-link>
+                  <a-tag>{{ item.type }}</a-tag>
+                  <a-tag>{{ item.state || '-' }}</a-tag>
+                  <span v-if="item.storage">{{ item.storage }}</span>
+                </a-space>
+              </a-list-item>
+            </template>
+          </a-list>
+        </a-collapse-panel>
+      </a-collapse>
       <a-typography-text v-if="showCancel && !displayOperation.cancelable && displayOperation.cancelreason" type="secondary">
         {{ $t('message.vm.operation.cancel.' + displayOperation.cancelreason.toLowerCase()) }}
       </a-typography-text>
@@ -94,8 +110,9 @@ export default {
     return {
       record: null,
       batch: null,
-      batchVersion: 0,
-      batchTimer: null,
+      volumes: [],
+      resourceVersion: 0,
+      resourceTimer: null,
       timer: null,
       requestVersion: 0,
       confirming: false,
@@ -130,22 +147,25 @@ export default {
     'displayOperation.id' () {
       this.confirming = false
       this.requestError = false
+      this.batch = null
+      this.volumes = []
+      this.refreshRelatedResources()
     },
     'displayOperation.updated': {
       immediate: true,
-      handler () { this.refreshBatch() }
+      handler () { this.refreshRelatedResources() }
     }
   },
   mounted () {
-    this.batchTimer = setInterval(() => {
-      if (!this.isTerminal && this.displayOperation?.batchid) this.refreshBatch()
+    this.resourceTimer = setInterval(() => {
+      if (!this.isTerminal && this.displayOperation) this.refreshRelatedResources()
     }, 5000)
   },
   beforeUnmount () {
     clearInterval(this.timer)
-    clearInterval(this.batchTimer)
+    clearInterval(this.resourceTimer)
     this.requestVersion++
-    this.batchVersion++
+    this.resourceVersion++
   },
   methods: {
     phaseLabel: storageOperationPhaseLabel,
@@ -170,18 +190,24 @@ export default {
         if (request === this.requestVersion && [401, 403].includes(error?.response?.status)) this.record = null
       }
     },
-    async refreshBatch () {
-      const request = ++this.batchVersion
-      const id = this.displayOperation?.batchid
-      if (!id || !this.$store.getters.apis?.queryVMCloneBatch) {
-        this.batch = null
-        return
-      }
+    async refreshRelatedResources () {
+      const request = ++this.resourceVersion
+      const operation = this.displayOperation
+      const apis = this.$store.getters.apis
+      if (!operation) return
       try {
-        const json = await getAPI('queryVMCloneBatch', { requestid: id }, { preserveOnFailure: true })
-        if (request === this.batchVersion) this.batch = json.queryvmclonebatchresponse?.clonebatch || null
+        if (operation.batchid && apis?.queryVMCloneBatch) {
+          const json = await getAPI('queryVMCloneBatch', { requestid: operation.batchid }, { preserveOnFailure: true })
+          if (request === this.resourceVersion) this.batch = json.queryvmclonebatchresponse?.clonebatch || null
+        } else if (operation.kind !== 'CLONE' && operation.virtualmachineid && apis?.listVolumes) {
+          const json = await getAPI('listVolumes', { virtualmachineid: operation.virtualmachineid, listall: true }, { preserveOnFailure: true })
+          if (request === this.resourceVersion) this.volumes = json.listvolumesresponse?.volume || []
+        }
       } catch (error) {
-        if (request === this.batchVersion && [401, 403].includes(error?.response?.status)) this.batch = null
+        if (request === this.resourceVersion && [401, 403].includes(error?.response?.status)) {
+          this.batch = null
+          this.volumes = []
+        }
       }
     },
     requestConfirmation () {

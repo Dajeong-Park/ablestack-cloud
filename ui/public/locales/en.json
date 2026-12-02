@@ -14066,6 +14066,7 @@
   "label.vm.operation.id": "Operation ID",
   "label.vm.operation.updated": "Last verified",
   "label.vm.operation.targets": "Clone targets ({complete}/{total} completed)",
+  "label.vm.operation.volumes": "Current VM disk placement",
   "label.vm.operation.phase.queued": "Queued",
   "label.vm.operation.phase.preparing": "Preparing",
   "label.vm.operation.phase.transferring": "Transferring",
@@ -14080,7 +14081,7 @@
   "message.vm.operation.cancel.permission": "Your account cannot cancel this operation.",
   "message.vm.operation.cancel.reconciliation": "Cancellation is unavailable while recovery is being verified.",
   "message.vm.operation.cancel.unsafe_phase": "Cancellation is unavailable at this stage.",
-  "message.vm.operation.cancel.confirm": "Cancel this attempt? The source and completed clone targets are preserved.",
+  "message.vm.operation.cancel.confirm": "Cancel this attempt? The source and completed clone targets are preserved. A copy already in progress may finish before the remaining targets are cancelled.",
   "message.vm.operation.progress.unavailable": "This stage has no measured percentage.",
   "message.vm.operation.request.failed": "The cancellation could not be confirmed. Check the current state."
 }

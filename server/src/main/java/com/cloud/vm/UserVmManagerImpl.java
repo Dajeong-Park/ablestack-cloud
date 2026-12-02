@@ -12267,7 +12267,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         UserVm last = null;
         try {
             for (int index : cmd.getCloneIndices()) {
-                enterCloneTransfer(last != null);
+                enterCloneTargetTransfer(cmd, index, last != null);
                 cmd.setBatchItemIndex(index);
                 cmd.setName(batchName + (cmd.getCount() > 1 ? "-" + index : ""));
                 List<VolumeVO> disks = new ArrayList<>();
@@ -12540,7 +12540,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             int count = cmd.getCount();
             List<Integer> cloneIndices = cmd.getCloneIndices();
             for (int index : cloneIndices) {
-                enterCloneTransfer(lastCloneVm != null);
+                enterCloneTargetTransfer(cmd, index, lastCloneVm != null);
                 cmd.setBatchItemIndex(index);
                 cmd.setName(orgName + (count > 1 ? "-" + index : ""));
                 cloningStarted = true;
@@ -12597,6 +12597,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             cmd.setBatchItemIndex(0);
             storageOperations.checkpoint(com.cloud.vm.VmStorageOperationVO.Phase.PREPARING,
                     com.cloud.vm.VmStorageOperationVO.Kind.CLONE, null, completedTargets);
+        }
+    }
+
+    private void enterCloneTargetTransfer(CloneVMCmd cmd, int index, boolean completedTargets) {
+        if (storageOperations != null) {
+            List<Integer> indices = cmd.getCloneIndices();
+            storageOperations.cloneTargetTransfer(completedTargets, index != indices.get(indices.size() - 1));
         }
     }
 

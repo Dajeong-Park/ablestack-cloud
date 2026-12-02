@@ -249,7 +249,8 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         boolean allowed = canOperate(caller, operation, vm);
         VmMigrationControlAnswer transfer = phase == Phase.TRANSFERRING ? observeTransfer(operation, vm, false) : null;
         boolean measured = transfer != null && transfer.getResult();
-        boolean cancelable = allowed && (tracker.acceptsPreparationCancellation(phase) || measured && transfer.isCancelable());
+        boolean cooperative = phase == Phase.TRANSFERRING && tracker.acceptsCooperativeCancellation(operation);
+        boolean cancelable = allowed && (tracker.acceptsPreparationCancellation(phase) || cooperative || measured && transfer.isCancelable());
         String cancelReason = null;
         if (!allowed) {
             cancelReason = "PERMISSION";

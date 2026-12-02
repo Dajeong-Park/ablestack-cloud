@@ -46,6 +46,7 @@ import org.apache.logging.log4j.Logger;
 
 public class VmStorageOperations {
     private static final Logger LOGGER = LogManager.getLogger(VmStorageOperations.class);
+    private static final String STOP_BEFORE_NEXT_CLONE = "STOP_BEFORE_NEXT_CLONE";
     @Inject
     private VmStorageOperationDao operations;
     @Inject
@@ -98,6 +99,10 @@ public class VmStorageOperations {
     }
 
     public boolean enterPhase(String uuid, Phase next, Kind kind, Long sourceHost) {
+        return enterPhase(uuid, next, kind, sourceHost, null);
+    }
+
+    private boolean enterPhase(String uuid, Phase next, Kind kind, Long sourceHost, String reason) {
         return withOperation(uuid, true, operation -> {
             if (operation.getPhase() == Phase.CANCEL_REQUESTED || operation.getPhase().isTerminal()) {
                 return false;
@@ -108,13 +113,18 @@ public class VmStorageOperations {
             if (sourceHost != null) {
                 operation.setSourceHostId(sourceHost);
             }
-            save(operation, next, null);
+            save(operation, next, reason);
             return true;
         });
     }
 
     public boolean acceptsPreparationCancellation(Phase phase) {
         return phase == Phase.QUEUED || phase == Phase.PREPARING;
+    }
+
+    public boolean acceptsCooperativeCancellation(VmStorageOperationVO operation) {
+        return operation.getPhase() == Phase.TRANSFERRING && operation.getKind() == Kind.CLONE
+                && STOP_BEFORE_NEXT_CLONE.equals(operation.getReason());
     }
 
     public boolean requestPreparationCancellation(String uuid) {
@@ -126,7 +136,7 @@ public class VmStorageOperations {
             if (operation.getPhase() == Phase.CANCEL_REQUESTED) {
                 return true;
             }
-            if (!acceptsPreparationCancellation(operation.getPhase())) {
+            if (!acceptsPreparationCancellation(operation.getPhase()) && !acceptsCooperativeCancellation(operation)) {
                 return false;
             }
             save(operation, Phase.CANCEL_REQUESTED, null);
@@ -139,8 +149,16 @@ public class VmStorageOperations {
     }
 
     public void checkpoint(Phase phase, Kind kind, Long sourceHost, boolean completedTargets) {
+        checkpoint(phase, kind, sourceHost, completedTargets, null);
+    }
+
+    public void cloneTargetTransfer(boolean completedTargets, boolean hasNextTarget) {
+        checkpoint(Phase.TRANSFERRING, Kind.CLONE, null, completedTargets, hasNextTarget ? STOP_BEFORE_NEXT_CLONE : null);
+    }
+
+    private void checkpoint(Phase phase, Kind kind, Long sourceHost, boolean completedTargets, String reason) {
         String uuid = currentOperation();
-        if (!enterPhase(uuid, phase, kind, sourceHost)) {
+        if (!enterPhase(uuid, phase, kind, sourceHost, reason)) {
             complete(uuid, completedTargets ? Phase.PARTIAL : Phase.CANCELLED, "CANCELLED_AT_CHECKPOINT");
             throw new OperationCancelledException();
         }

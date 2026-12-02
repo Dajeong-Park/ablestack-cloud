@@ -14074,6 +14074,7 @@
   "label.vm.operation.id": "작업 ID",
   "label.vm.operation.updated": "최근 확인",
   "label.vm.operation.targets": "복제 대상 ({complete}/{total}개 완료)",
+  "label.vm.operation.volumes": "가상머신의 현재 디스크 배치",
   "label.vm.operation.phase.queued": "대기 중",
   "label.vm.operation.phase.preparing": "준비 중",
   "label.vm.operation.phase.transferring": "전송 중",
@@ -14088,7 +14089,7 @@
   "message.vm.operation.cancel.permission": "현재 계정에는 이 작업을 중단할 권한이 없습니다.",
   "message.vm.operation.cancel.reconciliation": "복구 결과를 확인하는 동안 작업을 중단할 수 없습니다.",
   "message.vm.operation.cancel.unsafe_phase": "현재 단계에서는 작업을 중단할 수 없습니다.",
-  "message.vm.operation.cancel.confirm": "이 시도를 중단하시겠습니까? 원본과 이미 완료된 복제 대상은 유지됩니다.",
+  "message.vm.operation.cancel.confirm": "이 시도를 중단하시겠습니까? 원본과 완료된 복제 대상은 유지됩니다. 복제 중인 대상은 끝까지 처리한 뒤 나머지 대상을 중단할 수 있습니다.",
   "message.vm.operation.progress.unavailable": "현재 단계에서 확인된 진행률이 없습니다.",
   "message.vm.operation.request.failed": "중단 요청 결과를 확인하지 못했습니다. 현재 작업 상태를 확인하세요."
 }
