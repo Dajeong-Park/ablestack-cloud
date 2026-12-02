@@ -23,6 +23,7 @@ public class DrPlanInventoryRequest {
     private String sourceExternalRef;
     private String keyword;
     private Boolean includePlacement;
+    private Boolean targetPlacementOnly;
     private Boolean includeDisks;
     private Boolean includeNetworks;
 
@@ -88,6 +89,14 @@ public class DrPlanInventoryRequest {
 
     public void setIncludeNetworks(Boolean includeNetworks) {
         this.includeNetworks = includeNetworks;
+    }
+
+    public void setTargetPlacementOnly(Boolean targetPlacementOnly) {
+        this.targetPlacementOnly = targetPlacementOnly;
+    }
+
+    public boolean targetPlacementOnly() {
+        return Boolean.TRUE.equals(targetPlacementOnly);
     }
 
     public boolean includePlacement() {

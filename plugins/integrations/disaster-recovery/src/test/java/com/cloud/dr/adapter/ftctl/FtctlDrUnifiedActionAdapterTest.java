@@ -484,7 +484,7 @@ public class FtctlDrUnifiedActionAdapterTest {
         Mockito.when(hostDao.findById(102L)).thenReturn(targetHost);
         Mockito.when(drRemoteAgentClient.isRemoteKvmSource(plan)).thenReturn(true);
         Mockito.when(drPlanOwnedTransportService.supports(plan)).thenReturn(true);
-        Mockito.when(drPlanOwnedTransportService.startForwardTargetExport(
+        Mockito.when(drPlanOwnedTransportService.restoreForwardTargetExport(
                 Mockito.eq(plan), Mockito.eq(run), Mockito.anyString()))
                 .thenReturn(exports("10.10.32.3", 12033, "dr-forward-sda"));
         DrPlanRuntimeVO runtime = new DrPlanRuntimeVO(plan.getId());
@@ -516,7 +516,7 @@ public class FtctlDrUnifiedActionAdapterTest {
                         .get(0).getAsJsonObject().get("uri").getAsString());
         org.mockito.InOrder ordered = Mockito.inOrder(drPlanOwnedTransportService, drRemoteAgentClient);
         ordered.verify(drPlanOwnedTransportService)
-                .startForwardTargetExport(Mockito.eq(plan), Mockito.eq(run), Mockito.anyString());
+                .restoreForwardTargetExport(Mockito.eq(plan), Mockito.eq(run), Mockito.anyString());
         ordered.verify(drRemoteAgentClient)
                 .transitionSourceScheduler(Mockito.eq(plan), Mockito.eq(FtctlDrActionCommand.Action.RESUME_SYNC),
                         Mockito.eq(run.getUuid()), Mockito.anyString(), Mockito.eq(9L), Mockito.eq(10L),

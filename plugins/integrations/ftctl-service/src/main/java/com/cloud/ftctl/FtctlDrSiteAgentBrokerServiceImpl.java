@@ -232,13 +232,27 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
 
     private DispatchResult dispatch(String commandType, Command command, List<HostVO> candidates) {
         RuntimeException lastError = null;
-        DispatchResult readOnlyFallback = null;
+        FtctlDrActionCommand checkpointAck = command instanceof FtctlDrActionCommand
+                && ((FtctlDrActionCommand) command).getAction() == FtctlDrActionCommand.Action.CHECKPOINT_ACK
+                ? (FtctlDrActionCommand) command : null;
+        DispatchResult fallback = null;
         for (HostVO host : candidates) {
             try {
                 prepareSiteLocalCommand(command, host);
                 Answer answer = agentManager.send(host.getId(), command);
                 if (answer != null) {
                     DispatchResult result = new DispatchResult(host, answer);
+                    if (checkpointAck != null) {
+                        // A migrated VM's active scheduler can retain the pending publication on the old host.
+                        // Each Agent applies the ACK only to an exact, locally pending checkpoint contract.
+                        if (matchesCheckpointAck(checkpointAck, answer)) {
+                            return result;
+                        }
+                        if (fallback == null && !answer.getResult()) {
+                            fallback = result;
+                        }
+                        continue;
+                    }
                     if (!isReadOnlyOrCancel(commandType)) {
                         return result;
                     }
@@ -246,11 +260,11 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
                         if (!(answer instanceof FtctlDrStatusAnswer)) {
                             return result;
                         }
-                        if (readOnlyFallback == null
+                        if (fallback == null
                                 || compareStatusAuthority((FtctlDrStatusAnswer) answer,
-                                        (FtctlDrStatusAnswer) readOnlyFallback.answer,
+                                        (FtctlDrStatusAnswer) fallback.answer,
                                         command) > 0) {
-                            readOnlyFallback = result;
+                            fallback = result;
                         }
                     }
                 }
@@ -260,17 +274,29 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             } catch (OperationTimedoutException e) {
                 lastError = new CloudRuntimeException("FTCTL DR site command timed out: " + commandType, e);
             }
-            if ("ACTION".equals(commandType) || "REVERSE_PREFLIGHT".equals(commandType)) {
+            if (checkpointAck == null && ("ACTION".equals(commandType) || "REVERSE_PREFLIGHT".equals(commandType))) {
                 break;
             }
         }
-        if (readOnlyFallback != null) {
-            return readOnlyFallback;
+        if (fallback != null) {
+            return fallback;
         }
         if (lastError != null) {
             throw lastError;
         }
         throw new CloudRuntimeException("No FTCTL DR site Agent returned matching evidence for " + commandType);
+    }
+
+    private boolean matchesCheckpointAck(FtctlDrActionCommand command, Answer answer) {
+        if (!answer.getResult() || !(answer instanceof FtctlDrActionAnswer)) {
+            return false;
+        }
+        FtctlDrActionAnswer ack = (FtctlDrActionAnswer) answer;
+        return ack.getAction() == command.getAction()
+                && StringUtils.equals(command.getPlanUuid(), ack.getPlanUuid())
+                && StringUtils.equals(command.getRunUuid(), ack.getRunUuid())
+                && Boolean.TRUE.equals(ack.getAccepted())
+                && "COMMITTED".equals(ack.getState());
     }
 
     private boolean isReadOnlyOrCancel(String commandType) {
@@ -460,18 +486,26 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             return;
         }
         FtctlDrActionCommand action = (FtctlDrActionCommand) command;
-        if (!continuesExistingRuntime(action.getAction()) || StringUtils.isBlank(action.getRunUuid())) {
+        boolean schedulerControl = action.getAction() == FtctlDrActionCommand.Action.PAUSE_SYNC
+                || action.getAction() == FtctlDrActionCommand.Action.RESUME_SYNC;
+        if (!schedulerControl && (!continuesExistingRuntime(action.getAction()) || StringUtils.isBlank(action.getRunUuid()))) {
             return;
         }
-        FtctlDrStatusCommand status = new FtctlDrStatusCommand(action.getPlanUuid(), action.getRunUuid(),
-                FtctlDrStatusCommand.StatusScope.OPERATION);
+        FtctlDrStatusCommand status = schedulerControl
+                ? new FtctlDrStatusCommand(action.getPlanUuid(), null, FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY)
+                : new FtctlDrStatusCommand(action.getPlanUuid(), action.getRunUuid(), FtctlDrStatusCommand.StatusScope.OPERATION);
         status.setSourceVmUuid(sourceVmUuid(action));
         try {
             DispatchResult owner = dispatch("STATUS", status, new ArrayList<HostVO>(candidates));
-            if (owner.answer instanceof FtctlDrStatusAnswer
-                    && runMatches((FtctlDrStatusAnswer) owner.answer, action.getRunUuid())) {
-                candidates.removeIf(candidate -> candidate.getId() == owner.host.getId());
-                candidates.add(0, owner.host);
+            if (owner.answer instanceof FtctlDrStatusAnswer) {
+                FtctlDrStatusAnswer evidence = (FtctlDrStatusAnswer) owner.answer;
+                boolean matchesOwner = schedulerControl
+                        ? StringUtils.equals(action.getPlanUuid(), evidence.getPlanUuid()) && isHealthyReplication(evidence)
+                        : runMatches(evidence, action.getRunUuid());
+                if (matchesOwner) {
+                    candidates.removeIf(candidate -> candidate.getId() == owner.host.getId());
+                    candidates.add(0, owner.host);
+                }
             }
         } catch (RuntimeException ignored) {
             // Keep the live-placement fallback when no prior runtime is discoverable.

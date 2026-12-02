@@ -67,7 +67,11 @@ public class DrFtctlActionCapabilityServiceImpl extends ManagerBase implements D
             DrFtctlActionCapabilitySnapshot source) {
         DrFtctlActionCapabilitySnapshot target;
         try {
-            target = evaluate(capabilities(plan, true));
+            FtctlDrCapabilitiesAnswer available = capabilities(plan, true);
+            target = evaluate(available);
+            if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection()) && available != null && available.getResult()) {
+                target = requireNutanixRecoveryFeatures(available, target);
+            }
         } catch (RuntimeException e) {
             target = unavailableSnapshot(e.getClass().getSimpleName());
         }
@@ -82,6 +86,28 @@ public class DrFtctlActionCapabilityServiceImpl extends ManagerBase implements D
             }
         }
         return new DrFtctlActionCapabilitySnapshot(reasons, args);
+    }
+
+    private DrFtctlActionCapabilitySnapshot requireNutanixRecoveryFeatures(FtctlDrCapabilitiesAnswer answer,
+            DrFtctlActionCapabilitySnapshot supported) {
+        Map<String, String> reasons = new LinkedHashMap<>();
+        Map<String, Map<String, String>> reasonArgs = new LinkedHashMap<>();
+        for (String action : ACTIONS.keySet()) {
+            String reason = supported.getBlockingReason(action);
+            if (reason != null) {
+                reasons.put(action, reason);
+                reasonArgs.put(action, supported.getReasonArgs(action));
+                continue;
+            }
+            String feature = "failover".equals(action) ? DrConstants.FTCTL_NUTANIX_OPERATIONAL_CUTOVER_CAPABILITY
+                    : Arrays.asList("testFailover", "stopTestFailover").contains(action)
+                        ? DrConstants.FTCTL_NUTANIX_TARGET_TEST_CAPABILITY : null;
+            if (feature != null && !containsIgnoreCase(answer.getSupportedFeatures(), feature)) {
+                reasons.put(action, CAPABILITY_MISMATCH);
+                reasonArgs.put(action, args("action", action, "command", feature));
+            }
+        }
+        return new DrFtctlActionCapabilitySnapshot(reasons, reasonArgs);
     }
 
     DrFtctlActionCapabilitySnapshot evaluate(FtctlDrCapabilitiesAnswer capabilities) {

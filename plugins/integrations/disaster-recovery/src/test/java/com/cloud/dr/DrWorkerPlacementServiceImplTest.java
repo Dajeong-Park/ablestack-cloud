@@ -30,6 +30,8 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
 import com.cloud.dr.dao.DrResourceLeaseDao;
+import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.dao.DrRunStepDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
@@ -48,6 +50,8 @@ public class DrWorkerPlacementServiceImplTest {
     @Mock private HostDao hostDao;
     @Mock private HostDetailsDao hostDetailsDao;
     @Mock private DrResourceLeaseDao drResourceLeaseDao;
+    @Mock private DrRunDao drRunDao;
+    @Mock private DrRunStepDao drRunStepDao;
     @InjectMocks private DrWorkerPlacementServiceImpl service;
 
     private DrPlanVO plan;
@@ -68,7 +72,7 @@ public class DrWorkerPlacementServiceImplTest {
         first = host(11L, 20L);
         second = host(12L, 20L);
         Mockito.when(drSiteDao.findById(2L)).thenReturn(targetSite);
-        Mockito.when(hostDao.listAllHostsUpByZoneAndHypervisor(20L, HypervisorType.KVM))
+        Mockito.lenient().when(hostDao.listAllHostsUpByZoneAndHypervisor(20L, HypervisorType.KVM))
                 .thenReturn(Arrays.asList(first, second));
         Mockito.lenient().when(hostDao.findById(11L)).thenReturn(first);
         Mockito.lenient().when(hostDao.findById(12L)).thenReturn(second);
@@ -93,6 +97,26 @@ public class DrWorkerPlacementServiceImplTest {
 
         Assert.assertEquals(Long.valueOf(12L), service.resolveWorkerHostId(plan, run, DrWorkerRole.TARGET));
         Assert.assertEquals(Long.valueOf(997L), plan.getTargetWorkerHostId());
+    }
+
+    @Test
+    public void pollsNutanixAgentThatAcceptedTheRunAfterAdmissionEnds() {
+        plan = new DrPlanVO("nutanix", 1L, 2L, DrConstants.DIRECTION_NUTANIX_TO_KVM);
+        DrRunVO run = Mockito.mock(DrRunVO.class);
+        Mockito.when(run.getId()).thenReturn(41L);
+        Mockito.when(run.isEngineAccepted()).thenReturn(true);
+        DrRunStepVO accept = Mockito.mock(DrRunStepVO.class);
+        Mockito.when(accept.getState()).thenReturn(DrConstants.STEP_STATE_SUCCEEDED);
+        Mockito.when(accept.getDetailsJson()).thenReturn("{\"agentHostId\":12}");
+        Mockito.when(drRunStepDao.findActiveByRunIdAndStepName(41L, DrConstants.RUN_STEP_AGENT_ACCEPT))
+                .thenReturn(accept);
+        Mockito.when(drRunDao.listByPlanId(plan.getId())).thenReturn(Arrays.asList(run));
+
+        Assert.assertEquals(Long.valueOf(12L), service.resolveWorkerHostId(plan, run, DrWorkerRole.COORDINATOR));
+        Assert.assertEquals(Long.valueOf(12L), service.resolveWorkerHostId(plan, DrWorkerRole.COORDINATOR));
+        Mockito.when(second.getStatus()).thenReturn(Status.Disconnected);
+        Assert.assertNull(service.resolveWorkerHostId(plan, run, DrWorkerRole.COORDINATOR));
+        Mockito.verify(hostDao, Mockito.never()).listAllHostsUpByZoneAndHypervisor(20L, HypervisorType.KVM);
     }
 
     @Test

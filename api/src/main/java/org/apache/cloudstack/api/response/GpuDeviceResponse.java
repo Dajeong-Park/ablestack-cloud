@@ -92,6 +92,30 @@ public class GpuDeviceResponse extends BaseResponse {
     private String numaNode;
 
 
+    @SerializedName("registrationstatus")
+    @Param(description = "Whether the device is discovered, registered, missing or referenced by an external domain")
+    private String registrationStatus;
+
+    @SerializedName("parentbusaddress")
+    @Param(description = "the host address of the physical GPU in a discovery preview")
+    private String parentBusAddress;
+
+    @SerializedName("hostdomain")
+    @Param(description = "the domain reported by the KVM host in a discovery preview")
+    private String hostDomain;
+
+    public void setRegistrationStatus(String registrationStatus) {
+        this.registrationStatus = registrationStatus;
+    }
+
+    public void setParentBusAddress(String parentBusAddress) {
+        this.parentBusAddress = parentBusAddress;
+    }
+
+    public void setHostDomain(String hostDomain) {
+        this.hostDomain = hostDomain;
+    }
+
     public GpuDeviceResponse() {
         // Empty constructor for serialization
         super("gpudevice");

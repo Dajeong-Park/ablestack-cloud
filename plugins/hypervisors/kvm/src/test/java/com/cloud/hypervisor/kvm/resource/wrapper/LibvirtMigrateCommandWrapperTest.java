@@ -59,6 +59,8 @@ import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
 import com.cloud.agent.api.MigrateCommand;
+import com.cloud.agent.api.VgpuTypesInfo;
+import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DiskType;
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo.DriverType;
@@ -72,6 +74,34 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 @RunWith(MockitoJUnitRunner.class)
 public class LibvirtMigrateCommandWrapperTest {
+    @Test
+    public void testGpuMigrationReplacesOnlyMappedSourceAddress() throws Exception {
+        String source = "3652a720-f7b0-4f1e-984e-d8952a94c32b";
+        String target = "3652a720-f7b0-4f1e-984e-d8952a94c32c";
+        String xml = "<domain><devices>"
+                + "<hostdev mode='subsystem' type='pci'><source><address bus='0x05'/></source><alias name='network'/></hostdev>"
+                + "<hostdev mode='subsystem' type='mdev'><source><address uuid='" + source + "'/></source>"
+                + "<alias name='reserved-gpu'/><address type='pci' slot='0x0a'/></hostdev>"
+                + "</devices></domain>";
+        VgpuTypesInfo device = Mockito.mock(VgpuTypesInfo.class);
+        Mockito.when(device.getBusAddress()).thenReturn(target);
+        GPUDeviceTO gpu = Mockito.mock(GPUDeviceTO.class);
+        Mockito.when(gpu.getGpuDevices()).thenReturn(List.of(device));
+        VirtualMachineTO vm = Mockito.mock(VirtualMachineTO.class);
+        Mockito.when(vm.getGpuDevice()).thenReturn(gpu);
+        MigrateCommand command = new MigrateCommand("test", "192.0.2.1", false, vm, false);
+        command.setGpuAddressMapping(Map.of(source, target));
+
+        String migrated = new LibvirtMigrateCommandWrapper().updateGpuDevicesIfNeeded(command, xml, null);
+
+        assertTrue(migrated.contains(target));
+        assertFalse(migrated.contains(source));
+        assertTrue(migrated.contains("reserved-gpu"));
+        assertTrue(migrated.contains("0x0a"));
+        assertTrue(migrated.contains("network"));
+        assertTrue(migrated.contains("0x05"));
+    }
+
     String fullfile =
 "<domain type='kvm' id='4'>\n" +
 "  <name>i-6-6-VM</name>\n" +

@@ -20,9 +20,13 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.Map;
 
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GpuPartitionCommand;
 import com.cloud.agent.api.ReadyAnswer;
 import com.cloud.agent.api.ReadyCommand;
 import com.cloud.agent.properties.AgentProperties;
@@ -36,6 +40,8 @@ import org.apache.commons.lang3.StringUtils;
 
 @ResourceWrapper(handles =  ReadyCommand.class)
 public final class LibvirtReadyCommandWrapper extends CommandWrapper<ReadyCommand, Answer, LibvirtComputingResource> {
+
+    private final AtomicBoolean gpuBootScheduled = new AtomicBoolean();
 
     @Override
     public Answer execute(final ReadyCommand command, final LibvirtComputingResource libvirtComputingResource) {
@@ -57,6 +63,18 @@ public final class LibvirtReadyCommandWrapper extends CommandWrapper<ReadyComman
         }
 
         hostDetails.putAll(libvirtComputingResource.getTpmCapabilities());
+        if (gpuBootScheduled.compareAndSet(false, true)) {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    Answer answer = libvirtComputingResource.executeRequest(new GpuPartitionCommand("boot-policy", List.of("reconcile")));
+                    if (!answer.getResult()) {
+                        logger.warn("Could not prepare boot-time GPU configuration: {}", answer.getDetails());
+                    }
+                } finally {
+                    gpuBootScheduled.set(false);
+                }
+            });
+        }
         return new ReadyAnswer(command, hostDetails);
     }
 

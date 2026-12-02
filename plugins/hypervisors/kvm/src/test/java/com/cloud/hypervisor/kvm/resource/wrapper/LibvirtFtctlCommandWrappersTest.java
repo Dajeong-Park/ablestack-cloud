@@ -920,6 +920,35 @@ public class LibvirtFtctlCommandWrappersTest {
     }
 
     @Test
+    public void testDrStatusWrapperRequiresNutanixPlanAndVerifiedDirectByteCounts() {
+        FtctlDrStatusCommand command = new FtctlDrStatusCommand("plan-a", "run-a");
+        String output = "{\"command\":\"dr-status\",\"result\":\"ok\",\"plan_uuid\":\"plan-a\","
+                + "\"run_uuid\":\"run-a\",\"state\":\"READY\","
+                + "\"latest_completed_checkpoint_sequence\":7,\"latest_completed_checkpoint_state\":\"READY\","
+                + "\"latest_completed_cycle_token\":\"plan-a:7\",\"latest_completed_baseline_generation\":7,"
+                + "\"latest_completed_changed_bytes\":4096,\"latest_completed_target_written_bytes\":4096,"
+                + "\"latest_completed_source_read_bytes\":4096,\"latest_completed_transfer_payload_bytes\":4096,"
+                + "\"latest_completed_changed_extent_count\":2,\"latest_completed_effective_mode\":\"CBT_INCREMENTAL\","
+                + "\"latest_completed_nbd_teardown_state\":\"NOT_USED\",\"latest_completed_nbd_source_device_count\":0,"
+                + "\"latest_completed_nbd_target_device_count\":0,\"latest_completed_nbd_quarantined_device_count\":0,"
+                + "\"latest_completed_incremental_verified\":true}";
+        LibvirtFtctlDrStatusCommandWrapper wrapper = new LibvirtFtctlDrStatusCommandWrapper();
+
+        try (MockedConstruction<Script> scripts = Mockito.mockConstruction(Script.class, (mock, context) -> {
+            Mockito.when(mock.execute(Mockito.any())).thenReturn(output);
+            Mockito.when(mock.getExitValue()).thenReturn(0);
+        })) {
+            FtctlDrStatusAnswer legacy = (FtctlDrStatusAnswer) wrapper.execute(command, resource);
+            Assert.assertEquals("DR_STATUS_CYCLE_EVIDENCE_CONFLICT", legacy.getErrorCode());
+
+            command.setNutanixDirectSource(true);
+            FtctlDrStatusAnswer verified = (FtctlDrStatusAnswer) wrapper.execute(command, resource);
+            Assert.assertTrue(verified.getResult());
+            Assert.assertTrue(verified.getLatestCompletedCycle().hasVerifiedNutanixDirectTransfer());
+        }
+    }
+
+    @Test
     public void testDrStatusWrapperRejectsProgressPrefixedJson() {
         LibvirtFtctlDrStatusCommandWrapper wrapper = new LibvirtFtctlDrStatusCommandWrapper();
         FtctlDrStatusCommand command = new FtctlDrStatusCommand("plan-a", "run-a");

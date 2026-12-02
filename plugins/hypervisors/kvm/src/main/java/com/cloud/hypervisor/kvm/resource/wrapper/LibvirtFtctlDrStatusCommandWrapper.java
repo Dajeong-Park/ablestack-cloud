@@ -281,7 +281,7 @@ public class LibvirtFtctlDrStatusCommandWrapper extends CommandWrapper<FtctlDrSt
         answer.setActiveWorkerRunUuid(LibvirtFtctlDrCommandHelper.getString(payload, "active_worker_run_uuid"));
         FtctlDrCycleSnapshot currentCycle = buildCurrentCycleSnapshot(answer, payloadPlanUuid, payloadRunUuid);
         FtctlDrCycleSnapshot latestCompletedCycle = buildLatestCompletedCycleSnapshot(answer, payloadPlanUuid, payloadRunUuid);
-        String cycleEvidenceState = classifyLatestCompletedCycleEvidence(latestCompletedCycle);
+        String cycleEvidenceState = classifyLatestCompletedCycleEvidence(latestCompletedCycle, command.isNutanixDirectSource());
         if (!StringUtils.equals(cycleEvidenceState, "COMPLETE")) {
             String errorCode = StringUtils.equals(cycleEvidenceState, "INCOMPLETE")
                     ? ERROR_STATUS_CYCLE_EVIDENCE_INCOMPLETE : ERROR_STATUS_CYCLE_EVIDENCE_CONFLICT;
@@ -476,7 +476,7 @@ public class LibvirtFtctlDrStatusCommandWrapper extends CommandWrapper<FtctlDrSt
         return snapshot;
     }
 
-    private String classifyLatestCompletedCycleEvidence(FtctlDrCycleSnapshot snapshot) {
+    private String classifyLatestCompletedCycleEvidence(FtctlDrCycleSnapshot snapshot, boolean nutanixDirectSource) {
         if (snapshot == null) {
             return "COMPLETE";
         }
@@ -490,6 +490,9 @@ public class LibvirtFtctlDrStatusCommandWrapper extends CommandWrapper<FtctlDrSt
         if (snapshot.getBaselineGeneration() != null
                 && !snapshot.getBaselineGeneration().equals(snapshot.getSequence())) {
             return "CONFLICT";
+        }
+        if (nutanixDirectSource && snapshot.isIncrementalResult()) {
+            return snapshot.hasVerifiedNutanixDirectTransfer() ? "COMPLETE" : "CONFLICT";
         }
         if (Boolean.TRUE.equals(snapshot.getIncrementalVerified())
                 && StringUtils.equalsIgnoreCase(snapshot.getEffectiveMode(), "CBT_INCREMENTAL")

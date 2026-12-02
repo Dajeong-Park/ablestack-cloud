@@ -57,6 +57,7 @@ import com.cloud.dr.dao.DrRunStepDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.inventory.DrMoldInventoryClient;
 import com.cloud.dr.inventory.DrVmwareInventoryClient;
+import com.cloud.dr.orchestrator.DrOrchestrator;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.ResourceAllocationException;
@@ -114,6 +115,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     @Inject private DrRemoteAgentClient drRemoteAgentClient;
     @Inject private DrPlanOwnedTransportService drPlanOwnedTransportService;
     @Inject private Provider<FtctlDrUnifiedActionAdapter> ftctlDrUnifiedActionAdapterProvider;
+    @Inject private Provider<DrOrchestrator> drOrchestratorProvider;
     @Inject private DrWorkerPlacementService drWorkerPlacementService;
 
     private final Set<Long> inFlightRuns = ConcurrentHashMap.newKeySet();
@@ -185,7 +187,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             return session;
         }
         if (isCanceledFailbackPendingCompensation(run, session)) {
-            cancelAndRestoreTargetAuthority(plan, run);
+            retryCanceledFailback(plan, run);
             return drFailbackSessionDao.findActiveByRunId(run.getId());
         }
         if (requiresRolledBackFailureConvergence(session, run)) {
@@ -258,6 +260,12 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             return session;
         }
         if (isEarlyRuntimeFailure(runtime, runtimeState) && !isTerminal(session.getState())) {
+            if (StringUtils.equalsAny(session.getState(), COMMIT_VERIFYING, PROTECTION_RESUMING)) {
+                // A scheduler error after source power-on is not a reverse-copy failure.
+                // Reconcile through the power-aware commit and protection-resume paths.
+                submitLifecycle(run.getId());
+                return session;
+            }
             String errorCode = defaultValue(stringValue(runtime, "error_code"), "DR_FAILBACK_WORKER_EXITED");
             String errorMessage = defaultValue(stringValue(runtime, "error_message"),
                     "Failback worker terminated before reverse data became durable");
@@ -327,7 +335,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         if (isCanceledFailbackPendingCompensation(run, session)) {
             DrPlanVO plan = drPlanDao.findById(run.getPlanId());
             if (plan != null) {
-                cancelAndRestoreTargetAuthority(plan, run);
+                retryCanceledFailback(plan, run);
             }
             return;
         }
@@ -765,15 +773,21 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     }
 
     void restoreForwardPlanOwnedExport(DrPlanVO plan, DrRunVO run) {
-        if (drPlanOwnedTransportService != null) {
-            drPlanOwnedTransportService.startForwardTargetExport(plan, run, null);
+        if (drPlanOwnedTransportService == null || !drPlanOwnedTransportService.supports(plan)) {
+            return;
         }
+        FtctlDrUnifiedActionAdapter adapter = ftctlDrUnifiedActionAdapterProvider != null
+                ? ftctlDrUnifiedActionAdapterProvider.get() : null;
+        if (adapter == null) {
+            throw new CloudRuntimeException("FTCTL adapter is unavailable for forward export recovery");
+        }
+        // The host-local profile might describe the reverse export on a shared worker.
+        String profileJson = adapter.buildForwardExportRecoveryProfile(plan, run);
+        drPlanOwnedTransportService.restoreForwardTargetExport(plan, run, profileJson);
     }
 
     void ensureForwardPlanOwnedExportForProtectionResume(DrPlanVO plan, DrRunVO run) {
-        if (drPlanOwnedTransportService != null && drPlanOwnedTransportService.supports(plan)) {
-            drPlanOwnedTransportService.startForwardTargetExport(plan, run, null);
-        }
+        restoreForwardPlanOwnedExport(plan, run);
     }
 
     void ensureRemoteSourceSchedulerResumedForProtectionResume(DrPlanVO plan, DrRunVO run,
@@ -877,9 +891,20 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     boolean isCanceledFailbackPendingCompensation(DrRunVO run, DrFailbackSessionVO session) {
         return run != null && session != null
                 && StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_FAILBACK)
-                && StringUtils.equalsAnyIgnoreCase(run.getState(),
-                        DrConstants.RUN_STATE_CANCEL_REQUESTED, DrConstants.RUN_STATE_CANCELED)
+                && isCancellationRequested(run)
                 && !isTerminal(session.getState());
+    }
+
+    void retryCanceledFailback(DrPlanVO plan, DrRunVO run) {
+        if (cancelAndRestoreTargetAuthority(plan, run)) {
+            // The original cancel request can return while rollback is still pending.
+            drOrchestratorProvider.get().executeRun(run.getId());
+        }
+    }
+
+    private boolean isCancellationRequested(DrRunVO run) {
+        return StringUtils.equalsAnyIgnoreCase(run.getState(),
+                DrConstants.RUN_STATE_CANCEL_REQUESTED, DrConstants.RUN_STATE_CANCELED);
     }
 
     @Override
@@ -949,6 +974,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
 
     void stopForwardPlanOwnedExportForTargetRecovery(DrPlanVO plan, DrRunVO run) {
         if (drPlanOwnedTransportService != null) {
+            drPlanOwnedTransportService.stopReverseTargetExport(plan, run);
             drPlanOwnedTransportService.stopForwardTargetExport(plan, run, null, null);
         }
     }
@@ -1404,11 +1430,14 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             @Override
             public Void doInTransaction(TransactionStatus status) {
                 Date now = new Date();
-                DrFailbackSessionVO currentSession = drFailbackSessionDao.findById(sessionId);
-                DrRunVO currentRun = drRunDao.findById(runId);
+                DrFailbackSessionVO currentSession = drFailbackSessionDao.lockRow(sessionId, true);
+                DrRunVO currentRun = drRunDao.lockRow(runId, true);
                 DrPlanVO currentPlan = drPlanDao.findById(planId);
                 if (currentSession == null || currentRun == null || currentPlan == null) {
                     throw new CloudRuntimeException("Failback failure convergence records are incomplete");
+                }
+                if (isCancellationRequested(currentRun)) {
+                    return null;
                 }
                 currentSession.setState("FAILED");
                 currentSession.setFailurePhase(failurePhase);
@@ -1716,11 +1745,11 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     }
 
     boolean requiresRolledBackFailureConvergence(DrFailbackSessionVO session, DrRunVO run) {
-        if (session == null || run == null) {
+        if (session == null || run == null || isCancellationRequested(run)) {
             return false;
         }
         boolean runTerminal = StringUtils.equalsAnyIgnoreCase(run.getState(),
-                DrConstants.RUN_STATE_SUCCEEDED, DrConstants.RUN_STATE_FAILED, DrConstants.RUN_STATE_CANCELED);
+                DrConstants.RUN_STATE_SUCCEEDED, DrConstants.RUN_STATE_FAILED);
         boolean sessionTerminal = StringUtils.equalsAnyIgnoreCase(session.getState(), "COMPLETED", "FAILED", "ABORTED");
         if (sessionTerminal && !runTerminal) {
             return !StringUtils.equalsIgnoreCase(session.getState(), "COMPLETED");

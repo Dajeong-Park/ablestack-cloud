@@ -17,39 +17,25 @@
   under the License.
 -->
 <template>
-  <div class="cross-dr-action-menu-shell">
-    <div v-if="showResourceTitle && resolvedTitle" class="cross-dr-action-menu__title">
-      {{ resolvedTitle }}
-    </div>
-    <a-menu class="cross-dr-action-menu" :selectable="false">
-      <a-menu-item-group v-for="group in groupedActions" :key="group.key">
-        <template #title>{{ $t(group.label) }}</template>
-        <a-menu-item
-          v-for="entry in group.actions"
-          :key="entry.action.key || entry.action.api"
-          :disabled="!entry.state.enabled"
-          :class="{
-            'cross-dr-action-menu__item--danger': entry.action.danger && entry.state.enabled,
-            'cross-dr-action-menu__item--with-reason': showDisabledReasons && !entry.state.enabled
-          }"
-          @click="execute(entry)">
-          <a-tooltip :title="showDisabledReasons ? '' : disabledReason(entry)">
-            <span class="cross-dr-action-menu__item-content">
-              <render-icon :icon="entry.action.icon" />
-              <span>
-                <span>{{ $t(entry.action.label) }}</span>
-                <small v-if="showDisabledReasons && !entry.state.enabled">{{ disabledReason(entry) }}</small>
-              </span>
-            </span>
-          </a-tooltip>
-        </a-menu-item>
-      </a-menu-item-group>
-    </a-menu>
-  </div>
+  <resource-context-menu
+    v-if="position && entries.length"
+    :entries="entries"
+    :groups="groups"
+    :position="position"
+    :titleOverride="resolvedTitle"
+    @close="$emit('close')"
+    @execute-entry="execute" />
+  <resource-action-menu
+    v-else-if="!position"
+    :entries="entries"
+    :groups="groups"
+    @execute="execute" />
 </template>
 
 <script>
-import RenderIcon from '@/utils/renderIcon'
+import ResourceActionMenu from '@/components/view/ResourceActionMenu'
+import ResourceContextMenu from '@/components/view/ResourceContextMenu'
+import { isDangerAction } from '@/utils/actionMenu'
 import { drActionReasonMessageKey, resolveDrActionAvailability } from '@/utils/dr/actionAvailability'
 
 const GROUPS = [
@@ -66,9 +52,7 @@ const GROUPS = [
 
 export default {
   name: 'DrActionMenuContent',
-  components: {
-    RenderIcon
-  },
+  components: { ResourceActionMenu, ResourceContextMenu },
   props: {
     showDisabledReasons: Boolean,
     actions: {
@@ -83,54 +67,46 @@ export default {
       type: String,
       default: ''
     },
-    showResourceTitle: {
-      type: Boolean,
-      default: false
-    }
+    position: { type: Object, default: null }
   },
-  emits: ['exec-action'],
+  emits: ['exec-action', 'close'],
   computed: {
+    groups () { return GROUPS },
     resolvedTitle () {
       return this.title || this.resource?.name || this.resource?.displayname || ''
     },
-    resolvedActions () {
-      return this.actions
-        .map(action => {
-          const currentRun = action.currentRun || {}
-          const state = resolveDrActionAvailability(action, this.resource, currentRun)
-          if (state.applicable && action.api && !(action.api in this.$store.getters.apis)) {
-            state.enabled = false
-            state.reasonCode = 'DR_ACTION_API_UNAVAILABLE'
-          }
-          return { action, state }
-        })
-        .filter(entry => entry.state.applicable)
-    },
-    groupedActions () {
-      return GROUPS
-        .map(group => ({
-          key: group.key,
-          label: group.label,
-          actions: this.resolvedActions.filter(entry => (entry.action.group || 'GENERAL') === group.key)
-        }))
-        .filter(group => group.actions.length > 0)
+    entries () {
+      return this.actions.flatMap(action => {
+        const state = resolveDrActionAvailability(action, this.resource, action.currentRun || {})
+        if (!state.applicable) return []
+        const apiMissing = action.api && !(action.api in this.$store.getters.apis)
+        const disabled = !state.enabled || Boolean(apiMissing)
+        const reason = apiMissing ? 'DR_ACTION_API_UNAVAILABLE' : state.reasonCode
+        return [{
+          key: action.key || action.api || action.contextAction,
+          label: action.label,
+          icon: action.icon,
+          group: action.group || 'GENERAL',
+          danger: isDangerAction(action),
+          disabled,
+          showDisabledReason: this.showDisabledReasons,
+          tooltip: disabled ? this.disabledReason(reason, apiMissing ? {} : state.reasonArgs) : '',
+          action
+        }]
+      })
     }
   },
   methods: {
-    disabledReason (entry) {
-      if (entry.state.enabled) {
-        return ''
-      }
-      const key = drActionReasonMessageKey(entry.state.reasonCode)
+    disabledReason (reason, args) {
+      const key = drActionReasonMessageKey(reason)
       return this.$te && this.$te(key)
-        ? this.$t(key, entry.state.reasonArgs || {})
+        ? this.$t(key, args || {})
         : this.$t('message.dr.action.not.eligible')
     },
     execute (entry) {
-      if (!entry.state.enabled) {
-        return
-      }
-      this.$emit('exec-action', Object.assign({}, entry.action, { resource: this.resource }))
+      if (entry.disabled) return
+      if (this.position) this.$emit('close')
+      this.$emit('exec-action', { ...entry.action, resource: this.resource })
     }
   }
 }

@@ -56,6 +56,7 @@ import com.cloud.dr.DrReplicaVO;
 import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.DrRunStepVO;
 import com.cloud.dr.DrRunVO;
+import com.cloud.dr.DrRunTargetCompute;
 import com.cloud.dr.DrSiteHealthCheckVO;
 import com.cloud.dr.DrSiteCredentialService;
 import com.cloud.dr.DrSiteCredentialVO;
@@ -641,6 +642,10 @@ public class DrResponseGenerator extends ManagerBase {
         response.setAccepted(accepted || run.isEngineAccepted());
         response.setEngineAccepted(run.isEngineAccepted());
         response.setIdempotencyKey(run.getIdempotencyKey());
+        DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
+        if (compute != null) {
+            response.setTargetCompute(compute.offeringUuid(), compute.cpuNumber(), compute.cpuSpeed(), compute.memoryMiB());
+        }
         response.setRequestedByUserId(run.getRequestedByUserId());
         response.setAsyncJobId(run.getAsyncJobId());
         response.setExternalJobRef(run.getExternalJobRef());

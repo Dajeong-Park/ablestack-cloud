@@ -30,6 +30,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 public class DrPlanGuidedSpecBuilder extends ManagerBase {
+    static final String MAPPING_SCHEMA_VERSION = "DR_PLAN_GUIDED_SPEC_V2";
     private static final Gson GSON = new Gson();
 
     @Inject
@@ -143,7 +144,7 @@ public class DrPlanGuidedSpecBuilder extends ManagerBase {
     private JsonObject buildMapping(DrPlanVO plan, DrPlanGuidedSpec spec, DrResolvedTargetPlacement placement,
             DrSourceVmHardware sourceHardware) {
         JsonObject mapping = new JsonObject();
-        mapping.addProperty("schemaVersion", "DR_PLAN_GUIDED_SPEC_V2");
+        mapping.addProperty("schemaVersion", MAPPING_SCHEMA_VERSION);
         if (plan != null) {
             mapping.addProperty("direction", plan.getDirection());
             mapping.addProperty("sourceSiteId", plan.getSourceSiteId());

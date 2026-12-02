@@ -60,7 +60,7 @@
   </router-link>
   <a-list
     class="resource-details-list"
-    :class="{ 'template-details-list': ['template', 'iso'].includes($route.meta.name), 's2s-gateway-details': $route.meta.name === 's2svpn', 'vm-details-list': kmsRoute($route) || ['vm', 'vnfapp', 'systemoffering', 'publicip', 's2svpn', 'acllist', 'event', 'vpnuser', 'project', 'guestvlans', 'ipv4subnets', 'dnszone', 'dnsserver', 'zone', 'physicalnetwork', 'host', 'cluster', 'ldapsetting', 'oauthsetting', 'storagepool', 'imagestore', 'secondarystorageselector'].includes($route.meta.name) }"
+    :class="{ 'template-details-list': ['template', 'iso'].includes($route.meta.name), 's2s-gateway-details': $route.meta.name === 's2svpn', 'vm-details-list': kmsRoute($route) || ['vm', 'vnfapp', 'gpucard', 'gpudevices', 'vgpuprofile', 'systemoffering', 'publicip', 's2svpn', 'acllist', 'event', 'vpnuser', 'project', 'guestvlans', 'ipv4subnets', 'dnszone', 'dnsserver', 'zone', 'physicalnetwork', 'host', 'cluster', 'ldapsetting', 'oauthsetting', 'storagepool', 'imagestore', 'secondarystorageselector'].includes($route.meta.name) }"
     size="small"
     :dataSource="(fetchDetails() || []).concat(Object.keys(allocationDetails))">
     <template #renderItem="{item}">
@@ -444,6 +444,14 @@ display-text />
           <div v-else-if="$route.path.includes('/alertRules') && item === 'threshold'">
             {{ formatThresholdLabel(dataResource.operator, dataResource.threshold, dataResource.threshold2) }}
           </div>
+          <div v-else-if="$route.meta.name === 'gpucard' && item === 'deviceid'">
+            {{ dataResource.vendorid && dataResource.deviceid ? dataResource.vendorid + ':' + dataResource.deviceid : dataResource.deviceid || '—' }}
+          </div>
+          <div v-else-if="$route.meta.name === 'vgpuprofile' && item === 'videoram'">{{ profileVram(dataResource.videoram) }}</div>
+          <div v-else-if="$route.meta.name === 'gpudevices' && item === 'gpudevicetype'">{{ $t('label.vm.gpu.mode.' + gpuInventoryMode(dataResource)) }}</div>
+          <a-typography-text v-else-if="$route.meta.name === 'gpudevices' && item === 'busaddress'" :copyable="true">
+            {{ dataResource.busaddress }}
+          </a-typography-text>
           <div v-else>{{ dataResource[item] }}</div>
         </div>
       </a-list-item>
@@ -566,6 +574,7 @@ display-text />
 </template>
 
 <script>
+import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import RuntimeCatalogValue from '@/components/view/RuntimeCatalogValue'
 import { hostStatusColor, hostStatusLabel } from '@/utils/hostPresentation'
 import { clusterStateLabel } from '@/utils/clusterSearch'
@@ -780,6 +789,8 @@ export default {
     }
   },
   methods: {
+    gpuInventoryMode,
+    profileVram,
     systemOfferingValue,
     zoneDnsSearchOrder,
     clusterStateLabel,
@@ -848,6 +859,10 @@ export default {
       return detailsKeys
     },
     getDetailTitle (detail) {
+      if (this.$route.meta.name === 'gpudevices' && detail === 'busaddress') {
+        return this.dataResource.gpudevicetype === 'MDEV' ? 'label.vm.gpu.mdev.uuid' : 'label.vm.gpu.pci.address'
+      }
+      if (this.$route.meta.name === 'vgpuprofile' && detail === 'maxvgpuperphysicalgpu') return 'label.vm.gpu.profile.limit'
       if (this.$route.meta.name === 'webhook' && detail === 'secretkeyconfigured') return 'label.webhook.secret.configured'
       if (this.$route.meta.name === 's2svpn' && detail === 'fordisplay') return 'label.public.ip.display'
       if (this.$route.meta.name === 'publicip' && publicIpDetailFields.includes(detail)) return publicIpFieldLabel(detail)

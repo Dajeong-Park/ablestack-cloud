@@ -52,6 +52,7 @@ import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
@@ -63,6 +64,14 @@ import com.cloud.dr.inventory.DrSourceHardwareInventoryService;
 import com.cloud.dr.inventory.DrSourceVmHardware;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientCapacityException;
+import com.cloud.capacity.CapacityManager;
+import com.cloud.configuration.Resource.ResourceType;
+import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.offering.ServiceOffering;
+import com.cloud.user.AccountManager;
+import com.cloud.user.ResourceLimitService;
+import org.apache.cloudstack.api.command.user.vm.UpgradeVMCmd;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.host.HostVO;
@@ -169,11 +178,313 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
     @Inject
+    private DrCutoverSessionDao drCutoverSessionDao;
+    @Inject
     private HostDao hostDao;
     @Inject
     private AgentManager agentManager;
     @Inject
     private DrWorkerPlacementService drWorkerPlacementService;
+    @Inject
+    private AccountManager accountManager;
+    @Inject
+    private DataCenterDao dataCenterDao;
+    @Inject
+    private ResourceLimitService resourceLimitService;
+    @Inject
+    private CapacityManager capacityManager;
+
+    @Override
+    public String snapshotTargetCompute(DrPlanVO plan, String runType, String requestJson) {
+        JsonObject request = DrRunTargetCompute.request(requestJson);
+        JsonObject input = DrRunTargetCompute.input(requestJson);
+        if (!DrConstants.ENGINE_TYPE_FTCTL_DR.equalsIgnoreCase(plan.getEngineType())
+                || !StringUtils.endsWithIgnoreCase(plan.getDirection(), "_KVM")) {
+            if (!input.entrySet().isEmpty()) {
+                throw new InvalidParameterValueException("DR_TARGET_COMPUTE_UNSUPPORTED: the plan has no Mold target");
+            }
+            return requestJson;
+        }
+        DrPlanGuidedSpec spec = guidedSpecFromMapping(plan);
+        if (input.has(DrRunTargetCompute.OFFERING)) {
+            String ref = input.get(DrRunTargetCompute.OFFERING).getAsString();
+            if (serviceOfferingDao.findByUuid(ref) == null) {
+                throw new InvalidParameterValueException("DR_TARGET_COMPUTE_OFFERING_UNAVAILABLE: " + ref);
+            }
+            spec.setTargetComputeRef(ref);
+        }
+        Integer cpu = DrRunTargetCompute.positive(input, DrRunTargetCompute.CPU);
+        Integer speed = DrRunTargetCompute.positive(input, DrRunTargetCompute.SPEED);
+        Integer memory = DrRunTargetCompute.positive(input, DrRunTargetCompute.MEMORY);
+        if (cpu != null) {
+            spec.setTargetCpuNumber(cpu);
+        }
+        if (speed != null) {
+            spec.setTargetCpuSpeed(speed);
+        }
+        if (memory != null) {
+            spec.setTargetMemory(memory);
+        }
+        DrResolvedTargetPlacement placement = targetPlacementResolver.resolve(plan, spec);
+        if (placement == null || !placement.getBlockingReasons().isEmpty()) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_PLACEMENT_UNAVAILABLE: "
+                    + (placement == null ? "target placement is missing" : String.join(", ", placement.getBlockingReasons())));
+        }
+        Long offeringId = parseLong(placement.getServiceOfferingLocalId());
+        ServiceOfferingVO offering = offeringId == null ? null : serviceOfferingDao.findById(offeringId);
+        if (offering == null || offering.getState() == ServiceOffering.State.Inactive
+                || offering.getRemoved() != null || offering.isSystemUse()) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_OFFERING_UNAVAILABLE");
+        }
+        if ((cpu != null && !cpu.equals(placement.getTargetCpuNumber()))
+                || (speed != null && !speed.equals(placement.getTargetCpuSpeed()))
+                || (memory != null && !memory.equals(placement.getTargetMemory()))) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_FIXED_FIELD: use the fixed values of the selected offering");
+        }
+        if (placement.getTargetCpuNumber() == null || placement.getTargetCpuSpeed() == null || placement.getTargetMemory() == null) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_SIZE_REQUIRED: provide the target CPU, speed and memory");
+        }
+        DrRunTargetCompute compute = new DrRunTargetCompute(offering.getUuid(), placement.getTargetCpuNumber(),
+                placement.getTargetCpuSpeed(), placement.getTargetMemory());
+        if (offering.isDynamic()) {
+            userVmManager.validateCustomParameters(offering, compute.customDetails(offering));
+        }
+        DrReplicaVO replica = DrConstants.RUN_TYPE_FAILOVER.equalsIgnoreCase(runType) ? firstActiveReplica(plan) : null;
+        UserVmVO vm = replica != null && replica.getTargetVmId() != null ? userVmDao.findById(replica.getTargetVmId()) : null;
+        if (vm != null && vm.getRemoved() != null) {
+            vm = null;
+        }
+        validateTargetComputePlacement(plan, placement, compute, offering, vm);
+        request.add(DrRunTargetCompute.SNAPSHOT, compute.json());
+        return request.toString();
+    }
+
+    private void validateTargetComputePlacement(DrPlanVO plan, DrResolvedTargetPlacement placement, DrRunTargetCompute compute,
+            ServiceOfferingVO offering, UserVmVO vm) {
+        Account owner = vm != null ? accountDao.findById(vm.getAccountId()) : resolveOwner(plan);
+        if (owner == null) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_OWNER_UNAVAILABLE");
+        }
+        accountManager.checkAccess(owner, offering, dataCenterDao.findById(placement.getZoneId()));
+        if (vm != null && vm.getRemoved() == null) {
+            validateExistingCompute(vm, compute, offering);
+        }
+        boolean matching = vm != null && computeMatches(vm, compute);
+        if (matching && vm.getState() == VirtualMachine.State.Running) {
+            return;
+        }
+        if ((long) compute.cpuNumber() * compute.cpuSpeed() > Integer.MAX_VALUE) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_SIZE_INVALID: total CPU frequency exceeds the supported range");
+        }
+        ServiceOfferingVO effective = offering.isDynamic()
+                ? serviceOfferingDao.getComputeOffering(offering, compute.customDetails(offering)) : offering;
+        boolean capableHost = hostDao.listAllHostsUpByZoneAndHypervisor(placement.getZoneId(), HypervisorType.KVM).stream()
+                .anyMatch(host -> {
+                    var capacity = capacityManager.checkIfHostHasCpuCapabilityAndCapacity(host, effective, true);
+                    return Boolean.TRUE.equals(capacity.first()) && Boolean.TRUE.equals(capacity.second())
+                            && !capacityManager.checkIfHostReachMaxGuestLimit(host);
+                });
+        if (!capableHost) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_CAPACITY_UNAVAILABLE");
+        }
+        ServiceOfferingVO current = vm != null
+                ? serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()) : null;
+        boolean runningOnly = com.cloud.vm.VirtualMachineManager.ResourceCountRunningVMsonly.value();
+        long cpuDelta = compute.cpuNumber() - (current == null || current.getCpu() == null || runningOnly ? 0 : current.getCpu());
+        long memoryDelta = compute.memoryMiB() - (current == null || current.getRamSize() == null || runningOnly ? 0 : current.getRamSize());
+        try {
+            if (vm == null || runningOnly && vm.getState() != VirtualMachine.State.Running) {
+                resourceLimitService.checkResourceLimit(owner, ResourceType.user_vm);
+            }
+            if (cpuDelta > 0) {
+                resourceLimitService.checkResourceLimit(owner, ResourceType.cpu, cpuDelta);
+            }
+            if (memoryDelta > 0) {
+                resourceLimitService.checkResourceLimit(owner, ResourceType.memory, memoryDelta);
+            }
+        } catch (ResourceAllocationException e) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_QUOTA_EXCEEDED: " + e.getMessage());
+        }
+    }
+
+    private boolean computeMatches(UserVmVO vm, DrRunTargetCompute compute) {
+        ServiceOfferingVO catalog = serviceOfferingDao.findByIdIncludingRemoved(vm.getServiceOfferingId());
+        if (catalog == null || !StringUtils.equals(catalog.getUuid(), compute.offeringUuid())) {
+            return false;
+        }
+        ServiceOfferingVO actual = catalog.isDynamic()
+                ? serviceOfferingDao.findByIdIncludingRemoved(vm.getId(), vm.getServiceOfferingId()) : catalog;
+        return actual != null
+                && java.util.Objects.equals(actual.getCpu(), compute.cpuNumber())
+                && java.util.Objects.equals(actual.getSpeed(), compute.cpuSpeed())
+                && java.util.Objects.equals(actual.getRamSize(), compute.memoryMiB());
+    }
+
+    private void validateExistingCompute(UserVmVO vm, DrRunTargetCompute compute, ServiceOfferingVO requested) {
+        if (computeMatches(vm, compute)) {
+            return;
+        }
+        if (vm.getState() != VirtualMachine.State.Stopped) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_REQUIRES_STOPPED_VM");
+        }
+        ServiceOfferingVO current = serviceOfferingDao.findByIdIncludingRemoved(vm.getServiceOfferingId());
+        if (current == null || (!java.util.Objects.equals(current.getDiskOfferingId(), requested.getDiskOfferingId())
+                && (current.getDiskOfferingStrictness() || UserVmManager.AllowDiskOfferingChangeDuringScaleVm.valueIn(vm.getDataCenterId())))) {
+            throw new InvalidParameterValueException("DR_TARGET_COMPUTE_ROOT_DISK_OFFERING_CHANGE: the recovery may not change the protected root disk offering");
+        }
+    }
+
+    private UserVmVO applyExistingCompute(DrPlanVO plan, DrRunVO run, UserVmVO vm, DrRunTargetCompute compute) {
+        if (computeMatches(vm, compute)) {
+            return vm;
+        }
+        ServiceOfferingVO offering = serviceOfferingDao.findByUuid(compute.offeringUuid());
+        if (offering == null || offering.getState() == ServiceOffering.State.Inactive) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_OFFERING_UNAVAILABLE");
+        }
+        validateExistingCompute(vm, compute, offering);
+        if ((offering.getCpu() != null && offering.getCpu() != compute.cpuNumber())
+                || (offering.getSpeed() != null && offering.getSpeed() != compute.cpuSpeed())
+                || (offering.getRamSize() != null && offering.getRamSize() != compute.memoryMiB())) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_SNAPSHOT_CHANGED: offering no longer matches the recovery run");
+        }
+        UpgradeVMCmd cmd = new UpgradeVMCmd() {
+            @Override public Long getId() { return vm.getId(); }
+            @Override public Long getServiceOfferingId() { return offering.getId(); }
+            @Override public Map<String, String> getDetails() { return compute.customDetails(offering); }
+        };
+        try (var grant = DrVmOperationGuard.internal(plan.getId(), run.getId(), vm.getId(), Operation.CHANGE_OFFERING)) {
+            CallContext.registerSystemCallContextOnceOnly();
+            try {
+                userVmService.upgradeVirtualMachine(cmd);
+            } finally {
+                CallContext.unregister();
+            }
+        } catch (ResourceAllocationException e) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_QUOTA_EXCEEDED: " + e.getMessage(), e);
+        }
+        UserVmVO resized = userVmDao.findById(vm.getId());
+        if (resized == null || !computeMatches(resized, compute)) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_NOT_APPLIED: stopped target has not reached the recovery run sizing");
+        }
+        return resized;
+    }
+
+    @Override
+    public void prepareFailoverTarget(DrPlanVO plan, DrRunVO run) {
+        if (run.getPlanId() != plan.getId()) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_PLAN_MISMATCH");
+        }
+        if ((!StringUtils.equalsIgnoreCase(plan.getEngineType(), DrConstants.ENGINE_TYPE_FTCTL_DR)
+                && !StringUtils.equalsIgnoreCase(plan.getEngineBindingType(), DrConstants.ENGINE_BINDING_TYPE_FTCTL_DR))
+                || !StringUtils.endsWithIgnoreCase(plan.getDirection(), "_KVM")) {
+            return;
+        }
+        DrReplicaVO replica = firstActiveReplica(plan);
+        if (replica == null) {
+            return;
+        }
+        UserVmVO target = targetResourceOwnershipService.findPresentVm(replica.getTargetVmId());
+        JsonObject state = parseObject(replica.getRuntimeStateJson());
+        if (target != null && (!run.getUuid().equals(firstString(state, "recoveryRunUuid"))
+                || run.getUuid().equals(firstString(state, "recoveryAcknowledgedRunUuid")))) {
+            return;
+        }
+
+        if (!StringUtils.equalsIgnoreCase(DrConstants.AUTHORITY_SIDE_SOURCE, plan.getActiveSide())
+                || plan.getLastTargetDurableAt() == null
+                || !"VALID".equals(replica.getOwnershipState()) || StringUtils.isBlank(replica.getMaterializationDigest())) {
+            throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: missing durable owned replica");
+        }
+        var disks = drReplicaDiskDao.listActiveByReplicaId(replica.getId());
+        var volumeIds = disks.stream().map(DrReplicaDiskVO::getTargetVolumeId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toList());
+        var vmIds = replica.getTargetVmId() == null ? List.<Long>of() : List.of(replica.getTargetVmId());
+        try (var lock = DrVmOperationLocks.lockResources(vmIds, volumeIds)) {
+            materializeFailoverTarget(plan, replica, run, disks, state);
+        }
+    }
+
+    private void materializeFailoverTarget(DrPlanVO plan, DrReplicaVO replica, DrRunVO run,
+            List<DrReplicaDiskVO> disks, JsonObject state) {
+        DrResolvedTargetPlacement placement = resolvePlacement(plan, run, new JsonObject());
+        if (placement == null || !placement.getBlockingReasons().isEmpty() || disks.size() != placement.getDisks().size()) {
+            throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: target placement or disk mapping is incomplete");
+        }
+        AccountVO owner = resolveOwner(plan);
+        String vmName = targetVmName(plan, placement);
+        VMInstanceVO collision = vmInstanceDao.findVMByHostNameInZone(vmName, placement.getZoneId());
+        UserVmVO recovered = collision == null ? null : targetResourceOwnershipService.findPresentVm(collision.getId());
+        if (recovered != null) {
+            targetResourceOwnershipService.assertVmOwnedBy(plan, replica, recovered);
+            Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(recovered.getId());
+            if (details == null || !run.getUuid().equals(details.get("dr.recovery.run.uuid"))
+                    || recovered.getState() != VirtualMachine.State.Stopped) {
+                throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: existing VM is outside the recovery run");
+            }
+        }
+
+        DrResolvedDiskMapping root = resolveRootDisk(placement);
+        Map<DrResolvedDiskMapping, VolumeVO> volumes = new java.util.LinkedHashMap<>();
+        Set<Long> seen = new java.util.HashSet<>();
+        for (DrResolvedDiskMapping mapping : placement.getDisks()) {
+            DrReplicaDiskVO disk = requireReplicaDisk(disks, mapping);
+            VolumeVO volume = targetResourceOwnershipService.recoverableVolume(plan, replica, disk,
+                    recovered == null ? null : recovered.getId());
+            StoragePoolVO pool = storagePoolForDisk(placement, mapping);
+            if (volume == null || !seen.add(volume.getId()) || volume.getAccountId() != owner.getId()
+                    || !java.util.Objects.equals(volume.getPoolId(), pool.getId())
+                    || !StringUtils.equals(volume.getPath(), cloudVolumePath(mapping.getTargetRef(), pool))
+                    || volume.getVolumeType() != (mapping == root ? Volume.Type.ROOT : Volume.Type.DATADISK)) {
+                throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: replica volume does not match the recovery mapping");
+            }
+            volumes.put(mapping, volume);
+        }
+
+        if (!run.getUuid().equals(firstString(state, "recoveryRunUuid"))) {
+            targetResourceOwnershipService.retireMissingVmClaim(plan, replica);
+            replica.setOwnershipGeneration(replica.getOwnershipGeneration() == null ? 2L : replica.getOwnershipGeneration() + 1L);
+            state.addProperty("recoveryRunUuid", run.getUuid());
+            replica.setRuntimeStateJson(GSON.toJson(state));
+            replica.markUpdated();
+            drReplicaDao.update(replica.getId(), replica);
+        }
+        if (recovered == null) {
+            recovered = ensureTargetVm(plan, replica, run, placement, owner, volumes.get(root), new JsonObject());
+        }
+        targetResourceOwnershipService.claimVm(plan, replica, run, recovered);
+        verifyTargetVmHardware(plan, recovered);
+        if (recovered.getState() != VirtualMachine.State.Stopped
+                || !computeMatches(recovered, DrRunTargetCompute.fromRun(run))) {
+            throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: recovered VM is not stopped with the Run sizing");
+        }
+        int device = 1;
+        for (var entry : volumes.entrySet()) {
+            if (entry.getKey() != root) {
+                attachDataVolumeIfNeeded(recovered, entry.getValue(), (long) device++);
+            }
+        }
+        for (VolumeVO volume : volumes.values()) {
+            VolumeVO linked = volumeDao.findById(volume.getId());
+            if (linked == null || !Long.valueOf(recovered.getId()).equals(linked.getInstanceId())) {
+                throw new CloudRuntimeException("DR_TARGET_RECOVERY_NOT_READY: recovered VM does not own every replica volume");
+            }
+        }
+        replica.setTargetVmId(recovered.getId());
+        replica.setTargetExternalRef(recovered.getUuid());
+        replica.setTargetVmName(recovered.getDisplayName());
+        observeReplicaPowerState(replica, recovered);
+        replica.markUpdated();
+        drReplicaDao.update(replica.getId(), replica);
+        // The recovery only changes the VM registration. Preserve the Plan's disk order and locators.
+        updatePlanMapping(plan, recovered, List.of());
+        notifyFtctlTargetMaterialized(plan, run, buildResult(plan, replica, recovered, disks));
+        DrReplicaVO acknowledged = drReplicaDao.findById(replica.getId());
+        state.addProperty("recoveryAcknowledgedRunUuid", run.getUuid());
+        acknowledged.setRuntimeStateJson(GSON.toJson(state));
+        acknowledged.markUpdated();
+        drReplicaDao.update(acknowledged.getId(), acknowledged);
+    }
 
     @Override
     public DrTargetPowerOnResult ensureTargetPoweredOn(long planId, long runId) {
@@ -181,19 +492,24 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         if (plan == null) {
             throw new CloudRuntimeException("DR plan was removed before target power-on");
         }
-        DrReplicaVO targetReplica = null;
-        for (DrReplicaVO replica : drReplicaDao.listActiveByPlanId(planId)) {
-            if (replica != null && replica.getTargetVmId() != null) {
-                targetReplica = replica;
-                break;
-            }
+        DrRunVO run = drRunDao != null ? drRunDao.findById(runId) : null;
+        if (run != null && run.getPlanId() != plan.getId()) {
+            throw new CloudRuntimeException("DR_TARGET_COMPUTE_PLAN_MISMATCH");
         }
-        if (targetReplica == null) {
+        DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
+        List<DrReplicaVO> replicas = drReplicaDao.listActiveByPlanId(planId);
+        DrReplicaVO targetReplica = replicas.stream().filter(replica -> replica.getTargetVmId() != null)
+                .findFirst().orElse(replicas.isEmpty() ? null : replicas.get(0));
+        UserVmVO targetVm = targetReplica != null && targetReplica.getTargetVmId() != null
+                ? userVmDao.findById(targetReplica.getTargetVmId()) : null;
+        if (targetVm == null || targetVm.getRemoved() != null) {
             throw new CloudRuntimeException("DR target VM is not materialized");
         }
-        UserVmVO targetVm = userVmDao.findById(targetReplica.getTargetVmId());
-        if (targetVm == null || targetVm.getRemoved() != null) {
-            throw new CloudRuntimeException("DR target VM no longer exists");
+        if (compute != null) {
+            try (var lock = DrVmOperationLocks.lockResource(targetVm.getId())) {
+                targetResourceOwnershipService.claimVm(plan, targetReplica, run, targetVm);
+                targetVm = applyExistingCompute(plan, run, targetVm, compute);
+            }
         }
         Date powerOnAt = new Date();
         boolean alreadyRunning = targetVm.getState() == VirtualMachine.State.Running;
@@ -203,7 +519,23 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         if (targetVm.getState() != VirtualMachine.State.Stopped) {
             throw new CloudRuntimeException("DR target VM is not startable from state " + targetVm.getState());
         }
-        ensureTargetComputeDetails(plan, targetVm);
+        if (compute == null) {
+            ensureTargetComputeDetails(plan, targetVm);
+        }
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            DrCutoverSessionVO session = drCutoverSessionDao.findActiveByRunId(runId);
+            if (session != null && session.getPlanId() == planId) {
+                try (var lock = DrVmOperationLocks.lockResource(targetVm.getId())) {
+                    Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(targetVm.getId());
+                    if (configureNutanixWindowsTopology(plan, session.getGuestOsFamily(), details)) {
+                        vmInstanceDetailsDao.addDetail(targetVm.getId(), PciTopologyProfile.PROFILE_KEY,
+                                details.get(PciTopologyProfile.PROFILE_KEY), false);
+                        vmInstanceDetailsDao.addDetail(targetVm.getId(), PciTopologyProfile.VERSION_KEY,
+                                details.get(PciTopologyProfile.VERSION_KEY), false);
+                    }
+                }
+            }
+        }
         try {
             Long targetHostId = drWorkerPlacementService != null
                     ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET) : null;
@@ -378,13 +710,16 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         drTestSessionDao.update(session.getId(), session);
         try {
             normalizeTestVolumePaths(session);
+            AccountVO owner = resolveOwner(drPlanDao.findById(planId));
+            if (session.getTargetVmId() == null) {
+                recoverTestVmOwnership(session, owner);
+            }
             if (session.getTargetVmId() != null) {
                 UserVmVO testVm = userVmDao.findById(session.getTargetVmId());
                 if (testVm != null && testVm.getRemoved() == null) {
                     destroyProtectedVm(planId, cleanupRunId, testVm);
                 }
             }
-            AccountVO owner = resolveOwner(drPlanDao.findById(planId));
             for (DrTestDiskVO disk : drTestDiskDao.listActiveBySessionId(session.getId())) {
                 if (disk.getTargetVolumeId() != null) {
                     VolumeVO volume = volumeDao.findById(disk.getTargetVolumeId());
@@ -413,6 +748,36 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             drTestSessionDao.update(session.getId(), session);
             throw new CloudRuntimeException("Failed to remove Cloud-managed DR test resources: " + e.getMessage(), e);
         }
+    }
+
+    private void recoverTestVmOwnership(DrTestSessionVO session, Account owner) {
+        if (StringUtils.isBlank(session.getUuid())) {
+            return;
+        }
+        List<Long> marked = vmInstanceDetailsDao.findResourceIdsByNameAndValueIn(
+                "dr.test.session.uuid", new Object[]{session.getUuid()});
+        UserVmVO testVm = null;
+        for (Long id : marked) {
+            UserVmVO candidate = userVmDao.findById(id);
+            if (candidate == null || candidate.getRemoved() != null) {
+                continue;
+            }
+            if (testVm != null || candidate.getAccountId() != owner.getId()) {
+                throw new CloudRuntimeException("DR_TEST_VM_OWNERSHIP_MISMATCH: cannot recover an unambiguous test target");
+            }
+            testVm = candidate;
+        }
+        if (testVm != null) {
+            recordTestVm(session, testVm);
+        }
+    }
+
+    private void recordTestVm(DrTestSessionVO session, UserVmVO testVm) {
+        session.setTargetVmId(testVm.getId());
+        session.setTargetVmUuid(testVm.getUuid());
+        session.setTargetVmName(testVm.getDisplayName());
+        session.markUpdated();
+        drTestSessionDao.update(session.getId(), session);
     }
 
     @Override
@@ -583,9 +948,10 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             if (!request.has("sourceIndependent") || !request.get("sourceIndependent").getAsBoolean()) {
                 refreshSourceHardwareSnapshot(plan);
             }
-            DrResolvedTargetPlacement placement = resolvePlacement(plan, runtime);
+            DrResolvedTargetPlacement placement = resolvePlacement(plan, run, runtime);
             if (placement == null || !placement.getBlockingReasons().isEmpty()) {
-                throw new CloudRuntimeException("DR test target placement is not ready");
+                throw new CloudRuntimeException("DR test target placement is not ready"
+                        + (placement == null ? "" : ": " + String.join(", ", placement.getBlockingReasons())));
             }
             Long resolvedNetworkId = applyTestNetwork(placement, networkMode, networkId);
             session.setNetworkId(resolvedNetworkId);
@@ -635,7 +1001,12 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             session.setState(DrTestSessionState.CLOUD_VM_CREATING);
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
-            UserVmVO testVm = ensureTestVm(plan, placement, owner, rootVolume, runtime, networkMode);
+            UserVmVO testVm = ensureTestVm(plan, run, session, placement, owner, rootVolume, runtime, networkMode);
+            recordTestVm(session, testVm);
+            DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
+            if (compute != null) {
+                testVm = applyExistingCompute(plan, run, testVm, compute);
+            }
             int device = 1;
             for (int index = 0; index < volumes.size(); index++) {
                 if (index == rootIndex) {
@@ -645,9 +1016,6 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             }
             vmInstanceDetailsDao.addDetail(testVm.getId(), "dr.test.vm", "true", false);
             vmInstanceDetailsDao.addDetail(testVm.getId(), "dr.test.session.uuid", session.getUuid(), false);
-            session.setTargetVmId(testVm.getId());
-            session.setTargetVmUuid(testVm.getUuid());
-            session.setTargetVmName(testVm.getDisplayName());
             session.setState(DrTestSessionState.CLOUD_VM_STARTING);
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
@@ -784,12 +1152,18 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         @Override public Boolean isEnabled() { return Boolean.FALSE; }
     }
 
-    private UserVmVO ensureTestVm(DrPlanVO plan, DrResolvedTargetPlacement placement, AccountVO owner,
-            VolumeVO rootVolume, JsonObject runtime, String networkMode) {
+    private UserVmVO ensureTestVm(DrPlanVO plan, DrRunVO run, DrTestSessionVO session,
+            DrResolvedTargetPlacement placement, AccountVO owner, VolumeVO rootVolume, JsonObject runtime, String networkMode) {
         String vmName = placement.getTargetVmName();
         VMInstanceVO existing = vmInstanceDao.findVMByHostNameInZone(vmName, placement.getZoneId());
         if (existing != null && existing.getRemoved() == null) {
-            return userVmDao.findById(existing.getId());
+            UserVmVO existingVm = userVmDao.findById(existing.getId());
+            if (DrRunTargetCompute.fromRun(run) != null
+                    && (existingVm == null || existingVm.getAccountId() != owner.getId()
+                    || !StringUtils.equals(session.getUuid(), vmInstanceDetailsDao.listDetailsKeyPairs(existing.getId()).get("dr.test.session.uuid")))) {
+                throw new CloudRuntimeException("DR_TEST_VM_OWNERSHIP_MISMATCH: existing VM does not belong to this test run");
+            }
+            return existingVm;
         }
         ServiceOfferingVO offering = serviceOfferingDao.findById(parseLong(placement.getServiceOfferingLocalId()));
         HostVO targetHost = hostDao.findById(placement.getWorkerHostId());
@@ -801,8 +1175,10 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             hardware = new DrTargetHardwareResolver().resolve(plan, guidedSpecFromMapping(plan), placement, runtime);
         }
         Map<String, String> details = buildTargetVmDetails(plan, placement, offering, rootVolume, hardware);
+        configureNutanixWindowsTopology(plan, firstString(runtime, "guest_family"), details);
         details.put("dr.replica.vm", "false");
         details.put("dr.test.vm", "true");
+        details.put("dr.test.session.uuid", session.getUuid());
         details.put("dr.test.nic.disabled", String.valueOf(StringUtils.equals(networkMode, "NIC_DISABLED")));
         List<Long> networks = networkIds(placement);
         DrReplicaDeployVMVolumeCmd cmd = new DrReplicaDeployVMVolumeCmd(owner.getId(), owner.getAccountName(), owner.getDomainId(),
@@ -1057,7 +1433,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     }
 
     private MaterializationResult materializeTarget(DrPlanVO plan, DrRunVO run, JsonObject runtime, boolean durable) {
-        refreshSourceHardwareSnapshot(plan);
+        if (DrRunTargetCompute.fromRun(run) == null) {
+            refreshSourceHardwareSnapshot(plan);
+        }
         DrReplicaVO replica = firstActiveReplica(plan);
         if (replica == null) {
             throw new CloudRuntimeException("DR target materialization requires a prepared replica row");
@@ -1094,7 +1472,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             }
         }
 
-        DrResolvedTargetPlacement placement = resolvePlacement(plan, runtime);
+        DrResolvedTargetPlacement placement = resolvePlacement(plan, run, runtime);
         if (placement == null) {
             throw new CloudRuntimeException("DR target placement is not available for plan " + plan.getUuid());
         }
@@ -1149,11 +1527,20 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         return replicas != null && !replicas.isEmpty() ? replicas.get(0) : null;
     }
 
-    private DrResolvedTargetPlacement resolvePlacement(DrPlanVO plan, JsonObject runtime) {
+    private DrResolvedTargetPlacement resolvePlacement(DrPlanVO plan, DrRunVO run, JsonObject runtime) {
         DrPlanGuidedSpec spec = guidedSpecFromMapping(plan);
+        DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
+        if (compute != null) {
+            compute.applyTo(spec);
+        }
         DrResolvedTargetPlacement placement = targetPlacementResolver != null ? targetPlacementResolver.resolve(plan, spec) : null;
         if (placement != null) {
             new DrTargetHardwareResolver().resolve(plan, spec, placement, runtime);
+            if (compute != null && (!java.util.Objects.equals(placement.getTargetCpuNumber(), compute.cpuNumber())
+                    || !java.util.Objects.equals(placement.getTargetCpuSpeed(), compute.cpuSpeed())
+                    || !java.util.Objects.equals(placement.getTargetMemory(), compute.memoryMiB()))) {
+                placement.addBlockingReason("DR_TARGET_COMPUTE_SNAPSHOT_CHANGED");
+            }
         }
         return placement;
     }
@@ -1447,9 +1834,13 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         return chain.entrySet().isEmpty() ? null : GSON.toJson(chain);
     }
 
+    private String targetVmName(DrPlanVO plan, DrResolvedTargetPlacement placement) {
+        return StringUtils.defaultIfBlank(placement.getTargetVmName(), StringUtils.defaultIfBlank(plan.getName(), "dr-target") + "-target");
+    }
+
     private UserVmVO ensureTargetVm(DrPlanVO plan, DrReplicaVO replica, DrRunVO run, DrResolvedTargetPlacement placement,
             AccountVO owner, VolumeVO rootVolume, JsonObject runtime) {
-        String vmName = StringUtils.defaultIfBlank(placement.getTargetVmName(), StringUtils.defaultIfBlank(plan.getName(), "dr-target") + "-target");
+        String vmName = targetVmName(plan, placement);
         VMInstanceVO existing = vmInstanceDao.findVMByHostNameInZone(vmName, placement.getZoneId());
         if (existing != null && existing.getRemoved() == null) {
             UserVmVO existingUserVm = userVmDao.findById(existing.getId());
@@ -1457,6 +1848,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 throw new CloudRuntimeException("Existing target VM name is not a user VM: " + vmName);
             }
             targetResourceOwnershipService.claimVm(plan, replica, run, existingUserVm);
+            repairIncompleteNutanixStandbyBoot(plan, replica, run, placement.getTargetHardware(), existingUserVm, rootVolume);
             return existingUserVm;
         }
         ServiceOfferingVO serviceOffering = serviceOfferingDao.findById(parseLong(placement.getServiceOfferingLocalId()));
@@ -1475,6 +1867,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             throw new CloudRuntimeException("DR target hardware is not ready: " + StringUtils.join(placement.getBlockingReasons(), ","));
         }
         Map<String, String> details = buildTargetVmDetails(plan, replica, placement, serviceOffering, rootVolume, hardware);
+        if (DrConstants.RUN_TYPE_FAILOVER.equals(run.getRunType())) {
+            details.put("dr.recovery.run.uuid", run.getUuid());
+        }
         DrReplicaDeployVMVolumeCmd deployCmd = new DrReplicaDeployVMVolumeCmd(
                 owner.getId(),
                 owner.getAccountName(),
@@ -1506,6 +1901,31 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             throw new CloudRuntimeException("Failed to create DR target VM " + vmName + ": " + e.getMessage(), e);
         } finally {
             CallContext.unregister();
+        }
+    }
+
+    void repairIncompleteNutanixStandbyBoot(DrPlanVO plan, DrReplicaVO replica, DrRunVO run,
+            DrResolvedTargetHardware hardware, UserVmVO standby, VolumeVO rootVolume) {
+        if (!DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !"SOURCE".equalsIgnoreCase(plan.getActiveSide()) || !DrConstants.RUN_TYPE_SYNC.equals(run.getRunType())
+                || replica.getTargetVmId() != null || standby.getState() != VirtualMachine.State.Stopped
+                || standby.getHostId() != null || standby.getLastHostId() != null
+                || !Long.valueOf(standby.getId()).equals(rootVolume.getInstanceId())
+                || hardware == null || hardware.getBootType() != ApiConstants.BootType.UEFI || hardware.getBootMode() == null) {
+            return;
+        }
+        JsonObject mapping = parseObject(plan.getMappingJson());
+        if (!DrPlanGuidedSpecBuilder.MAPPING_SCHEMA_VERSION.equals(firstString(mapping, "schemaVersion"))
+                || StringUtils.isNotBlank(firstString(mapping, "targetBootType", "boottype"))) {
+            return;
+        }
+        Map<String, String> details = vmInstanceDetailsDao.listDetailsKeyPairs(standby.getId());
+        String key = ApiConstants.BootType.UEFI.toString();
+        if (details != null && StringUtils.equals(plan.getUuid(), details.get("dr.plan.uuid"))
+                && StringUtils.equals(Long.toString(replica.getId()), details.get("dr.replica.id"))
+                && "true".equals(details.get("dr.replica.vm")) && !details.containsKey(key)) {
+            // A previous materialization can leave a plan-owned VM before linking it to the replica.
+            vmInstanceDetailsDao.addDetail(standby.getId(), key, hardware.getBootMode().toString(), false);
         }
     }
 
@@ -1562,6 +1982,16 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 placement != null ? placement.getTargetMemory() : null);
         configureVmwareWindowsBoot(plan, sourceHardware, details);
         return details;
+    }
+
+    static boolean configureNutanixWindowsTopology(DrPlanVO plan, String guestFamily, Map<String, String> details) {
+        if (!DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !"windows".equalsIgnoreCase(guestFamily) || !PciTopologyProfile.q35Requested(details)) {
+            return false;
+        }
+        details.put(PciTopologyProfile.PROFILE_KEY, PciTopologyProfile.WINDOWS_Q35_16.id());
+        details.put(PciTopologyProfile.VERSION_KEY, PciTopologyProfile.VERSION);
+        return true;
     }
 
     private void configureVmwareWindowsBoot(DrPlanVO plan, JsonObject sourceHardware, Map<String, String> details) {

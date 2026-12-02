@@ -28,6 +28,7 @@ class DrPlanActionAvailabilityContext {
     boolean sourceAuthority;
     boolean targetAuthority;
     boolean v2kPlan;
+    boolean nutanixPlan;
     boolean legacyFtctlPlan;
     boolean ftctlDrPlan;
     boolean syncPausable;
@@ -35,6 +36,7 @@ class DrPlanActionAvailabilityContext {
     boolean recoverSyncRequired;
     boolean testRunning;
     boolean targetReady;
+    boolean targetRecoverable;
     boolean normalCutoverReady;
     boolean failedOver;
     boolean committedTargetAuthority;

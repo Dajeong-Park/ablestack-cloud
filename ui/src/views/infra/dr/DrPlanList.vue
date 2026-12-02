@@ -68,11 +68,10 @@
           </a-col>
           <a-col class="breadcrumb-toolbar-actions">
             <dr-resource-action-menu
-              v-if="detailId && detailPlan.id"
+              v-if="detailId && detailPlan.id && detailActionsReady"
               :actions="planActions"
               :resource="detailPlan"
               show-disabled-reasons
-              :triggerStyle="{ float: device === 'mobile' ? 'left' : 'right' }"
               @exec-action="runPlanAction" />
             <action-button
               breadcrumb-toolbar
@@ -118,88 +117,100 @@
       show-icon
       :message="$t('message.dr.api.unavailable')" />
     <template v-else-if="detailId">
-      <resource-layout viewport-scroll>
-        <template #left>
-          <dr-resource-info-card
-            viewport-scroll
-            resourceType="plan"
-            :resource="detailPlan"
-            :title="detailPlan.name || detailPlan.id || '-'"
-            :tags="planInfoTags"
-            :summaryFields="planSummaryFields"
-            :loading="loading"
-            @contextmenu="openPlanContextMenu" />
-        </template>
+      <div class="workspace-detail cross-dr-resource-detail">
+        <resource-layout viewport-scroll>
+          <template #left>
+            <dr-resource-info-card
+              viewport-scroll
+              resourceType="plan"
+              :resource="detailPlan"
+              :title="detailPlan.name || detailPlan.id || '-'"
+              :tags="planInfoTags"
+              :summaryFields="planSummaryFields"
+              :loading="loading"
+              @contextmenu="openPlanContextMenu($event, detailPlan)" />
+          </template>
 
-        <template #right>
-          <a-card
-            class="spin-content resource-content-card"
-            :loading="loading"
-            :bordered="true"
-            style="width: 100%"
-            @contextmenu.stop.prevent="openPlanContextMenu($event, detailPlan)">
-            <a-alert
-              v-if="detailLoadWarning"
-              type="warning"
-              show-icon
-              class="cross-dr-detail-warning"
-              :message="$t('message.dr.plan.detail.fallback')">
-              <template #description>
-                <p>{{ detailLoadWarning }}</p>
-                <p v-if="detailLastLoaded">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(detailLastLoaded) }) }}</p>
-                <a-button size="small" :loading="detailRefreshing" @click="fetchDetail">{{ $t('label.retry') }}</a-button>
-              </template>
-            </a-alert>
-            <a-tabs
-              class="workspace-tabset"
-              v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
-              :tabPosition="resourceTabPosition"
-              :style="{ width: '100%', marginTop: resourceTabPosition === 'top' ? '-12px' : '0' }"
-              :activeKey="activeTab"
-              :animated="false"
-              @change="changeTab">
-              <a-tab-pane key="details" :tab="$t('label.details')">
-                <dr-plan-topology-tab
-                  v-if="detailPlan.id"
-                  :plan="detailPlan"
-                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
-                  :targetSite="siteById[detailPlan.targetsiteid] || {}" />
-                <dr-plan-overview
-                  v-if="detailPlan.id"
-                  :plan="detailPlan"
-                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
-                  :targetSite="siteById[detailPlan.targetsiteid] || {}"
-                  :currentRun="currentRun"
-                  :showProtectionSummary="false" />
-              </a-tab-pane>
-              <a-tab-pane key="protection" :tab="$t('label.dr.protection.info')">
-                <dr-protection-info-tab
-                  v-if="detailPlan.id"
-                  :plan="detailPlan"
-                  :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
-                  :targetSite="siteById[detailPlan.targetsiteid] || {}"
-                  :currentRun="currentRun"
-                  :latestOperationRun="latestOperationRun"
-                  :currentSyncCycle="currentSyncCycle"
-                  :latestCompletedSyncCycle="latestCompletedSyncCycle"
-                  :currentProtectionRuntime="currentProtectionRuntime"
-                  :failbackSession="protectionSnapshot.failbackSession || {}"
-                  :replicas="protectionSnapshot.replicas || []"
-                  :latestCompletedCheckpoint="protectionSnapshot.latestCompletedCheckpoint || {}"
-                  :generated="protectionView.generated || ''"
-                  :projectionState="protectionView.projectionstate || ''"
-                  :lastError="protectionView.lasterror || ''" />
-              </a-tab-pane>
-              <a-tab-pane key="history" :tab="$t('label.dr.history')">
-                <dr-plan-history-tab v-if="detailPlan.id" :planId="detailPlan.id" :refreshKey="operationHistoryRefreshKey" />
-              </a-tab-pane>
-              <a-tab-pane key="events" :tab="$t('label.events')">
-                <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />
-              </a-tab-pane>
-            </a-tabs>
-          </a-card>
-        </template>
-      </resource-layout>
+          <template #right>
+            <a-card
+              class="spin-content resource-content-card"
+              :loading="loading && !breadcrumbResource.id && activeTab !== 'history'"
+              :bordered="true"
+              style="width: 100%"
+              @contextmenu.capture.stop>
+              <a-alert
+                v-if="detailLoadWarning"
+                type="warning"
+                show-icon
+                class="cross-dr-detail-warning"
+                :message="$t('message.dr.plan.detail.fallback')">
+                <template #description>
+                  <p>{{ detailLoadWarning }}</p>
+                  <p v-if="detailLastLoaded">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(detailLastLoaded) }) }}</p>
+                  <a-button size="small" :loading="detailRefreshing" @click="fetchDetail">{{ $t('label.retry') }}</a-button>
+                </template>
+              </a-alert>
+              <a-tabs
+                class="workspace-tabset resource-detail-tabset cross-dr-detail-tabs"
+                v-scroll-activity="{ selector: tabScrollSelector, label: $t('label.details'), scope: activeTab }"
+                :tabPosition="resourceTabPosition"
+                :activeKey="activeTab"
+                :animated="false"
+                @change="changeTab">
+                <a-tab-pane key="details" :tab="$t('label.details')">
+                  <section
+                    v-if="detailPlan.sourcesiteid || detailPlan.targetsiteid"
+                    class="dr-standard-detail-row cross-dr-detail-topology"
+                    aria-labelledby="dr-plan-topology-label">
+                    <strong id="dr-plan-topology-label">{{ $t('label.dr.detail.topology') }}</strong>
+                    <dr-plan-topology-tab
+                      :plan="detailPlan"
+                      :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                      :targetSite="siteById[detailPlan.targetsiteid] || {}" />
+                  </section>
+                  <dr-plan-overview
+                    v-if="detailPlan.id"
+                    :plan="detailPlan"
+                    :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                    :targetSite="siteById[detailPlan.targetsiteid] || {}"
+                    :currentRun="currentRun"
+                    :showProtectionSummary="false" />
+                </a-tab-pane>
+                <a-tab-pane key="protection" :tab="$t('label.dr.protection.info')">
+                  <dr-protection-info-tab
+                    v-if="detailPlan.id && detailProtectionLoaded"
+                    :plan="detailPlan"
+                    :sourceSite="siteById[detailPlan.sourcesiteid] || {}"
+                    :targetSite="siteById[detailPlan.targetsiteid] || {}"
+                    :currentRun="currentRun"
+                    :latestOperationRun="latestOperationRun"
+                    :currentSyncCycle="currentSyncCycle"
+                    :latestCompletedSyncCycle="latestCompletedSyncCycle"
+                    :currentProtectionRuntime="currentProtectionRuntime"
+                    :failbackSession="protectionSnapshot.failbackSession || {}"
+                    :replicas="protectionSnapshot.replicas || []"
+                    :latestCompletedCheckpoint="protectionSnapshot.latestCompletedCheckpoint || {}"
+                    :checkpointStatusKnown="Boolean(protectionSnapshot.version)"
+                    :generated="protectionView.generated || ''"
+                    :projectionState="protectionView.projectionstate || ''"
+                    :lastError="protectionView.lasterror || ''" />
+                  <a-skeleton v-else-if="detailRefreshing" active />
+                </a-tab-pane>
+                <a-tab-pane key="history" :tab="$t('label.dr.history')">
+                  <dr-plan-history-tab
+                    :key="detailId"
+                    :planId="detailId"
+                    :planReady="Boolean(detailPlan.id)"
+                    :refreshKey="operationHistoryRefreshKey" />
+                </a-tab-pane>
+                <a-tab-pane key="events" :tab="$t('label.events')">
+                  <dr-events-tab v-if="detailPlan.id" :planId="detailPlan.id" :runId="$route.query.runid || ''" />
+                </a-tab-pane>
+              </a-tabs>
+            </a-card>
+          </template>
+        </resource-layout>
+      </div>
     </template>
 
     <template v-else>
@@ -469,7 +480,7 @@
               optionFilterProp="label"
               :placeholder="$t('message.dr.plan.target.site.placeholder')"
               @change="changeTargetSite">
-              <a-select-option v-for="site in sites" :key="site.id" :value="site.id" :label="site.name">{{ site.name }}</a-select-option>
+              <a-select-option v-for="site in targetSiteOptions" :key="site.id" :value="site.id" :label="site.name">{{ site.name }}</a-select-option>
             </a-select>
           </a-form-item>
               </a-col>
@@ -902,8 +913,8 @@
         </div>
       </div>
     </dr-form-modal>
-    <dr-resource-context-menu
-      :visible="contextMenuVisible"
+    <dr-action-menu-content
+      v-if="contextMenuVisible && (!detailId || detailActionsReady)"
       :actions="contextMenuActions"
       :resource="contextMenuResource"
       :position="contextMenuPosition"
@@ -916,7 +927,7 @@
       :title="actionModalTitle"
       :loading="actionPreflightLoading"
       :confirm-loading="actionSubmitting"
-      :ok-disabled="actionRestorePointLoading || (isFailbackAction && (!canSubmitFailback || actionPreflightLoading))"
+      :ok-disabled="actionRestorePointLoading || (isRecoveryComputeAction && actionComputeLoading) || (isFailbackAction && (!canSubmitFailback || actionPreflightLoading))"
       :danger="selectedAction.danger"
       @cancel="closeActionModal"
       @ok="submitActionModal">
@@ -963,7 +974,7 @@
           :label="$t('label.dr.action.force')">
           <a-switch v-model:checked="actionForm.force" />
         </a-form-item>
-        <a-form-item v-if="isTestFailoverAction" :label="$t('label.dr.test.source.independent')">
+        <a-form-item v-if="isTestFailoverAction && !isNutanixRecovery" :label="$t('label.dr.test.source.independent')">
           <a-switch v-model:checked="actionForm.sourceindependent" />
         </a-form-item>
         <a-alert
@@ -987,13 +998,48 @@
         <a-form-item
           v-if="isFailoverAction && !actionForm.disaster"
           :label="$t('label.dr.action.final.sync')">
-          <a-switch v-model:checked="actionForm.finalsync" />
+          <a-switch v-model:checked="actionForm.finalsync" :disabled="isNutanixRecovery" />
         </a-form-item>
         <a-form-item
           v-if="isFailoverAction && !actionForm.disaster"
           :label="$t('label.dr.action.skip.source.fence')">
-          <a-switch v-model:checked="actionForm.skipsourcefencerequest" />
+          <a-switch v-model:checked="actionForm.skipsourcefencerequest" :disabled="isNutanixRecovery" />
         </a-form-item>
+        <template v-if="isRecoveryComputeAction">
+          <a-form-item :label="$t('label.dr.target.compute')" required>
+            <a-select
+              v-model:value="actionForm.targetcomputeref"
+              :options="actionComputeOptions"
+              :loading="actionComputeLoading"
+              :placeholder="$t('message.dr.plan.target.compute.placeholder')"
+              show-search
+              option-filter-prop="label"
+              @change="applyActionComputeDefaults" />
+            <a-alert
+              v-if="actionComputeError"
+              type="warning"
+              show-icon
+              :message="actionComputeError">
+              <template #action>
+                <a-button size="small" @click="loadActionCompute(selectedActionPlan)">{{ $t('label.retry') }}</a-button>
+              </template>
+            </a-alert>
+          </a-form-item>
+          <a-row :gutter="12">
+            <a-col v-for="field in actionComputeFields" :key="field.key" :xs="24" :md="8">
+              <a-form-item :label="$t(field.label)" :required="!field.fixed">
+                <a-input-number
+                  v-model:value="actionForm[field.key]"
+                  :aria-label="$t(field.label)"
+                  :disabled="!!field.fixed"
+                  :min="field.min"
+                  :max="field.max"
+                  :step="1"
+                  style="width: 100%" />
+              </a-form-item>
+            </a-col>
+          </a-row>
+        </template>
         <template v-if="isFailoverAction && actionForm.disaster">
           <a-alert
             type="warning"
@@ -1020,11 +1066,11 @@
             allowClear
             :loading="actionRestorePointLoading"
             :placeholder="$t('label.dr.restore.point.automatic')">
-            <a-select-option v-if="actionRestorePoint.id" :value="actionRestorePoint.id">
-              {{ [actionRestorePoint.checkpointsequence, actionRestorePoint.targetreadyat].filter(Boolean).join(' · ') }}
+            <a-select-option v-for="point in actionRestorePoints" :key="point.id" :value="point.id">
+              {{ [point.checkpointsequence, point.targetreadyat].filter(Boolean).join(' · ') }}
             </a-select-option>
           </a-select>
-          <p>{{ $t('message.dr.restore.point.latest.only') }}</p>
+          <p v-if="!isNutanixRecovery">{{ $t('message.dr.restore.point.latest.only') }}</p>
           <a-alert v-if="actionRestorePointError" type="warning" show-icon :message="actionRestorePointError">
             <template #description>
               <a-button size="small" :loading="actionRestorePointLoading" @click="loadActionRestorePoint">{{ $t('label.retry') }}</a-button>
@@ -1040,7 +1086,7 @@
           <a-form-item :label="$t('label.dr.test.network.mode')">
             <a-select v-model:value="actionForm.networkmode">
               <a-select-option value="ISOLATED_NETWORK">{{ $t('label.dr.test.network.isolated') }}</a-select-option>
-              <a-select-option value="PRODUCTION_NETWORK">{{ $t('label.dr.test.network.production') }}</a-select-option>
+              <a-select-option v-if="!actionForm.sourceindependent" value="PRODUCTION_NETWORK">{{ $t('label.dr.test.network.production') }}</a-select-option>
               <a-select-option value="NIC_DISABLED">{{ $t('label.dr.test.network.none') }}</a-select-option>
             </a-select>
           </a-form-item>
@@ -1261,6 +1307,7 @@
 
 <script>
 import scrollActivity, { tabScrollSelector } from '@/utils/scrollActivity'
+import { drNumericValue } from '@/utils/dr/displayValue'
 import MoldListTable from '@/components/view/MoldListTable'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrCheckpointManager from '@/components/dr/DrCheckpointManager.vue'
@@ -1275,7 +1322,7 @@ import DrPlanOverview from '@/views/infra/dr/DrPlanOverview.vue'
 import DrPlanTopologyTab from '@/views/infra/dr/DrPlanTopologyTab.vue'
 import DrProtectionInfoTab from '@/views/infra/dr/DrProtectionInfoTab.vue'
 import DrResourceActionMenu from '@/components/dr/DrResourceActionMenu.vue'
-import DrResourceContextMenu from '@/components/dr/DrResourceContextMenu.vue'
+import DrActionMenuContent from '@/components/dr/DrActionMenuContent.vue'
 import DrResourceInfoCard from '@/components/dr/DrResourceInfoCard.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import ResourceLayout from '@/layouts/ResourceLayout'
@@ -1308,7 +1355,7 @@ export default {
     DrPlanTopologyTab,
     DrProtectionInfoTab,
     DrResourceActionMenu,
-    DrResourceContextMenu,
+    DrActionMenuContent,
     DrResourceInfoCard,
     DrStatusPill,
     ApartmentOutlined,
@@ -1336,6 +1383,11 @@ export default {
       listLastLoaded: '',
       detailLastLoaded: '',
       detailRequest: 0,
+      detailActionsReady: false,
+      detailProtectionLoaded: false,
+      planRunsRead: null,
+      siteCatalogRead: null,
+      inventoryRead: null,
       detailRefreshing: false,
       detailRuns: [],
       protectionView: {},
@@ -1359,7 +1411,10 @@ export default {
       actionRequestKey: '',
       failbackPreflight: {},
       actionReplicas: [],
-      actionRestorePoint: {},
+      actionComputeOptions: [],
+      actionComputeLoading: false,
+      actionComputeError: '',
+      actionRestorePoints: [],
       actionRestorePointError: '',
       actionRestorePointLoading: false,
       actionForm: this.defaultActionForm(),
@@ -1420,7 +1475,7 @@ export default {
       inventoryBlockingReasons: [],
       inventoryWarnings: [],
       planSectionActiveKeys: [...DEFAULT_DR_PLAN_ACTIVE_SECTIONS],
-      directions: ['KVM_TO_KVM', 'KVM_TO_VMWARE', 'VMWARE_TO_VMWARE', 'VMWARE_TO_KVM'],
+      directions: ['KVM_TO_KVM', 'KVM_TO_VMWARE', 'VMWARE_TO_VMWARE', 'VMWARE_TO_KVM', 'NUTANIX_TO_KVM'],
       engineOptions: [
         { value: 'FTCTL_DR', label: 'label.dr.engine.ftctl.dr' },
         { value: 'FTCTL', label: 'label.dr.engine.ftctl' },
@@ -1447,6 +1502,15 @@ export default {
       return { path: '/vm/' + id, query: { tab: 'drplans' } }
     },
     tabScrollSelector () { return tabScrollSelector },
+    isRecoveryComputeAction () {
+      return (this.isFailoverAction || this.isTestFailoverAction) &&
+        String(this.selectedActionPlan.enginetype || '').toUpperCase() === 'FTCTL_DR' &&
+        String(this.selectedActionPlan.direction || '').toUpperCase().endsWith('_KVM')
+    },
+    actionComputeFields () {
+      const selected = this.findOptionByValue(this.actionComputeOptions, this.actionForm.targetcomputeref)
+      return selected ? targetComputeFields(selected.detailsObject || {}) : []
+    },
     targetSizingFields () {
       if (!this.directionUsesKvmTarget || !this.createForm.targetcomputeref) return []
       const compute = this.findOptionByValue(this.targetComputeOptions, this.createForm.targetcomputeref)
@@ -1594,6 +1658,10 @@ export default {
         ? this.$t('message.dr.plan.inventory.target.zone.required')
         : reason)
     },
+    targetSiteOptions () {
+      return this.sites.filter(site => site.sitetype !== 'NUTANIX_DIRECT' &&
+        (this.selectedSourceSite.sitetype !== 'NUTANIX_DIRECT' || site.sitetype === 'MOLD_KVM'))
+    },
     directionUsesVmwareTarget () {
       return String(this.createForm.direction || '').toUpperCase().endsWith('_VMWARE')
     },
@@ -1667,7 +1735,8 @@ export default {
       ]
     },
     contextMenuResource () {
-      return this.contextMenuMode === 'multiple' ? {} : this.contextMenuPlan
+      if (this.contextMenuMode === 'multiple') return {}
+      return this.detailId ? this.detailPlan : this.contextMenuPlan
     },
     contextMenuTitle () {
       if (this.contextMenuMode === 'multiple') {
@@ -1927,6 +1996,9 @@ export default {
     failoverRequiresDisasterMode () {
       return this.isFailoverAction && requiresDisasterFailover(this.selectedActionPlan)
     },
+    isNutanixRecovery () {
+      return this.selectedActionPlan.direction === 'NUTANIX_TO_KVM'
+    },
     isTestFailoverAction () {
       return this.selectedAction.command === 'startDrTestFailover'
     },
@@ -1978,6 +2050,8 @@ export default {
         this.protectionView = {}
         this.protectionSnapshot = {}
         this.detailLastLoaded = ''
+        this.detailActionsReady = false
+        this.detailProtectionLoaded = false
         this.detailRefreshing = false
         this.detailLoadWarning = ''
         this.operationHistoryRefreshKey = 0
@@ -2008,6 +2082,9 @@ export default {
       this.diskMappingRows = updateAutoGeneratedDiskNames(this.diskMappingRows, previousValue, value)
     }
   },
+  provide () {
+    return { resourceViewportEnabled: () => Boolean(this.detailId), readDrPlanRuns: this.readPlanRuns }
+  },
   created () {
     if (!this.detailId) this.applyListLocation(drPlanListQuery(this.$route.query))
     this.fetchData()
@@ -2017,6 +2094,7 @@ export default {
   },
   beforeUnmount () {
     this.detailRequest++
+    this.sourceWorkloadRequest++
     this.stopRuntimePolling()
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     if (this.sourceWorkloadSearchTimer) {
@@ -2095,6 +2173,10 @@ export default {
         remotemoldsecretkey: '',
         replicaid: undefined,
         restorepointid: undefined,
+        targetcomputeref: undefined,
+        targetcpunumber: undefined,
+        targetcpuspeed: undefined,
+        targetmemory: undefined,
         cleanuptransport: true,
         resourcedisposition: 'RETAIN_OPERATIONAL_VM',
         networkmode: 'ISOLATED_NETWORK',
@@ -2114,15 +2196,37 @@ export default {
         return this.fetchList()
       }
     },
+    drReadScope () {
+      const { getters, state } = this.$store
+      return [
+        getters.userInfo?.id, getters.userInfo?.domainid, getters.userInfo?.roleid,
+        getters.project?.id, state.user?.token, this.$route.query.projectid
+      ]
+    },
+    readPlanRuns (params) {
+      const key = JSON.stringify([this.drReadScope(), params])
+      if (this.planRunsRead?.key === key) return this.planRunsRead.promise
+      const promise = listDrRuns(params).finally(() => {
+        if (this.planRunsRead?.promise === promise) this.planRunsRead = null
+      })
+      this.planRunsRead = { key, promise }
+      return promise
+    },
     fetchSites () {
-      const path = this.$route.path
       if (!('listDrSites' in this.$store.getters.apis)) {
         this.sites = []
         return Promise.resolve()
       }
-      return listDrSites().then(result => {
-        if (this.$route.path === path) this.sites = result.items || []
+      const keyForLocation = () => JSON.stringify([this.drReadScope(), this.$route.path])
+      const key = keyForLocation()
+      if (this.siteCatalogRead?.key === key) return this.siteCatalogRead.promise
+      const promise = listDrSites().then(result => {
+        if (keyForLocation() === key) this.sites = result.items || []
+      }).finally(() => {
+        if (this.siteCatalogRead?.promise === promise) this.siteCatalogRead = null
       })
+      this.siteCatalogRead = { key, promise }
+      return promise
     },
     changeSourceSite () {
       this.refreshDirectionFromSites()
@@ -2143,6 +2247,9 @@ export default {
       this.onCreateEngineChange(this.createForm.enginetype)
     },
     directionForSites (sourceSite, targetSite) {
+      if (sourceSite?.sitetype === 'NUTANIX_DIRECT') {
+        return targetSite?.sitetype === 'MOLD_KVM' ? 'NUTANIX_TO_KVM' : undefined
+      }
       const sourceVmware = this.isVmwareSite(sourceSite)
       const targetVmware = this.isVmwareSite(targetSite)
       if (sourceVmware && targetVmware) return 'VMWARE_TO_VMWARE'
@@ -2243,11 +2350,16 @@ export default {
       if (!force && this.sourceWorkloadLoadedKey === inventoryKey) {
         return Promise.resolve()
       }
+      if (this.inventoryRead?.key === inventoryKey && this.inventoryRead.request === this.sourceWorkloadRequest) {
+        return this.inventoryRead.promise
+      }
       const request = ++this.sourceWorkloadRequest
-      const isCurrent = () => request === this.sourceWorkloadRequest && inventoryKey === this.sourceWorkloadInventoryKey()
+      const scope = JSON.stringify(this.drReadScope())
+      const isCurrent = () => request === this.sourceWorkloadRequest && inventoryKey === this.sourceWorkloadInventoryKey() &&
+        scope === JSON.stringify(this.drReadScope())
       this.sourceWorkloadLoading = true
       this.sourceWorkloadMessage = ''
-      return discoverDrPlanInventory({
+      const promise = discoverDrPlanInventory({
         sourcesiteid: this.createForm.sourcesiteid,
         targetsiteid: this.createForm.targetsiteid,
         sourcevmid: this.createForm.sourcevmid || undefined,
@@ -2256,7 +2368,7 @@ export default {
         includeplacement: true,
         includedisks: !!(this.createForm.sourcevmid || this.createForm.sourceexternalref),
         includenetworks: true
-      }).then(result => {
+      }, { isCurrent }).then(result => {
         if (!isCurrent()) return
         this.createForm.direction = result.direction || this.createForm.direction
         this.sourceWorkloadOptions = this.normalizeSourceWorkloads(result.sourceworkloads || [])
@@ -2297,8 +2409,11 @@ export default {
           ? discoveryFailed
           : error?.response?.data?.errorresponse?.errortext || error?.message || discoveryFailed
       }).finally(() => {
+        if (this.inventoryRead?.promise === promise) this.inventoryRead = null
         if (request === this.sourceWorkloadRequest) this.sourceWorkloadLoading = false
       })
+      this.inventoryRead = { key: inventoryKey, request, promise }
+      return promise
     },
     normalizeSourceWorkloads (workloads) {
       return (Array.isArray(workloads) ? workloads : [workloads]).filter(Boolean).map((workload, index) => {
@@ -2335,6 +2450,7 @@ export default {
     },
     sourceDiskPath (disk) {
       const details = (disk && disk.detailsObject) || {}
+      if (this.createForm.direction === 'NUTANIX_TO_KVM') return details.diskRef || ''
       return details.path || details.vmdkFile || details.backingFile || disk.description || ''
     },
     sourceDiskType (disk) {
@@ -2344,6 +2460,7 @@ export default {
     },
     sourceDiskFormat (disk) {
       const details = (disk && disk.detailsObject) || {}
+      if (this.createForm.direction === 'NUTANIX_TO_KVM') return 'raw'
       return resolveDrSourceDiskFormat(details, this.sourceDiskPath(disk), this.directionUsesKvmSource)
     },
     sourceDiskRef (disk, index) {
@@ -2785,17 +2902,25 @@ export default {
       const planId = this.detailId
       if (!planId) return
       const request = ++this.detailRequest
-      const current = () => this.detailId === planId && this.detailRequest === request
+      const scope = JSON.stringify(this.drReadScope())
+      const current = () => this.detailId === planId && this.detailRequest === request && scope === JSON.stringify(this.drReadScope())
       const errors = []
       const apis = this.$store.getters.apis
       const read = task => task.catch(error => {
         errors.push(this.errorMessage(error))
         return null
       })
+      const planRead = read(getDrPlan(planId)).then(plan => {
+        if (current() && plan?.id && !this.detailPlan.id) {
+          this.detailPlan = plan
+          this.loading = false
+        }
+        return plan
+      })
       const [livePlan, view, runs] = await Promise.all([
-        read(getDrPlan(planId)),
+        planRead,
         'getDrProtectionView' in apis ? read(getDrProtectionView(planId)) : null,
-        'listDrRuns' in apis ? read(listDrRuns({ planid: planId })) : null
+        'listDrRuns' in apis ? planRead.then(() => current() ? read(this.readPlanRuns({ planid: planId })) : null) : null
       ])
       if (!current()) return
       const snapshotValue = view?.snapshot
@@ -2810,10 +2935,12 @@ export default {
       if (view && (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot))) {
         errors.push(this.$t('message.dr.protection.view.invalid'))
       }
+      let currentProjectionIsAuthoritative = false
       if (view && snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
         this.protectionView = view
         const snapshotVersion = Number(snapshot.version || view?.snapshotversion || 0)
         const authoritativeProjection = snapshotVersion >= 4
+        currentProjectionIsAuthoritative = authoritativeProjection && Boolean(snapshot.planProjection)
         const cachedPlan = this.normalizeCachedRecord(
           authoritativeProjection ? snapshot.planProjection : snapshot.plan)
         this.applyCachedPlan(cachedPlan, { authoritative: authoritativeProjection })
@@ -2884,6 +3011,8 @@ export default {
         if (!current()) return
       }
       this.detailLoadWarning = [...new Set(errors)].join(' · ')
+      this.detailProtectionLoaded = true
+      this.detailActionsReady = Boolean(livePlan?.id || (currentProjectionIsAuthoritative && this.detailPlan.id))
       if (errors.length === 0 && this.detailPlan.id) this.detailLastLoaded = new Date().toISOString()
       this.loading = false
     },
@@ -2964,7 +3093,8 @@ export default {
         KVM_TO_KVM: 'label.dr.direction.kvm.to.kvm',
         KVM_TO_VMWARE: 'label.dr.direction.kvm.to.vmware',
         VMWARE_TO_VMWARE: 'label.dr.direction.vmware.to.vmware',
-        VMWARE_TO_KVM: 'label.dr.direction.vmware.to.kvm'
+        VMWARE_TO_KVM: 'label.dr.direction.vmware.to.kvm',
+        NUTANIX_TO_KVM: 'label.dr.direction.nutanix.to.kvm'
       }[direction] || direction || '-'
     },
     engineLabel (engineType) {
@@ -3011,7 +3141,7 @@ export default {
     requestProtectionRefresh () {
       const planId = this.detailId
       const refreshHistory = () => {
-        if (planId && this.detailId === planId) this.operationHistoryRefreshKey++
+        if (planId && this.detailId === planId && this.activeTab === 'history') this.operationHistoryRefreshKey++
       }
       if (!planId || !('refreshDrProtectionView' in this.$store.getters.apis)) {
         return Promise.resolve(this.fetchDetail()).finally(refreshHistory)
@@ -3354,7 +3484,7 @@ export default {
         if (incompleteDisk) {
           return this.planValidationMessage('diskmappingsjson', this.$t('message.dr.plan.validation.disk.mapping'))
         }
-        if (String(this.createForm.direction || '').toUpperCase() === 'VMWARE_TO_KVM') {
+        if (['VMWARE_TO_KVM', 'NUTANIX_TO_KVM'].includes(String(this.createForm.direction || '').toUpperCase())) {
           const unresolvedDisk = this.diskMappingRows.find(row => !this.normalizeDiskSizeBytes(row.capacityBytes || row.sizeBytes))
           if (unresolvedDisk) {
             return this.planValidationMessage('sourceDiskSize', this.$t('message.dr.plan.validation.source.disk.size'))
@@ -3455,9 +3585,7 @@ export default {
     },
     runPlanAction (action, plan) {
       const target = plan || action.resource || this.contextMenuPlan || this.detailPlan
-      if (!target?.id) {
-        return
-      }
+      if (!target?.id || (target.id === this.detailId && !this.detailActionsReady)) return
       if (action.api === 'updateDrPlan') {
         this.openEditModal(target)
         return
@@ -3520,6 +3648,10 @@ export default {
       this.selectedActionPlan = Object.freeze(Object.assign({}, plan))
       this.actionRequestKey = this.createActionRequestKey(action, plan)
       this.actionForm = this.defaultActionForm()
+      if (this.isNutanixRecovery) {
+        if (this.isTestFailoverAction) this.actionForm.sourceindependent = true
+        if (this.isFailoverAction) this.actionForm.force = false
+      }
       if (action.command === 'startDrFailover' && requiresDisasterFailover(plan)) {
         this.actionForm.disaster = true
         this.actionForm.finalsync = false
@@ -3528,6 +3660,9 @@ export default {
       this.actionNetworkOptions = []
       this.failbackPreflight = {}
       this.showActionModal = true
+      if (this.isRecoveryComputeAction) {
+        this.loadActionCompute(plan)
+      }
       if (action.command === 'startDrTestFailover') {
         this.loadActionNetworks(plan)
       }
@@ -3546,7 +3681,10 @@ export default {
       this.selectedActionPlan = {}
       this.actionRequestKey = ''
       this.actionReplicas = []
-      this.actionRestorePoint = {}
+      this.actionComputeOptions = []
+      this.actionComputeLoading = false
+      this.actionComputeError = ''
+      this.actionRestorePoints = []
       this.actionRestorePointError = ''
       this.actionRestorePointLoading = false
       this.actionNetworkOptions = []
@@ -3557,6 +3695,17 @@ export default {
     submitActionModal () {
       if (this.actionSubmitting || this.actionRestorePointLoading ||
         (this.isFailbackAction && (!this.canSubmitFailback || this.actionPreflightLoading))) return
+      if (this.isRecoveryComputeAction) {
+        if (this.actionComputeLoading) return
+        const field = invalidTargetComputeField(this.actionComputeFields, this.actionForm)
+        if (this.actionComputeFields.length === 0 || field) {
+          notification.error({
+            message: this.$t(field?.label || 'label.dr.target.compute'),
+            description: this.$t(field ? 'message.dr.target.compute.range' : 'message.dr.plan.validation.target.compute', field || {})
+          })
+          return
+        }
+      }
       if (this.isTestFailoverAction && !this.actionForm.networkid) {
         notification.error({
           message: this.$t('label.dr.test.network'),
@@ -3590,7 +3739,13 @@ export default {
         reason: this.actionForm.reason || undefined,
         acknowledgement: this.actionForm.acknowledgement || undefined
       }
-      if (this.canPickActionRestorePoint && this.actionForm.restorepointid === this.actionRestorePoint.id) {
+      if (this.isRecoveryComputeAction) {
+        payload.targetcomputeref = this.actionForm.targetcomputeref
+        for (const field of this.actionComputeFields) {
+          if (!field.fixed) payload[field.key] = this.actionForm[field.key]
+        }
+      }
+      if (this.canPickActionRestorePoint && this.actionRestorePoints.some(point => point.id === this.actionForm.restorepointid)) {
         payload.restorepointid = this.actionForm.restorepointid
       }
       if (this.isFailoverAction) {
@@ -3631,14 +3786,18 @@ export default {
       this.actionRestorePointLoading = true
       return listDrRestorePoints({ planid: this.selectedActionPlan.id }).then(result => {
         if (key !== this.actionRequestKey) return
-        const point = latestSelectableDrRestorePoint(result.items)
-        if (this.actionForm.restorepointid && this.actionForm.restorepointid !== point?.id) {
+        const latest = latestSelectableDrRestorePoint(result.items)
+        const points = this.isNutanixRecovery
+          ? result.items.filter(point => point.id && point.targetreadyat && point.sourcesnapshotref &&
+            point.state === 'READY' && point.restorepointtype === 'FTCTL_DR_IMMUTABLE_CHECKPOINT')
+          : (latest ? [latest] : [])
+        if (this.actionForm.restorepointid && !points.some(point => point.id === this.actionForm.restorepointid)) {
           this.actionForm.restorepointid = undefined
           this.actionRestorePointError = this.$t('message.dr.restore.point.changed')
         } else {
           this.actionRestorePointError = ''
         }
-        this.actionRestorePoint = point || {}
+        this.actionRestorePoints = points
       }).catch(error => {
         if (key === this.actionRequestKey) this.actionRestorePointError = this.errorMessage(error)
       }).finally(() => {
@@ -3689,6 +3848,49 @@ export default {
       }
       return this.failbackPreflight.message || this.$t('message.dr.failback.preflight.not.ready')
     },
+    loadActionCompute (plan) {
+      const key = this.actionRequestKey
+      this.actionComputeOptions = []
+      this.actionComputeError = ''
+      this.actionComputeLoading = true
+      discoverDrPlanInventory({
+        sourcesiteid: plan.sourcesiteid,
+        targetsiteid: plan.targetsiteid,
+        targetplacementonly: true
+      }).then(result => {
+        if (key !== this.actionRequestKey) return
+        this.actionComputeOptions = this.normalizeInventoryOptions(result.targetserviceofferings || [])
+          .map(option => ({ ...option, label: option.name || option.value }))
+        if (!this.actionComputeOptions.length) {
+          this.actionComputeError = this.$t('message.dr.plan.target.compute.empty')
+          return
+        }
+        const ref = this.readJsonValue(plan.mappingjson, 'target.serviceOfferingId') ||
+          this.readJsonValue(plan.mappingjson, 'targetComputeRef')
+        const selected = this.actionComputeOptions.find(option => option.value === ref ||
+          String(option.localid || option.detailsObject?.serviceOfferingId) === String(ref))
+        this.actionForm.targetcomputeref = selected?.value
+        this.applyActionComputeDefaults()
+      }).catch(error => {
+        if (key === this.actionRequestKey) this.actionComputeError = this.errorMessage(error)
+      }).finally(() => {
+        if (key === this.actionRequestKey) this.actionComputeLoading = false
+      })
+    },
+    applyActionComputeDefaults () {
+      const plan = this.selectedActionPlan
+      const defaults = {
+        targetcpunumber: this.readJsonValue(plan.mappingjson, 'target.cpuNumber') ||
+          this.readJsonValue(plan.mappingjson, 'targetCpuNumber'),
+        targetcpuspeed: this.readJsonValue(plan.mappingjson, 'target.cpuSpeed') ||
+          this.readJsonValue(plan.mappingjson, 'targetCpuSpeed'),
+        targetmemory: this.readJsonValue(plan.mappingjson, 'target.memory') ||
+          this.readJsonValue(plan.mappingjson, 'targetMemory')
+      }
+      for (const field of this.actionComputeFields) {
+        this.actionForm[field.key] = field.fixed || this.positiveInteger(defaults[field.key]) || undefined
+      }
+    },
     loadActionNetworks (plan) {
       const configuredNetworkId = this.readJsonValue(plan.mappingjson, 'target.networks.0.networkId') ||
         this.readJsonValue(plan.mappingjson, 'targetNetworkRef') ||
@@ -3701,10 +3903,7 @@ export default {
       discoverDrPlanInventory({
         sourcesiteid: plan.sourcesiteid,
         targetsiteid: plan.targetsiteid,
-        sourcevmid: plan.sourcevmid || undefined,
-        sourceexternalref: plan.sourceexternalref || undefined,
-        includeplacement: true,
-        includedisks: false,
+        targetplacementonly: true,
         includenetworks: true
       }).then(result => {
         this.actionNetworkOptions = this.normalizeInventoryOptions(result.targetnetworkoptions || [])
@@ -3835,10 +4034,12 @@ export default {
       })
     },
     openPlanContextMenu (event, plan) {
+      if (this.detailId && !this.detailActionsReady) return
       if (!plan?.id) {
         return
       }
       event.preventDefault()
+      event.stopPropagation()
       this.contextMenuMode = 'single'
       this.contextMenuPlan = plan
       this.contextMenuPosition = { x: event.clientX, y: event.clientY }
@@ -4183,8 +4384,8 @@ export default {
       return (a, b) => this.normalizeText(a[field]).localeCompare(this.normalizeText(b[field]))
     },
     formatSeconds (seconds) {
-      const value = Number(seconds)
-      if (!Number.isFinite(value)) {
+      const value = drNumericValue(seconds)
+      if (value === null) {
         return '-'
       }
       if (value < 60) {
