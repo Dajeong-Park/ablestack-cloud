@@ -126,6 +126,7 @@
       <storage-pool-select-view
         ref="storagePoolSelection"
         :autoAssignAllowed="false"
+        :hostId="useLivePlan ? selectedHost.id : null"
         :resource="resource"
         @select="handleStoragePoolChange" />
     </div>
@@ -134,6 +135,7 @@
       :key="selectedHost.id"
       class="top-spaced"
       :resource="resource"
+      :hostId="useLivePlan ? selectedHost.id : null"
       :clusterId="selectedHost.id ? selectedHost.clusterid : null"
       @select="handleVolumeToPoolChange" />
 
@@ -143,10 +145,19 @@
       show-icon
       :message="$t('message.vm.storage.operation.auto')"
       class="top-spaced" />
+    <a-alert v-if="useLivePlan && planLoading" type="info" show-icon class="top-spaced" :message="$t('message.live.migration.checking')" />
+    <a-alert
+      v-else-if="useLivePlan && (planError || (migrationPlan && !migrationPlan.supported))"
+      type="warning"
+      show-icon
+      class="top-spaced"
+      :message="planError || migrationReason(migrationPlan.reason)">
+      <template #description><a-button size="small" @click="refreshLivePlan">{{ $t('label.retry') }}</a-button></template>
+    </a-alert>
     <vm-operation-volumes
       v-if="isUserVm && selectedHost.id"
       :volumes="volumes"
-      :mappings="migrateWithStorage ? volumeToPoolSelection : []"
+      :mappings="reviewMappings"
       :unresolved-target="requiresStorageMigration() ? 'label.auto.assign' : 'label.vm.storage.operation.keep'" />
     <a-divider />
 
@@ -186,6 +197,10 @@ export default {
       loading: true,
       volumesLoading: false,
       submitting: false,
+      migrationPlan: null,
+      planError: '',
+      planLoading: false,
+      planRequest: 0,
       hostLookupError: '',
       volumeLookupError: '',
       hostRequest: 0,
@@ -261,13 +276,38 @@ export default {
     lookupError () {
       return this.hostLookupError || this.volumeLookupError
     },
+    useLivePlan () {
+      return this.isUserVm && this.resource.hypervisor === 'KVM' && this.selectedHost.id && this.selectedHost.id !== -1 &&
+        Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
+    },
+    livePlanParams () {
+      if (!this.useLivePlan || this.volumesLoading || this.lookupError) return null
+      return {
+        virtualmachineid: this.resource.id,
+        hostid: this.selectedHost.id,
+        ...this.migrationMappingParams(this.migrateWithStorage ? this.volumeToPoolSelection : [])
+      }
+    },
+    reviewMappings () {
+      if (this.useLivePlan && this.migrationPlan) {
+        return (this.migrationPlan.volume || []).map(row => ({
+          volume: row.id,
+          pool: row.targetpoolid,
+          poolName: row.targetpool,
+          reason: row.reason ? this.migrationReason(row.reason) : ''
+        }))
+      }
+      return this.migrateWithStorage ? this.volumeToPoolSelection : []
+    },
     formSubmitAllowed () {
       if (this.loading || this.volumesLoading || this.submitting || this.lookupError || !this.selectedHost.id || this.selectedHost.suitableformigration === false) return false
+      if (this.useLivePlan && (this.planLoading || this.planError || !this.migrationPlan?.supported)) return false
       if (!this.migrateWithStorage) return true
       return this.volumeToPoolSelection.length > 0 || (this.migrateMode === 2 && this.selectedHost.requiresStorageMotion === true)
     }
   },
   watch: {
+    livePlanParams: 'refreshLivePlan',
     migrateWithStorage (enabled) {
       if (!enabled) this.volumeToPoolSelection = []
     },
@@ -280,6 +320,7 @@ export default {
   beforeUnmount () {
     this.hostRequest++
     this.volumeRequest++
+    this.planRequest++
   },
   methods: {
     arrayHasItems (array) {
@@ -364,16 +405,47 @@ export default {
         if (current()) this.volumesLoading = false
       }
     },
+    migrationReason (reason) {
+      if (!reason) return this.$t('message.live.migration.blocked')
+      const key = 'message.live.migration.reason.' + reason
+      return this.$te(key) ? this.$t(key) : reason
+    },
+    migrationMappingParams (mappings) {
+      const params = {}
+      mappings.forEach((mapping, index) => {
+        params['migrateto[' + index + '].volume'] = mapping.volume
+        params['migrateto[' + index + '].pool'] = mapping.pool
+      })
+      return params
+    },
+    async readLivePlan (params) {
+      const json = await getAPI('getLiveVmStorageMigrationPlan', params, { preserveOnFailure: true })
+      const plan = json.getlivevmstoragemigrationplanresponse
+      if (!plan || plan.hostid !== params.hostid || plan.virtualmachineid !== params.virtualmachineid) {
+        throw new Error('Unexpected migration plan')
+      }
+      return { ...plan, volume: [...(plan.volume || [])].sort((left, right) => left.id.localeCompare(right.id)) }
+    },
+    async refreshLivePlan () {
+      const request = ++this.planRequest
+      const params = this.livePlanParams
+      this.migrationPlan = null
+      this.planError = ''
+      this.planLoading = Boolean(params)
+      if (!params) return
+      try {
+        const plan = await this.readLivePlan(params)
+        if (request === this.planRequest) this.migrationPlan = plan
+      } catch (error) {
+        if (request === this.planRequest) this.planError = this.$t('message.live.migration.lookup.failed')
+      } finally {
+        if (request === this.planRequest) this.planLoading = false
+      }
+    },
     requiresStorageMigration () {
+      if (this.useLivePlan && this.migrationPlan) return this.migrationPlan.requiresstoragemotion
       if (this.selectedHost.requiresStorageMotion || (this.migrateWithStorage && this.volumeToPoolSelection.length > 0)) {
         return true
-      }
-      if (this.selectedHost.id === -1 && this.hasVolumes) {
-        for (var volume of this.volumes) {
-          if (volume.storagetype === 'local') {
-            return true
-          }
-        }
       }
       return false
     },
@@ -383,9 +455,28 @@ export default {
     closeModal () {
       this.$emit('close-action')
     },
-    submitForm () {
+    async submitForm () {
       if (!this.formSubmitAllowed) return
       this.submitting = true
+      if (this.useLivePlan) {
+        const request = this.planRequest
+        const previous = this.migrationPlan
+        try {
+          const plan = await this.readLivePlan(this.livePlanParams)
+          if (request !== this.planRequest) return
+          this.migrationPlan = plan
+          if (!plan.supported || JSON.stringify(plan) !== JSON.stringify(previous)) {
+            if (plan.supported) this.planError = this.$t('message.live.migration.changed')
+            return
+          }
+        } catch (error) {
+          this.planError = this.$t('message.live.migration.lookup.failed')
+          return
+        } finally {
+          this.submitting = false
+        }
+        this.submitting = true
+      }
       const migrateApi = this.isUserVm
         ? this.requiresStorageMigration()
           ? 'migrateVirtualMachineWithVolume'
@@ -394,12 +485,11 @@ export default {
       var params = this.selectedHost.id === -1
         ? { autoselect: true, virtualmachineid: this.resource.id }
         : { hostid: this.selectedHost.id, virtualmachineid: this.resource.id }
-      if (this.migrateWithStorage && this.volumeToPoolSelection && this.volumeToPoolSelection.length > 0) {
-        for (var i = 0; i < this.volumeToPoolSelection.length; i++) {
-          const mapping = this.volumeToPoolSelection[i]
-          params['migrateto[' + i + '].volume'] = mapping.volume
-          params['migrateto[' + i + '].pool'] = mapping.pool
-        }
+      if (this.useLivePlan && this.migrationPlan) {
+        const moves = (this.migrationPlan.volume || []).filter(row => row.move).map(row => ({ volume: row.id, pool: row.targetpoolid }))
+        Object.assign(params, this.migrationMappingParams(moves))
+      } else if (this.migrateWithStorage) {
+        Object.assign(params, this.migrationMappingParams(this.volumeToPoolSelection))
       }
       const resourceName = this.isUserVm ? vmDisplayName(this.resource) : this.resource.name
       postAPI(migrateApi, params, { preserveOnFailure: true }).then(response => {

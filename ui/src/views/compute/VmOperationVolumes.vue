@@ -33,7 +33,12 @@ under the License.
           </div>
         </template>
         <template v-else-if="column.key === 'source'">{{ record.storage || record.storageid || '—' }}</template>
-        <template v-else-if="column.key === 'destination'">{{ destination(record) }}</template>
+        <template v-else-if="column.key === 'destination'">
+          {{ destination(record) }}
+          <div v-if="mappings.find(mapping => mapping.volume === record.id)?.reason" class="volume-detail">
+            {{ mappings.find(mapping => mapping.volume === record.id).reason }}
+          </div>
+        </template>
       </template>
     </a-table>
   </section>
@@ -69,7 +74,7 @@ export default {
     destination (volume) {
       const mapping = this.mappings.find(item => item.volume === volume.id)
       const pool = this.pool || (mapping && { id: mapping.pool, name: mapping.poolName })
-      if (!pool || pool.id === -1) return this.$t(this.unresolvedTarget)
+      if (!pool?.id || pool.id === -1) return this.$t(this.unresolvedTarget)
       if (pool.id === volume.storageid) return this.$t('label.vm.storage.operation.keep')
       return pool.name || pool.id
     }

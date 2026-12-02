@@ -54,6 +54,7 @@
       <volume-storage-pool-select-form
         :resource="selectedVolumeForStoragePoolSelection"
         :clusterId="storagePoolsClusterId"
+        :hostId="hostId"
         :autoAssignAllowed="storagePoolsClusterId != null"
         :isOpen="!(!selectedVolumeForStoragePoolSelection.id)"
         @close-action="closeVolumeStoragePoolSelector()"
@@ -75,6 +76,10 @@ export default {
     resource: {
       type: Object,
       required: true
+    },
+    hostId: {
+      type: String,
+      default: null
     },
     clusterId: {
       type: String,

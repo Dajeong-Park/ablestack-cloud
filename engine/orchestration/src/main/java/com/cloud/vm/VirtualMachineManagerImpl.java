@@ -3716,6 +3716,21 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 userDefinedMapOfVolumesAndStoragePools);
     }
 
+    @Override
+    public Map<Volume, StoragePool> planLiveStorageMigration(VirtualMachine vm, Host destinationHost, Map<Long, Long> volumeToPool) {
+        VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm, null, _offeringDao.findById(vm.getId(), vm.getServiceOfferingId()), null, null);
+        profile.setHost(destinationHost);
+        return planLiveStorageMigration(profile, destinationHost, volumeToPool);
+    }
+
+    private Map<Volume, StoragePool> planLiveStorageMigration(VirtualMachineProfile profile, Host destinationHost, Map<Long, Long> volumeToPool) {
+        Map<Volume, StoragePool> mapping = createMappingVolumeAndStoragePool(profile, destinationHost, volumeToPool);
+        if (mapping != null) {
+            removeUnchangedSharedPoolsForMigration(profile, mapping);
+        }
+        return mapping;
+    }
+
     private Map<Volume, StoragePool> createMappingVolumeAndStoragePool(final VirtualMachineProfile profile, final DataCenterDeployment plan, final Map<Long, Long> userDefinedMapOfVolumesAndStoragePools) {
         Host targetHost = null;
         if (plan.getHostId() != null) {
@@ -4010,10 +4025,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm, null, _offeringDao.findById(vm.getId(), vm.getServiceOfferingId()), null, null);
         profile.setHost(destHost);
 
-        final Map<Volume, StoragePool> volumeToPoolMap = createMappingVolumeAndStoragePool(profile, destHost, volumeToPool);
-        if (volumeToPoolMap != null) {
-            removeUnchangedSharedPoolsForMigration(profile, volumeToPoolMap);
-        }
+        final Map<Volume, StoragePool> volumeToPoolMap = planLiveStorageMigration(profile, destHost, volumeToPool);
 
         if (volumeToPoolMap == null || volumeToPoolMap.isEmpty()) {
             throw new InvalidParameterValueException("Migration of the vm " + vm + "from host " + srcHost + " to destination host " + destHost +

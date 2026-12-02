@@ -76,6 +76,8 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.exception.ExecutionException;
 
 public interface UserVmService {
+    org.apache.cloudstack.api.response.LiveVmStorageMigrationPlanResponse getLiveVmStorageMigrationPlan(
+            long vmId, long hostId, Map<String, String> targets);
 
 
     /**

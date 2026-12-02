@@ -153,6 +153,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotService;
+import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
@@ -195,6 +196,7 @@ import org.apache.cloudstack.storage.template.VnfTemplateManager;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.storage.to.VolumeExport;
+import org.apache.cloudstack.api.response.LiveVmStorageMigrationPlanResponse;
 import org.apache.cloudstack.userdata.UserDataManager;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 import org.apache.cloudstack.utils.security.ParserUtils;
@@ -739,6 +741,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private VolumeApiService _volumeService;
     @Inject
     private DataStoreManager _dataStoreMgr;
+    @Inject
+    private StorageStrategyFactory migrationStorageStrategies;
     @Inject
     private EndPointSelector cloneStagingEndpoints;
     @Inject
@@ -8992,6 +8996,106 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     @Override
+    public LiveVmStorageMigrationPlanResponse getLiveVmStorageMigrationPlan(long vmId, long hostId, Map<String, String> targets) {
+        Account caller = CallContext.current().getCallingAccount();
+        if (!_accountMgr.isRootAdmin(caller.getId())) {
+            throw new PermissionDeniedException("Only root administrators can inspect VM migration placement");
+        }
+        VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+        HostVO host = _hostDao.findById(hostId);
+        if (vm == null || vm.getType() != VirtualMachine.Type.User || vm.getHypervisorType() != HypervisorType.KVM || host == null) {
+            throw new InvalidParameterValueException("A KVM user VM and destination host are required");
+        }
+        LiveVmStorageMigrationPlanResponse response = new LiveVmStorageMigrationPlanResponse(vm.getUuid(), host.getUuid());
+        if (vm.getState() != State.Running || vm.getHostId() == null || vm.getHostId() == hostId ||
+                !isAvailableCloneHost(host, vm.getDataCenterId())) {
+            response.setResult(false, "LIVE_MIGRATION_HOST_UNAVAILABLE");
+            return response;
+        }
+        try {
+            DrVmOperationGuard.check(vmId, Operation.MIGRATE);
+            checkFastCloneOperationAllowed(vmId, "migrate");
+            ablestackBackupOperationGuard.checkLiveMigration(vmId);
+            var candidates = _managementServer.listHostsForMigrationOfVM(vmId, 0L, 100L, host.getName());
+            if (candidates.second() == null || candidates.second().stream().noneMatch(candidate -> candidate.getId() == hostId)) {
+                response.setResult(false, "LIVE_MIGRATION_HOST_UNSUITABLE");
+                return response;
+            }
+            boolean storageRequired = candidates.third().entrySet().stream()
+                    .anyMatch(entry -> entry.getKey().getId() == hostId && Boolean.TRUE.equals(entry.getValue()));
+            Map<Long, Long> requested = getVolumePoolMappingForMigrateVmWithStorage(vm, targets);
+            Map<Volume, StoragePool> placement = storageRequired || !requested.isEmpty() ?
+                    _itMgr.planLiveStorageMigration(vm, host, requested) : Collections.emptyMap();
+            if (placement == null) {
+                response.setResult(storageRequired, "LIVE_MIGRATION_STORAGE_UNRESOLVED");
+                return response;
+            }
+            List<VolumeVO> volumes = getVmVolumesForMigrateVmWithStorage(vm);
+            if (volumes.isEmpty()) {
+                response.setResult(storageRequired, "LIVE_MIGRATION_STORAGE_UNRESOLVED");
+                return response;
+            }
+            boolean storageMotion = storageRequired || placement.entrySet().stream()
+                    .anyMatch(entry -> !Objects.equals(entry.getKey().getPoolId(), entry.getValue().getId()));
+            return buildLiveVmStorageMigrationPlan(response, vm, host, volumes, placement, storageMotion);
+        } catch (PermissionDeniedException e) {
+            throw e;
+        } catch (CloudRuntimeException e) {
+            response.setResult(false, e.getMessage());
+            return response;
+        }
+    }
+
+    private LiveVmStorageMigrationPlanResponse buildLiveVmStorageMigrationPlan(LiveVmStorageMigrationPlanResponse response,
+            VMInstanceVO vm, HostVO host, List<VolumeVO> volumes, Map<Volume, StoragePool> placement, boolean storageMotion) {
+        Map<Long, StoragePool> targets = new HashMap<>();
+        Map<Long, Long> bytesByPool = new HashMap<>();
+        Map<VolumeInfo, DataStore> dataMotion = new HashMap<>();
+        placement.forEach((volume, pool) -> {
+            targets.put(volume.getId(), pool);
+            if (!Objects.equals(volume.getPoolId(), pool.getId())) {
+                bytesByPool.merge(pool.getId(), volume.getSize(), Math::addExact);
+            }
+            dataMotion.put(volFactory.getVolume(volume.getId()), _dataStoreMgr.getPrimaryDataStore(pool.getId()));
+        });
+        for (VolumeVO volume : volumes) {
+            StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
+            StoragePool target = targets.getOrDefault(volume.getId(), source);
+            boolean moves = source != null && target != null && source.getId() != target.getId();
+            String reason = null;
+            if (source == null || target == null || cloneStoragePoolHostDao.findByPoolHost(target.getId(), host.getId()) == null ||
+                    target.getStatus() != StoragePoolStatus.Up ||
+                    !storageManager.checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, target)) {
+                reason = "LIVE_MIGRATION_POOL_UNREACHABLE";
+            } else if (storageMotion && !com.cloud.storage.VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(volume.getId())).isEmpty()) {
+                reason = "LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING";
+            } else if (moves) {
+                DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
+                List<String> availableTags = _storagePoolDao.searchForStoragePoolTags(target.getId());
+                String[] requiredTags = offering == null ? null : offering.getTagsArray();
+                if (offering == null || (requiredTags != null && requiredTags.length > 0 &&
+                        (availableTags == null || !availableTags.containsAll(Arrays.asList(requiredTags))))) {
+                    reason = "LIVE_MIGRATION_POOL_TAGS";
+                } else if (!storageManager.storagePoolHasEnoughSpace(bytesByPool.get(target.getId()), target)) {
+                    reason = "LIVE_MIGRATION_POOL_CAPACITY";
+                }
+            }
+            response.addDisk(new LiveVmStorageMigrationPlanResponse.Disk(volume.getUuid(), source == null ? null : source.getUuid(),
+                    target == null ? null : target.getUuid(), target == null ? null : target.getName(), moves, reason));
+        }
+        String reason = null;
+        if (storageMotion) {
+            if (CollectionUtils.isNotEmpty(_vmSnapshotDao.findByVm(vm.getId()))) {
+                reason = "LIVE_MIGRATION_VM_SNAPSHOTS";
+            } else if (dataMotion.isEmpty() || migrationStorageStrategies.getDataMotionStrategy(dataMotion, _hostDao.findById(vm.getHostId()), host) == null) {
+                reason = "LIVE_MIGRATION_STRATEGY_UNAVAILABLE";
+            }
+        }
+        response.setResult(storageMotion, reason);
+        return response;
+    }
+
+    @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "migrating VM", async = true)
     public VirtualMachine migrateVirtualMachineWithVolume(Long vmId, Host destinationHost, Map<String, String> volumeToPool) throws ResourceUnavailableException,
     ConcurrentOperationException, ManagementServerException, VirtualMachineMigrationException {
@@ -9010,6 +9114,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         DrVmOperationGuard.check(vmId, Operation.MIGRATE);
         if (vm == null) {
             throw new InvalidParameterValueException("Unable to find the VM by ID " + vmId);
+        }
+        if (vm.getHypervisorType() == HypervisorType.KVM && VirtualMachine.Type.User.equals(vm.getType())) {
+            ablestackBackupOperationGuard.checkLiveMigration(vmId);
         }
 
         // OfflineVmwareMigration: this would be it ;) if multiple paths exist: unify

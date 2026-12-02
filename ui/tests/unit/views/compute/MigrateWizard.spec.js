@@ -101,6 +101,58 @@ const factory = (opts = {}) => {
 }
 
 router.push('/')
+
+it('sends only volumes that the rechecked plan actually moves', async () => {
+  const plan = {
+    supported: true,
+    requiresstoragemotion: true,
+    volume: [
+      { id: 'root', targetpoolid: 'new-pool', move: true },
+      { id: 'data', targetpoolid: 'current-pool', move: false }
+    ]
+  }
+  const vm = {
+    formSubmitAllowed: true,
+    useLivePlan: true,
+    isUserVm: true,
+    planRequest: 1,
+    readLivePlan: jest.fn().mockResolvedValue(plan),
+    migrationPlan: plan,
+    livePlanParams: { hostid: 'target', virtualmachineid: 'source' },
+    selectedHost: { id: 'target' },
+    resource: { id: 'source', name: 'Test VM' },
+    requiresStorageMigration: () => true,
+    migrationMappingParams: MigrateWizard.methods.migrationMappingParams,
+    $t: key => key,
+    $pollJob: jest.fn(),
+    closeModal: jest.fn()
+  }
+  mockAxios.mockResolvedValue({ migratevirtualmachinewithvolumeresponse: { jobid: 'migration-job' } })
+  await MigrateWizard.methods.submitForm.call(vm)
+  await flushPromises()
+  const params = mockAxios.mock.calls.at(-1)[0].data
+  expect(params.get('migrateto[0].volume')).toBe('root')
+  expect(params.get('migrateto[1].volume')).toBeNull()
+})
+
+it('requires the operator to review a changed placement before submitting', async () => {
+  const original = { supported: true, volume: [{ id: 'root', targetpoolid: 'first', move: true }] }
+  const rechecked = { supported: true, volume: [{ id: 'root', targetpoolid: 'second', move: true }] }
+  const vm = {
+    formSubmitAllowed: true,
+    useLivePlan: true,
+    planRequest: 1,
+    readLivePlan: jest.fn().mockResolvedValue(rechecked),
+    migrationPlan: original,
+    $t: key => key
+  }
+  mockAxios.mockClear()
+  await MigrateWizard.methods.submitForm.call(vm)
+  expect(mockAxios).not.toHaveBeenCalled()
+  expect(vm.planError).toBe('message.live.migration.changed')
+  expect(vm.migrationPlan).toEqual(rechecked)
+})
+
 describe('Views > compute > MigrateWizard.vue', () => {
   beforeEach(() => {
     jest.clearAllMocks()
