@@ -551,6 +551,9 @@ public class ReconcileCommandServiceImpl extends ManagerBase implements Reconcil
     }
 
     private ReconcileCommandResult reconcile(ReconcileCommandVO reconcileCommandVO, MigrateCommand command) {
+        if (command.isSourceStorageCleanupDeferred()) {
+            return new ReconcileCommandResult(reconcileCommandVO.getRequestSequence(), command, null, true);
+        }
         Long vmId = command.getVirtualMachine().getId();
         VMInstanceVO vm = vmInstanceDao.findById(vmId);
         if (vm == null) {
@@ -733,6 +736,9 @@ public class ReconcileCommandServiceImpl extends ManagerBase implements Reconcil
     }
 
     private boolean processReconcileMigrateAnswer(MigrateCommand command, ReconcileMigrateAnswer reconcileAnswer) {
+        if (command.isSourceStorageCleanupDeferred()) {
+            return true;
+        }
         Long vmId = command.getVirtualMachine().getId();
         VMInstanceVO vm = vmInstanceDao.findById(vmId);
         if (vm == null) {

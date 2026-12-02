@@ -4309,8 +4309,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     && target.getInstanceId() == null && target.getRemoved() != null) {
                 continue;
             }
-            if (!Objects.equals(original.getInstanceId(), vm.getId()) || original.getState() != Volume.State.Migrating
-                    || target.getInstanceId() != null || target.getState() != Volume.State.Migrating) {
+            if (!Objects.equals(original.getInstanceId(), vm.getId()) || target.getInstanceId() != null
+                    || original.getRemoved() != null || target.getRemoved() != null
+                    || !isRecoverableLiveStorageVolumeState(original.getState()) || !isRecoverableLiveStorageVolumeState(target.getState())) {
                 return false;
             }
             DataStore targetStore = dataStoreMgr.getPrimaryDataStore(pool.getId());
@@ -4327,6 +4328,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
         DataMotionStrategy strategy = liveStorageStrategies.getDataMotionStrategy(placement, sourceHost, destinationHost);
         return strategy != null && strategy.finalizeRecoveredLiveStorageMigration(staged, sourceHost, destinationHost, switched);
+    }
+
+    private boolean isRecoverableLiveStorageVolumeState(Volume.State state) {
+        return state == Volume.State.Migrating || state == Volume.State.Ready;
     }
 
     protected void removeUnchangedSharedPoolsForMigration(VirtualMachineProfile profile, Map<Volume, StoragePool> volumeToPoolMap) {

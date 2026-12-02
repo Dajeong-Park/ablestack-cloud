@@ -2432,6 +2432,15 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 !isFileMigrationPool(entry.getKey().getPoolId()) || !isFileMigrationPool(entry.getValue().getPoolId()))) {
             return false;
         }
+        if (switched) {
+            for (Map.Entry<VolumeInfo, VolumeInfo> entry : volumes.entrySet()) {
+                for (VolumeInfo volume : List.of(entry.getKey(), entry.getValue())) {
+                    if (volume.getState() == Volume.State.Ready) {
+                        volume.processEvent(Event.MigrationRequested);
+                    }
+                }
+            }
+        }
         handlePostMigration(switched, volumes, null, sourceHost, destinationHost);
         return true;
     }
