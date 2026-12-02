@@ -416,7 +416,8 @@ export default {
 
   :deep(.template-iso-selection > .search-input) {
     position: static;
-    width: min(100%, 320px);
+    width: 100%;
+    max-width: 320px;
     margin-bottom: 8px;
   }
 
