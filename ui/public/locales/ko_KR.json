@@ -11448,6 +11448,7 @@
   "message.live.migration.reason.LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING": "이 명시적 디스크 할당 정책의 라이브 전송을 아직 지원하지 않습니다.",
   "message.live.migration.reason.LIVE_MIGRATION_POOL_TAGS": "대상 풀의 태그가 디스크 오퍼링 조건과 일치하지 않습니다.",
   "message.live.migration.reason.LIVE_MIGRATION_POOL_CAPACITY": "대상 풀의 용량이 선택한 볼륨을 수용하기에 부족합니다.",
+  "message.live.migration.reason.LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED": "원본 호스트에서 실행 중인 디스크의 경로, 형식, 크기를 확인하지 못했습니다.",
   "message.live.migration.reason.LIVE_MIGRATION_VM_SNAPSHOTS": "스토리지를 이동하려면 먼저 가상머신 스냅샷을 정리해 주세요.",
   "message.live.migration.reason.LIVE_MIGRATION_STRATEGY_UNAVAILABLE": "선택한 원본·대상 스토리지 조합에 사용할 수 있는 라이브 전송 경로가 없습니다.",
   "label.clone.placement.unselected": "풀 선택 필요",

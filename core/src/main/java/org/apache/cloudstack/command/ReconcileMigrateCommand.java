@@ -19,13 +19,23 @@ package org.apache.cloudstack.command;
 
 public class ReconcileMigrateCommand extends ReconcileCommand {
 
-    String vmName;
+    private final String vmName;
+    private final String vmUuid;
 
     public ReconcileMigrateCommand(String vmName) {
+        this(vmName, null);
+    }
+
+    public ReconcileMigrateCommand(String vmName, String vmUuid) {
         this.vmName = vmName;
+        this.vmUuid = vmUuid;
     }
 
     public String getVmName() {
         return vmName;
+    }
+
+    public String getVmUuid() {
+        return vmUuid;
     }
 }

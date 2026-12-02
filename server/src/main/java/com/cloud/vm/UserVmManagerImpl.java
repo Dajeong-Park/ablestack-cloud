@@ -138,6 +138,8 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.kms.KMSManager;
 import org.apache.cloudstack.engine.cloud.entity.api.VirtualMachineEntity;
 import org.apache.cloudstack.engine.cloud.entity.api.db.dao.VMNetworkMapDao;
+import org.apache.cloudstack.command.ReconcileMigrateAnswer;
+import org.apache.cloudstack.command.ReconcileMigrateCommand;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.service.api.OrchestrationService;
@@ -9059,6 +9061,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             dataMotion.put(volFactory.getVolume(volume.getId()), _dataStoreMgr.getPrimaryDataStore(pool.getId()));
         });
+        ReconcileMigrateAnswer runtime = null;
+        boolean checkedFileDisks = false;
         for (VolumeVO volume : volumes) {
             StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
             StoragePool target = targets.getOrDefault(volume.getId(), source);
@@ -9079,6 +9083,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     reason = "LIVE_MIGRATION_POOL_TAGS";
                 } else if (!storageManager.storagePoolHasEnoughSpace(bytesByPool.get(target.getId()), target)) {
                     reason = "LIVE_MIGRATION_POOL_CAPACITY";
+                } else if (source.getPoolType() == StoragePoolType.Filesystem || source.getPoolType() == StoragePoolType.SharedMountPoint) {
+                    if (!checkedFileDisks) {
+                        Answer answer = _agentMgr.easySend(vm.getHostId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
+                        if (answer instanceof ReconcileMigrateAnswer) {
+                            runtime = (ReconcileMigrateAnswer) answer;
+                        }
+                        checkedFileDisks = true;
+                    }
+                    if (!matchesLiveFileDisk(runtime, source, volume)) {
+                        reason = "LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED";
+                    }
                 }
             }
             response.addDisk(new LiveVmStorageMigrationPlanResponse.Disk(volume.getUuid(), source == null ? null : source.getUuid(),
@@ -9094,6 +9109,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         response.setResult(storageMotion, reason);
         return response;
+    }
+
+    private boolean matchesLiveFileDisk(ReconcileMigrateAnswer runtime, StoragePool source, VolumeVO volume) {
+        if (runtime == null || runtime.getVmState() != State.Running || runtime.getRuntimeDisks() == null ||
+                volume.getFormat() == null || StringUtils.isAnyBlank(source.getPath(), volume.getPath())) {
+            return false;
+        }
+        String sourcePath = java.nio.file.Path.of(source.getPath()).resolve(volume.getPath()).normalize().toString();
+        return runtime.getRuntimeDisks().stream().anyMatch(disk -> sourcePath.equals(disk.getSource())
+                && volume.getFormat().name().equalsIgnoreCase(disk.getFormat()) && volume.getSize() == disk.getCapacity());
     }
 
     @Override

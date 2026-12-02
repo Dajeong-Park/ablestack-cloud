@@ -29,6 +29,7 @@ public class ReconcileMigrateAnswer extends ReconcileAnswer {
     String vmName;
     VirtualMachine.State vmState;
     List<String> vmDisks;
+    private List<RuntimeDisk> runtimeDisks;
 
     public ReconcileMigrateAnswer() {
     }
@@ -64,5 +65,45 @@ public class ReconcileMigrateAnswer extends ReconcileAnswer {
 
     public void setVmDisks(List<String> vmDisks) {
         this.vmDisks = vmDisks;
+    }
+
+    // Null means that runtime evidence was unavailable. An empty list with Stopped
+    // means this agent positively confirmed that the identified domain is inactive.
+    public List<RuntimeDisk> getRuntimeDisks() {
+        return runtimeDisks;
+    }
+
+    public void setRuntimeDisks(List<RuntimeDisk> runtimeDisks) {
+        this.runtimeDisks = runtimeDisks;
+    }
+
+    public static class RuntimeDisk {
+        private final String device;
+        private final String source;
+        private final String format;
+        private final long capacity;
+
+        public RuntimeDisk(String device, String source, String format, long capacity) {
+            this.device = device;
+            this.source = source;
+            this.format = format;
+            this.capacity = capacity;
+        }
+
+        public String getDevice() {
+            return device;
+        }
+
+        public String getSource() {
+            return source;
+        }
+
+        public String getFormat() {
+            return format;
+        }
+
+        public long getCapacity() {
+            return capacity;
+        }
     }
 }
