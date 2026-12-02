@@ -69,6 +69,7 @@ import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationSe
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
 import org.apache.cloudstack.command.LiveStorageMigrationJournal;
+import org.apache.cloudstack.command.SameHostStorageMigrationJournal;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateCommand;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataMotionStrategy;
@@ -4232,6 +4233,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
                 org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(reportedVm.getUuid())) {
             VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+            if (detail != null && SameHostStorageMigrationJournal.decode(detail.getValue()).isPresent()) {
+                _userVmService.reconcileSameHostStorageMigration(vmId);
+                return;
+            }
             ItWorkVO work = _workDao.findByOutstandingWork(vmId, State.Migrating);
             if (detail == null || work == null) {
                 logger.debug("Missing live storage migration detail or outstanding transition for VM {}", vmId);

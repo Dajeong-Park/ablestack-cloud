@@ -33,7 +33,7 @@ import javax.persistence.TemporalType;
 @Table(name = "vm_storage_operation")
 public class VmStorageOperationVO {
     public enum Kind {
-        CLONE, HOST_MIGRATION, LIVE_STORAGE_MIGRATION, OFFLINE_STORAGE_MIGRATION
+        CLONE, HOST_MIGRATION, LIVE_STORAGE_MIGRATION, OFFLINE_STORAGE_MIGRATION, SAME_HOST_STORAGE_MIGRATION
     }
 
     public enum Phase {

@@ -36,6 +36,7 @@ import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.alert.AlertService.AlertType;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVMCmd;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVirtualMachineWithVolumeCmd;
+import org.apache.cloudstack.api.command.admin.vm.MigrateVmStorageOnSameHostCmd;
 import org.apache.cloudstack.api.command.user.vm.CloneVMCmd;
 import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
@@ -60,7 +61,8 @@ public class VmStorageOperations {
     public static boolean tracks(AsyncJob job) {
         String command = job.getCmd();
         return CloneVMCmd.class.getName().equals(command) || MigrateVMCmd.class.getName().equals(command)
-                || MigrateVirtualMachineWithVolumeCmd.class.getName().equals(command);
+                || MigrateVirtualMachineWithVolumeCmd.class.getName().equals(command)
+                || MigrateVmStorageOnSameHostCmd.class.getName().equals(command);
     }
 
     public void register(String uuid, long vmId, long accountId, long userId, long eventId, Kind kind, String batchUuid) {
@@ -126,7 +128,8 @@ public class VmStorageOperations {
     public boolean acceptsCooperativeCancellation(VmStorageOperationVO operation) {
         return operation.getPhase() == Phase.TRANSFERRING &&
                 ((operation.getKind() == Kind.CLONE && STOP_BEFORE_NEXT_CLONE.equals(operation.getReason())) ||
-                 (operation.getKind() == Kind.OFFLINE_STORAGE_MIGRATION && STOP_BEFORE_CONVERSION_SWITCH.equals(operation.getReason())));
+                 (operation.getKind() == Kind.OFFLINE_STORAGE_MIGRATION && STOP_BEFORE_CONVERSION_SWITCH.equals(operation.getReason()))
+                 || operation.getKind() == Kind.SAME_HOST_STORAGE_MIGRATION);
     }
 
     public boolean requestPreparationCancellation(String uuid) {
@@ -168,6 +171,17 @@ public class VmStorageOperations {
             complete(uuid, completedTargets ? Phase.PARTIAL : Phase.CANCELLED, "CANCELLED_AT_CHECKPOINT");
             throw new OperationCancelledException();
         }
+    }
+
+    public void recordSameHostProgress(String uuid, int percent) {
+        withOperation(uuid, false, operation -> {
+            if (operation.getKind() == Kind.SAME_HOST_STORAGE_MIGRATION && operation.getPhase() == Phase.TRANSFERRING
+                    && !java.util.Objects.equals(operation.getProgressPercent(), percent)) {
+                operation.setProgressPercent(percent);
+                update(operation);
+            }
+            return true;
+        });
     }
 
     public boolean cancellationRequested(String uuid) {

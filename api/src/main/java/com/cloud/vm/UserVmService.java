@@ -510,6 +510,12 @@ public interface UserVmService {
     UserVm moveVmToUser(AssignVMCmd moveUserVMCmd) throws ResourceAllocationException, ConcurrentOperationException, ResourceUnavailableException,
         InsufficientCapacityException;
 
+    org.apache.cloudstack.api.response.LiveVmStorageMigrationPlanResponse getSameHostVmStorageMigrationPlan(long vmId, long hostId, Map<String, String> mappings);
+
+    UserVm migrateVmStorageOnSameHost(long vmId, long hostId, Map<String, String> mappings);
+
+    void reconcileSameHostStorageMigration(long vmId);
+
     VirtualMachine vmStorageMigration(Long vmId, StoragePool destPool);
 
     VirtualMachine vmStorageMigration(Long vmId, Map<String, String> volumeToPool);

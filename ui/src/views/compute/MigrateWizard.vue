@@ -17,29 +17,30 @@
 
 <template>
   <div class="form" v-ctrl-enter="handleKeyboardSubmit">
-    <a-alert :type="extraConfigExist ? 'warning': 'info'">
+    <a-alert v-if="!sameHostStorage" :type="extraConfigExist ? 'warning': 'info'">
       <template #message>
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
       </template>
     </a-alert>
-    <div v-if="hasLivePlan" class="top-spaced same-host-storage-migration">
-      <a-radio disabled>{{ $t('label.vm.storage.migration.same.host') }}</a-radio>
-      <a-alert
-        type="info"
-        show-icon
-        class="top-spaced"
-        :message="migrationReason('LIVE_MIGRATION_SAME_HOST_UNSUPPORTED')" />
-    </div>
+    <a-radio-group v-if="sameHostModeAvailable" v-model:value="sameHostStorage" class="top-spaced same-host-storage-migration">
+      <a-radio :value="false">{{ $t('label.vm.storage.migration.other.host') }}</a-radio>
+      <a-radio :value="true">{{ $t('label.vm.storage.migration.same.host') }}</a-radio>
+    </a-radio-group>
+    <a-form-item v-if="sameHostStorage" :label="$t('label.host')" class="top-spaced">
+      <span>{{ resource.hostname || resource.hostid }}</span>
+    </a-form-item>
     <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="top-spaced">
       <template #description><a-button size="small" @click="fetchData">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
     <a-input-search
+      v-if="!sameHostStorage"
       class="top-spaced"
       :placeholder="$t('label.search')"
       v-model:value="searchQuery"
       @search="fetchHostsForMigration"
       v-focus="true" />
     <a-table
+      v-if="!sameHostStorage"
       class="top-spaced"
       size="small"
       style="overflow-y: auto"
@@ -92,6 +93,7 @@
       </template>
     </a-table>
     <a-pagination
+      v-if="!sameHostStorage"
       class="pagination"
       size="small"
       :current="page"
@@ -108,7 +110,7 @@
     </a-pagination>
 
     <a-form-item
-      v-if="isUserVm && hasVolumes"
+      v-if="isUserVm && hasVolumes && !sameHostStorage"
       class="top-spaced">
       <template #label>
         <tooltip-label :title="$t('label.migrate.with.storage')" :tooltip="$t('message.migrate.with.storage')"/>
@@ -119,7 +121,7 @@
     </a-form-item>
 
     <a-radio-group
-      v-if="showStoragePlacement"
+      v-if="showStoragePlacement && !sameHostStorage"
       v-model:value="migrateMode"
       @change="e => { handleMigrateModeChange(e.target.value) }">
       <a-radio class="radio-style" :value="1">
@@ -142,7 +144,7 @@
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
-      v-if="showStoragePlacement && migrateMode === 2"
+      v-if="sameHostStorage || (showStoragePlacement && migrateMode === 2)"
       :key="selectedHost.id"
       class="top-spaced"
       :resource="resource"
@@ -160,7 +162,7 @@
       @change="handleConversionChange" />
 
     <a-alert
-      v-if="isUserVm && selectedHost.requiresStorageMotion && !migrateWithStorage"
+      v-if="isUserVm && !sameHostStorage && selectedHost.requiresStorageMotion && !migrateWithStorage"
       type="info"
       show-icon
       :message="$t('message.vm.storage.operation.auto')"
@@ -271,6 +273,7 @@ export default {
           title: this.$t('label.select')
         }
       ],
+      sameHostStorage: false,
       migrateWithStorage: false,
       migrateMode: 1,
       volumeToPoolSelection: [],
@@ -296,10 +299,14 @@ export default {
       return this.volumes && this.volumes.length > 0
     },
     lookupError () {
-      return this.hostLookupError || this.volumeLookupError
+      return (!this.sameHostStorage && this.hostLookupError) || this.volumeLookupError
     },
     hasLivePlan () {
       return this.isUserVm && this.resource.hypervisor === 'KVM' && Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
+    },
+    sameHostModeAvailable () {
+      return this.hasLivePlan && this.resource.hostid && this.resource.state === 'Running' &&
+        Boolean(this.$store.getters.apis?.getSameHostVmStorageMigrationPlan && this.$store.getters.apis?.migrateVmStorageOnSameHost)
     },
     useLivePlan () {
       return this.hasLivePlan && this.selectedHost.id && this.selectedHost.id !== -1
@@ -316,11 +323,11 @@ export default {
     },
     livePlanParams () {
       if (!this.useLivePlan || this.volumesLoading || this.lookupError ||
-          (this.migrateWithStorage && this.explicitStoragePlacementAvailable && !this.volumeToPoolSelection.length)) return null
+          (!this.sameHostStorage && this.migrateWithStorage && this.explicitStoragePlacementAvailable && !this.volumeToPoolSelection.length)) return null
       return {
         virtualmachineid: this.resource.id,
         hostid: this.selectedHost.id,
-        ...this.migrationMappingParams(this.migrateWithStorage ? this.volumeToPoolSelection : [])
+        ...this.migrationMappingParams(this.sameHostStorage || this.migrateWithStorage ? this.volumeToPoolSelection : [])
       }
     },
     reviewMappings () {
@@ -336,14 +343,20 @@ export default {
       return this.migrateWithStorage ? this.volumeToPoolSelection : []
     },
     formSubmitAllowed () {
-      if (this.loading || this.volumesLoading || this.submitting || this.lookupError || !this.selectedHost.id || this.selectedHost.suitableformigration === false) return false
+      if ((!this.sameHostStorage && this.loading) || this.volumesLoading || this.submitting || this.lookupError || !this.selectedHost.id || this.selectedHost.suitableformigration === false) return false
       if (this.useLivePlan && (this.planLoading || this.planError || !this.migrationPlan?.supported)) return false
+      if (this.sameHostStorage) return this.volumeToPoolSelection.length > 0
       if (!this.migrateWithStorage) return true
       return this.volumeToPoolSelection.length > 0 || (this.migrateMode === 2 && this.selectedHost.requiresStorageMotion === true)
     }
   },
   watch: {
     livePlanParams: 'refreshLivePlan',
+    sameHostStorage (enabled) {
+      this.volumeToPoolSelection = []
+      this.selectedHost = enabled ? { id: this.resource.hostid, name: this.resource.hostname, suitableformigration: true } : {}
+      if (!enabled) this.fetchHostsForMigration()
+    },
     migrateWithStorage (enabled) {
       if (!enabled) this.volumeToPoolSelection = []
       if (this.explicitStoragePlacementAvailable) this.fetchHostsForMigration(true)
@@ -458,7 +471,7 @@ export default {
     },
     migrationReason (reason) {
       if (!reason) return this.$t('message.live.migration.blocked')
-      if (!/^LIVE_MIGRATION_[A-Z_]+$/.test(reason)) return reason
+      if (!/^(LIVE_MIGRATION|SAME_HOST)_[A-Z_]+$/.test(reason)) return reason
       const key = 'message.live.migration.reason.' + reason
       const translated = this.$t(key)
       return translated === key ? reason : translated
@@ -476,8 +489,9 @@ export default {
       return params
     },
     async readLivePlan (params) {
-      const json = await getAPI('getLiveVmStorageMigrationPlan', params, { preserveOnFailure: true })
-      const plan = json.getlivevmstoragemigrationplanresponse?.livemigrationplan
+      const command = this.sameHostStorage ? 'getSameHostVmStorageMigrationPlan' : 'getLiveVmStorageMigrationPlan'
+      const json = await getAPI(command, params, { preserveOnFailure: true })
+      const plan = json[command.toLowerCase() + 'response']?.livemigrationplan
       if (!plan || plan.hostid !== params.hostid || plan.virtualmachineid !== params.virtualmachineid) {
         throw new Error('Unexpected migration plan')
       }
@@ -534,11 +548,12 @@ export default {
         }
         this.submitting = true
       }
-      const migrateApi = this.isUserVm
-        ? this.requiresStorageMigration()
-          ? 'migrateVirtualMachineWithVolume'
-          : 'migrateVirtualMachine'
-        : 'migrateSystemVm'
+      let migrateApi = 'migrateSystemVm'
+      if (this.sameHostStorage) {
+        migrateApi = 'migrateVmStorageOnSameHost'
+      } else if (this.isUserVm) {
+        migrateApi = this.requiresStorageMigration() ? 'migrateVirtualMachineWithVolume' : 'migrateVirtualMachine'
+      }
       var params = this.selectedHost.id === -1
         ? { autoselect: true, virtualmachineid: this.resource.id }
         : { hostid: this.selectedHost.id, virtualmachineid: this.resource.id }

@@ -347,6 +347,8 @@ import org.apache.cloudstack.api.command.admin.vm.ListAffectedVmsForStorageScope
 import org.apache.cloudstack.api.command.admin.vm.ListVMsCmdByAdmin;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVMCmd;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVirtualMachineWithVolumeCmd;
+import org.apache.cloudstack.api.command.admin.vm.MigrateVmStorageOnSameHostCmd;
+import org.apache.cloudstack.api.command.admin.vm.GetSameHostVmStorageMigrationPlanCmd;
 import org.apache.cloudstack.api.command.admin.vm.GetLiveVmStorageMigrationPlanCmd;
 import org.apache.cloudstack.api.command.admin.vm.RebootVMCmdByAdmin;
 import org.apache.cloudstack.api.command.admin.vm.RecoverVMCmd;
@@ -6969,6 +6971,8 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         cmdList.add(MigrateVMCmd.class);
         cmdList.add(MigrateVirtualMachineWithVolumeCmd.class);
         cmdList.add(GetLiveVmStorageMigrationPlanCmd.class);
+        cmdList.add(GetSameHostVmStorageMigrationPlanCmd.class);
+        cmdList.add(MigrateVmStorageOnSameHostCmd.class);
         cmdList.add(RecoverVMCmd.class);
         cmdList.add(CreatePrivateGatewayCmd.class);
         cmdList.add(CreateVPCOfferingCmd.class);

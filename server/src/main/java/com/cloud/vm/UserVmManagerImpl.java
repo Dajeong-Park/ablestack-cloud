@@ -141,6 +141,14 @@ import org.apache.cloudstack.engine.cloud.entity.api.VirtualMachineEntity;
 import org.apache.cloudstack.engine.cloud.entity.api.db.dao.VMNetworkMapDao;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateCommand;
+import org.apache.cloudstack.command.SameHostStorageMigrationAnswer;
+import org.apache.cloudstack.command.SameHostStorageMigrationCommand;
+import org.apache.cloudstack.command.SameHostStorageMigrationJournal;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
+import org.apache.cloudstack.storage.command.CreateObjectAnswer;
+import org.apache.cloudstack.storage.command.CreateObjectCommand;
+import com.cloud.agent.api.GetVolumeAllocationCapabilitiesAnswer;
+import com.cloud.agent.api.GetVolumeAllocationCapabilitiesCommand;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.service.api.OrchestrationService;
@@ -8548,6 +8556,430 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
     }
 
+    @Override
+    public LiveVmStorageMigrationPlanResponse getSameHostVmStorageMigrationPlan(long vmId, long hostId, Map<String, String> mappings) {
+        requireSameHostStorageAdmin();
+        VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+        HostVO host = _hostDao.findById(hostId);
+        if (vm == null || host == null) {
+            throw new InvalidParameterValueException("SAME_HOST_VM_NOT_RUNNING");
+        }
+        var response = new LiveVmStorageMigrationPlanResponse(vm.getUuid(), host.getUuid());
+        try {
+            List<CloneStorageDisk> plan = validateSameHostStoragePlan(vm, host, mappings);
+            for (CloneStorageDisk disk : plan) {
+                response.addDisk(new LiveVmStorageMigrationPlanResponse.Disk(disk.source.getUuid(),
+                        _storagePoolDao.findById(disk.source.getPoolId()).getUuid(), disk.targetPool.getUuid(),
+                        disk.targetPool.getName(), true, null));
+            }
+            response.setResult(true, plan.isEmpty() ? "SAME_HOST_SELECT_STORAGE" : null);
+        } catch (CloudRuntimeException error) {
+            response.setResult(true, error.getMessage());
+        }
+        return response;
+    }
+
+    private void requireSameHostStorageAdmin() {
+        if (!_accountMgr.isRootAdmin(CallContext.current().getCallingAccount().getId())) {
+            throw new PermissionDeniedException("Only root administrators can move storage on the current host");
+        }
+    }
+
+    private List<CloneStorageDisk> validateSameHostStoragePlan(VMInstanceVO vm, HostVO host, Map<String, String> mappings) {
+        if (vm == null || vm.getType() != VirtualMachine.Type.User || vm.getHypervisorType() != HypervisorType.KVM
+                || vm.getState() != State.Running || host == null || !Objects.equals(vm.getHostId(), host.getId())
+                || !isAvailableCloneHost(host, vm.getDataCenterId())) {
+            throw new InvalidParameterValueException("SAME_HOST_VM_NOT_RUNNING");
+        }
+        checkFastCloneOperationAllowed(vm.getId(), "migrate");
+        DrVmOperationGuard.check(vm.getId(), Operation.MIGRATE);
+        ablestackBackupOperationGuard.checkLiveMigration(vm.getId());
+        ServiceOffering offering = serviceOfferingDao.findById(vm.getId(), vm.getServiceOfferingId());
+        if (offering == null || offering.isVolatileVm() || offering.getVgpuProfileId() != null ||
+                CollectionUtils.isNotEmpty(_vmSnapshotDao.findByVm(vm.getId())) ||
+                CollectionUtils.isNotEmpty(backupDao.listByVmId(null, vm.getId()))) {
+            throw new InvalidParameterValueException("SAME_HOST_VM_STORAGE_UNSUPPORTED");
+        }
+        Answer capability = _agentMgr.easySend(host.getId(), new SameHostStorageMigrationCommand(
+                SameHostStorageMigrationCommand.Action.Probe, null, null, List.of()));
+        if (!(capability instanceof SameHostStorageMigrationAnswer) || !capability.getResult()) {
+            throw new InvalidParameterValueException("SAME_HOST_AGENT_UNSUPPORTED");
+        }
+        List<VolumeVO> volumes = getSharedMountPointCloneSourceVolumes(vm.getId());
+        if (mappings.isEmpty()) {
+            Set<String> verified = new HashSet<>();
+            List<StoragePoolVO> pools = cloneStoragePoolHostDao.listByHostId(host.getId()).stream()
+                    .map(ref -> _storagePoolDao.findById(ref.getPoolId()))
+                    .filter(pool -> canAccessCloneCopyPool(pool, host, false)).collect(Collectors.toList());
+            if (volumes.stream().noneMatch(source -> pools.stream().anyMatch(pool -> sameHostDiskSupported(source, pool, host, verified)))) {
+                throw new InvalidParameterValueException("SAME_HOST_NO_ELIGIBLE_TARGET");
+            }
+            return List.of();
+        }
+
+        List<CloneStorageDisk> plan = new ArrayList<>();
+        List<DiskOfferingVO> offerings = _diskOfferingDao.listAllActiveAndNonComputeDiskOfferings();
+        Account owner = _accountDao.findById(vm.getAccountId());
+        DataCenter zone = _entityMgr.findById(DataCenter.class, vm.getDataCenterId());
+        Set<String> verified = new HashSet<>();
+        Map<Long, Long> targetBytes = new HashMap<>();
+        for (VolumeVO source : volumes) {
+            String targetUuid = mappings.get(source.getUuid());
+            if (targetUuid == null) {
+                continue;
+            }
+            StoragePoolVO pool = _storagePoolDao.findByUuid(targetUuid);
+            if (!sameHostDiskSupported(source, pool, host, verified)) {
+                throw new InvalidParameterValueException("SAME_HOST_DISK_OR_POOL_UNSUPPORTED");
+            }
+            var intent = VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(source.getId()));
+            DiskOfferingVO selected = null;
+            for (DiskOfferingVO diskOffering : offerings) {
+                if (diskOffering.isUseLocalStorage() != pool.isLocal() || diskOffering.getEncrypt() || diskOffering.getShareable()
+                        || diskOffering.getKvdoEnable() || (diskOffering.getDiskSize() != 0 && diskOffering.getDiskSize() != source.getSize())
+                        || !intent.equals(VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(diskOffering.getId())))) {
+                    continue;
+                }
+                try {
+                    _accountMgr.checkAccess(owner, diskOffering, zone);
+                    allocationService.validateCreateForOffering(intent, diskOffering.getProvisioningType(), vm.getDataCenterId(),
+                            pool.getId(), diskOffering.getTagsArray(), pool.isLocal(), host.getId());
+                    selected = diskOffering;
+                    break;
+                } catch (CloudRuntimeException incompatible) {
+                    logger.debug("Disk offering {} is unavailable for a same-host storage target", diskOffering.getUuid(), incompatible);
+                }
+            }
+            if (selected == null) {
+                throw new InvalidParameterValueException("SAME_HOST_TARGET_OFFERING_UNAVAILABLE");
+            }
+            if (!storageManager.storagePoolHasEnoughSpace(targetBytes.merge(pool.getId(), source.getSize(), Math::addExact), pool)) {
+                throw new InvalidParameterValueException("SAME_HOST_TARGET_CAPACITY");
+            }
+            plan.add(new CloneStorageDisk(source, pool, selected, intent));
+        }
+        if (plan.size() != mappings.size()) {
+            throw new InvalidParameterValueException("SAME_HOST_DISK_PLAN_INVALID");
+        }
+        return plan;
+    }
+
+    private boolean sameHostDiskSupported(VolumeVO volume, StoragePoolVO target, HostVO host, Set<String> verified) {
+        StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
+        if (!canAccessCloneCopyPool(source, host, false) || !canAccessCloneCopyPool(target, host, false)
+                || source.isLocal() == target.isLocal() || volume.getState() != Volume.State.Ready
+                || volume.getFormat() != ImageFormat.QCOW2 || volume.getSize() == null || volume.getSize() <= 0
+                || StringUtils.isBlank(volume.getPath()) || volume.getPassphraseId() != null || volume.getKmsKeyId() != null
+                || CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(volume.getId()))
+                || !VolumeAllocationLifecycle.supportsLocalLiveMigration(volumeDetailsDao.listDetailsKeyPairs(volume.getId()),
+                        source, target, volume.getFormat(), volume.getEncryptFormat())) {
+            return false;
+        }
+        DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
+        if (offering == null || offering.getEncrypt() || offering.getShareable() || offering.getKvdoEnable()) {
+            return false;
+        }
+        StoragePoolVO shared = source.isLocal() ? target : source;
+        if (!verified.contains(shared.getUuid())) {
+            Answer answer = _agentMgr.easySend(host.getId(), new GetVolumeAllocationCapabilitiesCommand(shared.getUuid(), "qcow2", "create"));
+            if (!(answer instanceof GetVolumeAllocationCapabilitiesAnswer) || !answer.getResult()
+                    || !"GFS2".equals(((GetVolumeAllocationCapabilitiesAnswer) answer).getBackend())
+                    || !shared.getUuid().equals(((GetVolumeAllocationCapabilitiesAnswer) answer).getPoolUuid())) {
+                return false;
+            }
+            verified.add(shared.getUuid());
+        }
+        return true;
+    }
+
+    @Override
+    @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "moving storage on the current host", async = true)
+    public UserVm migrateVmStorageOnSameHost(long vmId, long hostId, Map<String, String> mappings) {
+        requireSameHostStorageAdmin();
+        if (mappings.isEmpty()) {
+            throw new InvalidParameterValueException("SAME_HOST_SELECT_STORAGE");
+        }
+        AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        CallContext caller = CallContext.current();
+        var work = new VmWorkSameHostStorageMigration(caller.getCallingUserId(), caller.getCallingAccountId(), vmId,
+                VM_WORK_JOB_HANDLER, hostId, mappings);
+        AsyncJob result;
+        try {
+            result = waitForVmStorageWork(context, submitVmStorageWork(work));
+        } catch (InsufficientCapacityException | ConcurrentOperationException | ResourceUnavailableException error) {
+            throw new CloudRuntimeException("SAME_HOST_STORAGE_MIGRATION_FAILED", error);
+        }
+        if (result == null || result.getStatus() != JobInfo.Status.SUCCEEDED) {
+            Object failure = result == null ? null : fastCloneJobManager.unmarshallResultObject(result);
+            if (failure instanceof RuntimeException) {
+                throw (RuntimeException) failure;
+            }
+            throw new CloudRuntimeException("SAME_HOST_STORAGE_MIGRATION_FAILED", failure instanceof Throwable ? (Throwable) failure : null);
+        }
+        return (UserVm)findMigratedVm(vmId, VirtualMachine.Type.User);
+    }
+
+    @com.cloud.utils.ReflectionUse
+    protected Pair<JobInfo.Status, String> orchestrateSameHostStorageMigration(VmWorkSameHostStorageMigration work) throws Exception {
+        VMInstanceVO vm = _vmInstanceDao.findById(work.getVmId());
+        if (vm == null) {
+            throw new InvalidParameterValueException("SAME_HOST_VM_NOT_RUNNING");
+        }
+        try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
+                org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(vm.getUuid())) {
+            runSameHostStorageMigration(vm, _hostDao.findById(work.getHostId()), work.getVolumeToPool());
+        }
+        return new Pair<>(JobInfo.Status.SUCCEEDED, fastCloneJobManager.marshallResultObject(Boolean.TRUE));
+    }
+
+    private void runSameHostStorageMigration(VMInstanceVO vm, HostVO host, Map<String, String> mappings) throws Exception {
+        List<CloneStorageDisk> plan = validateSameHostStoragePlan(vm, host, mappings);
+        String operation = storageOperations.currentOperation();
+        if (operation == null || plan.isEmpty()) {
+            throw new CloudRuntimeException("SAME_HOST_DISK_PLAN_INVALID");
+        }
+        Answer response = _agentMgr.easySend(host.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
+        if (!(response instanceof ReconcileMigrateAnswer)) {
+            throw new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED");
+        }
+        ReconcileMigrateAnswer runtime = (ReconcileMigrateAnswer) response;
+        SameHostStorageMigrationJournal journal = Transaction.execute((TransactionCallback<SameHostStorageMigrationJournal>) status -> {
+            VMInstanceVO current = _vmInstanceDao.lockRow(vm.getId(), true);
+            if (current == null || current.getState() != State.Running || !Objects.equals(current.getHostId(), host.getId())) {
+                throw new CloudRuntimeException("SAME_HOST_VM_NOT_RUNNING");
+            }
+            List<SameHostStorageMigrationJournal.Move> moves = new ArrayList<>();
+            for (CloneStorageDisk disk : plan) {
+                VolumeVO source = _volsDao.lockRow(disk.source.getId(), true);
+                if (source == null || source.getState() != Volume.State.Ready || !Objects.equals(source.getInstanceId(), vm.getId())
+                        || !Objects.equals(source.getPath(), disk.source.getPath()) || !Objects.equals(source.getPoolId(), disk.source.getPoolId())) {
+                    throw new CloudRuntimeException("SAME_HOST_DISK_PLAN_INVALID");
+                }
+                String path = VolumeAllocationLifecycle.liveMigrationDiskPath(_storagePoolDao.findById(source.getPoolId()), source.getPath());
+                var liveDisk = runtime.findLiveDisk(path, "qcow2", source.getSize())
+                        .orElseThrow(() -> new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED"));
+                VolumeVO target = allocateOfflineConversionTarget(disk);
+                var migration = new SameHostStorageMigrationCommand.Disk(liveDisk.getDevice(), path,
+                        VolumeAllocationLifecycle.liveMigrationDiskPath(disk.targetPool, target.getPath()), source.getSize());
+                moves.add(new SameHostStorageMigrationJournal.Move(source.getId(), target.getId(), source.getUuid(), migration));
+                volFactory.getVolume(source.getId()).processEvent(Event.MigrationRequested);
+            }
+            var state = new SameHostStorageMigrationJournal(operation, host.getId(), moves);
+            saveSameHostStorageJournal(vm.getId(), state);
+            return state;
+        });
+
+        try {
+            for (int index = 0; index < plan.size(); index++) {
+                if (storageOperations.cancellationRequested(operation)) {
+                    throw new VmStorageOperations.OperationCancelledException();
+                }
+                createSameHostTarget(host, plan.get(index), journal.getMoves().get(index).getTargetId());
+            }
+            setSameHostStage(vm.getId(), journal, SameHostStorageMigrationJournal.Stage.COPYING);
+            if (!storageOperations.enterPhase(operation, VmStorageOperationVO.Phase.TRANSFERRING,
+                    VmStorageOperationVO.Kind.SAME_HOST_STORAGE_MIGRATION, host.getId())) {
+                throw new VmStorageOperations.OperationCancelledException();
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(StorageManager.KvmStorageOnlineMigrationWait.value());
+            while (System.nanoTime() < deadline) {
+                if (advanceSameHostStorage(vm, journal)) {
+                    return;
+                }
+                Thread.sleep(1000);
+            }
+            throw new CloudRuntimeException("SAME_HOST_STORAGE_RECOVERY_REQUIRED");
+        } catch (Exception error) {
+            storageOperations.complete(operation, VmStorageOperationVO.Phase.RECOVERING, "SAME_HOST_STORAGE_RECOVERY_REQUIRED");
+            if (journal.getStage() == SameHostStorageMigrationJournal.Stage.PREPARING ||
+                    journal.getStage() == SameHostStorageMigrationJournal.Stage.COPYING) {
+                try {
+                    setSameHostStage(vm.getId(), journal, SameHostStorageMigrationJournal.Stage.ABORTING);
+                    advanceSameHostStorage(vm, journal);
+                } catch (RuntimeException recovery) {
+                    logger.warn("Same-host storage abort awaits verified source disks for VM {}", vm.getUuid(), recovery);
+                }
+            }
+            throw error;
+        }
+    }
+
+    private void createSameHostTarget(HostVO host, CloneStorageDisk disk, long id) {
+        var volume = volFactory.getVolume(id, _dataStoreMgr.getPrimaryDataStore(disk.targetPool.getId()));
+        VolumeObjectTO target = (VolumeObjectTO) volume.getTO();
+        target.setAllocation(disk.intent);
+        Answer reply = _agentMgr.easySend(host.getId(), new CreateObjectCommand(target));
+        if (!(reply instanceof CreateObjectAnswer) || !reply.getResult() || !(((CreateObjectAnswer) reply).getData() instanceof VolumeObjectTO)) {
+            throw new CloudRuntimeException("SAME_HOST_TARGET_FILE_UNVERIFIED");
+        }
+        VolumeObjectTO created = (VolumeObjectTO)((CreateObjectAnswer) reply).getData();
+        var receipt = created.getAllocation();
+        if (!Objects.equals(volume.getPath(), created.getPath()) || !Objects.equals(volume.getSize(), created.getSize())
+                || created.getFormat() != ImageFormat.QCOW2 || !disk.intent.equals(VolumeAllocationLifecycle.intent(receipt))
+                || !(created.getDataStore() instanceof PrimaryDataStoreTO)
+                || !disk.targetPool.getUuid().equals(((PrimaryDataStoreTO) created.getDataStore()).getUuid())
+                || !VolumeAllocationPolicy.executionBackend(disk.targetPool.getPoolType()).equals(receipt.get(VolumeAllocationPolicy.BACKEND))
+                || !"create".equals(receipt.get(VolumeAllocationPolicy.OPERATION))
+                || !"stat-st-blocks-times-512".equals(receipt.get(VolumeAllocationPolicy.OBSERVED_SOURCE))
+                || !"verified".equals(VolumeAllocationPolicy.describe(receipt, null, "QCOW2").get("evidence"))) {
+            throw new CloudRuntimeException("SAME_HOST_TARGET_FILE_UNVERIFIED");
+        }
+        Transaction.execute((TransactionCallback<Void>) status -> {
+            VolumeVO staged = _volsDao.lockRow(id, true);
+            if (staged == null || staged.getState() != Volume.State.Allocated || staged.getInstanceId() != null) {
+                throw new CloudRuntimeException("SAME_HOST_DISK_PLAN_INVALID");
+            }
+            receipt.forEach((key, value) -> volumeDetailsDao.addDetail(id, key, value, false));
+            staged.setState(Volume.State.Ready);
+            if (!_volsDao.update(id, staged)) {
+                throw new CloudRuntimeException("SAME_HOST_TARGET_FILE_UNVERIFIED");
+            }
+            return null;
+        });
+    }
+
+    private void saveSameHostStorageJournal(long vmId, SameHostStorageMigrationJournal journal) {
+        vmInstanceDetailsDao.addDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL, journal.encode(), false);
+    }
+
+    private void setSameHostStage(long vmId, SameHostStorageMigrationJournal journal, SameHostStorageMigrationJournal.Stage stage) {
+        journal.setStage(stage);
+        saveSameHostStorageJournal(vmId, journal);
+    }
+
+    @Override
+    public void reconcileSameHostStorageMigration(long vmId) {
+        var detail = vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+        if (detail == null) {
+            return;
+        }
+        SameHostStorageMigrationJournal journal = SameHostStorageMigrationJournal.decode(detail.getValue()).orElse(null);
+        VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+        if (journal == null || vm == null) {
+            return;
+        }
+        try {
+            if (journal.getStage() == SameHostStorageMigrationJournal.Stage.PREPARING
+                    || journal.getStage() == SameHostStorageMigrationJournal.Stage.COPYING) {
+                setSameHostStage(vmId, journal, SameHostStorageMigrationJournal.Stage.ABORTING);
+            }
+            advanceSameHostStorage(vm, journal);
+        } catch (RuntimeException error) {
+            storageOperations.complete(journal.getOperationId(), VmStorageOperationVO.Phase.RECOVERING, "SAME_HOST_STORAGE_RECOVERY_REQUIRED");
+            logger.debug("Same-host storage migration still needs runtime confirmation for VM {}", vm.getUuid(), error);
+        }
+    }
+
+    private boolean advanceSameHostStorage(VMInstanceVO vm, SameHostStorageMigrationJournal journal) {
+        if (journal.getStage() == SameHostStorageMigrationJournal.Stage.COMMITTED) {
+            return finishSameHostStorage(vm, journal, true);
+        }
+        if (journal.getStage() == SameHostStorageMigrationJournal.Stage.COPYING && storageOperations.cancellationRequested(journal.getOperationId())) {
+            throw new VmStorageOperations.OperationCancelledException();
+        }
+        Map<String, SameHostStorageMigrationAnswer.Observation> observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Inspect);
+        if (journal.getStage() == SameHostStorageMigrationJournal.Stage.ABORTING) {
+            if (!allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.SOURCE)) {
+                observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Abort);
+            }
+            if (!allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.SOURCE)) {
+                return false;
+            }
+            for (var move : journal.getMoves()) {
+                VolumeInfo source = volFactory.getVolume(move.getSourceId());
+                if (source.getState() == Volume.State.Migrating) {
+                    source.processEvent(Event.OperationFailed);
+                }
+            }
+            return finishSameHostStorage(vm, journal, false);
+        }
+        if (observed.values().stream().anyMatch(state -> state.getState() == SameHostStorageMigrationCommand.State.SOURCE)) {
+            observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Start);
+        }
+        if (journal.getStage() == SameHostStorageMigrationJournal.Stage.COPYING) {
+            int progress = (int)(observed.values().stream().mapToDouble(SameHostStorageMigrationAnswer.Observation::fraction).average().orElse(0) * 100);
+            storageOperations.recordSameHostProgress(journal.getOperationId(), Math.min(99, progress));
+            if (!allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.READY)) {
+                return false;
+            }
+            if (!storageOperations.enterPhase(journal.getOperationId(), VmStorageOperationVO.Phase.SWITCHING, null, null)) {
+                throw new VmStorageOperations.OperationCancelledException();
+            }
+            setSameHostStage(vm.getId(), journal, SameHostStorageMigrationJournal.Stage.CUTOVER);
+        }
+        if (observed.values().stream().allMatch(state -> state.getState() == SameHostStorageMigrationCommand.State.READY
+                || state.getState() == SameHostStorageMigrationCommand.State.TARGET)
+                && !allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.TARGET)) {
+            observed = sameHostStorageCommand(vm, journal, SameHostStorageMigrationCommand.Action.Pivot);
+        }
+        if (!allSameHostDisksInState(observed, SameHostStorageMigrationCommand.State.TARGET)) {
+            return false;
+        }
+        publishSameHostStorage(vm, journal);
+        return finishSameHostStorage(vm, journal, true);
+    }
+
+    private boolean allSameHostDisksInState(Map<String, SameHostStorageMigrationAnswer.Observation> disks, SameHostStorageMigrationCommand.State state) {
+        return disks.values().stream().allMatch(disk -> disk.getState() == state);
+    }
+
+    private Map<String, SameHostStorageMigrationAnswer.Observation> sameHostStorageCommand(VMInstanceVO vm,
+            SameHostStorageMigrationJournal journal, SameHostStorageMigrationCommand.Action action) {
+        HostVO host = _hostDao.findById(journal.getHostId());
+        if (vm.getState() != State.Running || !Objects.equals(vm.getHostId(), journal.getHostId())
+                || !isAvailableCloneHost(host, vm.getDataCenterId())) {
+            throw new CloudRuntimeException("SAME_HOST_STORAGE_RECOVERY_REQUIRED");
+        }
+        List<SameHostStorageMigrationCommand.Disk> disks = journal.getMoves().stream()
+                .map(SameHostStorageMigrationJournal.Move::getDisk).collect(Collectors.toList());
+        Answer answer = _agentMgr.easySend(journal.getHostId(), new SameHostStorageMigrationCommand(
+                action, vm.getInstanceName(), vm.getUuid(), disks));
+        if (!(answer instanceof SameHostStorageMigrationAnswer) || !answer.getResult()) {
+            throw new CloudRuntimeException(answer == null ? "SAME_HOST_STORAGE_RECOVERY_REQUIRED" : answer.getDetails());
+        }
+        var states = ((SameHostStorageMigrationAnswer) answer).getDisks();
+        if (states == null || !states.keySet().equals(disks.stream().map(SameHostStorageMigrationCommand.Disk::getDevice).collect(Collectors.toSet()))) {
+            throw new CloudRuntimeException("SAME_HOST_WRITE_PATH_UNVERIFIED");
+        }
+        return states;
+    }
+
+    private void publishSameHostStorage(VMInstanceVO vm, SameHostStorageMigrationJournal journal) {
+        Transaction.execute((TransactionCallback<Void>) status -> {
+            VMInstanceVO current = _vmInstanceDao.lockRow(vm.getId(), true);
+            if (current == null || current.getState() != State.Running || !Objects.equals(current.getHostId(), journal.getHostId())) {
+                throw new CloudRuntimeException("SAME_HOST_STORAGE_RECOVERY_REQUIRED");
+            }
+            for (var move : journal.getMoves()) {
+                VolumeVO source = _volsDao.lockRow(move.getSourceId(), true);
+                VolumeVO target = _volsDao.lockRow(move.getTargetId(), true);
+                if (source == null || target == null || !Objects.equals(source.getUuid(), move.getSourceUuid())
+                        || !move.getDisk().getSource().equals(VolumeAllocationLifecycle.liveMigrationDiskPath(_storagePoolDao.findById(source.getPoolId()), source.getPath()))
+                        || !move.getDisk().getTarget().equals(VolumeAllocationLifecycle.liveMigrationDiskPath(_storagePoolDao.findById(target.getPoolId()), target.getPath()))) {
+                    throw new CloudRuntimeException("SAME_HOST_DISK_PLAN_INVALID");
+                }
+                publishConvertedVolume(vm.getId(), source, target);
+            }
+            setSameHostStage(vm.getId(), journal, SameHostStorageMigrationJournal.Stage.COMMITTED);
+            return null;
+        });
+    }
+
+    private boolean finishSameHostStorage(VMInstanceVO vm, SameHostStorageMigrationJournal journal, boolean switched) {
+        for (var move : journal.getMoves()) {
+            if (!retireOfflineConversionVolume(switched ? move.getSourceId() : move.getTargetId())) {
+                return false;
+            }
+        }
+        vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+        if (switched) {
+            storageOperations.complete(journal.getOperationId(), VmStorageOperationVO.Phase.SUCCEEDED, "DESTINATION_VERIFIED");
+        } else {
+            storageOperations.confirmedRollback(journal.getOperationId());
+        }
+        return true;
+    }
+
     private HostVO findOfflineConversionHost(VMInstanceVO vm, Set<StoragePoolVO> pools) {
         return _hostDao.listAllRoutingHostsByZoneAndHypervisorType(vm.getDataCenterId(), HypervisorType.KVM).stream()
                 .filter(host -> isAvailableCloneHost(host, vm.getDataCenterId()) &&
@@ -8589,17 +9021,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 VolumeVO original = plan.get(index).source;
                 VolumeVO source = _volsDao.lockRow(original.getId(), true);
                 VolumeVO target = _volsDao.lockRow(staged.get(index).getId(), true);
-                if (source == null || source.getState() != Volume.State.Migrating || !Objects.equals(source.getInstanceId(), vm.getId()) ||
-                        !Objects.equals(source.getUuid(), original.getUuid()) || !Objects.equals(source.getPath(), original.getPath()) ||
-                        !Objects.equals(source.getPoolId(), original.getPoolId()) || target == null || target.getState() != Volume.State.Ready ||
-                        target.getInstanceId() != null || !Objects.equals(target.getLastId(), original.getId())) {
+                if (source == null || !Objects.equals(source.getUuid(), original.getUuid()) || !Objects.equals(source.getPath(), original.getPath()) ||
+                        !Objects.equals(source.getPoolId(), original.getPoolId())) {
                     throw new CloudRuntimeException("RBD_CONVERSION_SOURCE_OR_TARGET_CHANGED");
                 }
-                source.setState(Volume.State.Ready);
-                if (!_volsDao.update(source.getId(), source) || !_volsDao.updateUuid(source.getId(), target.getId())) {
-                    throw new CloudRuntimeException("Unable to publish converted virtual disk");
-                }
-                _volsDao.detachVolume(source.getId());
+                publishConvertedVolume(vm.getId(), source, target);
             }
             current.setLastHostId(targetHost.getId());
             if (!_vmInstanceDao.update(current.getId(), current)) {
@@ -8609,16 +9035,40 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         });
     }
 
-    private void retireOfflineConversionVolume(long volumeId) {
-        try {
-            _volService.destroyVolume(volumeId);
-            VolumeInfo disk = volFactory.getVolume(volumeId);
-            if (disk != null && !_volService.expungeVolumeAsync(disk).get().isSuccess()) {
-                logger.warn("Offline RBD conversion volume {} requires expunge retry", volumeId);
-            }
-        } catch (Exception e) {
-            logger.warn("Unable to expunge offline RBD conversion volume {}", volumeId, e);
+    private void publishConvertedVolume(long vmId, VolumeVO source, VolumeVO target) {
+        if (source == null || source.getState() != Volume.State.Migrating || !Objects.equals(source.getInstanceId(), vmId)
+                || target == null || target.getState() != Volume.State.Ready || target.getInstanceId() != null
+                || !Objects.equals(target.getLastId(), source.getId())) {
+            throw new CloudRuntimeException("RBD_CONVERSION_SOURCE_OR_TARGET_CHANGED");
         }
+        source.setState(Volume.State.Ready);
+        if (!_volsDao.update(source.getId(), source) || !_volsDao.updateUuid(source.getId(), target.getId())) {
+            throw new CloudRuntimeException("Unable to publish converted virtual disk");
+        }
+        _volsDao.detachVolume(source.getId());
+    }
+
+    private boolean retireOfflineConversionVolume(long volumeId) {
+        try {
+            VolumeVO current = _volsDao.findById(volumeId);
+            if (current == null || current.getRemoved() != null) {
+                return true;
+            }
+            if (current.getInstanceId() != null) {
+                return false;
+            }
+            if (current.getState() != Volume.State.Destroy && current.getState() != Volume.State.Expunging) {
+                _volService.destroyVolume(volumeId);
+            }
+            VolumeInfo disk = volFactory.getVolume(volumeId);
+            if (disk == null || _volService.expungeVolumeAsync(disk).get().isSuccess()) {
+                return true;
+            }
+            logger.warn("Converted volume {} requires expunge retry", volumeId);
+        } catch (Exception e) {
+            logger.warn("Unable to expunge converted volume {}", volumeId, e);
+        }
+        return false;
     }
 
     private void checkIfDestinationPoolHasSameStorageAccessGroups(StoragePool destPool, VMInstanceVO vm) {

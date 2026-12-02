@@ -35,6 +35,7 @@ import com.cloud.user.dao.AccountDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.VmDetailConstants;
 import org.apache.cloudstack.command.LiveStorageMigrationJournal;
+import org.apache.cloudstack.command.SameHostStorageMigrationJournal;
 import org.apache.cloudstack.command.VmMigrationControlAnswer;
 import org.apache.cloudstack.command.VmMigrationControlCommand;
 import com.cloud.alert.AlertVO;
@@ -220,9 +221,10 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
             return Phase.SUCCEEDED;
         }
         if (job != null && job.getStatus() == JobInfo.Status.FAILED) {
-            if (operation.getKind() == Kind.LIVE_STORAGE_MIGRATION) {
+            if (operation.getKind() == Kind.LIVE_STORAGE_MIGRATION || operation.getKind() == Kind.SAME_HOST_STORAGE_MIGRATION) {
                 var detail = vmDetails.findDetail(operation.getVmId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
-                if (detail != null && LiveStorageMigrationJournal.decode(detail.getValue()).filter(journal -> operation.getUuid().equals(journal.getOperationId())).isPresent()) {
+                if (detail != null && (LiveStorageMigrationJournal.decode(detail.getValue()).filter(journal -> operation.getUuid().equals(journal.getOperationId())).isPresent()
+                        || SameHostStorageMigrationJournal.decode(detail.getValue()).filter(journal -> operation.getUuid().equals(journal.getOperationId())).isPresent())) {
                     return Phase.RECOVERING;
                 }
             }
@@ -259,7 +261,7 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         }
         AlertVO alert = operation.getAlertId() == null || !accounts.isRootAdmin(caller.getId()) ? null : alerts.findById(operation.getAlertId());
         return new VmStorageOperationResponse(operation.getUuid(), vm.getUuid(), operation.getKind().name(), phase.name(),
-                measured ? new Date() : operation.getUpdated(), measured ? transfer.getProgressPercent() : null,
+                measured ? new Date() : operation.getUpdated(), measured ? transfer.getProgressPercent() : operation.getProgressPercent(),
                 operation.getReason(), cancelable, cancelReason, alert == null ? null : alert.getUuid(),
                 responses.createEventResponse(event), operation.getBatchUuid());
     }

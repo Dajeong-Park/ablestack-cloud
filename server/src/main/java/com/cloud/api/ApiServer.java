@@ -134,6 +134,7 @@ import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVMCmd;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVirtualMachineWithVolumeCmd;
+import org.apache.cloudstack.api.command.admin.vm.MigrateVmStorageOnSameHostCmd;
 import org.apache.cloudstack.api.command.user.vm.CloneVMCmd;
 import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
@@ -1050,6 +1051,9 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             MigrateVirtualMachineWithVolumeCmd migration = (MigrateVirtualMachineWithVolumeCmd) command;
             vmId = migration.getVirtualMachineId();
             kind = migration.getHostId() == null ? Kind.OFFLINE_STORAGE_MIGRATION : Kind.LIVE_STORAGE_MIGRATION;
+        } else if (command instanceof MigrateVmStorageOnSameHostCmd) {
+            vmId = command.getApiResourceId();
+            kind = Kind.SAME_HOST_STORAGE_MIGRATION;
         } else if (command instanceof MigrateVMCmd) {
             MigrateVMCmd migration = (MigrateVMCmd) command;
             vmId = migration.getVirtualMachineId();
