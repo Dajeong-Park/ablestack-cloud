@@ -42,6 +42,7 @@ import com.google.gson.JsonParser;
 
 /** RBD RAW creation-time allocation, never a persistent reservation or a COW clone. */
 public class RbdVolumeAllocation {
+    private static final Object KRBD_MAPPING_LOCK = new Object();
     static final String RECEIPT = "cloudstack.allocation.v1";
     private static final long DEFAULT_TIMEOUT = 3_600_000;
 
@@ -126,35 +127,49 @@ public class RbdVolumeAllocation {
     }
 
     public void updateMigrationMapping(VolumeObjectTO volume, KVMStoragePool pool, RbdLiveDiskCommand.Action action) throws IOException {
-        String name = volume.getPath();
-        if (name == null || !name.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}") || volume.getSize() == null || volume.getSize() <= 0) {
-            throw new CloudRuntimeException("LIVE_MIGRATION_RBD_IMAGE_INVALID");
+        updateKrbdMapping(pool, volume.getPath(), volume.getSize(), action);
+    }
+
+    public String mapKrbdDisk(KVMPhysicalDisk disk) throws IOException {
+        return updateKrbdMapping(disk.getPool(), disk.getName(), disk.getVirtualSize(), RbdLiveDiskCommand.Action.Map).toString();
+    }
+
+    public void unmapKrbdDisk(KVMPhysicalDisk disk) throws IOException {
+        updateKrbdMapping(disk.getPool(), disk.getName(), disk.getVirtualSize(), RbdLiveDiskCommand.Action.Release);
+    }
+
+    private Path updateKrbdMapping(KVMStoragePool pool, String name, Long size, RbdLiveDiskCommand.Action action) throws IOException {
+        if (name == null || !name.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}") || size == null || size <= 0) {
+            throw new CloudRuntimeException("KRBD_IMAGE_INVALID");
         }
         try (Context context = new Context(pool, 30_000)) {
             String image = pool.getSourceDir() + "/" + name;
             Path alias = Path.of("/dev/rbd", image);
             String fsid = UUID.fromString(context.run("ceph", "--conf", context.config.toString(), "--id", context.user, "fsid").trim()).toString();
-            if (action == RbdLiveDiskCommand.Action.Map && Files.notExists(alias)) {
-                context.rbd("device", "map", image, "--device-type", "krbd");
-            }
-            if (action == RbdLiveDiskCommand.Action.Release && Files.notExists(alias)) {
-                return;
-            }
-            Path mapped = alias.toRealPath();
-            verifyMigrationMapping(pool.getSourceDir(), name, fsid, volume.getSize(), mapped);
-            if (action == RbdLiveDiskCommand.Action.Release) {
-                context.rbd("device", "unmap", mapped.toString(), "--device-type", "krbd");
-                if (!Files.notExists(mapped) || !Files.notExists(alias)) {
-                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_RELEASE_UNVERIFIED");
+            synchronized (KRBD_MAPPING_LOCK) {
+                if (action == RbdLiveDiskCommand.Action.Map && Files.notExists(alias)) {
+                    context.rbd("device", "map", image, "--device-type", "krbd");
                 }
+                if (action == RbdLiveDiskCommand.Action.Release && Files.notExists(alias)) {
+                    return null;
+                }
+                Path mapped = alias.toRealPath();
+                verifyKrbdMapping(pool.getSourceDir(), name, fsid, size, mapped);
+                if (action == RbdLiveDiskCommand.Action.Release) {
+                    context.rbd("device", "unmap", mapped.toString(), "--device-type", "krbd");
+                    if (!Files.notExists(alias)) {
+                        throw new CloudRuntimeException("KRBD_RELEASE_UNVERIFIED");
+                    }
+                }
+                return mapped;
             }
         }
     }
 
-    private static void verifyMigrationMapping(String pool, String image, String fsid, long size, Path mapped) throws IOException {
+    private static void verifyKrbdMapping(String pool, String image, String fsid, long size, Path mapped) throws IOException {
         String device = mapped.toString();
         if (!device.matches("/dev/rbd[0-9]+")) {
-            throw new CloudRuntimeException("LIVE_MIGRATION_RBD_DEVICE_INVALID");
+            throw new CloudRuntimeException("KRBD_DEVICE_INVALID");
         }
         Path sysfs = Path.of("/sys/bus/rbd/devices", device.substring("/dev/rbd".length()));
         if (!fsid.equals(Files.readString(sysfs.resolve("cluster_fsid")).trim()) ||
@@ -163,7 +178,7 @@ public class RbdVolumeAllocation {
                 !Files.readString(sysfs.resolve("pool_ns")).isBlank() ||
                 !"-".equals(Files.readString(sysfs.resolve("current_snap")).trim()) ||
                 size != Long.parseLong(Files.readString(sysfs.resolve("size")).trim())) {
-            throw new CloudRuntimeException("LIVE_MIGRATION_RBD_MAPPING_UNVERIFIED");
+            throw new CloudRuntimeException("KRBD_MAPPING_UNVERIFIED");
         }
     }
 
