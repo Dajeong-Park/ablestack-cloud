@@ -24,7 +24,7 @@ import org.apache.cloudstack.storage.command.PrepareSharedMountPointCloneCommand
 public class VmWorkSharedMountPointClone extends VmWork {
     private static final long serialVersionUID = 1L;
 
-    public enum Operation { Prepare, Commit, Flatten, Recover, Bandwidth }
+    public enum Operation { Prepare, Commit, Flatten, Recover, Bandwidth, CopyToPools }
 
     private final Operation operation;
     private final String operationId;
@@ -32,6 +32,7 @@ public class VmWorkSharedMountPointClone extends VmWork {
     private final List<VolumeCloneSpec> volumeCloneSpecs;
     private Long volumeId;
     private Integer bandwidth;
+    private Long targetHostId;
 
     public VmWorkSharedMountPointClone(long userId, long accountId, long vmId, String handlerName,
             Operation operation, String operationId, Long poolId, List<VolumeCloneSpec> volumeCloneSpecs) {
@@ -72,5 +73,13 @@ public class VmWorkSharedMountPointClone extends VmWork {
 
     public List<VolumeCloneSpec> getVolumeCloneSpecs() {
         return volumeCloneSpecs;
+    }
+
+    public Long getTargetHostId() {
+        return targetHostId;
+    }
+
+    public void setTargetHostId(Long targetHostId) {
+        this.targetHostId = targetHostId;
     }
 }

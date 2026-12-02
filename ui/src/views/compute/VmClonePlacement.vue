@@ -1,0 +1,203 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+http://www.apache.org/licenses/LICENSE-2.0
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+<template>
+  <a-spin :spinning="loading">
+    <a-alert type="info" show-icon :message="$t('message.clone.placement.full')" />
+    <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="placement-notice">
+      <template #description><a-button @click="retryLookup">{{ $t('label.retry') }}</a-button></template>
+    </a-alert>
+    <a-form-item :label="$t('label.clone.placement.host')" class="placement-notice">
+      <a-select :value="hostId" :options="hostOptions" show-search option-filter-prop="label"
+        :disabled="loading" :placeholder="$t('label.clone.placement.host')" @change="selectHost" />
+    </a-form-item>
+    <a-table v-if="hostId" size="small" row-key="id" :columns="columns" :data-source="volumes" :pagination="false" :scroll="{ x: 620 }">
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'volume'">
+          <strong>{{ record.name || record.id }}</strong>
+          <div class="placement-secondary">{{ record.type }} · {{ $t('label.deviceid') }} {{ record.deviceid ?? '—' }}</div>
+        </template>
+        <template v-else-if="column.key === 'pool'">
+          <a-select :value="targets[record.id]?.pool?.id" :options="poolOptions" show-search option-filter-prop="label"
+            :aria-label="$t('label.selected.storage') + ' ' + record.type" class="placement-selector"
+            :placeholder="$t('label.selected.storage')" @change="pool => selectPool(record, pool)" />
+        </template>
+        <template v-else-if="column.key === 'offering'">
+          <a-select :value="targets[record.id]?.offering?.id" :options="offeringOptions(record)" show-search option-filter-prop="label"
+            :aria-label="$t('label.diskoffering') + ' ' + record.type" class="placement-selector"
+            :disabled="!targets[record.id]?.pool" :placeholder="$t('label.diskoffering')" @change="offering => selectOffering(record, offering)" />
+          <div v-if="targets[record.id]?.checking" role="status" class="placement-secondary">{{ $t('message.clone.placement.checking') }}</div>
+          <div v-else-if="targets[record.id]?.error" role="alert" class="placement-error">
+            {{ targets[record.id].error }}
+            <a-button size="small" @click="selectOffering(record, targets[record.id].offering?.id)">{{ $t('label.retry') }}</a-button>
+          </div>
+        </template>
+      </template>
+    </a-table>
+    <a-alert v-if="capacityExceeded" type="warning" show-icon class="placement-notice" :message="$t('message.clone.placement.capacity')" />
+  </a-spin>
+</template>
+<script>
+import { getAPI } from '@/api'
+import { allocationIntent, offeringAllocationPolicies, readAllocationList } from '@/utils/volumeAllocation'
+
+export default {
+  name: 'VmClonePlacement',
+  props: {
+    resource: { type: Object, required: true },
+    volumes: { type: Array, required: true },
+    count: { type: Number, required: true }
+  },
+  emits: ['change'],
+  data () {
+    return { hosts: [], pools: [], offerings: [], hostId: undefined, targets: {}, loading: false, lookupError: '', revision: 0 }
+  },
+  computed: {
+    columns () {
+      return [
+        { key: 'volume', title: this.$t('label.volumeid') },
+        { key: 'pool', title: this.$t('label.selected.storage') },
+        { key: 'offering', title: this.$t('label.diskoffering') }
+      ]
+    },
+    hostOptions () { return this.hosts.map(host => ({ value: host.id, label: host.name })) },
+    poolOptions () { return this.pools.map(pool => ({ value: pool.id, label: pool.name })) },
+    capacityExceeded () {
+      return this.pools.some(pool => {
+        if (!(Number(pool.disksizetotal) > 0) || pool.disksizeused == null) return false
+        const needed = this.volumes.filter(volume => this.targets[volume.id]?.pool?.id === pool.id)
+          .reduce((sum, volume) => sum + Number(volume.size), 0) * this.count
+        return needed > Number(pool.disksizetotal) - Number(pool.disksizeused)
+      })
+    },
+    selection () {
+      const mappings = this.volumes.flatMap(volume => {
+        const row = this.targets[volume.id]
+        return row?.pool ? [{ volume: volume.id, pool: row.pool.id, poolName: row.pool.name }] : []
+      })
+      if (!this.hostId || !this.volumes.length || this.loading || this.lookupError || this.capacityExceeded ||
+          !this.volumes.every(volume => this.targets[volume.id]?.verified)) {
+        return { params: null, mappings }
+      }
+      const params = { targethostid: this.hostId, clonetype: 'full' }
+      this.volumes.forEach((volume, index) => {
+        const row = this.targets[volume.id]
+        const prefix = 'cloneto[' + index + '].'
+        params[prefix + 'volume'] = volume.id
+        params[prefix + 'pool'] = row.pool.id
+        params[prefix + 'diskofferingid'] = row.offering.id
+      })
+      return { params, mappings }
+    }
+  },
+  watch: { selection: { handler (selection) { this.$emit('change', selection) }, immediate: true } },
+  created () { this.fetchChoices() },
+  beforeUnmount () { this.revision++ },
+  methods: {
+    async fetchChoices () {
+      const revision = ++this.revision
+      const current = () => revision === this.revision
+      this.loading = true
+      this.lookupError = ''
+      try {
+        const scope = { zoneid: this.resource.zoneid }
+        const [hosts, offerings] = await Promise.all([
+          readAllocationList(getAPI, 'listHosts', 'host', { ...scope, type: 'Routing', state: 'Up' }, current),
+          readAllocationList(getAPI, 'listDiskOfferings', 'diskoffering', { ...scope, listall: true }, current)
+        ])
+        if (!current()) return
+        this.hosts = hosts.filter(host => host.hypervisor === 'KVM' && host.state === 'Up' && host.resourcestate === 'Enabled')
+        this.offerings = offerings
+      } catch (error) {
+        if (current()) this.lookupError = this.$t('message.clone.placement.lookup')
+      } finally {
+        if (current()) this.loading = false
+      }
+    },
+    async selectHost (hostId) {
+      const revision = ++this.revision
+      const current = () => revision === this.revision
+      this.hostId = hostId
+      this.targets = {}
+      this.pools = []
+      this.lookupError = ''
+      this.loading = true
+      try {
+        const pools = await readAllocationList(getAPI, 'listStoragePools', 'storagepool',
+          { zoneid: this.resource.zoneid, hostid: hostId, status: 'Up' }, current)
+        if (!current()) return
+        this.pools = pools.filter(pool => !pool.managed && (pool.type === 'SharedMountPoint' || (pool.type === 'Filesystem' && pool.scope === 'HOST')))
+        if (!this.pools.length) this.lookupError = this.$t('message.clone.placement.no.pools')
+      } catch (error) {
+        if (current()) this.lookupError = this.$t('message.clone.placement.lookup')
+      } finally {
+        if (current()) this.loading = false
+      }
+    },
+    retryLookup () {
+      if (this.hostId) this.selectHost(this.hostId)
+      else this.fetchChoices()
+    },
+    selectPool (volume, poolId) {
+      const pool = this.pools.find(choice => choice.id === poolId)
+      this.targets[volume.id] = { pool }
+      const equivalent = this.offeringOptions(volume).find(choice => choice.value === volume.diskofferingid)
+      if (equivalent) this.selectOffering(volume, equivalent.value)
+    },
+    offeringOptions (volume) {
+      const pool = this.targets[volume.id]?.pool
+      if (!pool) return []
+      const local = pool.type === 'Filesystem'
+      const format = volume.allocation?.actualformat
+      const sourceIntent = allocationIntent(volume)
+      return this.offerings.filter(offering => {
+        const intent = allocationIntent(offering)
+        const size = Number(offering.disksize || 0)
+        return intent?.format === format && (!sourceIntent || sourceIntent.policy === intent.policy) &&
+          offeringAllocationPolicies(format, local).includes(intent.policy) && !offering.encrypt &&
+          (offering.storagetype === 'local') === local && (!size || size * 1024 ** 3 === Number(volume.size))
+      }).map(offering => ({ value: offering.id, label: offering.name + ' · ' + allocationIntent(offering).policy }))
+    },
+    async selectOffering (volume, offeringId) {
+      const pool = this.targets[volume.id].pool
+      const offering = this.offerings.find(choice => choice.id === offeringId)
+      if (!offering) return
+      const revision = this.revision
+      const hostId = this.hostId
+      const { format, policy } = allocationIntent(offering)
+      this.targets[volume.id] = { pool, offering, checking: true }
+      const current = () => revision === this.revision && this.targets[volume.id]?.pool?.id === pool.id && this.targets[volume.id]?.offering?.id === offeringId
+      try {
+        const json = await getAPI('getVolumeAllocationCapabilities', { storageid: pool.id, hostid: hostId,
+          allocationformat: format, allocationpolicy: policy, operation: 'copy' }, { preserveOnFailure: true })
+        if (!current()) return
+        const cap = json.getvolumeallocationcapabilitiesresponse?.volumeallocationcapability
+        if (cap?.contractversion !== 1 || cap.storageid !== pool.id || cap.hostid !== hostId || cap.allocationformat !== format ||
+            cap.operation !== 'copy' || !cap.supported || !cap.agentpolicies?.[policy]) throw new Error('Unverified target')
+        this.targets[volume.id] = { pool, offering, verified: true }
+      } catch (error) {
+        if (current()) this.targets[volume.id] = { pool, offering, error: this.$t('message.allocation.capability.failed') }
+      }
+    }
+  }
+}
+</script>
+<style scoped lang="less">
+.placement-notice { margin-top: 12px; }
+.placement-selector { width: 100%; min-width: 160px; }
+.placement-secondary { color: var(--ui-text-secondary); font-size: 12px; }
+.placement-error { color: var(--ant-error-color, #b43429); margin-top: 4px; }
+</style>
