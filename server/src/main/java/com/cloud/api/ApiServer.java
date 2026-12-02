@@ -132,7 +132,13 @@ import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.cloudstack.framework.events.EventDistributor;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.api.command.admin.vm.MigrateVMCmd;
+import org.apache.cloudstack.api.command.admin.vm.MigrateVirtualMachineWithVolumeCmd;
+import org.apache.cloudstack.api.command.user.vm.CloneVMCmd;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
+import com.cloud.vm.VmStorageOperationVO.Kind;
+import com.cloud.vm.VmStorageOperationVO.Phase;
 import org.apache.cloudstack.framework.messagebus.MessageBus;
 import org.apache.cloudstack.framework.messagebus.MessageDispatcher;
 import org.apache.cloudstack.framework.messagebus.MessageHandler;
@@ -241,6 +247,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
     @Inject
     private com.cloud.network.as.AutoScaleCreationRequestManager autoScaleCreationRequests;
     @Inject private com.cloud.vm.VmCloneBatchManager vmCloneBatches;
+    @Inject private VmStorageOperations vmStorageOperations;
     @Inject
     private ApiDispatcher dispatcher;
     @Inject
@@ -986,6 +993,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         job.setDispatcher(asyncDispatcher.getName());
 
         final boolean trackImport = ImportWorkspaceOperations.tracks(asyncCmd, params);
+        final boolean trackStorageOperation = registerVmStorageOperation(asyncCmd, job, startEventId);
         boolean sourceReserved = false;
         boolean historyReserved = false;
         final long jobId;
@@ -1005,6 +1013,9 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         } catch (RuntimeException failure) {
             if (historyReserved) importWorkspace.rejected(injectedJobId);
             if (sourceReserved) sourceProfiles.release(job.getUuid());
+            if (trackStorageOperation) {
+                vmStorageOperations.complete(job.getUuid(), Phase.FAILED, "SCHEDULING_FAILED");
+            }
             throw failure;
         }
         if (jobId == 0L && sourceReserved) sourceProfiles.release(job.getUuid());
@@ -1013,11 +1024,41 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         }
 
         if (jobId == 0L) {
+            if (trackStorageOperation) {
+                vmStorageOperations.complete(job.getUuid(), Phase.FAILED, "SCHEDULING_FAILED");
+            }
             final String errorMsg = "Unable to schedule async job for command " + job.getCmd();
             logger.warn(errorMsg);
             throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, errorMsg);
         }
         return new AsyncCmdResult(objectId, objectUuid, asyncCmd, jobId);
+    }
+
+    private boolean registerVmStorageOperation(BaseAsyncCmd command, AsyncJobVO job, long eventId) {
+        if (!VmStorageOperations.tracks(job)) {
+            return false;
+        }
+        Long vmId;
+        Kind kind;
+        String batchUuid = null;
+        if (command instanceof CloneVMCmd clone) {
+            vmId = clone.getId();
+            kind = Kind.CLONE;
+            batchUuid = clone.getBatchId();
+        } else if (command instanceof MigrateVirtualMachineWithVolumeCmd migration) {
+            vmId = migration.getVirtualMachineId();
+            kind = migration.getHostId() == null ? Kind.OFFLINE_STORAGE_MIGRATION : Kind.LIVE_STORAGE_MIGRATION;
+        } else if (command instanceof MigrateVMCmd migration) {
+            vmId = migration.getVirtualMachineId();
+            kind = migration.getStoragePoolId() == null ? Kind.HOST_MIGRATION : Kind.OFFLINE_STORAGE_MIGRATION;
+        } else {
+            return false;
+        }
+        if (vmId == null || eventId <= 0) {
+            return false;
+        }
+        vmStorageOperations.register(job.getUuid(), vmId, command.getEntityOwnerId(), job.getUserId(), eventId, kind, batchUuid);
+        return true;
     }
 
     @SuppressWarnings("unchecked")
