@@ -29,7 +29,7 @@ import java.util.UUID;
 
 import org.apache.cloudstack.storage.command.CaptureRunningCloneSourceCommand;
 import org.apache.cloudstack.storage.command.PrepareSharedMountPointCloneCommand.VolumeCloneSpec;
-import org.apache.commons.text.StringEscapeUtils;
+import org.apache.commons.lang3.StringEscapeUtils;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo.DomainState;
@@ -130,7 +130,7 @@ public class LibvirtCaptureRunningCloneSourceWrapper extends CommandWrapper<Capt
             if (disk.getDiskLabel() == null) {
                 throw new CloudRuntimeException("CLONE_RUNNING_SOURCE_DISK_UNAVAILABLE");
             }
-            String label = StringEscapeUtils.escapeXml11(disk.getDiskLabel());
+            String label = StringEscapeUtils.escapeXml10(disk.getDiskLabel());
             xml.append("<disk name='").append(label);
             if (disk.getDeviceType() != DeviceType.DISK) {
                 xml.append("' snapshot='no'/>");
@@ -140,7 +140,7 @@ public class LibvirtCaptureRunningCloneSourceWrapper extends CommandWrapper<Capt
             if (overlay == null || !"qcow2".equalsIgnoreCase(String.valueOf(disk.getDiskFormatType()))) {
                 throw new CloudRuntimeException("CLONE_RUNNING_SOURCE_DISK_UNAVAILABLE");
             }
-            xml.append("' snapshot='external'><source file='").append(StringEscapeUtils.escapeXml11(overlay)).append("'/></disk>");
+            xml.append("' snapshot='external'><source file='").append(StringEscapeUtils.escapeXml10(overlay)).append("'/></disk>");
             mapped++;
         }
         if (mapped == 0 || mapped != paths.size()) {
