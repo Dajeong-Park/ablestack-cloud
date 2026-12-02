@@ -11,8 +11,13 @@
 package com.cloud.vm;
 
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.RbdLiveDiskCommand;
+import com.cloud.host.HostVO;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeAllocationPolicy;
@@ -37,6 +42,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -70,6 +76,7 @@ public class AllocatedVmCloneTest {
         when(details.listDetailsKeyPairs(20L)).thenReturn(VolumeAllocationPolicy.request("off", "raw", null));
         pool = mock(StoragePoolVO.class); when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD); when(pool.getId()).thenReturn(30L); when(pools.findById(30L)).thenReturn(pool);
         cmd = mock(CloneVMCmd.class); when(cmd.getType()).thenReturn("full");
+        when(cmd.getTargetHostId()).thenReturn(null);
     }
     private void rejects(String reason, Runnable call) {
         try { call.run(); fail("must fail before clone mutation"); }
@@ -106,6 +113,34 @@ public class AllocatedVmCloneTest {
         rejects("EVIDENCE_INVALID", () -> manager.validatePreparedCloneResults(new com.cloud.agent.api.Answer(null, true, "legacy"), store, List.of(root), true));
         verify(root, never()).setState(any());
     }
+    @Test
+    public void crossPoolRbdCloneRequiresNewSupportAndPoolAccessOnBothAgents() {
+        AgentManager agents = mock(AgentManager.class);
+        ReflectionTestUtils.setField(manager, "_agentMgr", agents);
+        HostVO origin = mock(HostVO.class);
+        when(origin.getId()).thenReturn(1L);
+        HostVO destination = mock(HostVO.class);
+        when(destination.getId()).thenReturn(2L);
+        StoragePoolVO target = mock(StoragePoolVO.class);
+        when(target.getId()).thenReturn(31L);
+        when(target.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        Map<String, String> intent = VolumeAllocationPolicy.request("off", "raw", null);
+        Runnable validate = () -> ReflectionTestUtils.invokeMethod(manager, "requireRbdClonePair",
+                root, pool, origin, intent, target, destination, intent, new HashSet<>());
+
+        when(agents.easySend(eq(1L), any(RbdLiveDiskCommand.class)))
+                .thenReturn(new Answer(null, true, "RAW_OFF_LIVE_DISK_READY"));
+        when(agents.easySend(eq(2L), any(RbdLiveDiskCommand.class)))
+                .thenReturn(new Answer(null, true, "legacy"), new Answer(null, false, "pool access denied"),
+                        new Answer(null, true, "RAW_OFF_LIVE_DISK_READY"));
+
+        rejects("CLONE_RBD_COPY_CAPABILITY_UNVERIFIED", validate);
+        rejects("CLONE_RBD_COPY_CAPABILITY_UNVERIFIED", validate);
+        validate.run();
+        verifyNoInteractions(allocation);
+        verify(root, never()).setState(any());
+    }
+
     @Test public void newGfsCopyNeedsExactTargetIdentityAndFreshCopyReceipt() {
         when(root.getFormat()).thenReturn(Storage.ImageFormat.QCOW2);
         Map<String,String> intent = VolumeAllocationPolicy.request("metadata", "qcow2", null);

@@ -28,6 +28,16 @@
       show-icon
       :message="$t('message.clone.extraconfig.disk.blocked')"
       style="margin-bottom: 16px" />
+    <section v-if="sourceVolumes.length" class="clone-source">
+      <a-descriptions size="small" :column="1">
+        <a-descriptions-item :label="$t('label.vm.storage.operation.source')">{{ vmDisplayName(resource) }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.clonetype')">{{ cloneMethod }}</a-descriptions-item>
+      </a-descriptions>
+      <vm-operation-volumes
+:volumes="sourceVolumes"
+:mappings="placementEnabled ? placement.mappings : []"
+        :unresolved-target="placementEnabled ? 'label.clone.placement.unselected' : 'label.vm.storage.operation.keep'" />
+    </section>
     <section v-if="batchRequest" class="clone-batch-result" :aria-label="$t('label.clone.batch.title')">
       <a-alert :type="batchResult?.status === 'SUCCEEDED' ? 'success' : batchBusy ? 'info' : 'warning'" show-icon :message="$t('label.clone.batch.title')" style="margin-bottom: 12px">
         <template #description>
@@ -50,7 +60,7 @@
           </template>
           <template v-else-if="column.key === 'outcome'">
             <div>{{ record.phase === 'ACCESS_RESTRICTED' ? $t('label.clone.batch.restricted') : record.created ? $t('label.clone.batch.created') : $t('label.clone.batch.notcreated') }} · {{ record.state }}</div>
-            <div>{{ record.phase }} · {{ $t('label.clone.batch.action.' + record.retryaction) }}</div>
+            <div>{{ cloneTargetPhaseLabel(record.phase, $t) }} · {{ $t('label.clone.batch.action.' + record.retryaction) }}</div>
             <div v-if="record.error" class="batch-error">{{ record.error }}</div>
           </template>
           <template v-else-if="column.key === 'cleanup'">
@@ -76,6 +86,7 @@
     <a-form
       v-else
       class="form-layout"
+      :class="{ 'with-placement': placementEnabled }"
       layout="vertical"
       :ref="formRef"
       :model="form"
@@ -93,7 +104,7 @@
         </template>
         <a-input v-model:value="form.name" v-focus="true" />
       </a-form-item>
-      <a-form-item v-if="resource.pooltype == 'RBD'" ref="clonetype" name="clonetype">
+      <a-form-item v-if="resource.pooltype == 'RBD' && !placementEnabled" ref="clonetype" name="clonetype">
         <template #label>
           <tooltip-label :title="$t('label.clonetype')" :tooltip="apiParams.clonetype.description"/>
         </template>
@@ -111,6 +122,25 @@
       <a-form-item :label="$t('label.deploy.vm.number')" name="count" ref="vmNumber">
         <a-input-number :min=1 :max=50 :maxlength="2" v-model:value="form.count" />
       </a-form-item>
+      <a-form-item v-if="placementSupported" :label="$t('label.clone.placement.title')">
+        <a-switch v-model:checked="placementEnabled" />
+      </a-form-item>
+      <a-alert
+        v-if="placementEnabled && resource.state === 'Running'"
+        type="info"
+        show-icon
+        :message="$t('message.clone.running.capture')" />
+      <a-alert
+        v-else-if="showRunningPlacementUnavailable"
+        type="info"
+        show-icon
+        :message="$t('message.clone.running.stop')" />
+      <vm-clone-placement
+v-if="placementEnabled"
+:resource="resource"
+        :volumes="sourceVolumes"
+:count="Number(form.count || 0)"
+@change="updatePlacement" />
 
       <div :span="24" class="action-button">
         <a-button :loading="loading" @click="closeAction">{{ $t('label.cancel') }}</a-button>
@@ -124,12 +154,19 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { batchStorageKey, newCloneRequest, cloneAttemptParams, retryableTargets, cloneBatchBusy, retryCloneRequest, readCloneRequest } from '@/utils/cloneBatch'
 import { hasExtraConfigDisk } from '@/utils/vmClone'
+import { vmDisplayName } from '@/utils/vmIdentity'
+import { readAllocationList } from '@/utils/volumeAllocation'
+import { cloneTargetPhaseLabel } from '@/utils/vmStorageOperations'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import VmOperationVolumes from './VmOperationVolumes.vue'
+import VmClonePlacement from './VmClonePlacement.vue'
 
 export default {
   name: 'CloneVM',
   components: {
-    TooltipLabel
+    TooltipLabel,
+    VmOperationVolumes,
+    VmClonePlacement
   },
   props: {
     resource: {
@@ -149,12 +186,22 @@ export default {
       batchTimer: null,
       cleanupJob: null,
       sourceVolumes: [],
+      placementEnabled: false,
+      placement: { params: null, mappings: [] },
       allocationLookupLoading: false,
       allocationLookupError: ''
     }
   },
   computed: {
     batchBusy () { return Boolean(this.cleanupJob) || cloneBatchBusy(this.batchResult) },
+    cloneMethod () {
+      if (this.placementEnabled || this.batchRequest?.params.targethostid) return this.$t('label.vm.storage.operation.full')
+      if (this.resource.pooltype === 'RBD') {
+        return this.$t((this.batchRequest?.params.clonetype || this.form?.clonetype) === 'linked'
+          ? 'label.vm.storage.operation.linked' : 'label.vm.storage.operation.full')
+      }
+      return this.$t('label.vm.storage.operation.clone.default')
+    },
     batchUnconfirmed () { return !this.batchResult || this.batchResult.status === 'NOTFOUND' || (this.batchResult.status === 'QUEUED' && !this.batchResult.jobid) || this.batchResult.attemptid !== (this.batchRequest?.attempt?.id || this.batchRequest?.id) },
     retryTargets () { return this.batchBusy || this.batchUnconfirmed ? [] : retryableTargets(this.batchResult) },
     batchColumns () {
@@ -177,12 +224,31 @@ export default {
         this.sourceVolumes.some(v => v.allocation?.policyorigin === 'explicit') &&
         this.sourceVolumes.some(v => v.allocation?.actualformat === 'raw')
     },
+    placementSupported () {
+      return (this.resource.state === 'Stopped' || this.runningPlacementSupported) && this.resource.hypervisor === 'KVM' &&
+        ['Filesystem', 'SharedMountPoint', 'RBD'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
+        Boolean(this.apiParams?.targethostid) && ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
+        .every(api => api in this.$store.getters.apis)
+    },
+    runningPlacementSupported () {
+      const disks = this.sourceVolumes.filter(disk => ['ROOT', 'DATADISK'].includes(disk.type))
+      const poolId = disks[0]?.storageid
+      return this.resource.state === 'Running' && this.resource.pooltype === 'SharedMountPoint' && !!poolId &&
+        disks.every(disk => disk.storageid === poolId && disk.allocation?.actualformat?.toLowerCase() === 'qcow2')
+    },
+    showRunningPlacementUnavailable () {
+      return this.resource.state === 'Running' && this.resource.hypervisor === 'KVM' &&
+        ['Filesystem', 'SharedMountPoint', 'RBD'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
+        this.sourceVolumes.length > 0 && !this.rawSourceRequiresStop && !this.runningPlacementSupported
+    },
     cloneBlocked () {
       return this.extraConfigDiskAttached || this.allocationLookupLoading || !!this.allocationLookupError ||
-        this.rawSourceRequiresStop || (this.hasFullRbdAllocation && this.form.clonetype === 'linked')
+        this.rawSourceRequiresStop || (!this.placementEnabled && this.hasFullRbdAllocation && this.form.clonetype === 'linked') ||
+        (this.placementEnabled && !this.placement.params)
     }
   },
   watch: {
+    placementEnabled () { this.placement = { params: null, mappings: [] } },
     'form.count' () {
       if (this.form.name && this.formRef.value) {
         this.formRef.value.validateFields(['name']).catch(() => {})
@@ -202,12 +268,17 @@ export default {
     clearTimeout(this.batchTimer)
   },
   methods: {
+    vmDisplayName,
+    cloneTargetPhaseLabel,
+    updatePlacement (selection) { this.placement = selection },
     async fetchSourceVolumes () {
       this.allocationLookupLoading = true
       this.allocationLookupError = ''
       try {
-        const json = await getAPI('listVolumes', { virtualmachineid: this.resource.id, listall: true })
-        const volumes = json.listvolumesresponse.volume || []
+        const sourceId = this.resource.id
+        const volumes = await readAllocationList(getAPI, 'listVolumes', 'volume',
+          { virtualmachineid: sourceId, listall: true }, () => !this.batchDisposed && this.resource.id === sourceId)
+        if (!volumes) return
         if (!volumes.length) throw new Error('No source volumes')
         this.sourceVolumes = volumes
       } catch (error) {
@@ -261,6 +332,7 @@ export default {
         if (this.resource.pooltype !== 'RBD') {
           params.clonetype = null
         }
+        if (this.placementEnabled) Object.assign(params, this.placement.params)
         this.batchRequest = newCloneRequest(params)
         this.batchResult = null
         this.persistBatch()
@@ -341,6 +413,7 @@ export default {
       this.batchRequest = null
       this.batchResult = null
       this.batchError = ''
+      this.placementEnabled = false
       this.initForm()
     },
     closeAction () {
@@ -355,6 +428,7 @@ export default {
 
 <style scoped lang="less">
   .clone-batch-result { width: 82vw; max-width: 1100px; }
+  .clone-source { width: 80vw; max-width: 760px; }
   .batch-uuid { overflow-wrap: anywhere; font-size: 12px; margin-top: 4px; }
   .batch-error { color: #c9190b; overflow-wrap: anywhere; }
   .batch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -364,4 +438,5 @@ export default {
       width: 400px;
     }
   }
+  .form-layout.with-placement { width: 80vw; max-width: 760px; }
 </style>

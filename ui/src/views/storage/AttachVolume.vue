@@ -20,6 +20,7 @@
     <a-spin :spinning="loading">
       <div class="volume-attach-content">
         <a-alert v-if="virtualmachines.some(vm => volumeBackupReason(vm))" type="warning" show-icon :message="$t('message.vmvolume.backup.blocked')" style="margin-bottom: 16px" />
+        <p v-if="localOwner">{{ $t('label.offering.storage.local.owner') }} · {{ localOwner.hostName }}</p>
         <a-form
           class="form"
           layout="vertical"
@@ -45,10 +46,10 @@
               showSearch
               optionLabelProp="label"
               :filterOption="filterVmOption" >
-              <a-select-option v-for="vm in virtualmachines" :key="vm.id" :value="vm.id" :label="vmLabel(vm)" :disabled="!!volumeBackupReason(vm)" :title="vmLabel(vm)">
+              <a-select-option v-for="vm in virtualmachines" :key="vm.id" :value="vm.id" :label="vmLabel(vm)" :disabled="!!vmSelectionReason(vm)" :title="vmLabel(vm)">
                 <div class="volume-attach-vm-name">{{ vmDisplayName(vm) }}</div>
                 <div class="volume-attach-vm-identity">{{ vmIdentity(vm) }}</div>
-                <div v-if="volumeBackupReason(vm)" class="volume-attach-vm-identity">{{ $t(volumeBackupReason(vm)) }}</div>
+                <div v-if="vmSelectionReason(vm)" class="volume-attach-vm-identity">{{ $t(vmSelectionReason(vm)) }}</div>
               </a-select-option>
             </a-select>
             <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" style="margin-top: 8px" />
@@ -88,7 +89,7 @@ import { ref, reactive, toRaw } from 'vue'
 import { postAPI } from '@/api'
 import { getAPI } from '@/utils/storageApi'
 import { volumeActionReason, volumeBackupReason } from '@/utils/vmVolumeActions'
-import { readAllocationList } from '@/utils/volumeAllocation'
+import { allocationIntent, readAllocationCapability, readAllocationList } from '@/utils/volumeAllocation'
 import { vmDisplayName, vmIdentity, vmLabel, vmMatchesSearch } from '@/utils/volumeAttachVm'
 
 export default {
@@ -105,6 +106,7 @@ export default {
       virtualmachines: [],
       loading: true,
       lookupError: '',
+      localOwner: null,
       lookupToken: null
     }
   },
@@ -117,10 +119,15 @@ export default {
       return query
     },
     lookupScope () {
-      return JSON.stringify([this.resource.id, this.vmQuery, this.$store.getters.userInfo?.id, this.$store.getters.project?.id])
+      return JSON.stringify([this.resource.id, this.resource.storageid, this.localIntent?.format, this.vmQuery, this.$store.getters.userInfo?.id, this.$store.getters.project?.id])
+    },
+    localIntent () {
+      const local = this.resource.allocation?.appliedbackend === 'LOCAL' || this.resource.storagetype === 'local'
+      return local && this.resource.storageid &&
+        this.$store.getters.apis?.getVolumeAllocationCapabilities ? allocationIntent(this.resource) : null
     },
     canSubmit () {
-      return !this.loading && !this.lookupError && this.virtualmachines.some(vm => vm.id === this.form.virtualmachineid && !volumeBackupReason(vm))
+      return !this.loading && !this.lookupError && this.virtualmachines.some(vm => vm.id === this.form.virtualmachineid && !this.vmSelectionReason(vm))
     }
   },
   watch: {
@@ -139,6 +146,12 @@ export default {
   },
   methods: {
     volumeBackupReason,
+    vmSelectionReason (vm) {
+      if (this.localOwner && vm?.hostid && vm.hostid !== this.localOwner.hostId) {
+        return 'message.volume.storage.local.owner.mismatch'
+      }
+      return volumeBackupReason(vm)
+    },
     vmDisplayName,
     vmIdentity,
     vmLabel,
@@ -160,15 +173,25 @@ export default {
       const current = () => this.lookupToken === token && this.lookupScope === scope && !this.$?.isUnmounted
       this.loading = true
       this.lookupError = ''
+      this.localOwner = null
       try {
         const query = this.vmQuery
-        const states = await Promise.all(['Running', 'Stopped'].map(state =>
-          readAllocationList(getAPI, 'listVirtualMachines', 'virtualmachine', { ...query, state }, current)))
+        const localIntent = this.localIntent
+        const [running, stopped, localOwner] = await Promise.all([
+          ...['Running', 'Stopped'].map(state =>
+            readAllocationList(getAPI, 'listVirtualMachines', 'virtualmachine', { ...query, state }, current)),
+          localIntent ? readAllocationCapability(getAPI, { id: this.resource.storageid, type: 'Filesystem', scope: 'HOST' }, localIntent.format, 'create', current) : null
+        ])
+        const states = [running, stopped]
         if (!current() || states.some(rows => !rows)) return
+        this.localOwner = localOwner
         this.virtualmachines = [...new Map(states.flat().map(vm => [vm.id, vm])).values()]
         if (!this.virtualmachines.some(vm => vm.id === this.form.virtualmachineid)) this.form.virtualmachineid = undefined
       } catch (error) {
-        if (current()) this.lookupError = error.response?.data?.listvirtualmachinesresponse?.errortext || error.message || this.$t('message.volume.attach.vm.lookup.failed')
+        if (current()) {
+          const message = error.response?.data?.listvirtualmachinesresponse?.errortext || error.message
+          this.lookupError = message?.startsWith('message.') ? this.$t(message) : message || this.$t('message.volume.attach.vm.lookup.failed')
+        }
       } finally {
         if (current()) this.loading = false
       }
@@ -190,7 +213,7 @@ export default {
           const response = await getAPI('listVirtualMachines', { ...this.vmQuery, id: values.virtualmachineid }, { preserveOnFailure: true })
           if (scope !== this.lookupScope || this.$?.isUnmounted) return
           const vm = response.listvirtualmachinesresponse?.virtualmachine?.find(vm => vm.id === values.virtualmachineid)
-          const reason = volumeActionReason('attachVolume', this.resource, vm)
+          const reason = volumeActionReason('attachVolume', this.resource, vm) || this.vmSelectionReason(vm)
           if (reason) throw new Error(this.$t(reason))
         } catch (error) {
           if (scope === this.lookupScope) { this.$notifyError(error); this.loading = false }

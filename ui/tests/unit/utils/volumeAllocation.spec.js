@@ -31,6 +31,24 @@ test('RBD accepts only raw off/full while GFS mount still needs capability verif
   for (const i of [['metadata', 'qcow2'], ['falloc', 'raw'], ['falloc', 'qcow2'], ['full', 'qcow2']]) expect(poolAcceptsIntent({ type: 'RBD' }, explicit(...i))).toBe(false)
   for (const p of ['off', 'full']) expect(poolAcceptsIntent({ type: 'RBD' }, explicit(p))).toBe(true)
 })
+test('host-local explicit offerings accept a matching host-scope Filesystem only', async () => {
+  const local = { id: 'local', type: 'Filesystem', scope: 'HOST' }
+  const offering = { ...explicit('metadata', 'qcow2'), storagetype: 'local' }
+  expect(poolAcceptsIntent(local, offering)).toBe(true)
+  expect(poolAcceptsIntent({ ...local, scope: 'CLUSTER' }, offering)).toBe(false)
+  expect(poolAcceptsIntent({ type: 'SharedMountPoint' }, offering)).toBe(false)
+  expect(poolAcceptsIntent(local, explicit('metadata', 'qcow2'))).toBe(false)
+  const cap = { contractversion: 1, storageid: 'local', hostid: 'owner', allocationformat: 'qcow2',
+    operation: 'create', backend: 'LOCAL', supported: true, agentpolicies: { metadata: 'qemu-preallocation-metadata' } }
+  const api = jest.fn()
+    .mockResolvedValueOnce({ getvolumeallocationcapabilitiesresponse: { volumeallocationcapability: cap } })
+    .mockResolvedValueOnce({ listhostsresponse: { host: [{ id: 'owner', name: 'kvm-01', state: 'Up', hypervisor: 'KVM' }] } })
+  await expect(readAllocationCapability(api, local, 'qcow2')).resolves.toEqual({
+    policies: { metadata: 'qemu-preallocation-metadata' }, backend: 'LOCAL', hostId: 'owner', hostName: 'kvm-01'
+  })
+  expect(api).toHaveBeenCalledWith('listHosts', { id: 'owner', type: 'Routing' }, { preserveOnFailure: true })
+})
+
 test('offering swaps preserve policy, format and legacy semantics', () => {
   expect(allocationOfferingReason(explicit(), explicit())).toBe('')
   expect(allocationOfferingReason(explicit(), explicit('off'))).toContain('unsupported')

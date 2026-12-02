@@ -28,6 +28,8 @@ import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.GetVolumeAllocationCapabilitiesCommand;
 import com.cloud.agent.api.GetVolumeAllocationCapabilitiesAnswer;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -41,6 +43,7 @@ public class VolumeAllocationManagerImpl extends ManagerBase implements VolumeAl
     @Inject private AgentManager agentManager;
     @Inject private HostDao hostDao;
     @Inject private PrimaryDataStoreDao poolDao;
+    @Inject private DataCenterDao zoneDao;
     @Inject private StoragePoolHostDao poolHostDao;
 
     @Override public List<Class<?>> getCommands() { return List.of(GetVolumeAllocationCapabilitiesCmd.class); }
@@ -60,7 +63,7 @@ public class VolumeAllocationManagerImpl extends ManagerBase implements VolumeAl
                 HostVO candidate = hostDao.findById(link.getHostId());
                 if (candidate != null) {
                     VolumeAllocationCapabilityResponse response = capabilities(pool, candidate, format, operation, cmd.getAllocationPolicy());
-                    if (response.isSupported()) return response;
+                    if (response.isSupported() || pool.getPoolType() == Storage.StoragePoolType.Filesystem) return response;
                 }
             }
             return unavailable;
@@ -83,9 +86,27 @@ public class VolumeAllocationManagerImpl extends ManagerBase implements VolumeAl
         }
         VolumeAllocationCapabilityResponse response = new VolumeAllocationCapabilityResponse();
         response.setScope(pool.getUuid(), host.getUuid(), format, operation);
-        if (pool.getPoolType() != Storage.StoragePoolType.RBD && pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint) {
+        String backend = VolumeAllocationPolicy.executionBackend(pool.getPoolType());
+        if (backend == null || ("LOCAL".equals(backend) && pool.getScope() != ScopeType.HOST)) {
             response.setReason("UNSUPPORTED_STORAGE_BACKEND");
             return response;
+        }
+        if ("LOCAL".equals(backend)) {
+            DataCenterVO zone = zoneDao.findById(pool.getDataCenterId());
+            if (zone == null || !zone.isLocalStorageEnabled()) {
+                response.setReason("LOCAL_STORAGE_DISABLED");
+                return response;
+            }
+            List<StoragePoolHostVO> owners = poolHostDao.listByPoolId(pool.getId());
+            if (owners.size() != 1 || owners.get(0).getHostId() != host.getId() ||
+                    host.getDataCenterId() != pool.getDataCenterId()) {
+                response.setReason("LOCAL_STORAGE_OWNER_MISMATCH");
+                return response;
+            }
+            if (!List.of("create", "copy").contains(operation)) {
+                response.setReason("ALLOCATION_OPERATION_UNSUPPORTED");
+                return response;
+            }
         }
         if (host.getStatus() != Status.Up || host.getHypervisorType() != HypervisorType.KVM) {
             response.setReason("HOST_NOT_AVAILABLE");
@@ -119,17 +140,14 @@ public class VolumeAllocationManagerImpl extends ManagerBase implements VolumeAl
             GetVolumeAllocationCapabilitiesAnswer capability = (GetVolumeAllocationCapabilitiesAnswer) answer;
             if (capability.getContractVersion() != 1 || !pool.getUuid().equals(capability.getPoolUuid()) ||
                     !format.equals(capability.getFormat()) || !operation.equals(capability.getOperation()) ||
-                    (pool.getPoolType() == Storage.StoragePoolType.RBD && !"RBD".equals(capability.getBackend())) ||
-                    (pool.getPoolType() != Storage.StoragePoolType.RBD && !"GFS2".equals(capability.getBackend()))) {
+                    !backend.equals(capability.getBackend())) {
                 response.setReason("INVALID_AGENT_CAPABILITY");
                 return response;
             }
             VolumeAllocationPolicy.validateCapability(capability.getBackend(), format, operation, capability.getMethods());
             response.setAgentPolicies(capability.getBackend(), capability.getMethods());
-            boolean implemented = ("GFS2".equals(capability.getBackend()) ||
-                    ("RBD".equals(capability.getBackend()) && "raw".equals(format))) &&
-                    List.of("create", "copy", "clone", "import").contains(operation) &&
-                    (requestedPolicy == null || capability.getMethods().containsKey(requestedPolicy.toLowerCase(Locale.ROOT)));
+            boolean implemented = requestedPolicy == null ||
+                    capability.getMethods().containsKey(requestedPolicy.toLowerCase(Locale.ROOT));
             response.setSupported(implemented);
             response.setReason(implemented ? null : "ALLOCATION_EXECUTION_NOT_IMPLEMENTED");
         } catch (InvalidParameterValueException e) {
@@ -143,28 +161,57 @@ public class VolumeAllocationManagerImpl extends ManagerBase implements VolumeAl
     @Override
     public void validateCreate(java.util.Map<String, String> details, Storage.ProvisioningType legacy,
             long zoneId, Long poolId, String[] tags) {
-        validateExecution(details, legacy, zoneId, poolId, tags, List.of("create", "copy"));
+        validateExecution(details, legacy, zoneId, poolId, tags, List.of("create", "copy"), null, null);
+    }
+
+    @Override
+    public void validateCreateForOffering(java.util.Map<String, String> details, Storage.ProvisioningType legacy,
+            long zoneId, Long poolId, String[] tags, boolean useLocal, Long requiredHostId) {
+        validateExecution(details, legacy, zoneId, poolId, tags, List.of("create", "copy"), useLocal, requiredHostId);
     }
 
     @Override
     public void validateClone(java.util.Map<String, String> details, Storage.ProvisioningType legacy,
             long zoneId, long poolId, boolean linked) {
         StoragePoolVO pool = poolDao.findById(poolId);
+        if (pool != null && pool.getPoolType() == Storage.StoragePoolType.Filesystem) {
+            throw new InvalidParameterValueException("ALLOCATION_OPERATION_UNSUPPORTED: explicit Local clone is not qualified");
+        }
         validateExecution(details, legacy, zoneId, poolId, null,
-                List.of(linked || (pool != null && pool.getPoolType() == Storage.StoragePoolType.SharedMountPoint) ? "clone" : "copy"));
+                List.of(linked || (pool != null && pool.getPoolType() == Storage.StoragePoolType.SharedMountPoint) ? "clone" : "copy"),
+                null, null);
     }
 
     private void validateExecution(java.util.Map<String, String> details, Storage.ProvisioningType legacy,
-            long zoneId, Long poolId, String[] tags, List<String> operations) {
+            long zoneId, Long poolId, String[] tags, List<String> operations, Boolean useLocal, Long requiredHostId) {
         java.util.Map<String, String> intent = VolumeAllocationPolicy.requireCreationIntent(details);
         if (intent.isEmpty() && poolId == null) {
             return;
+        }
+        if (Boolean.TRUE.equals(useLocal)) {
+            DataCenterVO zone = zoneDao.findById(zoneId);
+            if (zone == null || !zone.isLocalStorageEnabled()) {
+                throw new InvalidParameterValueException("LOCAL_STORAGE_DISABLED: enable local storage in the selected zone");
+            }
         }
         List<StoragePoolVO> pools = poolId == null ? poolDao.listByDataCenterId(zoneId) :
                 java.util.Collections.singletonList(poolDao.findById(poolId));
         boolean qualified = false;
         for (StoragePoolVO pool : pools) {
             if (pool == null || pool.getDataCenterId() != zoneId || pool.getStatus() != StoragePoolStatus.Up) {
+                continue;
+            }
+            boolean local = pool.getPoolType() == Storage.StoragePoolType.Filesystem && pool.getScope() == ScopeType.HOST;
+            if (useLocal != null && useLocal != local) {
+                if (poolId != null) {
+                    throw new InvalidParameterValueException("ALLOCATION_POOL_SCOPE_MISMATCH: storage scope must match the disk offering");
+                }
+                continue;
+            }
+            if (local && requiredHostId != null && poolHostDao.findByPoolHost(pool.getId(), requiredHostId) == null) {
+                if (poolId != null) {
+                    throw new InvalidParameterValueException("LOCAL_STORAGE_OWNER_MISMATCH: target VM host must own the selected pool");
+                }
                 continue;
             }
             List<String> poolTags = poolDao.searchForStoragePoolTags(pool.getId());
@@ -184,10 +231,9 @@ public class VolumeAllocationManagerImpl extends ManagerBase implements VolumeAl
                 }
                 continue;
             }
-            if (pool.getPoolType() != Storage.StoragePoolType.RBD && pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint) {
-                // Explicit selection cannot silently fall through to a different backend.
+            if (!local && pool.getPoolType() != Storage.StoragePoolType.RBD && pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint) {
                 if (poolId != null) {
-                    throw new InvalidParameterValueException("ALLOCATION_BACKEND_UNSUPPORTED: only qualified GFS2 or RBD execution is available");
+                    throw new InvalidParameterValueException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD execution required");
                 }
                 continue;
             }

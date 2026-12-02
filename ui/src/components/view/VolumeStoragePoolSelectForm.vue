@@ -21,6 +21,7 @@
       ref="selectionView"
       :resource="resource"
       :clusterId="clusterId"
+      :hostId="hostId"
       :suitabilityEnabled="suitabilityEnabled"
       :autoAssignAllowed="autoAssignAllowed"
       @select="handleSelect" />
@@ -62,6 +63,10 @@ export default {
     clusterId: {
       type: String,
       required: false,
+      default: null
+    },
+    hostId: {
+      type: String,
       default: null
     },
     suitabilityEnabled: {

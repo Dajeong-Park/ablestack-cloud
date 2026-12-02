@@ -33,6 +33,95 @@ public final class VolumeAllocationLifecycle {
         return result;
     }
 
+    /** File-backed Local and shared GFS2 live migration preserves the verified format and policy. */
+    public static boolean supportsLocalLiveMigration(Map<String, String> details, StoragePool source, StoragePool destination,
+            Storage.ImageFormat actualFormat, String encryption) {
+        if (!isFileMigrationEndpoint(source) || !isFileMigrationEndpoint(destination) || actualFormat == null
+                || (encryption != null && !encryption.isBlank())) {
+            return false;
+        }
+        Map<String, String> intent = intent(details);
+        String policy = intent.get(VolumeAllocationPolicy.POLICY);
+        String format = intent.get(VolumeAllocationPolicy.FORMAT);
+        return actualFormat.name().equalsIgnoreCase(format) &&
+                VolumeAllocationPolicy.executionBackend(source.getPoolType()).equals(details.get(VolumeAllocationPolicy.BACKEND))
+                && ((actualFormat == Storage.ImageFormat.RAW && "off".equals(policy))
+                    || (actualFormat == Storage.ImageFormat.QCOW2 && "metadata".equals(policy)))
+                && "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
+    }
+
+    public static boolean isRbdLiveMigrationPool(StoragePool pool) {
+        return pool != null && !pool.isManaged() && pool.getPoolType() == Storage.StoragePoolType.RBD &&
+                "ABLESTACK".equals(pool.getStorageProviderName()) && pool.getPath() != null &&
+                pool.getPath().matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}") &&
+                "/dev/rbd".equals(pool.getKrbdPath());
+    }
+
+    public static boolean usesRbd(StoragePool source, StoragePool destination) {
+        return (source != null && source.getPoolType() == Storage.StoragePoolType.RBD) ||
+                (destination != null && destination.getPoolType() == Storage.StoragePoolType.RBD);
+    }
+
+    public static boolean supportsRbdLiveMigration(Map<String, String> details, StoragePool source, StoragePool destination,
+            Storage.ImageFormat actualFormat, String encryption) {
+        if (!usesRbd(source, destination) || !isRbdLiveMigrationEndpoint(source) || !isRbdLiveMigrationEndpoint(destination) ||
+                actualFormat != Storage.ImageFormat.RAW || (encryption != null && !encryption.isBlank()) ||
+                (isRbdLiveMigrationPool(source) && isRbdLiveMigrationPool(destination) &&
+                        source.getPath().equals(destination.getPath()))) {
+            return false;
+        }
+        Map<String, String> requested = intent(details);
+        return "raw".equals(requested.get(VolumeAllocationPolicy.FORMAT)) &&
+                "off".equals(requested.get(VolumeAllocationPolicy.POLICY)) &&
+                VolumeAllocationPolicy.executionBackend(source.getPoolType()).equals(details.get(VolumeAllocationPolicy.BACKEND)) &&
+                "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
+    }
+
+    public static Map<String, String> rbdFormatConversionTarget(StoragePool target) {
+        return isRbdLiveMigrationPool(target) ? VolumeAllocationPolicy.request("off", "raw", null)
+                : VolumeAllocationPolicy.request("metadata", "qcow2", null);
+    }
+
+    /** Only the verified QCOW2 metadata and Glue Block RAW off contracts can explicitly convert. */
+    public static boolean supportsRbdFormatConversion(Map<String, String> sourceDetails, Map<String, String> targetIntent,
+            StoragePool source, StoragePool target, Storage.ImageFormat actualFormat, String encryption) {
+        if (!isRbdLiveMigrationEndpoint(source) || !isRbdLiveMigrationEndpoint(target) ||
+                isRbdLiveMigrationPool(source) == isRbdLiveMigrationPool(target) || actualFormat == null ||
+                (encryption != null && !encryption.isBlank())) {
+            return false;
+        }
+        boolean fromRbd = isRbdLiveMigrationPool(source);
+        String sourceFormat = fromRbd ? "raw" : "qcow2";
+        String targetFormat = fromRbd ? "qcow2" : "raw";
+        Map<String, String> sourceIntent = intent(sourceDetails);
+        return actualFormat.name().equalsIgnoreCase(sourceFormat) &&
+                sourceFormat.equals(sourceIntent.get(VolumeAllocationPolicy.FORMAT)) &&
+                (fromRbd ? "off" : "metadata").equals(sourceIntent.get(VolumeAllocationPolicy.POLICY)) &&
+                targetFormat.equals(targetIntent.get(VolumeAllocationPolicy.FORMAT)) &&
+                (fromRbd ? "metadata" : "off").equals(targetIntent.get(VolumeAllocationPolicy.POLICY)) &&
+                VolumeAllocationPolicy.executionBackend(source.getPoolType()).equals(sourceDetails.get(VolumeAllocationPolicy.BACKEND)) &&
+                "verified".equals(VolumeAllocationPolicy.describe(sourceDetails, null, sourceFormat).get("evidence"));
+    }
+
+    private static boolean isFileMigrationEndpoint(StoragePool pool) {
+        return pool != null && !pool.isManaged() && ((pool.isLocal() && pool.getPoolType() == Storage.StoragePoolType.Filesystem) ||
+                pool.getPoolType() == Storage.StoragePoolType.SharedMountPoint);
+    }
+
+    private static boolean isRbdLiveMigrationEndpoint(StoragePool pool) {
+        return isRbdLiveMigrationPool(pool) || isFileMigrationEndpoint(pool);
+    }
+
+    public static String liveMigrationDiskPath(StoragePool pool, String image) {
+        if (pool.getPoolType() == Storage.StoragePoolType.RBD) {
+            if (!isRbdLiveMigrationPool(pool) || image == null || !image.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")) {
+                throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_PATH_UNSUPPORTED");
+            }
+            return pool.getKrbdPath() + "/" + pool.getPath() + "/" + image;
+        }
+        return java.nio.file.Path.of(pool.getPath()).resolve(image).normalize().toString();
+    }
+
     /** Changing an offering never performs an allocation conversion. */
     public static void requireCompatibleOffering(Map<String, String> sourceDetails, Map<String, String> targetDetails,
             Storage.ProvisioningType sourceLegacy, Storage.ProvisioningType targetLegacy) {

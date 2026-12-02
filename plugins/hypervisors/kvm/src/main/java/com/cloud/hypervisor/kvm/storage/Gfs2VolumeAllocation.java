@@ -68,7 +68,8 @@ public class Gfs2VolumeAllocation {
         VolumeObjectTO volume = (VolumeObjectTO) data;
         org.apache.cloudstack.storage.to.PrimaryDataStoreTO store = (org.apache.cloudstack.storage.to.PrimaryDataStoreTO) data.getDataStore();
         Map<String, String> intent = VolumeAllocationPolicy.validateStored(volume.getAllocation());
-        if (store.getPoolType() != Storage.StoragePoolType.SharedMountPoint ||
+        boolean allocatedLocal = store.getPoolType() == Storage.StoragePoolType.Filesystem && !intent.isEmpty();
+        if ((!allocatedLocal && store.getPoolType() != Storage.StoragePoolType.SharedMountPoint) ||
                 (!"raw".equals(intent.get(VolumeAllocationPolicy.FORMAT)) && volume.getFormat() != Storage.ImageFormat.RAW)) { return false; }
         if (volume.getFormat() != Storage.ImageFormat.RAW || (!intent.isEmpty() && !"raw".equals(intent.get(VolumeAllocationPolicy.FORMAT))) ||
                 physical == null || physical.getPool() == null || !store.getUuid().equals(physical.getPool().getUuid()) || physical.getPath() == null ||
@@ -83,7 +84,7 @@ public class Gfs2VolumeAllocation {
     /** RAW files on SharedMountPoint are files, including hot attach; RBD/LVM remain block/network. */
     public static void configurePhysicalFileDisk(com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef disk, KVMPhysicalDisk physical) {
         if (disk == null || physical == null || physical.getPool() == null || physical.getFormat() != PhysicalDiskFormat.RAW ||
-                physical.getPool().getType() != Storage.StoragePoolType.SharedMountPoint || physical.getPath() == null ||
+                !List.of(Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.Filesystem).contains(physical.getPool().getType()) || physical.getPath() == null ||
                 !Files.isRegularFile(Path.of(physical.getPath()), LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(Path.of(physical.getPath()))) { return; }
         com.cloud.hypervisor.kvm.resource.LibvirtVMDef.DiskDef.DiskCacheMode cache = disk.getCacheMode();
         disk.defFileBasedDisk(physical.getPath(), disk.getDiskLabel(), disk.getBusType(),
@@ -91,20 +92,38 @@ public class Gfs2VolumeAllocation {
         disk.setCacheMode(cache);
     }
 
+    public static Gfs2VolumeAllocation forFilePool(KVMStoragePool pool) {
+        return pool.getType() == Storage.StoragePoolType.Filesystem ? new LocalVolumeAllocation() : new Gfs2VolumeAllocation();
+    }
+
+    protected String backend() {
+        return "GFS2";
+    }
+
     protected Path root(KVMStoragePool pool) throws IOException {
-        if (pool == null || pool.getType() != Storage.StoragePoolType.SharedMountPoint || pool.getLocalPath() == null) {
-            throw new CloudRuntimeException("GFS2_ALLOCATION_BACKEND_UNSUPPORTED: SharedMountPoint required");
+        return requireStorageRoot(pool, Storage.StoragePoolType.SharedMountPoint, List.of("gfs2"));
+    }
+
+    protected Path requireStorageRoot(KVMStoragePool pool, Storage.StoragePoolType poolType, List<String> fileSystems) throws IOException {
+        String prefix = backend() + "_ALLOCATION_BACKEND_UNSUPPORTED: ";
+        if (pool == null || pool.getType() != poolType || pool.getLocalPath() == null) {
+            throw new CloudRuntimeException(prefix + poolType + " pool required");
         }
         Path configured = Path.of(pool.getLocalPath());
         if (!configured.isAbsolute() || Files.isSymbolicLink(configured) || !Files.isDirectory(configured)) {
-            throw new CloudRuntimeException("GFS2_ALLOCATION_BACKEND_UNSUPPORTED: absolute mounted directory required");
+            throw new CloudRuntimeException(prefix + "absolute storage directory required");
         }
         Path real = configured.toRealPath();
-        if (!"gfs2".equalsIgnoreCase(Files.getFileStore(real).type()) ||
-                !Files.getFileStore(real).supportsFileAttributeView(UserDefinedFileAttributeView.class)) {
-            throw new CloudRuntimeException("GFS2_ALLOCATION_BACKEND_UNSUPPORTED: mounted GFS2 with user xattrs required");
+        java.nio.file.FileStore fileStore = Files.getFileStore(real);
+        if (!fileSystems.contains(fileStore.type().toLowerCase(Locale.ROOT)) ||
+                !fileStore.supportsFileAttributeView(UserDefinedFileAttributeView.class)) {
+            throw new CloudRuntimeException(prefix + "storage filesystem with user xattrs required: " + fileSystems);
         }
         return real;
+    }
+
+    protected Map<String, String> supportedMethods(String format, String operation) {
+        return methods(format, operation);
     }
 
     static Map<String, String> methods(String format, String operation) {
@@ -117,7 +136,7 @@ public class Gfs2VolumeAllocation {
 
     /** Read-only mounted-filesystem and installed-tool probe. Execution must still verify allocation. */
     public Map<String, String> capabilities(KVMStoragePool pool, String format, String operation) {
-        Map<String, String> supported = methods(format, operation);
+        Map<String, String> supported = supportedMethods(format, operation);
         if (supported.isEmpty()) { return supported; }
         try {
             root(pool);
@@ -136,7 +155,7 @@ public class Gfs2VolumeAllocation {
     public VolumeObjectTO create(VolumeObjectTO volume, KVMStoragePool pool, KVMPhysicalDisk source, long timeout) {
         Map<String, String> intent = VolumeAllocationPolicy.requireCreationIntent(volume.getAllocation());
         String format = intent.get(VolumeAllocationPolicy.FORMAT), policy = intent.get(VolumeAllocationPolicy.POLICY);
-        if (intent.isEmpty() || !methods(format, "create").containsKey(policy) || volume.getSize() == null || volume.getSize() <= 0 ||
+        if (intent.isEmpty() || !supportedMethods(format, "create").containsKey(policy) || volume.getSize() == null || volume.getSize() <= 0 ||
                 volume.requiresEncryption() || volume.getEncryptFormat() != null || volume.getMigrationOptions() != null ||
                 volume.getUuid() == null || !volume.getUuid().matches("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) {
             throw new CloudRuntimeException("GFS2_ALLOCATION_REQUEST_UNSUPPORTED: unencrypted qualified format/policy creation or template copy only");
@@ -336,7 +355,7 @@ public class Gfs2VolumeAllocation {
         VolumeObjectTO result = new VolumeObjectTO(); result.setPath(request.getUuid()); result.setSize(request.getSize());
         result.setFormat(Storage.ImageFormat.valueOf(intent.get(VolumeAllocationPolicy.FORMAT).toUpperCase(Locale.ROOT)));
         result.setDataStore(request.getDataStore());
-        result.setAllocation(VolumeAllocationPolicy.evidence(intent, "GFS2", operation, "qemu-preallocation-" + intent.get(VolumeAllocationPolicy.POLICY),
+        result.setAllocation(VolumeAllocationPolicy.evidence(intent, backend(), operation, "qemu-preallocation-" + intent.get(VolumeAllocationPolicy.POLICY),
                 used, Instant.now(), "stat-st-blocks-times-512"));
         return result;
     }

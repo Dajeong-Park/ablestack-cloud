@@ -35,7 +35,9 @@ import javax.inject.Inject;
 
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import org.apache.cloudstack.annotation.AnnotationService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.command.user.volume.CheckAndRepairVolumeCmd;
@@ -140,6 +142,8 @@ import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.VMTemplateStorageResourceAssoc.Status;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeAllocationLifecycle;
+import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.Volume.State;
 import com.cloud.storage.VolumeDetailVO;
@@ -180,6 +184,8 @@ public class VolumeServiceImpl implements VolumeService {
     VolumeDao volDao;
     @Inject
     VMInstanceDao vmDao;
+    @Inject
+    VMInstanceDetailsDao vmInstanceDetailsDao;
     @Inject
     PrimaryDataStoreProviderManager dataStoreMgr;
     @Inject
@@ -2641,7 +2647,7 @@ public class VolumeServiceImpl implements VolumeService {
 
     @Override
     public AsyncCallFuture<CommandResult> migrateVolumes(Map<VolumeInfo, DataStore> volumeMap, VirtualMachineTO vmTo, Host srcHost, Host destHost) {
-        requireAllocationMigration(volumeMap);
+        requireAllocationMigration(volumeMap, srcHost, destHost, vmTo == null ? java.util.Collections.emptyMap() : vmTo.getStorageConversionOfferings());
         AsyncCallFuture<CommandResult> future = new AsyncCallFuture<>();
         CommandResult res = new CommandResult();
         try {
@@ -2692,6 +2698,10 @@ public class VolumeServiceImpl implements VolumeService {
                 res.setResult(result.getResult());
                 for (Map.Entry<VolumeInfo, DataStore> entry : volumeToPool.entrySet()) {
                     VolumeInfo volume = entry.getKey();
+                    Long vmId = volume.getInstanceId();
+                    if (vmId != null && vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null) {
+                        continue;
+                    }
                     volume.processEvent(Event.OperationFailed);
                 }
                 future.complete(res);
@@ -2816,9 +2826,35 @@ public class VolumeServiceImpl implements VolumeService {
         }
     }
 
-    private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap) {
-        for (VolumeInfo volume : volumeMap.keySet()) {
-            requireQualifiedAllocationLifecycle(volume.getId(), "VM storage migration");
+    private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap, Host sourceHost, Host destinationHost,
+            Map<Long, Long> conversions) {
+        boolean kvm = sourceHost != null && destinationHost != null &&
+                sourceHost.getHypervisorType() == HypervisorType.KVM && destinationHost.getHypervisorType() == HypervisorType.KVM;
+        for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
+            VolumeInfo volume = placement.getKey();
+            Map<String, String> details = _volumeDetailsDao.listDetailsKeyPairs(volume.getId());
+            if (!kvm && !VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
+            }
+            StoragePoolVO source = volume.getPoolId() == null ? null : storagePoolDao.findById(volume.getPoolId());
+            StoragePoolVO target = storagePoolDao.findById(placement.getValue().getId());
+            if (VolumeAllocationLifecycle.usesRbd(source, target)) {
+                boolean supported = conversions.containsKey(volume.getId()) ?
+                        VolumeAllocationLifecycle.supportsRbdFormatConversion(details, VolumeAllocationLifecycle.rbdFormatConversionTarget(target),
+                                source, target, volume.getFormat(), volume.getEncryptFormat()) :
+                        VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat());
+                if (!kvm || !supported) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED");
+                }
+                continue;
+            }
+            if (VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                continue;
+            }
+            if (!kvm || !VolumeAllocationLifecycle.supportsLocalLiveMigration(details, source, target,
+                        volume.getFormat(), volume.getEncryptFormat())) {
+                com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
+            }
         }
     }
 

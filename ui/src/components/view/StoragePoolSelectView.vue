@@ -110,6 +110,10 @@ export default {
       required: false,
       default: null
     },
+    hostId: {
+      type: String,
+      default: null
+    },
     suitabilityEnabled: {
       type: Boolean,
       required: false,
@@ -206,6 +210,10 @@ export default {
         }
         if (this.clusterId) {
           params.clusterid = this.clusterId
+        }
+        if (this.hostId) {
+          params.hostid = this.hostId
+          params.status = 'Up'
         }
         getAPI('listStoragePools', params).then(response => {
           this.storagePools = response.liststoragepoolsresponse.storagepool || []

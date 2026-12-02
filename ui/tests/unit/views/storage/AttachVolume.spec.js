@@ -110,3 +110,32 @@ test('missing backup metadata disables candidate; empty results block submit', a
   const w = mount(); await flushPromises(); w.vm.form.virtualmachineid = vm.id; expect(w.vm.canSubmit).toBe(false)
   getAPI.mockResolvedValue(body([])); await w.vm.fetchData(); expect(w.vm.canSubmit).toBe(false)
 })
+
+test('an explicit host-local volume disables a known different VM host and rechecks the selected VM at submit', async () => {
+  store.getters.apis = { getVolumeAllocationCapabilities: {} }
+  const localVm = { ...vm, state: 'Running', hostid: 'owner-host' }
+  const otherVm = { ...duplicate, state: 'Running', hostid: 'other-host' }
+  getAPI.mockImplementation(async (cmd, args) => {
+    if (cmd === 'getVolumeAllocationCapabilities') {
+      return { getvolumeallocationcapabilitiesresponse: { volumeallocationcapability: {
+        contractversion: 1, storageid: 'pool', allocationformat: 'raw', operation: 'create',
+        hostid: 'owner-host', backend: 'LOCAL', supported: true, agentpolicies: { off: 'qemu-preallocation-off' }
+      } } }
+    }
+    if (cmd === 'listHosts') return { listhostsresponse: { host: [{ id: 'owner-host', name: 'owner', state: 'Up', hypervisor: 'KVM' }] } }
+    if (args.id) return body([{ ...localVm, hostid: 'other-host' }])
+    return body(args.state === 'Running' ? [localVm, otherVm] : [])
+  })
+  const w = mount({ ...resource, storagetype: 'Local (DATADISK)', storageid: 'pool',
+    allocation: { contractversion: '1', requestedformat: 'raw', requestedpolicy: 'off', appliedbackend: 'LOCAL' } })
+  await flushPromises()
+  expect(w.vm.localOwner.hostName).toBe('owner')
+  w.vm.form.virtualmachineid = otherVm.id
+  expect(w.vm.canSubmit).toBe(false)
+  w.vm.form.virtualmachineid = localVm.id
+  expect(w.vm.canSubmit).toBe(true)
+  w.vm.handleSubmit()
+  await flushPromises()
+  expect(notify.mock.calls[0][0].message).toBe('message.volume.storage.local.owner.mismatch')
+  expect(postAPI).not.toHaveBeenCalled()
+})

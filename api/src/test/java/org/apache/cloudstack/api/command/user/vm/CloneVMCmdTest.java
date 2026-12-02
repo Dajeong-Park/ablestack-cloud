@@ -49,6 +49,18 @@ public class CloneVMCmdTest {
         assertEquals("linked", cmd.getType());
     }
 
+    @Test public void explicitPlacementNormalizesUuidAndRejectsDuplicateSourceVolumes() {
+        String root = "dcc5b282-7660-4b0a-bcb9-9ef73ed3a101";
+        String pool = "0ffd2be1-c37c-4285-b0c5-238d86faed91";
+        CloneVMCmd cmd = new CloneVMCmd();
+        Map<String, String> target = Map.of("volume", root.toUpperCase(java.util.Locale.ROOT), "pool", pool);
+        ReflectionTestUtils.setField(cmd, "cloneTo", Map.of(4, target));
+        assertEquals(pool, cmd.getDiskTargets().get(root).getPoolUuid());
+
+        ReflectionTestUtils.setField(cmd, "cloneTo", Map.of(0, target, 4, target));
+        assertThrows(InvalidParameterValueException.class, cmd::getDiskTargets);
+    }
+
     @Test public void invalidInputUses431BeforeJobCreation() throws Exception {
         CloneVMCmd cmd = new CloneVMCmd();
         UserVmService service = mock(UserVmService.class);

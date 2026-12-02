@@ -39,7 +39,8 @@ public class CloneVolumeAbsence {
                 throw new IOException("The original storage pool is not active");
             com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef definition=new com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolXMLParser().parseStoragePoolXML(storage.getXMLDesc(0));
             if(definition==null || !(expected.getType()==Storage.StoragePoolType.RBD && definition.getPoolType()==com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef.PoolType.RBD
-                    || expected.getType()==Storage.StoragePoolType.SharedMountPoint && definition.getPoolType()==com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef.PoolType.DIR))
+                    || (expected.getType()==Storage.StoragePoolType.SharedMountPoint || expected.getType()==Storage.StoragePoolType.Filesystem)
+                       && definition.getPoolType()==com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef.PoolType.DIR))
                 throw new IOException("Storage pool type cannot be confirmed");
             String path=expected.getType()==Storage.StoragePoolType.RBD ? definition.getSourceDir() : definition.getTargetPath();
             if(!Objects.equals(expected.getPath(),path)) throw new IOException("Storage pool path changed");
@@ -61,11 +62,10 @@ public class CloneVolumeAbsence {
             requireNoWriter(uuid);
             if (pool.getType()==Storage.StoragePoolType.RBD) {
                 new RbdVolumeAllocation().requireCloneVolumeAbsent(uuid,pool);
-            } else if (pool.getType()==Storage.StoragePoolType.SharedMountPoint) {
-                Path root=Paths.get(pool.getLocalPath()).toRealPath();
-                if (!Files.getFileStore(root).type().equalsIgnoreCase("gfs2")) throw new IOException("GFS2 mount is not confirmed");
+            } else if (pool.getType()==Storage.StoragePoolType.SharedMountPoint || pool.getType()==Storage.StoragePoolType.Filesystem) {
+                Path root=Gfs2VolumeAllocation.forFilePool(pool).root(pool);
                 requireNoFiles(root,uuid);
-            } else throw new IOException("Clone cleanup supports qualified RBD/GFS2 only");
+            } else throw new IOException("Clone cleanup requires a qualified RBD, GFS2 or Local pool");
             requireNoWriter(uuid);
         }
     }

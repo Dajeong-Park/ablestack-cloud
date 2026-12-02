@@ -1040,6 +1040,7 @@ import { vpnUserOwner, vpnUserVisibleColumns } from '@/utils/vpnUserPresentation
 import { canSwitchVpnUserProjects, readVpnUsers, vpnUserListLocation, vpnUserListQuery, vpnUserProject, vpnUserRoute, vpnUserSearchAuth, vpnUserSearchFields, vpnUserSearchQuery } from '@/utils/vpnUserSearch'
 import { canMutateEvents, isEventMutation } from '@/utils/eventActions'
 import { eventArchiveScope, eventDetailKey, eventListLocation, eventProjectScope, eventViewScope, isEventDetailRoute, isEventTimelineRoute } from '@/utils/eventTimeline'
+import { listVmStorageOperations, VM_STORAGE_OPERATIONS_API, wireEventOperations } from '@/utils/vmStorageOperations'
 import { eventCreatedSortQuery, eventSearchQuery } from '@/utils/eventSearch'
 import NetworkOperationPolicy from '@/components/view/NetworkOperationPolicy'
 import { storageUiRoute, storageDialogSize, storageDetailRouteKey } from '@/utils/storageUi'
@@ -3377,6 +3378,14 @@ export default {
           }
         }
         let responseItems = vnfPage ? vnfPage.rows : policyPage ? policyPage.rows : snapshotPage ? snapshotPage.rows : groupResult ? groupResult.rows : json[responseName][objectName]
+        if (this.isEventList && Array.isArray(responseItems) && VM_STORAGE_OPERATIONS_API in this.$store.getters.apis) {
+          const operations = await listVmStorageOperations({
+            eventIds: responseItems.map(event => event.id),
+            projectId: eventProjectScope(this.$route, this.$store.getters)
+          }).catch(() => [])
+          if (!readCurrentScope()) return
+          responseItems = wireEventOperations(responseItems, operations)
+        }
         if (requestApi === ldapConfigApi) {
           responseItems = await ldapDomainPaths(getAPI, responseItems || [], 'listDomains' in this.$store.getters.apis, this.$t('label.ldap.scope.global'))
           if (!readCurrentScope()) return

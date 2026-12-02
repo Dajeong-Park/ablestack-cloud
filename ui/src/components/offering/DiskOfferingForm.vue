@@ -67,7 +67,7 @@
         </a-form-item>
       </template>
       <template #volume>
-        <AllocationPolicyEditor ref="allocationEditor" :form="form" :api-params="apiParams" @change="Object.assign(form, $event)" />
+        <AllocationPolicyEditor ref="allocationEditor" allow-local :form="form" :api-params="apiParams" @change="Object.assign(form, $event)" />
         <fieldset class="offering-placement">
           <legend>{{ $t('label.offering.placement') }}</legend>
           <div class="offering-placement-grid">
@@ -81,8 +81,8 @@
                 <a-radio-button value="shared">
                   {{ $t(organized ? 'label.offering.storage.shared' : 'label.shared') }}
                 </a-radio-button>
-                <a-radio-button value="local" :disabled="form.allocationmode === 'explicit'">
-                  {{ $t('label.local') }}
+                <a-radio-button value="local">
+                  {{ $t(organized ? 'label.offering.storage.local' : 'label.local') }}
                 </a-radio-button>
               </a-radio-group>
             </a-form-item>
@@ -185,7 +185,7 @@
             <template #label>
               <tooltip-label :title="$t('label.encrypt')" :tooltip="apiParams.encrypt.description" />
             </template>
-            <a-switch :disabled="form.allocationmode === 'explicit'" v-model:checked="form.encryptdisk" />
+            <a-switch :disabled="form.allocationmode === 'explicit' && !form.encryptdisk" v-model:checked="form.encryptdisk" />
             <p v-if="organized && form.allocationmode === 'explicit'" class="offering-help">{{ $t('message.offering.encryption.unsupported') }}</p>
           </a-form-item>
           <a-form-item v-if="!form.shareable" name="kvdoenable" ref="kvdoenable">

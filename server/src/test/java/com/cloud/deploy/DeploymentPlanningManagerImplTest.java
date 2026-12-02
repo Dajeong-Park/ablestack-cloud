@@ -66,6 +66,7 @@ import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.storage.dao.VolumeDetailsDao;
 import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.user.Account;
 import com.cloud.user.AccountManager;
@@ -198,6 +199,9 @@ public class DeploymentPlanningManagerImplTest {
     VolumeDao volDao;
 
     @Inject
+    private VolumeDetailsDao verifiedVolumeDetails;
+
+    @Inject
     HostDao hostDao;
 
     @Inject
@@ -245,6 +249,7 @@ public class DeploymentPlanningManagerImplTest {
     @Before
     public void testSetUp() {
         closeable = MockitoAnnotations.openMocks(this);
+        Mockito.when(storageSelectionService.requiredPool(Mockito.any(), Mockito.any())).thenReturn(null);
 
         ComponentContext.initComponentsLifeCycle();
 
@@ -836,6 +841,58 @@ public class DeploymentPlanningManagerImplTest {
 
     }
 
+    @Test
+    public void readyRootOnRequiredFirstDeploymentPoolDoesNotNeedAnotherAllocation() {
+        VolumeVO root = new VolumeVO("ready-clone-root", dataCenterId, podId, 1L, 1L, instanceId, "folder", "ready-root",
+                Storage.ProvisioningType.THIN, 10L << 30, Volume.Type.ROOT);
+        root.setState(Volume.State.Ready);
+        root.setPoolId(11L);
+        PrimaryDataStore selectedPool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(selectedPool.getId()).thenReturn(11L);
+        Mockito.when(selectedPool.getDataCenterId()).thenReturn(dataCenterId);
+        Mockito.when(selectedPool.getPodId()).thenReturn(podId);
+        Mockito.when(selectedPool.getClusterId()).thenReturn(clusterId);
+        Mockito.when(_dataStoreManager.getPrimaryDataStore(11L)).thenReturn(selectedPool);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        Mockito.when(volDao.findUsableVolumesForInstance(instanceId)).thenReturn(List.of(root));
+        Mockito.when(volDao.findByInstanceAndType(instanceId, Volume.Type.ROOT)).thenReturn(List.of(root));
+        Mockito.when(storageSelectionService.requiredPool(Mockito.same(root), Mockito.any())).thenReturn(11L);
+        DataCenterDeployment plan = new DataCenterDeployment(dataCenterId, podId, clusterId, null, null, null);
+
+        var result = _dpm.findSuitablePoolsForVolumes(vmProfile, plan, new ExcludeList(), 10);
+
+        Assert.assertEquals(List.of(selectedPool), result.first().get(root));
+        Assert.assertEquals(List.of(root), result.second());
+    }
+
+    @Test
+    public void reusesVerifiedRootOnItsExistingPoolAfterStorageMovement() {
+        VolumeVO root = new VolumeVO("converted-root", dataCenterId, podId, 1L, 1L, instanceId, "folder", "converted-root",
+                Storage.ProvisioningType.THIN, 10L << 30, Volume.Type.ROOT);
+        root.setState(Volume.State.Ready);
+        root.setPoolId(11L);
+        root.setFormat(Storage.ImageFormat.RAW);
+        PrimaryDataStore pool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(pool.getId()).thenReturn(11L);
+        Mockito.when(pool.getDataCenterId()).thenReturn(dataCenterId);
+        Mockito.when(pool.getPodId()).thenReturn(podId);
+        Mockito.when(pool.getClusterId()).thenReturn(clusterId);
+        Mockito.when(_dataStoreManager.getPrimaryDataStore(11L)).thenReturn(pool);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        Mockito.when(volDao.findUsableVolumesForInstance(instanceId)).thenReturn(List.of(root));
+        Mockito.when(volDao.findByInstanceAndType(instanceId, Volume.Type.ROOT)).thenReturn(List.of(root));
+        var intent = com.cloud.storage.VolumeAllocationPolicy.request("off", "raw", null);
+        Mockito.when(verifiedVolumeDetails.listDetailsKeyPairs(root.getId())).thenReturn(
+                com.cloud.storage.VolumeAllocationPolicy.evidence(intent, "RBD", "copy", "rbd-thin", 4096L,
+                        java.time.Instant.now(), "rbd-du-exact-image-used-size"));
+        DataCenterDeployment plan = new DataCenterDeployment(dataCenterId, podId, clusterId, null, null, null);
+
+        var result = _dpm.findSuitablePoolsForVolumes(vmProfile, plan, new ExcludeList(), 10);
+
+        Assert.assertEquals(List.of(pool), result.first().get(root));
+        Assert.assertEquals(List.of(root), result.second());
+    }
+
     // This is so ugly but everything is so intertwined...
     private DeploymentClusterPlanner setupMocksForPlanDeploymentHostTests(HostVO host, VolumeVO vol1) {
         long diskOfferingId = 345L;
@@ -1061,6 +1118,11 @@ public class DeploymentPlanningManagerImplTest {
         @Bean
         public VolumeDao volumeDao() {
             return Mockito.mock(VolumeDao.class);
+        }
+
+        @Bean
+        public VolumeDetailsDao volumeDetailsDao() {
+            return Mockito.mock(VolumeDetailsDao.class);
         }
 
         @Bean

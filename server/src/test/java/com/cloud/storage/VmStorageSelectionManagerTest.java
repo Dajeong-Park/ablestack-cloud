@@ -144,6 +144,30 @@ public class VmStorageSelectionManagerTest {
         List<DeploymentStoragePoolResponse> isoRoot = selection.listPools(cmd);
         assertEquals(1, isoRoot.size());
         assertNull(ReflectionTestUtils.getField(isoRoot.get(0), "requiredBytes"));
+
+        org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao offeringDetails =
+                mock(org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao.class);
+        ReflectionTestUtils.setField(selection, "offeringDetailsDao", offeringDetails);
+        ReflectionTestUtils.setField(selection, "allocationService", mock(VolumeAllocationService.class));
+        ReflectionTestUtils.setField(selection, "hostDao", mock(com.cloud.host.dao.HostDao.class));
+        when(offering.getId()).thenReturn(3L);
+        when(offering.isUseLocalStorage()).thenReturn(true);
+        when(offeringDetails.listDetailsKeyPairs(3L)).thenReturn(Map.of(
+                VolumeAllocationPolicy.VERSION, "1",
+                VolumeAllocationPolicy.POLICY, "off",
+                VolumeAllocationPolicy.FORMAT, "raw"));
+        when(pool.getPoolType()).thenReturn(StoragePoolType.Filesystem);
+        when(pool.getScope()).thenReturn(ScopeType.HOST);
+        when(pool.getCapacityBytes()).thenReturn(20L * 1024 * 1024 * 1024);
+        when(pool.getUsedBytes()).thenReturn(15L * 1024 * 1024 * 1024);
+        when(template.getFormat()).thenReturn(ImageFormat.QCOW2);
+        when(cmd.getSize()).thenReturn(10L);
+        DeploymentStoragePoolResponse localRoot = selection.listPools(cmd).get(0);
+        assertEquals(false, ReflectionTestUtils.getField(localRoot, "suitable"));
+        assertEquals("physical", ReflectionTestUtils.getField(localRoot, "unsuitableReason"));
+
+        when(cmd.isRootDisk()).thenReturn(false);
+        assertEquals(true, ReflectionTestUtils.getField(selection.listPools(cmd).get(0), "suitable"));
     }
 
     @Test public void automaticDeploymentNeedsNoAdministratorOverride() {

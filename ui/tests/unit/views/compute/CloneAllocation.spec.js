@@ -56,6 +56,28 @@ test('GFS2 RAW requires Stopped while legacy QCOW2 remains available', () => {
   expect(context('SharedMountPoint', 'Stopped').cloneBlocked).toBe(false)
   expect(context('SharedMountPoint', 'Running', [{ allocation: { policyorigin: 'legacy', actualformat: 'qcow2' } }]).cloneBlocked).toBe(false)
 })
+test('stopped clone placement blocks until verified and preserves mappings in its batch request', async () => {
+  getAPI.mockResolvedValue({ clonevirtualmachineresponse: { jobid: 'cross-pool' } })
+  const vm = context('Filesystem', 'Stopped', [volume('metadata', 'qcow2')])
+  vm.placementEnabled = true
+  vm.handleSubmit()
+  expect(getAPI).not.toHaveBeenCalled()
+
+  const placement = {
+    targethostid: 'destination-host',
+    clonetype: 'full',
+    'cloneto[0].volume': 'root',
+    'cloneto[0].pool': 'first-pool',
+    'cloneto[1].volume': 'data',
+    'cloneto[1].pool': 'second-pool'
+  }
+  vm.updatePlacement({ params: placement, mappings: [] })
+  vm.handleSubmit()
+  await flushPromises()
+  expect(getAPI.mock.calls[0][1]).toMatchObject(placement)
+  expect(vm.batchRequest.params).toMatchObject(placement)
+})
+
 test('pending lookup blocks submission and retry preserves entered name', async () => {
   const vm = context()
   getAPI.mockRejectedValueOnce(new Error('lookup failed')).mockResolvedValueOnce({ listvolumesresponse: { volume: [volume()] } })
