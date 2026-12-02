@@ -122,7 +122,7 @@
       </a-radio>
     </a-radio-group>
 
-    <div v-if="migrateWithStorage && migrateMode == 1">
+    <div v-if="migrateWithStorage && migrateMode === 1" :key="selectedHost.id">
       <storage-pool-select-view
         ref="storagePoolSelection"
         :autoAssignAllowed="false"
@@ -130,8 +130,8 @@
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
-      ref="volumeToPoolSelect"
       v-if="migrateWithStorage && migrateMode !== 1"
+      :key="selectedHost.id"
       class="top-spaced"
       :resource="resource"
       :clusterId="selectedHost.id ? selectedHost.clusterid : null"
@@ -334,7 +334,6 @@ export default {
       this.selectedHost = host
       this.selectedVolumeForStoragePoolSelection = {}
       this.volumeToPoolSelection = []
-      this.$refs.volumeToPoolSelect?.resetSelection()
     },
     handleMigrateModeChange () {
       this.volumeToPoolSelection = []

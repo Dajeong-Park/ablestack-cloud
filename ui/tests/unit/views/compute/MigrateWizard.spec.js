@@ -113,6 +113,8 @@ describe('Views > compute > MigrateWizard.vue', () => {
       })
     }
 
+    wrapper.vm.hostLookupError = ''
+    wrapper.vm.volumeLookupError = ''
     if (i18n.global.locale !== 'en') i18n.global.locale = 'en'
   })
 
@@ -149,6 +151,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'GET',
+          preserveOnFailure: true,
           params: {
             command: 'findHostsForMigration',
             virtualmachineid: undefined,
@@ -171,6 +174,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'GET',
+          preserveOnFailure: true,
           params: {
             command: 'findHostsForMigration',
             virtualmachineid: null,
@@ -193,6 +197,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'GET',
+          preserveOnFailure: true,
           params: {
             command: 'findHostsForMigration',
             virtualmachineid: 'test-id-value',
@@ -216,6 +221,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'GET',
+          preserveOnFailure: true,
           params: {
             command: 'findHostsForMigration',
             virtualmachineid: 'test-id-value',
@@ -243,6 +249,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'GET',
+          preserveOnFailure: true,
           params: {
             command: 'findHostsForMigration',
             virtualmachineid: 'test-id-value',
@@ -296,7 +303,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         done()
       })
 
-      it('check $notifyError should be called when api is called with throw error', async (done) => {
+      it('shows an inline host lookup error and keeps the dialog open', async (done) => {
         const mockError = 'Error: throw error message'
 
         await mockAxios.mockRejectedValue(mockError)
@@ -304,8 +311,8 @@ describe('Views > compute > MigrateWizard.vue', () => {
         await wrapper.vm.fetchHostsForMigration()
         await flushPromises()
 
-        expect(mocks.$notifyError).toHaveBeenCalled()
-        expect(mocks.$notifyError).toHaveBeenLastCalledWith(mockError)
+        expect(wrapper.vm.hostLookupError).toBe(mockError.message)
+        expect(wrapper.emitted('close-action')).toBeUndefined()
         done()
       })
     })
@@ -346,6 +353,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'POST',
+          preserveOnFailure: true,
           data: common.createDataParams({
             command: 'migrateVirtualMachineWithVolume',
             response: 'json',
@@ -391,6 +399,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'POST',
+          preserveOnFailure: true,
           data: common.createDataParams({
             command: 'migrateVirtualMachine',
             response: 'json',
@@ -436,6 +445,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         expect(mockAxios).toHaveBeenLastCalledWith({
           url: '/',
           method: 'POST',
+          preserveOnFailure: true,
           data: common.createDataParams({
             command: 'migrateSystemVm',
             response: 'json',
