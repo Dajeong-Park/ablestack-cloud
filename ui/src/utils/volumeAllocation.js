@@ -77,6 +77,18 @@ export function allocationDetailFields (resource, t, bytes, { volume = false, in
   ]
   return Object.fromEntries(fields.map(([key, value, help]) => ['allocation.' + key, { label: 'label.allocation.' + key, value, help }]))
 }
+export function rbdFormatTarget (volume, sourceType, targetType) {
+  const intent = allocationIntent(volume)
+  if (volume?.allocation?.evidence !== 'verified' || !intent || intent.format !== volume.allocation.actualformat) return null
+  const isFile = type => ['Filesystem', 'SharedMountPoint'].includes(type)
+  if (isFile(sourceType) && targetType === 'RBD' && intent.format === 'qcow2' && intent.policy === 'metadata') {
+    return { format: 'raw', policy: 'off' }
+  }
+  if (sourceType === 'RBD' && isFile(targetType) && intent.format === 'raw' && intent.policy === 'off') {
+    return { format: 'qcow2', policy: 'metadata' }
+  }
+  return null
+}
 export function allocationOfferingReason (volume, offering) {
   if (!offering) return 'message.allocation.select'
   const a = allocationIntent(volume); const b = allocationIntent(offering)

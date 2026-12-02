@@ -209,8 +209,12 @@ public class VmCloneBatchManager implements PluggableService {
         Map<String, CloneVMCmd.DiskTarget> targets = cmd.getDiskTargets();
         if (cmd.getTargetHostId() != null || !targets.isEmpty()) {
             inputs.append("/placement/").append(cmd.getTargetHostId());
-            targets.forEach((volume, target) -> inputs.append('/').append(volume)
-                    .append('/').append(target.getPoolUuid()).append('/').append(target.getOfferingUuid()));
+            targets.forEach((volume, target) -> {
+                inputs.append('/').append(volume).append('/').append(target.getPoolUuid()).append('/').append(target.getOfferingUuid());
+                if (target.isConvertFormat()) {
+                    inputs.append("/convert");
+                }
+            });
         }
         return DigestUtils.sha256Hex(inputs.toString());
     }

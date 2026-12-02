@@ -103,7 +103,7 @@ public class CloneVMCmd extends BaseAsyncCreateCmd implements UserCmd {
     private Long targetHostId;
 
     @Parameter(name = "cloneto", type = CommandType.MAP,
-            description = "Each source disk must have a target. Use cloneto[i].volume=<uuid>, cloneto[i].pool=<uuid> and optional cloneto[i].diskofferingid=<uuid>.")
+            description = "Each source disk must have a target. Use cloneto[i].volume=<uuid>, cloneto[i].pool=<uuid> and optional cloneto[i].diskofferingid=<uuid>. Set cloneto[i].convertformat=true with an explicit offering to request a supported format conversion.")
     private Map<Integer, Map<String, String>> cloneTo;
 
     private transient List<Integer> cloneIndices;
@@ -118,14 +118,17 @@ public class CloneVMCmd extends BaseAsyncCreateCmd implements UserCmd {
     public static final class DiskTarget {
         private final String poolUuid;
         private final String offeringUuid;
+        private final boolean convertFormat;
 
-        private DiskTarget(String poolUuid, String offeringUuid) {
+        private DiskTarget(String poolUuid, String offeringUuid, boolean convertFormat) {
             this.poolUuid = poolUuid;
             this.offeringUuid = offeringUuid;
+            this.convertFormat = convertFormat;
         }
 
         public String getPoolUuid() { return poolUuid; }
         public String getOfferingUuid() { return offeringUuid; }
+        public boolean isConvertFormat() { return convertFormat; }
     }
 
     public Long getTargetHostId() {
@@ -138,13 +141,19 @@ public class CloneVMCmd extends BaseAsyncCreateCmd implements UserCmd {
         }
         Map<String, DiskTarget> result = new TreeMap<>();
         for (Map<String, String> entry : cloneTo.values()) {
-            if (entry == null || !List.of("volume", "pool", "diskofferingid").containsAll(entry.keySet())) {
-                throw new InvalidParameterValueException("Each cloneto entry must specify a volume, pool and optional diskofferingid");
+            if (entry == null || !List.of("volume", "pool", "diskofferingid", "convertformat").containsAll(entry.keySet())) {
+                throw new InvalidParameterValueException("Each cloneto entry must specify a volume, pool and optional diskofferingid and convertformat");
             }
             String volume = clonePlacementUuid(entry.get("volume"), "volume");
             String pool = clonePlacementUuid(entry.get("pool"), "pool");
             String offering = entry.containsKey("diskofferingid") ? clonePlacementUuid(entry.get("diskofferingid"), "diskofferingid") : null;
-            if (result.putIfAbsent(volume, new DiskTarget(pool, offering)) != null) {
+            String conversion = entry.get("convertformat");
+            boolean convertFormat = "true".equalsIgnoreCase(conversion);
+            if ((entry.containsKey("convertformat") && !convertFormat && !"false".equalsIgnoreCase(conversion)) ||
+                    (convertFormat && offering == null)) {
+                throw new InvalidParameterValueException("A format conversion requires convertformat=true and explicit diskofferingid");
+            }
+            if (result.putIfAbsent(volume, new DiskTarget(pool, offering, convertFormat)) != null) {
                 throw new InvalidParameterValueException("Each source volume can be specified only once in cloneto");
             }
         }

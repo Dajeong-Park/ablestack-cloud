@@ -75,7 +75,7 @@ class="placement-selector"
 </template>
 <script>
 import { getAPI } from '@/api'
-import { allocationIntent, offeringAllocationPolicies, readAllocationList } from '@/utils/volumeAllocation'
+import { allocationIntent, offeringAllocationPolicies, rbdFormatTarget, readAllocationList } from '@/utils/volumeAllocation'
 
 export default {
   name: 'VmClonePlacement',
@@ -98,8 +98,7 @@ export default {
     },
     hostOptions () { return this.hosts.map(host => ({ value: host.id, label: host.name })) },
     showRbdScope () {
-      return this.resource.state === 'Stopped' &&
-        (this.pools.some(pool => pool.type === 'RBD') || Object.values(this.sourcePools).includes('RBD'))
+      return this.pools.some(pool => pool.type === 'RBD') || Object.values(this.sourcePools).includes('RBD')
     },
     capacityExceeded () {
       return this.pools.some(pool => {
@@ -112,7 +111,13 @@ export default {
     selection () {
       const mappings = this.volumes.flatMap(volume => {
         const row = this.targets[volume.id]
-        return row?.pool ? [{ volume: volume.id, pool: row.pool.id, poolName: row.pool.name }] : []
+        return row?.pool ? [{
+          volume: volume.id,
+          pool: row.pool.id,
+          poolName: row.pool.name,
+          targetOffering: row.offering,
+          convertsFormat: this.convertsFormat(volume, row.offering)
+        }] : []
       })
       if (!this.hostId || !this.volumes.length || this.loading || this.lookupError || this.capacityExceeded ||
           !this.volumes.every(volume => this.targets[volume.id]?.verified)) {
@@ -125,6 +130,7 @@ export default {
         params[prefix + 'volume'] = volume.id
         params[prefix + 'pool'] = row.pool.id
         params[prefix + 'diskofferingid'] = row.offering.id
+        if (this.convertsFormat(volume, row.offering)) params[prefix + 'convertformat'] = true
       })
       return { params, mappings }
     }
@@ -171,7 +177,7 @@ export default {
           { zoneid: this.resource.zoneid, hostid: hostId, status: 'Up' }, current)
         if (!current()) return
         this.pools = pools.filter(pool => !pool.managed && (pool.type === 'SharedMountPoint' ||
-          (pool.type === 'Filesystem' && pool.scope === 'HOST') || (pool.type === 'RBD' && this.resource.state === 'Stopped')))
+          (pool.type === 'Filesystem' && pool.scope === 'HOST') || pool.type === 'RBD'))
         if (!this.pools.length) this.lookupError = this.$t('message.clone.placement.no.pools')
       } catch (error) {
         if (current()) this.lookupError = this.$t('message.clone.placement.lookup')
@@ -183,14 +189,20 @@ export default {
       if (this.hostId) this.selectHost(this.hostId)
       else this.fetchChoices()
     },
+    sourcePoolType (volume) { return this.sourcePools[volume.storageid] || this.resource.pooltype },
+    convertsFormat (volume, offering) {
+      const target = allocationIntent(offering)
+      return !!target && target.format !== volume.allocation?.actualformat
+    },
     poolOptions (volume) {
-      const sourceRbd = (this.sourcePools[volume.storageid] || this.resource.pooltype) === 'RBD'
-      const legacyRbdThin = sourceRbd && volume.allocation?.policyorigin === 'legacy' &&
+      const sourceType = this.sourcePoolType(volume)
+      const legacyRbdThin = sourceType === 'RBD' && volume.allocation?.policyorigin === 'legacy' &&
         volume.allocation?.requestedpolicy?.toLowerCase() === 'thin'
-      const rbdEligible = volume.allocation?.actualformat === 'raw' &&
+      const sameRbdFormat = this.resource.state === 'Stopped' && volume.allocation?.actualformat === 'raw' &&
         (allocationIntent(volume)?.policy === 'off' || legacyRbdThin)
       return this.pools
-        .filter(pool => (pool.type !== 'RBD' && !sourceRbd) || rbdEligible)
+        .filter(pool => (pool.type !== 'RBD' && sourceType !== 'RBD') || sameRbdFormat ||
+          !!rbdFormatTarget(volume, sourceType, pool.type))
         .map(pool => ({ value: pool.id, label: pool.name }))
     },
     selectPool (volume, poolId) {
@@ -205,15 +217,22 @@ export default {
       const local = pool.type === 'Filesystem'
       const format = volume.allocation?.actualformat
       const sourceIntent = allocationIntent(volume)
-      const usesRbd = pool.type === 'RBD' || (this.sourcePools[volume.storageid] || this.resource.pooltype) === 'RBD'
+      const sourceType = this.sourcePoolType(volume)
+      const usesRbd = pool.type === 'RBD' || sourceType === 'RBD'
+      const conversion = rbdFormatTarget(volume, sourceType, pool.type)
       return this.offerings.filter(offering => {
         const intent = allocationIntent(offering)
+        if (!intent || offering.encrypt || (offering.storagetype === 'local') !== local) return false
         const size = Number(offering.disksize || 0)
-        return intent?.format === format && (!sourceIntent || sourceIntent.policy === intent.policy) &&
-          (!usesRbd || intent.policy === 'off') &&
-          offeringAllocationPolicies(format, local).includes(intent.policy) && !offering.encrypt &&
-          (offering.storagetype === 'local') === local && (!size || size * 1024 ** 3 === Number(volume.size))
-      }).map(offering => ({ value: offering.id, label: offering.name + ' · ' + allocationIntent(offering).policy }))
+        if (size && size * 1024 ** 3 !== Number(volume.size)) return false
+        if (conversion && conversion.format === intent.format && conversion.policy === intent.policy &&
+            !offering.shareable && !offering.kvdoenable) return true
+        return intent.format === format && (!sourceIntent || sourceIntent.policy === intent.policy) &&
+          (!usesRbd || intent.policy === 'off') && offeringAllocationPolicies(format, local).includes(intent.policy)
+      }).map(offering => {
+        const { policy, format } = allocationIntent(offering)
+        return { value: offering.id, label: offering.name + ' · ' + format.toUpperCase() + ' · ' + policy }
+      })
     },
     async selectOffering (volume, offeringId) {
       const pool = this.targets[volume.id].pool

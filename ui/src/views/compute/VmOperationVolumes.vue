@@ -31,6 +31,10 @@ under the License.
           <div v-if="record.allocation?.actualformat && record.allocation.actualformat !== 'unknown'" class="volume-detail">
             {{ $t('label.allocation.actual.format') }} · {{ record.allocation.actualformat.toUpperCase() }}
           </div>
+          <div v-if="mappingFor(record)?.convertsFormat" class="volume-detail">
+            {{ $t('label.vm.storage.operation.target.allocation') }} · {{ allocationLabel(mappingFor(record).targetOffering, $t) }}
+            <div>{{ mappingFor(record).targetOffering.name }}</div>
+          </div>
         </template>
         <template v-else-if="column.key === 'source'">{{ record.storage || record.storageid || '—' }}</template>
         <template v-else-if="column.key === 'destination'">
@@ -71,8 +75,9 @@ export default {
   },
   methods: {
     allocationLabel,
+    mappingFor (volume) { return this.mappings.find(item => item.volume === volume.id) },
     destination (volume) {
-      const mapping = this.mappings.find(item => item.volume === volume.id)
+      const mapping = this.mappingFor(volume)
       const pool = this.pool || (mapping && { id: mapping.pool, name: mapping.poolName })
       if (!pool?.id || pool.id === -1) return this.$t(this.unresolvedTarget)
       if (pool.id === volume.storageid) return this.$t('label.vm.storage.operation.keep')

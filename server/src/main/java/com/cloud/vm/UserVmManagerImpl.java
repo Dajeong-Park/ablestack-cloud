@@ -12249,7 +12249,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             StoragePoolVO sourcePool = source.getPoolId() == null ? null : _storagePoolDao.findById(source.getPoolId());
             StoragePoolVO pool = _storagePoolDao.findByUuid(target.getPoolUuid());
             requireCloneCopyPool(sourcePool, sourceHost, vm.getState() == State.Stopped);
-            requireCloneCopyPool(pool, targetHost, vm.getState() == State.Stopped);
+            requireCloneCopyPool(pool, targetHost, vm.getState() == State.Stopped || target.isConvertFormat());
             if (source.getState() != Volume.State.Ready || StringUtils.isBlank(source.getPath()) || source.getSize() == null || source.getSize() <= 0 ||
                     source.getPassphraseId() != null || source.getKmsKeyId() != null ||
                     (source.getFormat() != ImageFormat.RAW && source.getFormat() != ImageFormat.QCOW2)) {
@@ -12264,12 +12264,21 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             _accountMgr.checkAccess(owner, offering, zone);
             Map<String, String> intent = VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(offering.getId()));
-            Map<String, String> sourceIntent = VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(source.getId()));
-            if (!source.getFormat().toString().equalsIgnoreCase(intent.get(VolumeAllocationPolicy.FORMAT)) ||
-                    (!sourceIntent.isEmpty() && !sourceIntent.equals(intent))) {
-                throw new InvalidParameterValueException("CLONE_TARGET_ALLOCATION_MISMATCH: select an explicit offering with the source format and allocation policy");
+            Map<String, String> sourceDetails = volumeDetailsDao.listDetailsKeyPairs(source.getId());
+            Map<String, String> sourceIntent = VolumeAllocationLifecycle.intent(sourceDetails);
+            if (target.isConvertFormat()) {
+                requireRbdConversionSource(vm.getId(), source, sourcePool, pool, sourceDetails, intent);
+                if (offering.getShareable() || offering.getKvdoEnable()) {
+                    throw new InvalidParameterValueException("RBD_CONVERSION_TARGET_OFFERING_UNSUPPORTED");
+                }
+                requireRbdCopyAgents(sourceHost, sourcePool, targetHost, pool, verifiedRbdEndpoints);
+            } else {
+                if (!source.getFormat().toString().equalsIgnoreCase(intent.get(VolumeAllocationPolicy.FORMAT)) ||
+                        (!sourceIntent.isEmpty() && !sourceIntent.equals(intent))) {
+                    throw new InvalidParameterValueException("CLONE_TARGET_ALLOCATION_MISMATCH: select an explicit offering with the source format and allocation policy");
+                }
+                requireRbdClonePair(source, sourcePool, sourceHost, sourceIntent, pool, targetHost, intent, verifiedRbdEndpoints);
             }
-            requireRbdClonePair(source, sourcePool, sourceHost, sourceIntent, pool, targetHost, intent, verifiedRbdEndpoints);
             long requestedBytes = Math.multiplyExact(source.getSize(), cmd.getCloneIndices().size());
             long totalBytes = capacityByPool.merge(pool.getId(), requestedBytes, Math::addExact);
             if (totalBytes > pool.getCapacityBytes() - pool.getUsedBytes()) {
@@ -12352,10 +12361,31 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 !"off".equals(targetIntent.get(VolumeAllocationPolicy.POLICY)) || source.getEncryptFormat() != null) {
             throw new InvalidParameterValueException("CLONE_RBD_ALLOCATION_UNSUPPORTED: the RBD copy requires unencrypted RAW with allocation off");
         }
+        requireRbdCopyAgents(sourceHost, sourcePool, targetHost, targetPool, verifiedRbdEndpoints);
+    }
+
+    private void requireRbdCopyAgents(HostVO sourceHost, StoragePool sourcePool, HostVO targetHost, StoragePool targetPool,
+            Set<String> verifiedRbdEndpoints) {
         if (!verifyRbdLiveCapability(sourceHost.getId(), sourcePool, verifiedRbdEndpoints) ||
                 !verifyRbdLiveCapability(targetHost.getId(), targetPool, verifiedRbdEndpoints)) {
             throw new InvalidParameterValueException("CLONE_RBD_COPY_CAPABILITY_UNVERIFIED: verify both hosts and their access to the selected pools");
         }
+    }
+
+    private void requireRbdConversionSource(long vmId, VolumeVO source, StoragePool sourcePool, StoragePool targetPool,
+            Map<String, String> details, Map<String, String> targetIntent) {
+        if (!VolumeAllocationLifecycle.supportsRbdFormatConversion(details, targetIntent, sourcePool, targetPool,
+                source.getFormat(), source.getEncryptFormat()) || source.getPassphraseId() != null || source.getKmsKeyId() != null) {
+            throw new InvalidParameterValueException("RBD_CONVERSION_ALLOCATION_UNSUPPORTED: select verified QCOW2 metadata and Glue Block RAW off");
+        }
+        DiskOfferingVO sourceOffering = _diskOfferingDao.findById(source.getDiskOfferingId());
+        if (sourceOffering == null || sourceOffering.getShareable() || sourceOffering.getKvdoEnable() ||
+                CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(source.getId())) ||
+                CollectionUtils.isNotEmpty(_vmSnapshotDao.findByVm(vmId))) {
+            throw new InvalidParameterValueException("RBD_CONVERSION_SOURCE_UNSUPPORTED: snapshots, shared disks and KVDO are unsupported");
+        }
+        DrVmOperationGuard.check(vmId, Operation.MIGRATE);
+        ablestackBackupOperationGuard.checkLiveMigration(vmId);
     }
 
     private DataStore requireCloneStagingStore(long zoneId) {
@@ -12463,6 +12493,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     uuid, Collections.emptyMap(), source.getVolumeType(), source.getDeviceId());
             disk.setProvisioningType(plan.offering.getProvisioningType());
             disk.setPoolId(plan.targetPool.getId());
+            disk.setFormat(ImageFormat.valueOf(plan.intent.get(VolumeAllocationPolicy.FORMAT).toUpperCase(Locale.ROOT)));
             disk.setPodId(plan.targetPool.getPodId());
             disk.setPath(uuid);
             if (!_volsDao.update(disk.getId(), disk)) {
@@ -12517,12 +12548,21 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             StoragePoolVO sourcePool = _storagePoolDao.findById(source.getPoolId());
             StoragePoolVO targetPool = _storagePoolDao.findById(target.getPoolId());
+            boolean convertFormat = target.getFormat() != source.getFormat();
             requireCloneCopyPool(sourcePool, sourceHost, !work.isRunningSource());
-            requireCloneCopyPool(targetPool, targetHost, !work.isRunningSource());
-            if (sourcePool.getPoolType() == StoragePoolType.RBD || targetPool.getPoolType() == StoragePoolType.RBD) {
-                requireRbdClonePair(source, sourcePool, sourceHost,
-                        VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(source.getId())), targetPool, targetHost,
-                        VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(target.getId())), verifiedRbdEndpoints);
+            requireCloneCopyPool(targetPool, targetHost, !work.isRunningSource() || convertFormat);
+            if (VolumeAllocationLifecycle.usesRbd(sourcePool, targetPool)) {
+                Map<String, String> sourceDetails = volumeDetailsDao.listDetailsKeyPairs(source.getId());
+                Map<String, String> targetIntent = VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(target.getId()));
+                if (convertFormat) {
+                    requireRbdConversionSource(vm.getId(), source, sourcePool, targetPool, sourceDetails, targetIntent);
+                    requireRbdCopyAgents(sourceHost, sourcePool, targetHost, targetPool, verifiedRbdEndpoints);
+                } else {
+                    requireRbdClonePair(source, sourcePool, sourceHost, VolumeAllocationLifecycle.intent(sourceDetails),
+                            targetPool, targetHost, targetIntent, verifiedRbdEndpoints);
+                }
+            } else if (convertFormat) {
+                throw new CloudRuntimeException("CLONE_SOURCE_OR_TARGET_CHANGED: unexpected format conversion");
             }
             copyCloneDiskThroughImageStore(sourceHost, targetHost, source, spec.getSourceVolumePath(), target, stagingStore);
         }

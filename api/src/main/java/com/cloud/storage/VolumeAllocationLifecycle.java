@@ -79,6 +79,27 @@ public final class VolumeAllocationLifecycle {
                 "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
     }
 
+    /** Only the verified QCOW2 metadata and Glue Block RAW off contracts can explicitly convert. */
+    public static boolean supportsRbdFormatConversion(Map<String, String> sourceDetails, Map<String, String> targetIntent,
+            StoragePool source, StoragePool target, Storage.ImageFormat actualFormat, String encryption) {
+        if (!isRbdLiveMigrationEndpoint(source) || !isRbdLiveMigrationEndpoint(target) ||
+                isRbdLiveMigrationPool(source) == isRbdLiveMigrationPool(target) || actualFormat == null ||
+                (encryption != null && !encryption.isBlank())) {
+            return false;
+        }
+        boolean fromRbd = isRbdLiveMigrationPool(source);
+        String sourceFormat = fromRbd ? "raw" : "qcow2";
+        String targetFormat = fromRbd ? "qcow2" : "raw";
+        Map<String, String> sourceIntent = intent(sourceDetails);
+        return actualFormat.name().equalsIgnoreCase(sourceFormat) &&
+                sourceFormat.equals(sourceIntent.get(VolumeAllocationPolicy.FORMAT)) &&
+                (fromRbd ? "off" : "metadata").equals(sourceIntent.get(VolumeAllocationPolicy.POLICY)) &&
+                targetFormat.equals(targetIntent.get(VolumeAllocationPolicy.FORMAT)) &&
+                (fromRbd ? "metadata" : "off").equals(targetIntent.get(VolumeAllocationPolicy.POLICY)) &&
+                VolumeAllocationPolicy.executionBackend(source.getPoolType()).equals(sourceDetails.get(VolumeAllocationPolicy.BACKEND)) &&
+                "verified".equals(VolumeAllocationPolicy.describe(sourceDetails, null, sourceFormat).get("evidence"));
+    }
+
     private static boolean isRbdLiveMigrationEndpoint(StoragePool pool) {
         return pool != null && !pool.isManaged() && (isRbdLiveMigrationPool(pool) ||
                 (pool.isLocal() && pool.getPoolType() == Storage.StoragePoolType.Filesystem) ||

@@ -97,6 +97,27 @@ public class VolumeAllocationLifecycleTest {
         when(rbd.getPath()).thenReturn("qa-pool/nondefault-namespace");
         assertFalse(VolumeAllocationLifecycle.supportsRbdLiveMigration(verified("RBD", "off", "raw"), rbd, file, Storage.ImageFormat.RAW, null));
     }
+    @Test
+    public void rbdFormatConversionRequiresEvidenceAndExplicitDestinationPolicyInBothDirections() {
+        StoragePool file = mock(StoragePool.class);
+        StoragePool rbd = mock(StoragePool.class);
+        when(file.getPoolType()).thenReturn(Storage.StoragePoolType.SharedMountPoint);
+        when(rbd.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        when(rbd.getStorageProviderName()).thenReturn("ABLESTACK");
+        when(rbd.getPath()).thenReturn("qa-pool");
+        when(rbd.getKrbdPath()).thenReturn("/dev/rbd");
+
+        Map<String, String> qcow = verified("GFS2", "metadata", "qcow2");
+        Map<String, String> raw = verified("RBD", "off", "raw");
+        assertTrue(VolumeAllocationLifecycle.supportsRbdFormatConversion(qcow, intent("off", "raw"), file, rbd, Storage.ImageFormat.QCOW2, null));
+        assertTrue(VolumeAllocationLifecycle.supportsRbdFormatConversion(raw, intent("metadata", "qcow2"), rbd, file, Storage.ImageFormat.RAW, null));
+        assertFalse(VolumeAllocationLifecycle.supportsRbdFormatConversion(qcow, intent("full", "raw"), file, rbd, Storage.ImageFormat.QCOW2, null));
+        assertFalse(VolumeAllocationLifecycle.supportsRbdFormatConversion(verified("RBD", "full", "raw"),
+                intent("metadata", "qcow2"), rbd, file, Storage.ImageFormat.RAW, null));
+        assertFalse(VolumeAllocationLifecycle.supportsRbdFormatConversion(raw, intent("metadata", "qcow2"), rbd, file, Storage.ImageFormat.RAW, "luks"));
+        assertFalse(VolumeAllocationLifecycle.supportsRbdFormatConversion(intent("metadata", "qcow2"),
+                intent("off", "raw"), file, rbd, Storage.ImageFormat.QCOW2, null));
+    }
     @Test public void legacyToExplicitCannotInventEvidence() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(Map.of(), intent("full", "raw"), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }
     @Test public void policyChangeCannotMasqueradeAsMetadata() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(intent("falloc", "raw"), intent("full", "raw"), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }
     @Test public void imageFormatChangeCannotMasqueradeAsMetadata() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(intent("full", "qcow2"), intent("full", "raw"), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }
