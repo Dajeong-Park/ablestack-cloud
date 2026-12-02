@@ -31,6 +31,7 @@ public class ReconcileMigrateAnswer extends ReconcileAnswer {
     VirtualMachine.State vmState;
     List<String> vmDisks;
     private List<RuntimeDisk> runtimeDisks;
+    private boolean migrationFailedOnSource;
 
     public ReconcileMigrateAnswer() {
     }
@@ -88,6 +89,14 @@ public class ReconcileMigrateAnswer extends ReconcileAnswer {
 
     public boolean confirmsInactiveDomain() {
         return vmState == VirtualMachine.State.Stopped && runtimeDisks != null && runtimeDisks.isEmpty();
+    }
+
+    public boolean confirmsFailedSourceTransfer() {
+        return migrationFailedOnSource;
+    }
+
+    public void setMigrationFailedOnSource(boolean failed) {
+        migrationFailedOnSource = failed;
     }
 
     public static class RuntimeDisk {

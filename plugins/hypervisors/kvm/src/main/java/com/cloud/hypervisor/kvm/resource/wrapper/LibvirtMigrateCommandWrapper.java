@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -128,6 +129,8 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         String xmlDesc = null;
         List<Ternary<String, Boolean, String>> vmsnapshots = null;
         MigrationCancelHook cancelHook = null;
+        Future<Domain> migrateThread = null;
+        Path storageTransfer = null;
 
         try {
             final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
@@ -141,6 +144,12 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             to = command.getVirtualMachine();
 
             dm = conn.domainLookupByName(vmName);
+            if (command.getStorageTransferId() != null) {
+                if (!to.getUuid().equals(dm.getUUIDString())) {
+                    throw new IOException("Live storage migration domain identity changed");
+                }
+                storageTransfer = LiveStorageTransferRecord.begin(to.getUuid(), command.getStorageTransferId());
+            }
             /*
                 We replace the VNC graphics listen address with the VNC address configured for
                 the target host. This is typically the private IP address of the destination
@@ -253,7 +262,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             final Callable<Domain> worker = new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
                     migrateStorage, migrateNonSharedInc,
                     command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
-            final Future<Domain> migrateThread = executor.submit(worker);
+            migrateThread = executor.submit(worker);
             executor.shutdown();
             long sleeptime = 0;
             final int migrateDowntime = libvirtComputingResource.getMigrateDowntime();
@@ -401,6 +410,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 }
             } catch (final LibvirtException e) {
                 logger.trace("Ignoring libvirt error.", e);
+            }
+        }
+
+        if (storageTransfer != null && (migrateThread == null || (migrateThread.isDone() && !migrateThread.isCancelled()))) {
+            try {
+                LiveStorageTransferRecord.finish(storageTransfer, destDomain != null);
+            } catch (IOException e) {
+                logger.warn("Unable to record the final live storage migration result for {}", vmName, e);
             }
         }
 

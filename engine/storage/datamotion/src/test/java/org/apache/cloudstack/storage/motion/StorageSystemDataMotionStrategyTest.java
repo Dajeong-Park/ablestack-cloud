@@ -124,6 +124,15 @@ public class StorageSystemDataMotionStrategyTest {
         assertFalse(saved.confirmsDestination(inactive, runtime));
         runtime.setRuntimeDisks(List.of(targetLocal, new RuntimeDisk("sdb", "/different/shared", "raw", 2048L)));
         assertFalse(saved.confirmsDestination(inactive, runtime));
+
+        Assert.assertEquals(journal.getTransferId(), saved.getTransferId());
+        runtime.setRuntimeDisks(List.of(sourceLocal, shared));
+        assertFalse(saved.confirmsSource(runtime, inactive));
+        runtime.setMigrationFailedOnSource(true);
+        assertTrue(saved.confirmsSource(runtime, inactive));
+        assertFalse(saved.confirmsSource(runtime, null));
+        runtime.setRuntimeDisks(List.of(targetLocal, shared));
+        assertFalse(saved.confirmsSource(runtime, inactive));
     }
 
     @Test

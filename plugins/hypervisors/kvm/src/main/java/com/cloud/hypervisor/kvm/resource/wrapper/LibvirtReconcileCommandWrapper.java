@@ -75,7 +75,17 @@ public final class LibvirtReconcileCommandWrapper extends CommandWrapper<Reconci
 
     private ReconcileAnswer handle(final ReconcileMigrateCommand reconcileCommand, final LibvirtComputingResource libvirtComputingResource) {
         if (reconcileCommand.getVmUuid() != null) {
-            return inspectMigrationRuntime(reconcileCommand, libvirtComputingResource);
+            if (reconcileCommand.isReleaseTransferRecord()) {
+                try {
+                    LiveStorageTransferRecord.release(reconcileCommand.getVmUuid(), reconcileCommand.getTransferId());
+                } catch (java.io.IOException | IllegalArgumentException e) {
+                    logger.debug("Unable to release the live storage migration record for {}", reconcileCommand.getVmName(), e);
+                }
+                return new ReconcileMigrateAnswer(reconcileCommand.getVmName(), VirtualMachine.State.Unknown);
+            }
+            ReconcileMigrateAnswer runtime = inspectMigrationRuntime(reconcileCommand, libvirtComputingResource);
+            runtime.setMigrationFailedOnSource(LiveStorageTransferRecord.failed(reconcileCommand.getVmUuid(), reconcileCommand.getTransferId()));
+            return runtime;
         }
         String vmName = reconcileCommand.getVmName();
         final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();

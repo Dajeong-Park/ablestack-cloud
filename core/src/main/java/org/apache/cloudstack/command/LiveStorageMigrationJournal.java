@@ -19,6 +19,7 @@ package org.apache.cloudstack.command;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 
@@ -33,6 +34,7 @@ public final class LiveStorageMigrationJournal {
     private final int version;
     private final long sourceHostId;
     private final long destinationHostId;
+    private final String transferId;
     private final Map<String, RuntimeDisk> originalDisks;
     private final Map<String, MigrateDiskInfo> destinationDisks;
     private final Map<Long, Long> volumeIds;
@@ -42,6 +44,7 @@ public final class LiveStorageMigrationJournal {
         this.version = VERSION;
         this.sourceHostId = sourceHostId;
         this.destinationHostId = destinationHostId;
+        this.transferId = UUID.randomUUID().toString();
         this.originalDisks = Map.copyOf(originalDisks);
         this.destinationDisks = Map.copyOf(destinationDisks);
         this.volumeIds = Map.copyOf(volumeIds);
@@ -53,6 +56,10 @@ public final class LiveStorageMigrationJournal {
 
     public long getDestinationHostId() {
         return destinationHostId;
+    }
+
+    public String getTransferId() {
+        return transferId;
     }
 
     public Map<Long, Long> getVolumeIds() {
@@ -92,7 +99,8 @@ public final class LiveStorageMigrationJournal {
     }
 
     public boolean confirmsSource(ReconcileMigrateAnswer source, ReconcileMigrateAnswer destination) {
-        return destination != null && destination.confirmsInactiveDomain() && matchesDisks(source, originalDisks, Map.of());
+        return source != null && source.confirmsFailedSourceTransfer() && destination != null
+                && destination.confirmsInactiveDomain() && matchesDisks(source, originalDisks, Map.of());
     }
 
     public static boolean matchesDisks(ReconcileMigrateAnswer runtime, Map<String, RuntimeDisk> original,

@@ -4155,7 +4155,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
 
             if (migrated && isLiveStorageMigrationPending(vm.getId())) {
-                vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+                clearLiveStorageMigrationJournal(vm);
             }
             if (!isLiveStorageMigrationPending(vm.getId())) {
                 work.setStep(Step.Done);
@@ -4166,6 +4166,17 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private boolean isLiveStorageMigrationPending(long vmId) {
         return vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null;
+    }
+
+    private void clearLiveStorageMigrationJournal(VMInstanceVO vm) {
+        VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+        if (detail == null) {
+            return;
+        }
+        vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+        LiveStorageMigrationJournal.decode(detail.getValue()).filter(journal -> journal.getTransferId() != null)
+                .ifPresent(journal -> _agentMgr.easySend(journal.getSourceHostId(),
+                        new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid(), journal.getTransferId(), true)));
     }
 
     private void recoverVerifiedLiveStorageMigration(VMInstanceVO reportedVm) {
@@ -4185,7 +4196,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (journal == null || vm == null || (vm.getState() != State.Migrating && vm.getState() != State.Running)
                     || work.getResourceId() != journal.getDestinationHostId()
                     || !Objects.equals(vm.getLastHostId(), journal.getSourceHostId())
-                    || !Objects.equals(vm.getHostId(), journal.getDestinationHostId())) {
+                    || (vm.getState() == State.Migrating && !Objects.equals(vm.getHostId(), journal.getDestinationHostId()))) {
                 return;
             }
             HostVO source = _hostDao.findById(journal.getSourceHostId());
@@ -4195,14 +4206,19 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
             ReconcileMigrateCommand probe = new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid());
             Answer targetAnswer = _agentMgr.easySend(destination.getId(), probe);
-            Answer sourceAnswer = _agentMgr.easySend(source.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
-            if (!(sourceAnswer instanceof ReconcileMigrateAnswer) || !(targetAnswer instanceof ReconcileMigrateAnswer)
-                    || !journal.confirmsDestination((ReconcileMigrateAnswer)sourceAnswer, (ReconcileMigrateAnswer)targetAnswer)
-                    || !recoverLiveStorageVolumePlacement(vm, journal, source, destination)) {
+            Answer sourceAnswer = _agentMgr.easySend(source.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid(), journal.getTransferId()));
+            if (!(sourceAnswer instanceof ReconcileMigrateAnswer) || !(targetAnswer instanceof ReconcileMigrateAnswer)) {
                 return;
             }
-            if (vm.getState() == State.Migrating) {
-                moveVmOutofMigratingStateOnSuccess(vm, destination.getId(), work);
+            ReconcileMigrateAnswer sourceProof = (ReconcileMigrateAnswer)sourceAnswer;
+            ReconcileMigrateAnswer targetProof = (ReconcileMigrateAnswer)targetAnswer;
+            boolean switched = journal.confirmsDestination(sourceProof, targetProof);
+            boolean sourceRetained = journal.confirmsSource(sourceProof, targetProof);
+            if (vm.getState() == State.Running && !Objects.equals(vm.getHostId(), switched ? destination.getId() : source.getId())) {
+                return;
+            }
+            if ((!switched && !sourceRetained) || !recoverLiveStorageVolumePlacement(vm, journal, source, destination, switched)) {
+                return;
             }
             VirtualMachineProfile sourceProfile = new VirtualMachineProfileImpl(vm);
             sourceProfile.setHost(source);
@@ -4214,23 +4230,36 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
             DeployDestination deployDestination = new DeployDestination(_dcDao.findById(vm.getDataCenterId()),
                     _podDao.findById(destination.getPodId()), _clusterDao.findById(destination.getClusterId()), destination);
-            _networkMgr.commitNicForMigration(sourceProfile, destinationProfile);
-            volumeMgr.release(vmId, source.getId());
-            _networkMgr.setHypervisorHostname(destinationProfile, deployDestination, true);
-            vmInstanceDetailsDao.removeDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+            if (switched) {
+                if (vm.getState() == State.Migrating) {
+                    moveVmOutofMigratingStateOnSuccess(vm, destination.getId(), work);
+                }
+                _networkMgr.commitNicForMigration(sourceProfile, destinationProfile);
+                volumeMgr.release(vmId, source.getId());
+            } else {
+                _networkMgr.rollbackNicForMigration(sourceProfile, destinationProfile);
+                volumeMgr.release(vmId, destination.getId());
+                vm.setPodIdToDeployIn(source.getPodId());
+                if (vm.getState() == State.Migrating && !stateTransitTo(vm, Event.OperationFailed, source.getId())) {
+                    return;
+                }
+            }
+            _networkMgr.setHypervisorHostname(destinationProfile, deployDestination, switched);
+            clearLiveStorageMigrationJournal(vm);
             _workDao.updateStep(work, Step.Done);
-            logger.info("Recovered the live storage migration of {} on {}", vm, destination);
+            logger.info("Recovered the live storage migration of {} on {}", vm, switched ? destination : source);
         } catch (Exception e) {
             logger.warn("Keeping the live storage migration record for VM {} until recovery can be confirmed", vmId, e);
         }
     }
 
-    private boolean recoverLiveStorageVolumePlacement(VMInstanceVO vm, LiveStorageMigrationJournal journal, Host sourceHost, Host destinationHost) {
+    private boolean recoverLiveStorageVolumePlacement(VMInstanceVO vm, LiveStorageMigrationJournal journal,
+            Host sourceHost, Host destinationHost, boolean switched) {
         Map<VolumeInfo, VolumeInfo> staged = new HashMap<>();
         Map<VolumeInfo, DataStore> placement = new HashMap<>();
         for (Map.Entry<Long, Long> move : journal.getVolumeIds().entrySet()) {
             VolumeVO original = _volsDao.findByIdIncludingRemoved(move.getKey());
-            VolumeVO target = _volsDao.findById(move.getValue());
+            VolumeVO target = _volsDao.findByIdIncludingRemoved(move.getValue());
             if (original == null || target == null || target.getLastId() != move.getKey() || target.getPoolId() == null) {
                 return false;
             }
@@ -4240,7 +4269,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     || !expected.equals(java.nio.file.Path.of(pool.getPath()).resolve(target.getPath()).normalize().toString())) {
                 return false;
             }
-            if (target.getState() == Volume.State.Ready && Objects.equals(target.getInstanceId(), vm.getId()) && original.getInstanceId() == null) {
+            if (switched && target.getState() == Volume.State.Ready && Objects.equals(target.getInstanceId(), vm.getId())
+                    && original.getInstanceId() == null && target.getRemoved() == null) {
+                continue;
+            }
+            if (!switched && original.getState() == Volume.State.Ready && Objects.equals(original.getInstanceId(), vm.getId())
+                    && target.getInstanceId() == null && target.getRemoved() != null) {
                 continue;
             }
             if (!Objects.equals(original.getInstanceId(), vm.getId()) || original.getState() != Volume.State.Migrating
@@ -4260,7 +4294,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             return true;
         }
         DataMotionStrategy strategy = liveStorageStrategies.getDataMotionStrategy(placement, sourceHost, destinationHost);
-        return strategy != null && strategy.finalizeRecoveredLiveStorageMigration(staged, sourceHost, destinationHost);
+        return strategy != null && strategy.finalizeRecoveredLiveStorageMigration(staged, sourceHost, destinationHost, switched);
     }
 
     protected void removeUnchangedSharedPoolsForMigration(VirtualMachineProfile profile, Map<Volume, StoragePool> volumeToPoolMap) {

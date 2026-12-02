@@ -2237,7 +2237,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 srcVolumeInfoToDestVolumeInfo.forEach((source, target) -> volumeIds.put(source.getId(), target.getId()));
                 journal = new LiveStorageMigrationJournal(srcHost.getId(), destHost.getId(), sourceDisks, migrateStorage, volumeIds);
                 vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL, journal.encode(), false);
-                migrateCommand.deferSourceStorageCleanup();
+                migrateCommand.deferSourceStorageCleanup(journal.getTransferId());
                 destinationMayBeRunning = true;
             }
             try {
@@ -2264,31 +2264,21 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             }
             if (journal != null) {
                 ReconcileMigrateAnswer destination = inspectMigrationRuntime(vm, destHost);
-                ReconcileMigrateAnswer source = inspectMigrationRuntime(vm, srcHost);
+                ReconcileMigrateAnswer source = inspectMigrationRuntime(vm, srcHost, journal.getTransferId());
                 success = journal.confirmsDestination(source, destination);
-                if (!success) {
-                    boolean rejected = migrateAnswer != null && !migrateAnswer.getResult();
-                    boolean restored = rejected && journal.confirmsSource(source, destination);
-                    if (!restored) {
-                        throw new CloudRuntimeException("LIVE_MIGRATION_RECOVERY_REQUIRED: both hosts and all moved disks must be verified before cleanup");
-                    }
-                    destinationMayBeRunning = false;
+                if (!success && !journal.confirmsSource(source, destination)) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RECOVERY_REQUIRED: both hosts and all moved disks must be verified before cleanup");
                 }
             }
 
             handlePostMigration(success, srcVolumeInfoToDestVolumeInfo, vmTO, srcHost, destHost);
-            if (!sourceDisks.isEmpty() && !success) {
-                vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
-            }
-
             if (!success) {
                 if (migrateAnswer == null) {
                     throw new CloudRuntimeException("Unable to get an answer to the migrate command");
                 }
 
-                if (!migrateAnswer.getResult()) {
-                    errMsg = migrateAnswer.getDetails();
-
+                if (journal != null || !migrateAnswer.getResult()) {
+                    errMsg = StringUtils.defaultIfBlank(migrateAnswer.getDetails(), "Live storage migration did not switch to the destination");
                     throw new CloudRuntimeException(errMsg);
                 }
             }
@@ -2384,7 +2374,11 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     private ReconcileMigrateAnswer inspectMigrationRuntime(VMInstanceVO vm, Host host) {
-        Answer answer = agentManager.easySend(host.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
+        return inspectMigrationRuntime(vm, host, null);
+    }
+
+    private ReconcileMigrateAnswer inspectMigrationRuntime(VMInstanceVO vm, Host host, String transferId) {
+        Answer answer = agentManager.easySend(host.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid(), transferId));
         return answer instanceof ReconcileMigrateAnswer ? (ReconcileMigrateAnswer) answer : null;
     }
 
@@ -2433,12 +2427,12 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     @Override
-    public boolean finalizeRecoveredLiveStorageMigration(Map<VolumeInfo, VolumeInfo> volumes, Host sourceHost, Host destinationHost) {
+    public boolean finalizeRecoveredLiveStorageMigration(Map<VolumeInfo, VolumeInfo> volumes, Host sourceHost, Host destinationHost, boolean switched) {
         if (volumes.isEmpty() || volumes.entrySet().stream().anyMatch(entry ->
                 !isFileMigrationPool(entry.getKey().getPoolId()) || !isFileMigrationPool(entry.getValue().getPoolId()))) {
             return false;
         }
-        handlePostMigration(true, volumes, null, sourceHost, destinationHost);
+        handlePostMigration(switched, volumes, null, sourceHost, destinationHost);
         return true;
     }
 
@@ -2641,7 +2635,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     private void handlePostMigration(boolean success, Map<VolumeInfo, VolumeInfo> srcVolumeInfoToDestVolumeInfo, VirtualMachineTO vmTO, Host srcHost, Host destHost) {
-        if (!success) {
+        if (!success && vmTO != null) {
             try {
                 PrepareForMigrationCommand pfmc = new PrepareForMigrationCommand(vmTO);
 
@@ -2659,16 +2653,15 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             catch (Exception e) {
                 logger.debug("Failed to disconnect one or more (original) dest volumes", e);
             }
+        }
 
-            if (srcHost != null && srcHost.getHypervisorType() == HypervisorType.KVM) {
-                for (VolumeInfo srcVolumeInfo : srcVolumeInfoToDestVolumeInfo.keySet()) {
-                    StoragePoolVO srcPool = _storagePoolDao.findById(srcVolumeInfo.getPoolId());
-                    if (srcPool == null || !ClvmPoolManager.isClvmPoolType(srcPool.getPoolType())) {
-                        continue;
-                    }
-                    sendClvmLockCommand(srcHost.getId(), srcPool, srcVolumeInfo,
-                            ClvmLockTransferCommand.Operation.ACTIVATE_EXCLUSIVE);
+        if (!success && srcHost != null && srcHost.getHypervisorType() == HypervisorType.KVM) {
+            for (VolumeInfo srcVolumeInfo : srcVolumeInfoToDestVolumeInfo.keySet()) {
+                StoragePoolVO srcPool = _storagePoolDao.findById(srcVolumeInfo.getPoolId());
+                if (srcPool == null || !ClvmPoolManager.isClvmPoolType(srcPool.getPoolType())) {
+                    continue;
                 }
+                sendClvmLockCommand(srcHost.getId(), srcPool, srcVolumeInfo, ClvmLockTransferCommand.Operation.ACTIVATE_EXCLUSIVE);
             }
         }
 

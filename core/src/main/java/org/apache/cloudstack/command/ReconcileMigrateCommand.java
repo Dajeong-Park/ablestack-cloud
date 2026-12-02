@@ -21,14 +21,26 @@ public class ReconcileMigrateCommand extends ReconcileCommand {
 
     private final String vmName;
     private final String vmUuid;
+    private final String transferId;
+    private final boolean releaseTransferRecord;
 
     public ReconcileMigrateCommand(String vmName) {
         this(vmName, null);
     }
 
     public ReconcileMigrateCommand(String vmName, String vmUuid) {
+        this(vmName, vmUuid, null);
+    }
+
+    public ReconcileMigrateCommand(String vmName, String vmUuid, String transferId) {
+        this(vmName, vmUuid, transferId, false);
+    }
+
+    public ReconcileMigrateCommand(String vmName, String vmUuid, String transferId, boolean releaseTransferRecord) {
         this.vmName = vmName;
         this.vmUuid = vmUuid;
+        this.transferId = transferId;
+        this.releaseTransferRecord = releaseTransferRecord;
     }
 
     public String getVmName() {
@@ -37,5 +49,13 @@ public class ReconcileMigrateCommand extends ReconcileCommand {
 
     public String getVmUuid() {
         return vmUuid;
+    }
+
+    public String getTransferId() {
+        return transferId;
+    }
+
+    public boolean isReleaseTransferRecord() {
+        return releaseTransferRecord;
     }
 }
