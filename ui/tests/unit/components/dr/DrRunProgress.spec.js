@@ -327,7 +327,6 @@ describe('DrRunProgress reverse operation isolation', () => {
   })
 })
 
-
 describe('DR operation step authority', () => {
   it.each([
     ['FAILED', 'boot-validation', 'test-artifacts-ready', 'DR_TEST_QGA_TIMEOUT', 'boot-validation', 'DR_TEST_QGA_TIMEOUT'],

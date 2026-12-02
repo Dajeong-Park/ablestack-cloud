@@ -16,6 +16,7 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertEquals;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -30,6 +31,24 @@ import com.google.gson.Gson;
 
 public class LibvirtAblestackSharedRawGuardTest {
     @Rule public TemporaryFolder temp = new TemporaryFolder();
+    private Path resolve(String path) throws Exception {
+        return LibvirtAblestackSharedRawGuard.resolveFilePath(temp.getRoot().toString(), path);
+    }
+    @Test public void relativeAndAbsoluteImportedPathsResolveToTheSameFileIncludingDirectories() throws Exception {
+        Path directory = temp.newFolder("imported").toPath();
+        Path source = Files.createFile(directory.resolve("v2k.raw"));
+        assertEquals(source.toRealPath(), resolve("imported/v2k.raw"));
+        assertEquals(source.toRealPath(), resolve(source.toString()));
+        assertEquals(source.toRealPath(), resolve(source.toRealPath().toString()));
+    }
+    @Test public void parentTraversalAndSymlinkDirectoriesRemainRejected() throws Exception {
+        Path outside = temp.newFolder("outside").toPath();
+        Files.createFile(outside.resolve("disk.raw"));
+        Files.createSymbolicLink(temp.getRoot().toPath().resolve("alias"), outside);
+        assertThrows(Exception.class, () -> resolve("alias/disk.raw"));
+        assertThrows(Exception.class, () -> resolve("../disk.raw"));
+        assertThrows(Exception.class, () -> resolve("/other/disk.raw"));
+    }
     private Path marker(Path source) throws Exception {
         var directory = source.getParent().resolve(".ablestack-offline-raw"); Files.createDirectories(directory);
         StringBuilder hash = new StringBuilder();
