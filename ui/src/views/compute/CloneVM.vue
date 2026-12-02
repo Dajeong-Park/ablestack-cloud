@@ -86,6 +86,7 @@
     <a-form
       v-else
       class="form-layout"
+      :class="{ 'with-placement': placementEnabled }"
       layout="vertical"
       :ref="formRef"
       :model="form"
@@ -126,7 +127,6 @@
       </a-form-item>
       <vm-clone-placement
 v-if="placementEnabled"
-class="clone-placement"
 :resource="resource"
         :volumes="sourceVolumes"
 :count="Number(form.count || 0)"
@@ -406,7 +406,6 @@ export default {
 <style scoped lang="less">
   .clone-batch-result { width: 82vw; max-width: 1100px; }
   .clone-source { width: 80vw; max-width: 760px; }
-  .clone-placement { width: 80vw; max-width: 760px; margin-bottom: 16px; }
   .batch-uuid { overflow-wrap: anywhere; font-size: 12px; margin-top: 4px; }
   .batch-error { color: #c9190b; overflow-wrap: anywhere; }
   .batch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -416,4 +415,5 @@ export default {
       width: 400px;
     }
   }
+  .form-layout.with-placement { width: 80vw; max-width: 760px; }
 </style>

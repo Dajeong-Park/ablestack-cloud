@@ -58,6 +58,9 @@ class="placement-selector"
             :disabled="!targets[record.id]?.pool"
 :placeholder="$t('label.diskoffering')"
 @change="offering => selectOffering(record, offering)" />
+          <div v-if="targets[record.id]?.pool && !offeringOptions(record).length" class="placement-secondary">
+            {{ $t('message.clone.placement.no.offerings') }}
+          </div>
           <div v-if="targets[record.id]?.checking" role="status" class="placement-secondary">{{ $t('message.clone.placement.checking') }}</div>
           <div v-else-if="targets[record.id]?.error" role="alert" class="placement-error">
             {{ targets[record.id].error }}
@@ -140,6 +143,7 @@ export default {
         if (!current()) return
         this.hosts = hosts.filter(host => host.hypervisor === 'KVM' && host.state === 'Up' && host.resourcestate === 'Enabled')
         this.offerings = offerings
+        if (!this.hosts.length) this.lookupError = this.$t('message.clone.placement.no.hosts')
       } catch (error) {
         if (current()) this.lookupError = this.$t('message.clone.placement.lookup')
       } finally {
