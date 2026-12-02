@@ -8293,8 +8293,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Long poolClusterId = null;
         for (Map.Entry<String, String> entry : volumeToPool.entrySet()) {
             VolumeVO volume = _volsDao.findByUuid(entry.getKey());
-            snapshotHelper.checkKvmVolumeSnapshotsOnlyInPrimaryStorage(volume, vm.getHypervisorType());
+            if (volume == null || !Objects.equals(volume.getInstanceId(), vmId)) {
+                throw new InvalidParameterValueException("The selected volume must belong to the VM being migrated");
+            }
             StoragePoolVO pool = _storagePoolDao.findPoolByUUID(entry.getValue());
+            if (pool == null) {
+                throw new InvalidParameterValueException("The selected destination storage pool does not exist");
+            }
+            snapshotHelper.checkKvmVolumeSnapshotsOnlyInPrimaryStorage(volume, vm.getHypervisorType());
             if (poolClusterId != null &&
                     (ScopeType.CLUSTER.equals(pool.getScope()) || ScopeType.HOST.equals(pool.getScope())) &&
                     !poolClusterId.equals(pool.getClusterId())) {

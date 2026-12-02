@@ -576,6 +576,29 @@ public class UserVmManagerImplTest {
     }
 
     @Test
+    public void stoppedVmMigrationValidatesMappedVolumesAndPoolsBeforePreparingStorage() {
+        com.cloud.vm.dao.VMInstanceDao instances = mock(com.cloud.vm.dao.VMInstanceDao.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", instances);
+        when(accountManager.isRootAdmin(callerAccount.getId())).thenReturn(true);
+        when(instances.findById(vmId)).thenReturn(vmInstanceMock);
+        when(vmInstanceMock.getId()).thenReturn(vmId);
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.User);
+
+        InvalidParameterValueException invalidVolume = assertThrows(InvalidParameterValueException.class, () ->
+                userVmManagerImpl.vmStorageMigration(vmId, Map.of("missing-volume", "pool")));
+        Assert.assertEquals("The selected volume must belong to the VM being migrated", invalidVolume.getMessage());
+
+        VolumeVO volume = mock(VolumeVO.class);
+        when(volumeDaoMock.findByUuid("volume")).thenReturn(volume);
+        when(volume.getInstanceId()).thenReturn(vmId);
+        InvalidParameterValueException invalidPool = assertThrows(InvalidParameterValueException.class, () ->
+                userVmManagerImpl.vmStorageMigration(vmId, Map.of("volume", "missing-pool")));
+        Assert.assertEquals("The selected destination storage pool does not exist", invalidPool.getMessage());
+    }
+
+    @Test
     public void validateGuestOsIdForUpdateVirtualMachineCommandTestOsTypeNull() {
         Mockito.when(updateVmCommand.getOsTypeId()).thenReturn(null);
         userVmManagerImpl.validateGuestOsIdForUpdateVirtualMachineCommand(updateVmCommand);
