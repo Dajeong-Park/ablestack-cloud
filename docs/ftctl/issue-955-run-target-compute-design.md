@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # 실행별 DR 대상 컴퓨트 계약 (#955 / #109)
 
 - 지원되는 Mold 대상의 운영·테스트 페일오버에서만 대상 오퍼링과 CPU 수, CPU 속도(MHz), 메모리(MiB)를 받는다. 고정형 오퍼링 필드는 오퍼링을 따르고, 가변 필드는 실행값과 Plan 기본값 순으로 결정한다. 값이 부족한 과거 동적 Plan은 대상 오퍼링과 값을 보완해야 하며 원본 조회 없이 검증한다.
