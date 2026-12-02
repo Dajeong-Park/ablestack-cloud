@@ -147,6 +147,52 @@ under the License.
 #epic2080-review .mold-operation-footer { justify-content: flex-start; }
 #epic2080-review .mold-operation-progress { display: grid; gap: 2px; }
 #epic2080-review .mold-operation-confirm { display: grid; gap: 8px; }
+#epic2080-review .review-pair.is-event-review { grid-template-columns: minmax(0, 1fr); }
+#epic2080-review .mold-event-window { display: grid; grid-template-columns: 96px minmax(0, 1fr); min-height: 330px; }
+#epic2080-review .mold-event-right { display: flex; flex-direction: column; min-width: 0; }
+#epic2080-review .mold-event-nav {
+  display: grid; gap: 8px; align-content: start; padding: 10px 8px; background: var(--mold-bg); border-inline-end: 1px solid var(--mold-border);
+}
+#epic2080-review .mold-event-nav > .mold-brand { padding-inline: 6px; }
+#epic2080-review .mold-event-nav .ant-btn { color: var(--ui-focus); background: var(--ui-bg-hover); }
+#epic2080-review .mold-event-window .mold-chrome { align-items: center; }
+#epic2080-review .mold-event-notices { margin-left: auto; position: relative; }
+#epic2080-review .mold-event-notice-menu {
+  position: absolute; z-index: 2; right: 0; top: 100%; min-width: max-content; padding: 6px 10px;
+  background: var(--ui-bg-elevated); border: 1px solid var(--ui-border); border-radius: 4px;
+}
+@container epic2080 (max-width: 625px) {
+  #epic2080-review .mold-event-window { grid-template-columns: minmax(0, 1fr); }
+  #epic2080-review .mold-event-nav { grid-auto-flow: column; justify-content: start; align-items: center; padding-block: 4px; border-inline-end: 0; }
+}
+#epic2080-review .mold-event-link .ant-btn { padding-inline: 0; height: auto; white-space: normal; text-align: start; }
+#epic2080-review .mold-event-page { flex: 1; display: grid; align-content: start; gap: 10px; padding: 12px; min-width: 0; }
+#epic2080-review .mold-event-toolbar { max-width: 280px; }
+#epic2080-review .mold-event-tabs { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid var(--ui-border); }
+#epic2080-review .mold-event-tabs > button, #epic2080-review .mold-bottom-actions button {
+  appearance: none; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ui-text-secondary);
+  font: inherit; font-weight: 600; min-height: 32px; padding-inline: 10px;
+}
+#epic2080-review .mold-event-tabs > button.is-active { color: var(--ui-focus); border-bottom-color: var(--ui-focus); }
+#epic2080-review .mold-event-details { padding: 8px 4px; }
+#epic2080-review .mold-event-status small { display: block; color: var(--ui-text-secondary); }
+#epic2080-review .mold-event-job { display: grid; gap: 10px; max-width: 780px; padding: 10px; border-inline-start: 2px solid var(--ui-focus); }
+#epic2080-review .mold-event-job-status { display: grid; gap: 7px; }
+#epic2080-review .mold-bottom-activity { position: relative; border-top: 1px solid var(--ui-border); min-width: 0; background: var(--ui-bg-surface); }
+#epic2080-review .mold-bottom-grip { position: absolute; top: 2px; left: calc(50% - 21px); width: 42px; height: 2px; background: var(--ui-border); }
+#epic2080-review .mold-bottom-activity > .mold-event-tabs { padding: 4px 8px 0; background: var(--ui-bg-elevated); }
+#epic2080-review .mold-bottom-activity > .mold-event-job { margin: 6px 10px; }
+#epic2080-review .mold-bottom-actions { display: flex; margin-left: auto; }
+#epic2080-review .mold-bottom-count { padding: 3px 12px; border-top: 1px solid var(--ui-border); color: var(--ui-text-secondary); font-size: 12px; }
+@container epic2080 (max-width: 625px) {
+  #epic2080-review .mold-bottom-activity .mold-table th:first-child,
+  #epic2080-review .mold-bottom-activity .mold-table td:first-child { width: 17%; }
+  #epic2080-review .mold-event-page .mold-table th, #epic2080-review .mold-event-page .mold-table td,
+  #epic2080-review .mold-bottom-activity .mold-table th, #epic2080-review .mold-bottom-activity .mold-table td {
+    padding-inline: 4px; font-size: 12px;
+  }
+}
+
 @container epic2080 (min-width: 390px) {
   #epic2080-review .mold-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -169,7 +215,7 @@ under the License.
 <script>
 (() => {
   'use strict';
-  const { Alert, Badge, Button, Input, InputNumber, MoldDialog, Progress, Radio, Select, Switch, Table, h, mount } =
+  const { Alert, Badge, BellOutlined, Button, ScheduleOutlined, Input, InputNumber, MoldDialog, Progress, Radio, Select, Switch, Table, h, mount } =
     window.epic2080Mold;
   const root = document.getElementById('epic2080-review');
   const workstream = root.querySelector('#epic2080-workstream');
@@ -661,9 +707,6 @@ under the License.
       dialog('future', vmPath, '가상머신 복제', cloneSummary, next, footer('legacy-review', '복제 검토', invalid));
   }
 
-  const operationSurfaces = [
-    ['events', '이벤트'], ['vm', '가상머신 이벤트'], ['recent', '최근 이벤트'], ['alerts', '경보']
-  ];
 
   function operationProgress(label, percent) {
     return '<div class="mold-operation-progress"><span>' + label + '</span><div role="progressbar" aria-label="' +
@@ -671,60 +714,124 @@ under the License.
       widget(Progress, { percent }) + '</div></div>';
   }
 
+  function eventLink(action, label, side) {
+    return widget(Button, { type: 'link', size: 'small', onClick: () => performAction(action, side) },
+      { default: () => label }, 'mold-event-link', 'span');
+  }
+
   function operationEvents() {
     const scenario = state.scenario;
-    const isClone = ['clone', 'cancelled'].includes(scenario);
+    const isClone = ['event-menu', 'clone', 'cancelled'].includes(scenario);
     const isOffline = scenario === 'nometrics';
-    const surface = state.fields['operation-surface'] || (scenario === 'unknown' ? 'alerts' : 'recent');
-    const node = operationSurfaces.find(([key]) => key === surface);
-    const surfaceLabel = node[1];
-    const opId = isClone ? 'VM.CLONE' : 'VM.MIGRATE';
-    const subject = isClone ? 'rocky-app-01 · 3대 복제' : 'rocky-app-01';
-    const done = scenario === 'cancelled' || state.fields['operation-phase'] === 'cancelled';
-    const requested = state.fields['operation-phase'] === 'requested';
-    const confirming = !!state.fields['operation-confirm'];
     const unknown = scenario === 'unknown';
     const cutover = scenario === 'cutover';
     const readOnly = scenario === 'read-only';
+    const done = scenario === 'cancelled' || state.fields['operation-phase'] === 'cancelled';
+    const requested = state.fields['operation-phase'] === 'requested';
     const canCancel = !done && !requested && !unknown && !cutover && !readOnly && !isOffline;
-    const alertIssued = unknown;
-    const count = isClone ? '1/3대 완료' : 'ROOT 및 DATA';
+    const kind = isClone ? 'VM.CLONE' : 'VM.MIGRATE';
+    const description = isClone ? '가상머신 복제 시작' : '가상머신 마이그레이션 시작';
+    const started = '09:26:11';
+    const updated = unknown ? '09:42:18' : '09:42:24';
     const percent = isClone ? 42 : 62;
-    const stage = isClone ? '복제본 2번 디스크 복사' : isOffline ? '대상 스토리지 복사' : '전환 전 디스크 전송';
     const phase = done ? '중단 완료' : requested ? '중단 요청됨' : unknown ? '응답 유실 · 재확인 중' :
-      cutover ? 'VM 전환·대상 검증 중' : stage;
+      cutover ? 'VM 전환·대상 검증 중' : isClone ? '복제본 2번 디스크 복사' :
+        isOffline ? '대상 스토리지 복사' : '전환 전 디스크 전송';
     const tone = done ? 'ok' : unknown || cutover || requested ? 'warn' : 'info';
-    const oldContent = surface === 'alerts' ?
-      (alertIssued ? table(['이름', '설명'], [['VM 마이그레이션', '대상 실행 상태를 확인할 수 없습니다.']]) : '<p class="mold-hint">관련 경보 없음</p>') :
-      table(['유형', '상태', '설명'], [[opId, 'Started', isClone ? '가상머신 복제 시작' : '가상머신 마이그레이션 시작']]);
-    const controls = radioRow('operation-surface', '조회 위치', operationSurfaces, surface);
-    const alerts = surface === 'alerts' ? (
-      alertIssued ? table(['경보', '연결 작업'], [['VM 이동 응답 유실', opId + '<small>' + phase + '</small>']]) :
-        alert('info', '관련 경보 없음', '현재 진행은 연결된 작업 상세에서 확인할 수 있습니다.')
-    ) : table(['작업', '리소스', '최신 단계'], [[opId, subject, badge(tone, phase)]]);
-    const data = done ? alert('ok', '중단 완료', isClone ?
-      '완료된 1대와 원본 VM을 유지했습니다. 미완료 2대의 작업 소유 자원을 확인하고 정리했습니다.' :
-      '원본 VM 실행과 디스크 위치를 확인했습니다. 대상 준비 자원을 정리했습니다.') :
-      requested ? alert('warn', '중단 요청됨', 'Agent 중단 및 정리 결과를 확인하는 중입니다.') :
-      unknown ? alert('warn', '중단 보류', '원본과 대상의 실행 상태를 확인하기 전에는 중단이나 정리를 요청할 수 없습니다.') :
-      cutover ? alert('warn', '전환 시작 후 중단 불가', '대상 VM과 모든 볼륨의 일치를 확인합니다.') :
-      isOffline ? alert('info', '디스크 복사 중 · 진행률 미제공', '이 경로는 정량 진행률과 검증된 중단을 아직 제공하지 않습니다.') :
-      operationProgress(isClone ? '복제본 2번 디스크' : '디스크 전송', percent) +
-      (readOnly ? alert('info', '조회 권한만 있음', '작업 중단 권한이 있는 운영자가 요청할 수 있습니다.') : '');
-    const confirm = confirming && canCancel
-      ? '<div class="mold-operation-confirm">' + alert('warn', '작업 중단을 요청하시겠습니까?', isClone ?
-        '원본 VM과 완료된 복제본을 유지합니다. 아직 완료되지 않은 복제만 중단합니다.' :
-        '전환 전에만 요청합니다. 원본 VM 실행과 디스크 위치를 확인한 뒤 대상 작업 자원을 정리합니다.') +
-        '<div class="mold-footer mold-operation-footer">' + actionButton('operation-dismiss', '계속 실행') +
-        actionButton('operation-submit', '중단 요청', false, 'primary', true) + '</div></div>'
-      : '';
-    const next = controls + alerts + section('작업 상세', facts([['상태', badge(tone, phase)], ['작업 범위', count],
-      ['최근 확인', unknown ? '09:42:18 · 재확인 중' : '09:42:24']])) +
-      '<div role="status">' + data + '</div>' + confirm;
-    const footerActions = '<div class="mold-footer">' + actionButton('operation-refresh', '상태 새로고침') +
-      actionButton('operation-confirm', '작업 중단', !canCancel || confirming, 'default', true) + '</div>';
-    return dialog('current', 'Mold / ' + surfaceLabel, surfaceLabel, '', oldContent, footer('cancel', '닫기', false, '')) +
-      dialog('future', 'Mold / ' + surfaceLabel, surfaceLabel, '', next, footerActions);
+    const jobKey = isClone ? 'clone-7c21' : 'migrate-64bf';
+    const compact = !done && !requested && !unknown && !cutover && !isOffline
+      ? '<small>' + percent + '% · ' + updated + '</small>' : '<small>' + updated + '</small>';
+    const status = '<div class="mold-event-status">' + badge(tone, phase) + compact + '</div>';
+    const progress = done ? alert('ok', '중단 완료', isClone
+      ? '완료된 1대와 원본 VM을 유지했습니다. 미완료 2대의 작업 소유 자원을 확인했습니다.'
+      : '원본 VM의 실행과 디스크 위치를 확인했습니다. 대상 준비 자원을 정리했습니다.')
+      : requested ? alert('warn', '중단 요청됨', 'Agent 중단 및 정리 결과를 확인하는 중입니다.')
+        : unknown ? alert('warn', '중단 보류', '원본과 대상의 실행 상태를 확인 중입니다.')
+          : cutover ? alert('warn', '전환 시작 후 중단 불가', '대상 VM과 모든 볼륨의 일치를 확인합니다.')
+            : isOffline ? alert('info', '진행률 미제공', '실행 단계와 마지막 갱신 시각을 확인할 수 있습니다.')
+              : operationProgress(isClone ? '복제본 2번 디스크' : '디스크 전송', percent) +
+                (readOnly ? alert('info', '조회 권한만 있음', '작업 중단 권한이 있는 운영자가 요청할 수 있습니다.') : '');
+    const confirming = state.fields['operation-confirm'];
+    function detail(where) {
+      const confirm = confirming === where && canCancel
+        ? '<div class="mold-operation-confirm">' + alert('warn', '작업 중단을 요청하시겠습니까?', isClone
+          ? '원본 VM과 완료된 복제본을 유지합니다. 미완료 대상만 중단합니다.'
+          : '전환 전에 요청합니다. 원본 VM의 실행과 디스크 위치를 확인한 뒤 대상 작업 자원을 정리합니다.') +
+          '<div class="mold-footer mold-operation-footer">' + actionButton('operation-dismiss', '계속 실행') +
+          actionButton('operation-submit', '중단 요청', false, 'primary', true) + '</div></div>'
+        : '';
+      const limited = isOffline ? '<p class="mold-hint">이 경로는 검증된 작업 중단을 제공하지 않습니다.</p>' : '';
+      return '<div class="mold-event-job" aria-label="연결 작업">' +
+        facts([['작업', jobKey], ['범위', isClone ? '3대 중 1대 완료' : 'ROOT 및 DATA'], ['최근 확인', updated]]) +
+        '<div class="mold-event-job-status" role="status">' + status + progress + '</div>' + limited + confirm +
+        '<div class="mold-footer mold-operation-footer">' + actionButton('operation-refresh', '상태 새로고침') +
+        actionButton('operation-confirm-' + where, '작업 중단', !canCancel || !!confirming, 'default', true) + '</div></div>';
+    }
+
+    return ['current', 'future'].map(side => {
+      const enhanced = side === 'future';
+      const pageKey = side + '-event-page';
+      const page = state.fields[pageKey] || (scenario === 'event-menu' ? 'details' : 'list');
+      const panelKey = side + '-event-panel';
+      const panel = state.fields[panelKey] || 'open';
+      const tabKey = side + '-event-panel-tab';
+      const panelTab = state.fields[tabKey] || (unknown ? 'alerts' : 'events');
+      const expanded = state.fields['operation-bottom'] ?? (scenario !== 'event-menu');
+      const eventStart = [kind, 'Started', eventLink('event-details', description, side), 'rocky-app-01', started];
+      const eventHeaders = ['유형', '상태', '설명', '리소스', '생성됨'];
+      const pageList = '<div class="mold-event-toolbar">' +
+        widget(Input, { placeholder: '이벤트 검색', 'aria-label': '이벤트 검색' }) + '</div>' +
+        table(enhanced ? [...eventHeaders, '작업 진행'] : eventHeaders,
+          [enhanced ? [...eventStart, status] : eventStart,
+            ['VM.START', 'Completed', '가상머신 시작', 'web-node-02', '09:41:04', ''].slice(0, enhanced ? 6 : 5)]);
+      const tabButtons = '<div class="mold-event-tabs">' + ['details', 'timeline'].map((key, index) =>
+        '<button type="button" class="' + (page === key ? 'is-active' : '') + '" data-event-page="' + key +
+        '" aria-pressed="' + (page === key) + '">' + ['상세', '이벤트 타임라인'][index] + '</button>').join('') + '</div>';
+      const pageDetails = tabButtons + (page === 'details'
+        ? '<div class="mold-event-details">' + facts([['설명', description], ['상태', 'Started'],
+          ['유형', kind], ['리소스', 'rocky-app-01'], ['생성됨', started]]) + '</div>' +
+          (enhanced ? detail('menu') : '')
+        : table(['시간', '상태', '설명'], [[started, 'Started', description],
+          ...(enhanced ? [[updated, status, '연결된 작업의 최신 상태']] : [])]));
+      let bottomRows;
+      if (panelTab === 'alerts') {
+        bottomRows = unknown ? [[
+          enhanced ? eventLink('operation-bottom', 'VM 이동 응답 유실', side) : 'VM 이동 응답 유실',
+          '대상 실행 상태 확인 필요', 'VM', updated
+        ]] : [];
+      } else {
+        const recent = ['INFO', kind, 'Started', enhanced ? eventLink('operation-bottom', description, side) : description, 'rocky-app-01', started];
+        const normal = ['INFO', 'VM.START', 'Completed', '가상머신 시작', 'web-node-02', '09:41:04'];
+        bottomRows = enhanced ? [[...recent, status], [...normal, '']] : [normal];
+      }
+      const bottomHeaders = panelTab === 'alerts' ? ['이름', '설명', '유형', '전송 시각'] :
+        ['레벨', '유형', '상태', '설명', '리소스', '생성됨', ...(enhanced ? ['작업 진행'] : [])];
+      const showDetail = enhanced && expanded && (panelTab === 'events' || unknown);
+      const bottomTabs = ['events', 'alerts'].map((key, index) => '<button type="button" class="' +
+        (panelTab === key ? 'is-active' : '') + '" aria-pressed="' + (panelTab === key) +
+        '" data-event-panel-tab="' + key + '">' + ['최근 이벤트', '경보'][index] + '</button>').join('');
+      const bottom = panel === 'closed' ? '' : '<section class="mold-bottom-activity" aria-label="화면 하단 최근 이벤트/경보">' +
+        '<div class="mold-bottom-grip" aria-hidden="true"></div><div class="mold-event-tabs">' + bottomTabs +
+        '<div class="mold-bottom-actions"><button type="button" data-event-panel="toggle" aria-label="' +
+        (panel === 'collapsed' ? '하단 패널 펼치기">⌃' : '하단 패널 접기">⌄') +
+        '</button><button type="button" data-event-panel="closed" aria-label="하단 패널 닫기">×</button></div></div>' +
+        (panel === 'collapsed' ? '' : table(bottomHeaders, bottomRows) +
+          (showDetail ? detail('bottom') : '') + '<div class="mold-bottom-count">' + bottomRows.length + '</div>') + '</section>';
+      const heading = page === 'list' ? '이벤트' : '이벤트 / 상세';
+      const notifications = state.fields[side + '-event-notifications'];
+      const noticeButton = widget(Button, { type: 'text', size: 'small', 'aria-label': '알림', 'aria-expanded': !!notifications,
+        onClick: () => performAction('event-notifications', side) }, { icon: () => h(BellOutlined) }, '', 'span');
+      const activityLink = notifications ? '<div class="mold-event-notice-menu">' +
+        eventLink('event-panel-open', '최근 이벤트 / 경보', side) + '</div>' : '';
+      const eventMenu = widget(Button, { type: 'text', size: 'small', onClick: () => performAction('event-list', side) },
+        { icon: () => h(ScheduleOutlined), default: () => '이벤트' });
+      return '<section class="mold-side mold-event-side" data-side="' + side + '"><h2>' + (enhanced ? '개선 UI' : '현행 UI') +
+        '</h2><article class="mold-window mold-event-window"><nav class="mold-event-nav" aria-label="메뉴">' +
+        '<span class="mold-brand">Mold</span>' + eventMenu + '</nav><div class="mold-event-right">' +
+        '<header class="mold-chrome"><span>이벤트</span><div class="mold-event-notices">' + noticeButton + activityLink + '</div></header>' +
+        '<section class="mold-event-page" aria-label="기존 이벤트 메뉴"><h3>' + heading + '</h3>' +
+        (page === 'list' ? pageList : pageDetails) + '</section>' + bottom + '</div></article></section>';
+    }).join('');
   }
 
   function convertRbdFormats() {
@@ -778,9 +885,10 @@ under the License.
     clone: { render: clone, scenarios: [['select', '정지 VM의 대상 풀 지정'], ['offering-mismatch', '대상 오퍼링 불일치'], ['retry', '배치 일부 실패']] },
     preflight: { render: preflight, scenarios: [['mapping', '이동 및 공유 풀 유지'], ['wrong', '접근 불가능한 로컬 풀'], ['expired', '사전 검사 만료'], ['protected', '보호 작업 진행 중']] },
     live: { render: live, scenarios: [['transferring', '디스크 전송'], ['unknown', 'Agent 응답 유실'], ['complete', '전환 및 대상 검증 완료'], ['failed', '전환 전 실패']] },
-    'operation-events': { render: operationEvents, scenarios: [['clone', '복제 진행 및 작업 중단'], ['migration', '전환 전 라이브 마이그레이션'],
-      ['cutover', '전환 시작 후 중단 차단'], ['unknown', '경보에서 응답 유실 확인'], ['nometrics', '정량 진행률 미제공'], ['cancelled', '복제 배치 중단 완료'],
-      ['read-only', '조회 권한만 있는 사용자']] },
+    'operation-events': { render: operationEvents, scenarios: [['clone', '하단 최근 이벤트의 복제 진행·중단'],
+      ['event-menu', '이벤트 메뉴의 복제 상세·타임라인'], ['migration', '하단 최근 이벤트의 라이브 이동'],
+      ['cutover', '전환 시작 후 중단 차단'], ['unknown', '하단 경보의 이동 응답 유실'],
+      ['nometrics', '정량 진행률 미제공'], ['cancelled', '복제 배치 중단 완료'], ['read-only', '조회 권한만 있음']] },
     'running-clone': { render: runningClone, scenarios: [['qcow2', 'QCOW2 일관 시점 확보'], ['raw', '실행 중 RAW 원본'], ['quiesce-failed', '일관 시점 확보 실패'], ['copied', '대상 증거 검증 완료']] },
     rbd: { render: rbd, scenarios: [['rbd-clone', 'RBD RAW off 교차 풀 복제'], ['rbd-migrate', '파일 → RBD RAW off 라이브 이동'], ['qcow', 'QCOW2 → RBD 요청'], ['full', 'RBD full 미검증']] },
     'qcow2-rbd': { render: convertRbdFormats, scenarios: [['clone-to-rbd', '정지 VM QCOW2 → RBD RAW Full 복제'],
@@ -811,6 +919,7 @@ under the License.
     const definition = work[state.key];
     workstream.value = state.key;
     scenarioSelect.innerHTML = optionsHtml(definition.scenarios, state.scenario);
+    pairs.classList.toggle('is-event-review', state.key === 'operation-events');
     pairs.innerHTML = definition.render();
 
     function mountVisible(pass) {
@@ -869,6 +978,27 @@ under the License.
     remember();
   });
 
+
+  pairs.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const side = button?.closest('[data-side]')?.dataset.side;
+    if (!side) return;
+    const { eventPage, eventPanel, eventPanelTab } = button.dataset;
+    if (eventPage) state.fields[side + '-event-page'] = eventPage;
+    else if (eventPanel) state.fields[side + '-event-panel'] = eventPanel === 'toggle'
+      ? (state.fields[side + '-event-panel'] === 'collapsed' ? 'open' : 'collapsed')
+      : eventPanel;
+    else if (eventPanelTab) {
+      state.fields[side + '-event-panel-tab'] = eventPanelTab;
+      state.fields[side + '-event-panel'] = 'open';
+      if (side === 'future') {
+        state.fields['operation-bottom'] = false;
+        state.fields['operation-confirm'] = null;
+      }
+    } else return;
+    render();
+  });
+
   function performAction(action, side) {
     if (action === 'open-conversion') {
       activate('qcow2-rbd', 'clone-to-rbd');
@@ -879,7 +1009,19 @@ under the License.
     else if (action === 'reopen') state.closed = '';
     else if (action === 'preflight-check') state.fields['checked-preflight'] = true;
     else if (action === 'flatten-toggle') state.fields['flatten-paused'] = !state.fields['flatten-paused'];
-    else if (action === 'operation-confirm') state.fields['operation-confirm'] = true;
+    else if (action === 'event-list' || action === 'event-details') {
+      state.fields[side + '-event-page'] = action === 'event-list' ? 'list' : 'details';
+    } else if (action === 'event-notifications') {
+      state.fields[side + '-event-notifications'] = !state.fields[side + '-event-notifications'];
+    } else if (action === 'event-panel-open') {
+      state.fields[side + '-event-panel'] = 'open';
+      state.fields[side + '-event-notifications'] = false;
+    } else if (action === 'operation-bottom') {
+      state.fields['operation-bottom'] = !(state.fields['operation-bottom'] ?? (state.scenario !== 'event-menu'));
+      state.fields['operation-confirm'] = null;
+    } else if (action.startsWith('operation-confirm-')) {
+      state.fields['operation-confirm'] = action.slice('operation-confirm-'.length);
+    }
     else if (action === 'operation-dismiss') state.fields['operation-confirm'] = false;
     else if (action === 'operation-submit') {
       state.fields['operation-confirm'] = false;

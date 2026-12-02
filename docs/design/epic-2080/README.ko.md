@@ -49,7 +49,7 @@ node docs/design/epic-2080/build.cjs <출력 경로>/epic-2080-mold-preview.html
 | 4 | P1 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084) 정지 VM의 로컬·GFS2 교차 풀 Full 복제 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) | [라이트](previews/clone.png) · [다크](previews/clone-dark.png) |
 | 5 | P1 | [#2085](https://github.com/ablecloud-team/ablestack-cloud/issues/2085) 라이브 마이그레이션의 호스트·볼륨별 사전 검증 | [#2083](https://github.com/ablecloud-team/ablestack-cloud/issues/2083) | [라이트](previews/preflight.png) · [다크](previews/preflight-dark.png) |
 | 6 | P1 | [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) 호스트 간 라이브 스토리지 전송·전환·복구 | [#2085](https://github.com/ablecloud-team/ablestack-cloud/issues/2085) | [라이트](previews/live.png) · [다크](previews/live-dark.png) |
-| 7 | P1 | [#2091](https://github.com/ablecloud-team/ablestack-cloud/issues/2091) 이벤트에서 VM 복제·마이그레이션 진행도 확인과 안전한 작업 중단 | [#2090](https://github.com/ablecloud-team/ablestack-cloud/issues/2090), [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/operation-events.png) · [다크](previews/operation-events-dark.png) |
+| 7 | P1 | [#2091](https://github.com/ablecloud-team/ablestack-cloud/issues/2091) 이벤트에서 VM 복제·마이그레이션 진행도 확인과 안전한 작업 중단 | [#2090](https://github.com/ablecloud-team/ablestack-cloud/issues/2090), [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/event-menu-details.png) · [다크](previews/event-menu-details-dark.png) · [하단 최근 이벤트](previews/bottom-recent-events.png) · [다크](previews/bottom-recent-events-dark.png) |
 | 8 | P2 | [#2087](https://github.com/ablecloud-team/ablestack-cloud/issues/2087) 실행 중 VM의 스토리지 간 Full 복제 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084) | [라이트](previews/running-clone.png) · [다크](previews/running-clone-dark.png) |
 | 9 | P2 | [#2088](https://github.com/ablecloud-team/ablestack-cloud/issues/2088) RBD 교차 풀 복제·라이브 이동의 지원 조합 확대 | [#2084](https://github.com/ablecloud-team/ablestack-cloud/issues/2084), [#2086](https://github.com/ablecloud-team/ablestack-cloud/issues/2086) | [라이트](previews/rbd.png) · [다크](previews/rbd-dark.png) |
 | 10 | P2 | [#2092](https://github.com/ablecloud-team/ablestack-cloud/issues/2092) QCOW2 ↔ RBD RAW 양방향 VM 복제·마이그레이션 | [#2088](https://github.com/ablecloud-team/ablestack-cloud/issues/2088), [#2091](https://github.com/ablecloud-team/ablestack-cloud/issues/2091) | [QCOW2 → RBD](previews/qcow2-to-rbd.png) · [다크](previews/qcow2-to-rbd-dark.png) · [RBD → QCOW2](previews/rbd-to-qcow2.png) · [다크](previews/rbd-to-qcow2-dark.png) |
@@ -135,9 +135,9 @@ P0에서 호스트 로컬 오퍼링과 볼륨 배치를 해결한다. P1의 기�
 
 ## 이벤트에서 VM 복제·마이그레이션 진행도 확인과 안전한 작업 중단
 
-이벤트, VM 이벤트 탭과 최근 이벤트 및 경보에서 같은 작업을 조회한다. 확인 가능한 단계와 볼륨별 진행도, 최근 갱신 시각을 표시한다. 작업 중단은 권한과 안전한 작업 단계가 확인되면 제공하며 요청 접수, 중단 확인, 전환 중 및 복구 확인 상태를 표시한다.
+이벤트 메뉴의 목록과 기존 상세·타임라인에서 같은 작업의 진행도를 확인한다. 기존 레이아웃 하단 `최근 이벤트/경보`에서는 해당 행을 열어 목록 아래에서 상태를 확인하고 중단한다. 확인 가능한 단계·볼륨별 진행도·최근 갱신 시각과 권한·단계에 따른 중단 가능 여부를 표시한다.
 
-[이벤트 라이트](previews/operation-events.png) · [이벤트 다크](previews/operation-events-dark.png) · [경보 라이트](previews/operation-alert.png) · [경보 다크](previews/operation-alert-dark.png) · [중단 확인 라이트](previews/operation-cancel.png) · [중단 확인 다크](previews/operation-cancel-dark.png)
+[이벤트 메뉴 라이트](previews/event-menu-details.png) · [다크](previews/event-menu-details-dark.png) · [하단 최근 이벤트 라이트](previews/bottom-recent-events.png) · [다크](previews/bottom-recent-events-dark.png) · [하단 경보 라이트](previews/bottom-alerts.png) · [다크](previews/bottom-alerts-dark.png) · [하단 중단 확인 라이트](previews/bottom-cancel.png) · [다크](previews/bottom-cancel-dark.png)
 
 ## 실행 중 VM의 스토리지 간 Full 복제
 
@@ -189,7 +189,7 @@ P0에서 호스트 로컬 오퍼링과 볼륨 배치를 해결한다. P1의 기�
 
 ## 목업 검증
 
-Windows Chrome에서 오퍼링 유형 전환, 로컬 풀 배치 차단, 복제 부분 실패, 사전 검사 재실행, 라이브 이동 응답 유실과 같은 호스트 부분 전환을 검증했다. 기존 라이트·다크 16장을 보존했고, v2에서 16장을 추가했다. Chrome에서 기존 작업, 이벤트의 중단 확인·요청·완료, 경보와 양방향 변환을 1024·390·320px에서 확인했다. [v2 목업 커밋](https://github.com/dhslove/ablestack-cloud/tree/a6caf6a86b724f2365962e2bf5f6fe9549dc1e94/docs/design/epic-2080)
+Windows Chrome에서 오퍼링 유형 전환, 로컬 풀 배치 차단, 복제 부분 실패, 사전 검사 재실행, 라이브 이동 응답 유실과 같은 호스트 부분 전환을 검증했다. v1과 v2의 비교 이미지를 보존했다. 하단 패널과 이벤트 메뉴를 기존 레이아웃에서 검토할 수 있는 라이트·다크 비교 8장을 추가했다. Chrome에서 기존 작업, 이벤트의 중단 확인·요청·완료, 경보와 양방향 변환을 1024·390·320px에서 확인했다. [v2 목업 커밋](https://github.com/dhslove/ablestack-cloud/tree/a6caf6a86b724f2365962e2bf5f6fe9549dc1e94/docs/design/epic-2080)
 
 ## 통합 완료 기준
 
@@ -197,5 +197,5 @@ Windows Chrome에서 오퍼링 유형 전환, 로컬 풀 배치 차단, 복제 �
 - ROOT·DATA의 장치 순서, 데이터, 요청/적용 정책을 대조한다. 복제는 새 UUID와 독립 이미지, 라이브 이동은 공개 UUID 유지와 단일 실행 호스트, 검증 이후 원본 정리를 확인한다.
 - 기존 호스트 전용 이동, Local·GFS2·RBD, 동일 풀 Full/Linked, GFS2 빠른 복제·Flatten 및 정지 VM 스토리지 이동에서 개선과 회귀를 확인한다. 기존 [로컬 오퍼링 설계](../issue-2080-europa-local-disk-offering.ko.md)와 [교차 풀 작업 설계](../issue-2080-vm-cross-storage.ko.md)를 따른다.
 
-- 이벤트와 최근 이벤트 및 경보에서 작업 단계·확인 가능한 진행도·갱신 시각을 대조한다. 중단 요청과 실제 종료, 권한 제한, 전환 후 비활성, 복구 확인에서 결과가 일치하는지 검증한다.
+- 기존 이벤트 메뉴와 화면 하단 최근 이벤트/경보에서 작업 단계·확인 가능한 진행도·갱신 시각을 대조한다. 중단 요청과 실제 종료, 권한 제한, 전환 후 비활성, 복구 확인에서 결과가 일치하는지 검증한다.
 - QCOW2 `metadata` ↔ RBD RAW `off`의 두 방향을 각각 정지 VM에서 먼저 검증한다. 라이브 이동은 검증된 방향·환경에서만 실행할 수 있고, 연속 I/O·단일 실행 상태와 원본 보존·정리를 확인한다.

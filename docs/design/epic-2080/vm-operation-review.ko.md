@@ -37,16 +37,18 @@ under the License.
 
 [복제 배치·재시도 UI](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/views/compute/CloneVM.vue#L276-L341) · [flatten 상태 UI](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/widgets/CloneFlattenControl.vue#L21-L87) · [실행 중 이동 요청](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/views/compute/MigrateWizard.vue#L327-L379) · [정지 VM 이동 화면](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/views/compute/MigrateVMStorage.vue#L139-L172) · [정지 VM 스토리지 이동](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/server/src/main/java/com/cloud/vm/UserVmManagerImpl.java#L8252-L8311)
 
-## 이벤트에서 진행도 확인 및 작업 중단
+## 기존 이벤트 메뉴와 화면 하단 패널에서 진행도 확인 및 작업 중단
 
 ### 현행과 제안
 
 - 복제는 `queryVMCloneBatch`로 단계·대상별 결과를 조회하고 일부 GFS2 경로가 별도로 flatten 진행률을 노출한다. 이동 마법사는 비동기 Job 결과를 폴링한다. KVM의 timeout/disconnect 처리에는 abort 사용점이 있지만 사용자가 정확한 복제/이동 작업을 이벤트에서 안전하게 중단하는 계약은 확인되지 않았다.
-- 전체 이벤트와 VM의 이벤트 탭, 헤더의 **최근 이벤트 / 경보**에서 동일 작업 상세로 이동한다. 이벤트 상세는 기존 타임라인 진입 동작을 사용한다. 최근 패널의 시간 창보다 오래 실행되는 작업도 권한 내 활성 항목으로 다시 찾을 수 있게 한다. 경보는 실제 실패·응답 유실·복구 필요 상태에 연결하고 정상 진행은 관련 이벤트와 같은 작업 상세에 표시한다.
+- **이벤트 메뉴** `event.js`의 기존 목록에 관련 시작 이벤트의 단계·확인 가능한 진행도만 표시한다. 이벤트를 열면 `DetailsTab`의 상세 필드 아래에서 연결 작업의 최신 상태와 중단을 확인한다. 기존 이벤트 타임라인은 기록과 연결 작업을 같은 이벤트 안에서 확인하는 데 사용한다. VM 상세의 이벤트 탭에서는 해당 기존 이벤트 상세로 연결한다.
+- **화면 하단 최근 이벤트/경보** `GlobalLayout`에 배치된 기존 `EventSidebar`를 확장한다. 헤더 알림의 기존 메뉴에서 열고, 하단의 `최근 이벤트`·`경보` 탭, 접기·닫기·높이 조절을 유지한다. 해당 행을 선택하면 같은 패널의 목록 아래에 진행 정보와 중단 동작이 펼쳐진다. 경보 탭은 실제 경보에 연결된 작업만 표시한다.
+- `EventSidebar`가 현재 `listEvents`의 최근 20건을 `event.recent.minutes`로 필터링하는 동작을 유지한다. 권한 내 진행 중·복구 확인 중 작업은 시간 창과 별도로 조회해 시작 이벤트 ID로 결합하고, 같은 행을 중복 표시하지 않는다. 작업이 끝나면 기존 시간 창으로 복귀한다. 패널 접기·닫기는 패널의 갱신만 제어한다.
 - 기존 이벤트 기록을 감사에 사용한다. 서버의 작업/시도 UUID와 Job 및 이벤트 추적 ID를 연결해 최근 상태, 진행의 출처, 업데이트 시각, 사용자 권한별 중단 가능 여부를 조회한다. 이벤트를 매 폴링마다 만들지 않는다. 조회할 수 없는 시작 시각/분모/진행률은 단계와 `진행률 미제공` 또는 마지막 수치의 시각으로 표시한다. 디스크 바이트와 배치 완료 수는 범위를 구분한다. 진행도와 상태는 새로고침·브라우저 재접속과 Job/Agent 재기동 후에도 같은 작업 식별자로 찾아간다.
 - 작업 상세에는 단계, 최근 확인, VM/대상별 결과, 작업 중단 가능 이유를 표시한다. 현재 진행 중이거나 결과가 불확실한 기존 작업도 추적한다. 지표를 제공하지 않는 실행 경로는 단계·최근 확인을 먼저 노출하고, 정량 지표와 중단은 검증 후 활성화한다.
 
-[최근 이벤트·경보](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/view/EventSidebar.vue#L39-L103) · [이벤트 목록과 타임라인](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/config/section/event.js#L24-L51) · [리소스·타임라인 조회](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/view/EventsTab.vue#L114-L138) · [KVM timeout과 중단](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/plugins/hypervisors/kvm/src/main/java/com/cloud/hypervisor/kvm/resource/wrapper/LibvirtMigrateCommandWrapper.java#L286-L310)
+[화면 하단 EventSidebar](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/view/EventSidebar.vue#L39-L103) · [GlobalLayout의 하단 배치](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/page/GlobalLayout.vue#L135-L156) · [헤더 알림의 기존 열기 동작](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/header/HeaderNotice.vue#L68-L75) · [이벤트 메뉴·기존 상세와 타임라인](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/config/section/event.js#L24-L51) · [리소스·타임라인 조회](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/ui/src/components/view/EventsTab.vue#L114-L138) · [KVM timeout과 중단](https://github.com/ablecloud-team/ablestack-cloud/blob/41fe8b19a57709dfe891596c42c299dd6d90b919/plugins/hypervisors/kvm/src/main/java/com/cloud/hypervisor/kvm/resource/wrapper/LibvirtMigrateCommandWrapper.java#L286-L310)
 
 ### 중단 동작
 

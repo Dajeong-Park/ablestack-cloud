@@ -16,6 +16,7 @@
 // under the License.
 
 import { createApp, h, render } from 'vue'
+import { BellOutlined, ScheduleOutlined } from '@ant-design/icons-vue'
 import Alert from 'ant-design-vue/es/alert'
 import Badge from 'ant-design-vue/es/badge'
 import Button from 'ant-design-vue/es/button'
@@ -44,7 +45,7 @@ syncTheme()
 preference.addEventListener('change', syncTheme)
 
 window.epic2080Mold = {
-  Alert, Badge, Button, Input, InputNumber, MoldDialog, Progress, Radio, Select, Switch, Table, h,
+  Alert, Badge, BellOutlined, Button, ScheduleOutlined, Input, InputNumber, MoldDialog, Progress, Radio, Select, Switch, Table, h,
   mount(view, node) {
     if (view) view.appContext = previewApp._context
     render(view, node)
