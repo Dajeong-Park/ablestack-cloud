@@ -26,7 +26,7 @@ import com.cloud.hypervisor.kvm.storage.RbdVolumeAllocation;
 import com.cloud.hypervisor.kvm.storage.Gfs2VolumeAllocation;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
-import com.cloud.storage.Storage;
+import com.cloud.storage.VolumeAllocationPolicy;
 
 @ResourceWrapper(handles = GetVolumeAllocationCapabilitiesCommand.class)
 public final class LibvirtGetVolumeAllocationCapabilitiesCommandWrapper extends
@@ -34,13 +34,21 @@ public final class LibvirtGetVolumeAllocationCapabilitiesCommandWrapper extends
     @Override public Answer execute(GetVolumeAllocationCapabilitiesCommand command, LibvirtComputingResource resource) {
         try {
             KVMStoragePool pool = resource.getStoragePoolMgr().getStoragePoolByUuid(command.getPoolUuid());
-            String backend = pool.getType() == Storage.StoragePoolType.SharedMountPoint ? "GFS2" : "RBD";
-            Map<String, String> methods = "GFS2".equals(backend) && "import".equals(command.getOperation()) ?
-                    new com.cloud.hypervisor.kvm.storage.Gfs2VolumeImportAllocation().importCapabilities(pool, command.getFormat()) : "GFS2".equals(backend) ?
-                    new Gfs2VolumeAllocation().capabilities(pool, command.getFormat(), command.getOperation()) :
-                    new RbdVolumeAllocation().capabilities(pool, command.getFormat(), command.getOperation());
+            String backend = VolumeAllocationPolicy.executionBackend(pool.getType());
+            if (backend == null) {
+                return new Answer(command, false, "ALLOCATION_RUNTIME_POOL_UNSUPPORTED");
+            }
+            String operation = command.getOperation();
+            Map<String, String> methods = switch (pool.getType()) {
+                case Filesystem -> Gfs2VolumeAllocation.forFilePool(pool).capabilities(pool, command.getFormat(), operation);
+                case SharedMountPoint -> "import".equals(operation)
+                        ? new com.cloud.hypervisor.kvm.storage.Gfs2VolumeImportAllocation().importCapabilities(pool, command.getFormat())
+                        : new Gfs2VolumeAllocation().capabilities(pool, command.getFormat(), operation);
+                case RBD -> new RbdVolumeAllocation().capabilities(pool, command.getFormat(), operation);
+                default -> Map.of();
+            };
             if (command.getContractVersion() != 1 || methods.isEmpty()) {
-                return new Answer(command, false, "ALLOCATION_CAPABILITY_UNAVAILABLE: qualified GFS2/RBD create/copy requires mounted backend and installed tools");
+                return new Answer(command, false, "ALLOCATION_CAPABILITY_UNAVAILABLE: qualified Local, GFS2 or RBD create/copy requires a prepared pool and installed tools");
             }
             return new GetVolumeAllocationCapabilitiesAnswer(command, backend, methods);
         } catch (Exception e) {

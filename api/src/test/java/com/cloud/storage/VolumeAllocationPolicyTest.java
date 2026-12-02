@@ -105,6 +105,15 @@ public class VolumeAllocationPolicyTest {
         invalid(() -> VolumeAllocationPolicy.validateCapability("NFS", "qcow2", "create", Map.of("full", "qemu-preallocation-full")));
         invalid(() -> VolumeAllocationPolicy.validateCapability("GFS2", "raw", "bad", Map.of("off", "qemu-preallocation-off")));
     }
+    @Test public void localEvidenceIsLimitedToQualifiedFileCreationAndCopy() {
+        assertEquals("LOCAL", VolumeAllocationPolicy.executionBackend(Storage.StoragePoolType.Filesystem));
+        VolumeAllocationPolicy.validateCapability("LOCAL", "raw", "create", Map.of("off", "qemu-preallocation-off"));
+        VolumeAllocationPolicy.validateCapability("LOCAL", "qcow2", "copy", Map.of("metadata", "qemu-preallocation-metadata"));
+        invalid(() -> VolumeAllocationPolicy.validateCapability("LOCAL", "qcow2", "create", Map.of("off", "qemu-preallocation-off")));
+        invalid(() -> VolumeAllocationPolicy.validateCapability("LOCAL", "raw", "create", Map.of("full", "qemu-preallocation-full")));
+        invalid(() -> VolumeAllocationPolicy.validateCapability("LOCAL", "raw", "clone", Map.of("off", "qemu-preallocation-off")));
+    }
+
     private void set(Object target, String name, String value) throws Exception {
         Field field = target.getClass().getDeclaredField(name); field.setAccessible(true); field.set(target, value);
     }

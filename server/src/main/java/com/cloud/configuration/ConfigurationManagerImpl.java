@@ -7363,13 +7363,14 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
 
     @Override
     public void checkDiskOfferingAccess(final Account caller, final DiskOffering dof, DataCenter zone) {
+        checkDiskOfferingAuthorization(caller, dof, zone);
         if (dof != null) {
             java.util.Map<String, String> intent = VolumeAllocationPolicy.requireCreationIntent(diskOfferingDetailsDao.listDetailsKeyPairs(dof.getId()));
             if (!intent.isEmpty()) {
-                allocationService.validateCreate(intent, dof.getProvisioningType(), zone.getId(), null, dof.getTagsArray());
+                allocationService.validateCreateForOffering(intent, dof.getProvisioningType(), zone.getId(), null,
+                        dof.getTagsArray(), dof.isUseLocalStorage(), null);
             }
         }
-        checkDiskOfferingAuthorization(caller, dof, zone);
     }
 
     @Override

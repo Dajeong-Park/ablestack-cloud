@@ -694,9 +694,9 @@ public class VolumeObject implements VolumeInfo {
                     com.cloud.storage.VolumeAllocationPolicy.requireRbdLegacyThin(getProvisioningType());
                 }
                 if (!intent.isEmpty()) {
-                    if (!List.of(Storage.StoragePoolType.RBD, Storage.StoragePoolType.SharedMountPoint).contains(store.getPoolType()) ||
+                    if (com.cloud.storage.VolumeAllocationPolicy.executionBackend(store.getPoolType()) == null ||
                             ((VolumeObjectTO) to).requiresEncryption() || getMigrationOptions() != null) {
-                        throw new com.cloud.exception.InvalidParameterValueException("ALLOCATION_BACKEND_UNSUPPORTED: explicit creation requires qualified unencrypted GFS2/RBD without migration options");
+                        throw new com.cloud.exception.InvalidParameterValueException("ALLOCATION_BACKEND_UNSUPPORTED: explicit creation requires qualified unencrypted Local, GFS2 or RBD storage without migration options");
                     }
                     allocationService.validateCreate(intent, getProvisioningType(), getDataCenterId(), getDataStore().getId(), null);
                 }
@@ -792,9 +792,9 @@ public class VolumeObject implements VolumeInfo {
         }
         String prefix = "ALLOCATION_EVIDENCE_INVALID: ";
         Storage.ImageFormat expectedFormat = Storage.ImageFormat.valueOf(intent.get(com.cloud.storage.VolumeAllocationPolicy.FORMAT).toUpperCase(java.util.Locale.ROOT));
-        String backend = getDataStore() instanceof org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore &&
-                ((org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore) getDataStore()).getPoolType() == Storage.StoragePoolType.SharedMountPoint ? "GFS2" : "RBD";
-        if (result == null || result.getFormat() != expectedFormat || result.getSize() == null ||
+        String backend = getDataStore() instanceof org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore pool
+                ? com.cloud.storage.VolumeAllocationPolicy.executionBackend(pool.getPoolType()) : null;
+        if (backend == null || result == null || result.getFormat() != expectedFormat || result.getSize() == null ||
                 !result.getSize().equals(volume.getSize()) || !volume.getUuid().equals(result.getPath()) ||
                 !(result.getDataStore() instanceof org.apache.cloudstack.storage.to.PrimaryDataStoreTO) ||
                 !getDataStore().getUuid().equals(((org.apache.cloudstack.storage.to.PrimaryDataStoreTO) result.getDataStore()).getUuid())) {
@@ -813,7 +813,7 @@ public class VolumeObject implements VolumeInfo {
             Map<String, String> verified = com.cloud.storage.VolumeAllocationPolicy.evidence(intent, backend,
                     supplied.get(com.cloud.storage.VolumeAllocationPolicy.OPERATION), supplied.get(com.cloud.storage.VolumeAllocationPolicy.METHOD),
                     observed, at, source);
-            if (!verified.equals(supplied) || !("GFS2".equals(backend) ? "stat-st-blocks-times-512" : "rbd-du-exact-image-used-size").equals(source) ||
+            if (!verified.equals(supplied) || !("RBD".equals(backend) ? "rbd-du-exact-image-used-size" : "stat-st-blocks-times-512").equals(source) ||
                     (List.of("full", "falloc").contains(intent.get(com.cloud.storage.VolumeAllocationPolicy.POLICY)) && observed < volume.getSize())) {
                 throw new IllegalArgumentException("Full allocation or receipt is incomplete");
             }

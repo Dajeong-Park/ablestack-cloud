@@ -2297,9 +2297,7 @@ public class KVMStorageProcessor implements StorageProcessor {
                 return null;
             }
             KVMStoragePool pool = storagePoolMgr.getStoragePool(store.getPoolType(), store.getUuid());
-            return new CreateObjectAnswer(pool.getType() == StoragePoolType.SharedMountPoint ?
-                    new Gfs2VolumeAllocation().create(volume, pool, null, (long) command.getWait() * 1000) :
-                    new RbdVolumeAllocation().create(volume, pool, null, (long) command.getWait() * 1000));
+            return new CreateObjectAnswer(createExplicitAllocation(volume, pool, null, (long) command.getWait() * 1000));
         } catch (Exception failure) {
             return new CreateObjectAnswer(failure.getMessage());
         } finally {
@@ -2307,6 +2305,14 @@ public class KVMStorageProcessor implements StorageProcessor {
                 volume.clearPassphrase();
             }
         }
+    }
+
+    private VolumeObjectTO createExplicitAllocation(VolumeObjectTO volume, KVMStoragePool pool, KVMPhysicalDisk source, long timeout) {
+        return switch (pool.getType()) {
+            case Filesystem, SharedMountPoint -> Gfs2VolumeAllocation.forFilePool(pool).create(volume, pool, source, timeout);
+            case RBD -> new RbdVolumeAllocation().create(volume, pool, source, timeout);
+            default -> throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD storage required");
+        };
     }
 
     private Answer copyAllocatedTemplate(CopyCommand command) {
@@ -2320,8 +2326,8 @@ public class KVMStorageProcessor implements StorageProcessor {
                 }
                 return null;
             }
-            if (store.getPoolType() != StoragePoolType.RBD && store.getPoolType() != StoragePoolType.SharedMountPoint) {
-                throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified GFS2/RBD materialized copy only");
+            if (com.cloud.storage.VolumeAllocationPolicy.executionBackend(store.getPoolType()) == null) {
+                throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD materialized copy required");
             }
             KVMStoragePool pool = storagePoolMgr.getStoragePool(store.getPoolType(), store.getUuid());
             DataTO source = command.getSrcTO();
@@ -2354,9 +2360,7 @@ public class KVMStorageProcessor implements StorageProcessor {
             }
             volume.setPath(volume.getUuid());
             resource.createOrUpdateLogFileForCommand(command, Command.State.PROCESSING_IN_BACKEND);
-            VolumeObjectTO result = pool.getType() == StoragePoolType.SharedMountPoint ?
-                    new Gfs2VolumeAllocation().create(volume, pool, disk, command.getWaitInMillSeconds()) :
-                    new RbdVolumeAllocation().create(volume, pool, disk, command.getWaitInMillSeconds());
+            VolumeObjectTO result = createExplicitAllocation(volume, pool, disk, command.getWaitInMillSeconds());
             resource.createOrUpdateLogFileForCommand(command, Command.State.COMPLETED);
             return new CopyCmdAnswer(result);
         } catch (Exception failure) {

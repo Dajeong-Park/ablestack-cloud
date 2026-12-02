@@ -53,7 +53,7 @@ public class VolumeAllocationPreflightTest {
         try {
             com.cloud.dc.DataCenter zone = org.mockito.Mockito.mock(com.cloud.dc.DataCenter.class); when(zone.getId()).thenReturn(10L);
             org.mockito.Mockito.doThrow(new InvalidParameterValueException("ALLOCATION_AGENT_UNAVAILABLE: unqualified host"))
-                    .when(allocationService).validateCreate(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any());
+                    .when(allocationService).validateCreateForOffering(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(false), org.mockito.ArgumentMatchers.isNull());
             ReflectionTestUtils.invokeMethod(manager, "validateAllocationOffering", offering, zone);
             fail("VM must be rejected before allocating VM/NIC/volume records");
         } catch (InvalidParameterValueException expected) {
@@ -81,7 +81,7 @@ public class VolumeAllocationPreflightTest {
         when(detailsDao.listDetailsKeyPairs(1L)).thenReturn(VolumeAllocationPolicy.request("full", "raw", null));
         com.cloud.dc.DataCenter zone = org.mockito.Mockito.mock(com.cloud.dc.DataCenter.class); when(zone.getId()).thenReturn(10L);
         ReflectionTestUtils.invokeMethod(manager, "validateAllocationOffering", offering, zone);
-        org.mockito.Mockito.verify(allocationService).validateCreate(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verify(allocationService).validateCreateForOffering(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(false), org.mockito.ArgumentMatchers.isNull());
         verifyNoInteractions(volumeService);
     }
     @Test(expected = InvalidParameterValueException.class) public void fullVmCloneIsBlockedBeforeMutation() {

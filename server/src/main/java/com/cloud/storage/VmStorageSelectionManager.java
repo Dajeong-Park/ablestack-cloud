@@ -87,6 +87,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
     @Inject private PrimaryDataStoreDao poolDao;
     @Inject private VolumeDao volumeDao;
     @Inject private VolumeDetailsDao detailsDao;
+    @Inject private org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao offeringDetailsDao;
     @Inject private DiskOfferingDao offeringDao;
     @Inject private ServiceOfferingDao computeDao;
     @Inject private VMTemplateDao templateDao;
@@ -96,6 +97,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
     @Inject private ConfigurationManager configurationManager;
     @Inject private CapacityManager capacityManager;
     @Inject private StorageManager storageManager;
+    @Inject private VolumeAllocationService allocationService;
     @Inject private com.cloud.vm.VmCreationSourceService creationSources;
     @Inject private com.cloud.storage.dao.SnapshotDao snapshots;
     @Inject private com.cloud.storage.dao.SnapshotDetailsDao snapshotDetails;
@@ -166,6 +168,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
         if (cmd.getOtherStorageId() != null && (other == null || other.getDataCenterId() != zone.getId())) {
             throw new InvalidParameterValueException("Invalid other storage pool");
         }
+        Map<String, String> localIntent = localAllocationIntent(offering);
         List<DeploymentStoragePoolResponse> responses = new ArrayList<>();
         for (Map.Entry<Long, Set<String>> entry : pools.entrySet()) {
             StoragePoolVO pool = poolDao.findById(entry.getKey());
@@ -186,9 +189,32 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             if (other != null && other.getId() == pool.getId()) { requiredIops = add(requiredIops, cmd.getOtherRequiredIops()); }
             response.setIopsSufficient(storageManager.storagePoolHasEnoughIops(requiredIops, pool));
             response.setDiskOffering(responseGenerator.createDiskOfferingResponse(offering));
+            if (pool.getScope() == ScopeType.HOST && hosts.size() == 1) {
+                HostVO owningHost = hostDao.findByUuid(hosts.iterator().next());
+                if (owningHost != null) {
+                    response.setLocalHostName(owningHost.getName());
+                }
+            }
+            try {
+                validateLocalAllocation(localIntent, offering, zone.getId(), pool.getId(), cmd.getHostId());
+            } catch (InvalidParameterValueException unsupported) {
+                response.setUnqualifiedAllocation();
+            }
             responses.add(response);
         }
         return responses;
+    }
+
+    private Map<String, String> localAllocationIntent(DiskOffering offering) {
+        return offering.isUseLocalStorage()
+                ? VolumeAllocationPolicy.requireCreationIntent(offeringDetailsDao.listDetailsKeyPairs(offering.getId()))
+                : Collections.emptyMap();
+    }
+
+    private void validateLocalAllocation(Map<String, String> intent, DiskOffering offering, long zoneId, Long poolId, Long hostId) {
+        if (!intent.isEmpty()) {
+            allocationService.validateCreateForOffering(intent, offering.getProvisioningType(), zoneId, poolId, offering.getTagsArray(), true, hostId);
+        }
     }
 
     protected Long availableBytes(StoragePool pool, long allocated) {
@@ -395,6 +421,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             }
             if (offering == null) { throw new InvalidParameterValueException("Invalid selected disk offering"); }
             configurationManager.checkDiskOfferingAccess(owner, offering, zone);
+            validateLocalAllocation(localAllocationIntent(offering), offering, zone.getId(), choice.getValue(), hostId);
             Long bytes = root && sourceBytes != null ? sourceBytes : requestedSize(offering, template, root, sizeGb);
             if (bytes == null || bytes <= 0) { throw new InvalidParameterValueException("Disk size must be specified before selecting storage"); }
             DiskProfile disk = profile(offering, root, bytes, type, template.getId(), null);
@@ -443,6 +470,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             matched.add(device);
             DiskOffering offering = offeringDao.findById(volume.getDiskOfferingId());
             configurationManager.checkDiskOfferingAccess(owner, offering, zone);
+            validateLocalAllocation(localAllocationIntent(offering), offering, zone.getId(), poolId, vm.getHostId());
             DiskProfile disk = profile(offering, volume.getVolumeType() == Volume.Type.ROOT, volume.getSize(), vm.getHypervisorType(), template.getId(), volume.getMinIops());
             Map<Long, Set<String>> available = candidates(disk, profile, null, null, vm.getHostId());
             Set<String> hosts = available.get(poolId);

@@ -86,6 +86,9 @@ export function allocationOfferingReason (volume, offering) {
 export function poolAcceptsIntent (pool, resource) {
   const i = allocationIntent(resource)
   if (!i) return pool.type !== 'RBD' || !resource?.provisioningtype || resource.provisioningtype === 'thin'
+  if (resource.storagetype === 'local') {
+    return pool.type === 'Filesystem' && pool.scope === 'HOST' && offeringAllocationPolicies(i.format, true).includes(i.policy)
+  }
   if (pool.type === 'RBD') return i.format === 'raw' && ['off', 'full'].includes(i.policy)
   return pool.type === 'SharedMountPoint'
 }
@@ -105,6 +108,26 @@ export async function readAllocationList (api, command, key, params = {}, curren
   return all
 }
 export async function readAllocationCapability (api, pool, format, operation = 'create', current = () => true) {
+  if (pool.type === 'Filesystem' && pool.scope === 'HOST') {
+    const response = await api('getVolumeAllocationCapabilities',
+      { storageid: pool.id, allocationformat: format, operation }, { preserveOnFailure: true })
+    if (!current()) return null
+    const capability = response.getvolumeallocationcapabilitiesresponse?.volumeallocationcapability
+    if (capability?.contractversion !== 1 || capability.storageid !== pool.id || capability.allocationformat !== format ||
+        capability.operation !== operation || !capability.hostid || capability.backend !== 'LOCAL' || capability.supported !== true) {
+      const reason = { LOCAL_STORAGE_DISABLED: 'message.volume.storage.local.disabled',
+        LOCAL_STORAGE_OWNER_MISMATCH: 'message.volume.storage.local.owner.mismatch' }[capability?.reason]
+      throw new Error(reason || 'message.allocation.capability.failed')
+    }
+    const policy = offeringAllocationPolicies(format, true)[0]
+    const method = capability.agentpolicies?.[policy]
+    if (method !== 'qemu-preallocation-' + policy) throw new Error('message.allocation.capability.failed')
+    const owner = await api('listHosts', { id: capability.hostid, type: 'Routing' }, { preserveOnFailure: true })
+    if (!current()) return null
+    const host = owner.listhostsresponse?.host?.find(item => item.id === capability.hostid)
+    if (host?.state !== 'Up' || host.hypervisor !== 'KVM') throw new Error('message.allocation.capability.failed')
+    return { policies: { [policy]: method }, backend: 'LOCAL', hostId: host.id, hostName: host.name }
+  }
   const hosts = await readAllocationList(api, 'listHosts', 'host',
     { zoneid: pool.zoneid, ...(pool.clusterid ? { clusterid: pool.clusterid } : {}), type: 'Routing', state: 'Up' }, current)
   if (!hosts || !current()) return null

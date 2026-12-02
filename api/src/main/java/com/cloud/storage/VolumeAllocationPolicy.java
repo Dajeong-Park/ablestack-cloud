@@ -141,6 +141,18 @@ public final class VolumeAllocationPolicy {
         }
     }
 
+    public static String executionBackend(Storage.StoragePoolType poolType) {
+        if (poolType == null) {
+            return null;
+        }
+        return switch (poolType) {
+            case Filesystem -> "LOCAL";
+            case SharedMountPoint -> "GFS2";
+            case RBD -> "RBD";
+            default -> null;
+        };
+    }
+
     public static void validateCapability(String backend, String format, String operation, Map<String, String> methods) {
         if (operation == null || !OPERATIONS.contains(operation)) {
             throw new InvalidParameterValueException("Invalid allocation operation: " + operation);
@@ -153,6 +165,9 @@ public final class VolumeAllocationPolicy {
         if ("GFS2".equals(backend)) {
             allowed.put("full", "qemu-preallocation-full");
             allowed.put("falloc", "qemu-preallocation-falloc");
+            allowed.put("qcow2".equals(format) ? "metadata" : "off",
+                    "qcow2".equals(format) ? "qemu-preallocation-metadata" : "qemu-preallocation-off");
+        } else if ("LOCAL".equals(backend) && List.of("create", "copy").contains(operation)) {
             allowed.put("qcow2".equals(format) ? "metadata" : "off",
                     "qcow2".equals(format) ? "qemu-preallocation-metadata" : "qemu-preallocation-off");
         } else if ("RBD".equals(backend) && "raw".equals(format)) {

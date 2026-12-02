@@ -5521,7 +5521,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             if (offering.getEncrypt()) {
                 throw new InvalidParameterValueException("ALLOCATION_OPERATION_UNSUPPORTED: encryption is not qualified with explicit allocation");
             }
-            allocationService.validateCreate(intent, offering.getProvisioningType(), zone.getId(), null, offering.getTagsArray());
+            allocationService.validateCreateForOffering(intent, offering.getProvisioningType(), zone.getId(), null,
+                    offering.getTagsArray(), offering.isUseLocalStorage(), null);
         }
     }
 
