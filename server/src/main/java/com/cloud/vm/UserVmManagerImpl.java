@@ -9391,7 +9391,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     reason = "LIVE_MIGRATION_POOL_CAPACITY";
                 } else if (usesRbd && CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(volume.getId()))) {
                     reason = "LIVE_MIGRATION_RBD_VOLUME_SNAPSHOTS";
-                } else if (usesRbd && !verifyLiveRbdEndpoints(volume, vm.getHostId(), source, host.getId(), target, verifiedRbdEndpoints)) {
+                } else if (usesRbd && !verifyLiveRbdEndpoints(volume, vm.getHostId(), source, host.getId(), target,
+                        conversionOffering != null, verifiedRbdEndpoints)) {
                     reason = "LIVE_MIGRATION_RBD_CAPABILITY_UNAVAILABLE";
                 } else if (usesRbd || source.getPoolType() == StoragePoolType.Filesystem || source.getPoolType() == StoragePoolType.SharedMountPoint) {
                     if (!checkedFileDisks) {
@@ -9447,8 +9448,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private boolean verifyLiveRbdEndpoints(VolumeVO volume, long sourceHostId, StoragePool source, long targetHostId,
-            StoragePool target, Set<String> verified) {
-        if (!verifyRbdLiveCapability(sourceHostId, source, verified) || !verifyRbdLiveCapability(targetHostId, target, verified)) {
+            StoragePool target, boolean conversion, Set<String> verified) {
+        if (!verifyRbdLiveCapability(sourceHostId, source, conversion, verified) ||
+                !verifyRbdLiveCapability(targetHostId, target, conversion, verified)) {
             return false;
         }
         if (source.getPoolType() == StoragePoolType.RBD) {
@@ -9460,12 +9462,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private boolean verifyRbdLiveCapability(long hostId, StoragePool pool, Set<String> verified) {
-        String key = hostId + ":" + pool.getId();
+        return verifyRbdLiveCapability(hostId, pool, false, verified);
+    }
+
+    private boolean verifyRbdLiveCapability(long hostId, StoragePool pool, boolean formatConversion, Set<String> verified) {
+        String key = hostId + ":" + pool.getId() + ":" + formatConversion;
         if (verified.contains(key)) {
             return true;
         }
-        Answer answer = _agentMgr.easySend(hostId, new RbdLiveDiskCommand(RbdLiveDiskCommand.Action.Probe, pool.getUuid(), null));
-        return answer != null && answer.getResult() && "RAW_OFF_LIVE_DISK_READY".equals(answer.getDetails()) && verified.add(key);
+        Answer answer = _agentMgr.easySend(hostId, new RbdLiveDiskCommand(RbdLiveDiskCommand.Action.Probe, pool.getUuid(), null, formatConversion));
+        String expected = formatConversion ? "RBD_FORMAT_CONVERSION_READY" : "RAW_OFF_LIVE_DISK_READY";
+        return answer != null && answer.getResult() && expected.equals(answer.getDetails()) && verified.add(key);
     }
 
     private boolean supportsLiveAllocationPlacement(VolumeVO volume, StoragePool source, StoragePool target) {

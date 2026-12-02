@@ -24,14 +24,24 @@ public class RbdLiveDiskCommand extends Command {
     private Action action;
     private String poolUuid;
     private VolumeObjectTO volume;
+    private boolean formatConversion;
 
     protected RbdLiveDiskCommand() {
     }
 
     public RbdLiveDiskCommand(Action action, String poolUuid, VolumeObjectTO volume) {
+        this(action, poolUuid, volume, false);
+    }
+
+    public RbdLiveDiskCommand(Action action, String poolUuid, VolumeObjectTO volume, boolean formatConversion) {
         this.action = action;
         this.poolUuid = poolUuid;
         this.volume = volume;
+        this.formatConversion = formatConversion;
+    }
+
+    public boolean isFormatConversion() {
+        return formatConversion;
     }
 
     public Action getAction() {

@@ -226,6 +226,7 @@ public class MigrateCommand extends Command {
         private final Source source;
         private final String sourceText;
         private final String backingStoreText;
+        private boolean convertFormat;
         private boolean isSourceDiskOnStorageFileSystem;
         private Storage.StoragePoolType sourcePoolType;
         private Storage.StoragePoolType destPoolType;
@@ -246,6 +247,14 @@ public class MigrateCommand extends Command {
             this.source = source;
             this.sourceText = sourceText;
             this.backingStoreText = backingStoreText;
+        }
+
+        public boolean isConvertFormat() {
+            return convertFormat;
+        }
+
+        public void setConvertFormat(boolean convertFormat) {
+            this.convertFormat = convertFormat;
         }
 
         public String getSerialNumber() {

@@ -973,6 +973,28 @@ public class LibvirtMigrateCommandWrapperTest {
     }
 
     @Test
+    public void explicitFormatConversionRewritesDriverAndStorageSourceInEachDirection() throws Exception {
+        LibvirtMigrateCommandWrapper wrapper = new LibvirtMigrateCommandWrapper();
+        String file = "/mnt/gfs/source";
+        String rbd = "/dev/rbd/test-pool/disk";
+        String qcow2Domain = "<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/>"
+                + "<source file='" + file + "'/><target dev='vda'/></disk></devices></domain>";
+        MigrateDiskInfo toRbd = new MigrateDiskInfo(file, DiskType.BLOCK, DriverType.RAW, Source.DEV, rbd);
+        toRbd.setConvertFormat(true);
+        String rawDomain = wrapper.replaceStorage(qcow2Domain, Map.of(file, toRbd), false);
+        DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+        Document raw = builder.parse(IOUtils.toInputStream(rawDomain, "UTF-8"));
+        assertXpath(raw, "/domain/devices/disk/driver/@type", "raw");
+        assertXpath(raw, "/domain/devices/disk/source/@dev", rbd);
+
+        MigrateDiskInfo toFile = new MigrateDiskInfo(rbd, DiskType.FILE, DriverType.QCOW2, Source.FILE, file);
+        toFile.setConvertFormat(true);
+        Document qcow2 = builder.parse(IOUtils.toInputStream(wrapper.replaceStorage(rawDomain, Map.of(rbd, toFile), false), "UTF-8"));
+        assertXpath(qcow2, "/domain/devices/disk/driver/@type", "qcow2");
+        assertXpath(qcow2, "/domain/devices/disk/source/@file", file);
+    }
+
+    @Test
     public void testReplaceDPDKPorts() throws ParserConfigurationException, IOException, SAXException, TransformerException {
         final LibvirtMigrateCommandWrapper lw = new LibvirtMigrateCommandWrapper();
         Map<String, DpdkTO> dpdkPortMapping = new HashMap<>();

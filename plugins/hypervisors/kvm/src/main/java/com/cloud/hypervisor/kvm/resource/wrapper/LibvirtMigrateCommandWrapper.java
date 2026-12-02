@@ -1066,11 +1066,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     }
 
     /**
-     * Determines if the driver type should be updated during migration based on CLVM involvement.
-     * The driver type needs to be updated when:
-     * - Managed storage is being migrated, OR
-     * - Source pool is CLVM or CLVM_NG, OR
-     * - Destination pool is CLVM or CLVM_NG
+     * Updates the driver type for explicit format conversions and managed or CLVM migrations.
      *
      * This ensures the libvirt XML driver type matches the destination format (raw/qcow2/etc).
      *
@@ -1087,6 +1083,6 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 Storage.StoragePoolType.CLVM_NG == migrateDiskInfo.getDestPoolType();
 
         boolean isClvmRelatedMigration = sourceIsClvm || destIsClvm;
-        return migrateStorageManaged || isClvmRelatedMigration;
+        return migrateDiskInfo.isConvertFormat() || migrateStorageManaged || isClvmRelatedMigration;
     }
 }

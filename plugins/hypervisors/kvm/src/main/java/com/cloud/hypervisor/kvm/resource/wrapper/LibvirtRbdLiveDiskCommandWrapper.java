@@ -42,7 +42,8 @@ public final class LibvirtRbdLiveDiskCommandWrapper extends CommandWrapper<RbdLi
                         new GetVolumeAllocationCapabilitiesCommand(command.getPoolUuid(), "raw", "copy"), resource);
                 boolean supported = response instanceof GetVolumeAllocationCapabilitiesAnswer && response.getResult() &&
                         ((GetVolumeAllocationCapabilitiesAnswer) response).getMethods().containsKey("off");
-                return new Answer(command, supported, supported ? "RAW_OFF_LIVE_DISK_READY" : "LIVE_MIGRATION_RBD_CAPABILITY_UNAVAILABLE");
+                String capability = command.isFormatConversion() ? "RBD_FORMAT_CONVERSION_READY" : "RAW_OFF_LIVE_DISK_READY";
+                return new Answer(command, supported, supported ? capability : "LIVE_MIGRATION_RBD_CAPABILITY_UNAVAILABLE");
             }
             VolumeObjectTO volume = command.getVolume();
             if (volume == null || !(volume.getDataStore() instanceof PrimaryDataStoreTO) ||

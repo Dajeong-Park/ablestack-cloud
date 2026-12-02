@@ -4334,7 +4334,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             StoragePoolVO pool = _storagePoolDao.findById(target.getPoolId());
             String expected = journal.getExpectedDestination(original.getPath()).orElse(null);
             if (pool == null || expected == null || StringUtils.isAnyBlank(pool.getPath(), target.getPath())
-                    || !expected.equals(java.nio.file.Path.of(pool.getPath()).resolve(target.getPath()).normalize().toString())) {
+                    || !expected.equals(com.cloud.storage.VolumeAllocationLifecycle.liveMigrationDiskPath(pool, target.getPath()))) {
                 return false;
             }
             if (switched && target.getState() == Volume.State.Ready && Objects.equals(target.getInstanceId(), vm.getId())
