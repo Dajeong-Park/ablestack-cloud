@@ -420,7 +420,7 @@ export default {
     },
     async readLivePlan (params) {
       const json = await getAPI('getLiveVmStorageMigrationPlan', params, { preserveOnFailure: true })
-      const plan = json.getlivevmstoragemigrationplanresponse
+      const plan = json.getlivevmstoragemigrationplanresponse?.livemigrationplan
       if (!plan || plan.hostid !== params.hostid || plan.virtualmachineid !== params.virtualmachineid) {
         throw new Error('Unexpected migration plan')
       }

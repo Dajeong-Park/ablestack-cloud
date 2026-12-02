@@ -9012,6 +9012,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             response.setResult(false, "LIVE_MIGRATION_HOST_UNAVAILABLE");
             return response;
         }
+        boolean storageRequired = false;
         try {
             DrVmOperationGuard.check(vmId, Operation.MIGRATE);
             checkFastCloneOperationAllowed(vmId, "migrate");
@@ -9021,7 +9022,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 response.setResult(false, "LIVE_MIGRATION_HOST_UNSUITABLE");
                 return response;
             }
-            boolean storageRequired = candidates.third().entrySet().stream()
+            storageRequired = candidates.third().entrySet().stream()
                     .anyMatch(entry -> entry.getKey().getId() == hostId && Boolean.TRUE.equals(entry.getValue()));
             Map<Long, Long> requested = getVolumePoolMappingForMigrateVmWithStorage(vm, targets);
             Map<Volume, StoragePool> placement = storageRequired || !requested.isEmpty() ?
@@ -9041,7 +9042,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         } catch (PermissionDeniedException e) {
             throw e;
         } catch (CloudRuntimeException e) {
-            response.setResult(false, e.getMessage());
+            response.setResult(storageRequired, e.getMessage());
             return response;
         }
     }

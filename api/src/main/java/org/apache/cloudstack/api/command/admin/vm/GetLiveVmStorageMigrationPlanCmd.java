@@ -62,6 +62,7 @@ public class GetLiveVmStorageMigrationPlanCmd extends BaseCmd implements AdminCm
             }
         }
         LiveVmStorageMigrationPlanResponse response = _userVmService.getLiveVmStorageMigrationPlan(vmId, hostId, mappings);
+        response.setObjectName("livemigrationplan");
         response.setResponseName(getCommandName());
         setResponseObject(response);
     }
