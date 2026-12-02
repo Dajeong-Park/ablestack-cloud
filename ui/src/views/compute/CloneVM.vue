@@ -28,6 +28,13 @@
       show-icon
       :message="$t('message.clone.extraconfig.disk.blocked')"
       style="margin-bottom: 16px" />
+    <section v-if="sourceVolumes.length" class="clone-source">
+      <a-descriptions size="small" :column="1">
+        <a-descriptions-item :label="$t('label.vm.storage.operation.source')">{{ vmDisplayName(resource) }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.clonetype')">{{ cloneMethod }}</a-descriptions-item>
+      </a-descriptions>
+      <vm-operation-volumes :volumes="sourceVolumes" />
+    </section>
     <section v-if="batchRequest" class="clone-batch-result" :aria-label="$t('label.clone.batch.title')">
       <a-alert :type="batchResult?.status === 'SUCCEEDED' ? 'success' : batchBusy ? 'info' : 'warning'" show-icon :message="$t('label.clone.batch.title')" style="margin-bottom: 12px">
         <template #description>
@@ -124,12 +131,16 @@ import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { batchStorageKey, newCloneRequest, cloneAttemptParams, retryableTargets, cloneBatchBusy, retryCloneRequest, readCloneRequest } from '@/utils/cloneBatch'
 import { hasExtraConfigDisk } from '@/utils/vmClone'
+import { vmDisplayName } from '@/utils/vmIdentity'
+import { readAllocationList } from '@/utils/volumeAllocation'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import VmOperationVolumes from './VmOperationVolumes.vue'
 
 export default {
   name: 'CloneVM',
   components: {
-    TooltipLabel
+    TooltipLabel,
+    VmOperationVolumes
   },
   props: {
     resource: {
@@ -155,6 +166,13 @@ export default {
   },
   computed: {
     batchBusy () { return Boolean(this.cleanupJob) || cloneBatchBusy(this.batchResult) },
+    cloneMethod () {
+      if (this.resource.pooltype === 'RBD') {
+        return this.$t((this.batchRequest?.params.clonetype || this.form?.clonetype) === 'linked'
+          ? 'label.vm.storage.operation.linked' : 'label.vm.storage.operation.full')
+      }
+      return this.$t('label.vm.storage.operation.clone.default')
+    },
     batchUnconfirmed () { return !this.batchResult || this.batchResult.status === 'NOTFOUND' || (this.batchResult.status === 'QUEUED' && !this.batchResult.jobid) || this.batchResult.attemptid !== (this.batchRequest?.attempt?.id || this.batchRequest?.id) },
     retryTargets () { return this.batchBusy || this.batchUnconfirmed ? [] : retryableTargets(this.batchResult) },
     batchColumns () {
@@ -202,12 +220,15 @@ export default {
     clearTimeout(this.batchTimer)
   },
   methods: {
+    vmDisplayName,
     async fetchSourceVolumes () {
       this.allocationLookupLoading = true
       this.allocationLookupError = ''
       try {
-        const json = await getAPI('listVolumes', { virtualmachineid: this.resource.id, listall: true })
-        const volumes = json.listvolumesresponse.volume || []
+        const sourceId = this.resource.id
+        const volumes = await readAllocationList(getAPI, 'listVolumes', 'volume',
+          { virtualmachineid: sourceId, listall: true }, () => !this.batchDisposed && this.resource.id === sourceId)
+        if (!volumes) return
         if (!volumes.length) throw new Error('No source volumes')
         this.sourceVolumes = volumes
       } catch (error) {
@@ -355,6 +376,7 @@ export default {
 
 <style scoped lang="less">
   .clone-batch-result { width: 82vw; max-width: 1100px; }
+  .clone-source { width: 80vw; max-width: 760px; }
   .batch-uuid { overflow-wrap: anywhere; font-size: 12px; margin-top: 4px; }
   .batch-error { color: #c9190b; overflow-wrap: anywhere; }
   .batch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }

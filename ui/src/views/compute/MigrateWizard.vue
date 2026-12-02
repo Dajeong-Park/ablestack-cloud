@@ -22,6 +22,9 @@
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
       </template>
     </a-alert>
+    <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="top-spaced">
+      <template #description><a-button size="small" @click="fetchData">{{ $t('label.retry') }}</a-button></template>
+    </a-alert>
     <a-input-search
       class="top-spaced"
       :placeholder="$t('label.search')"
@@ -134,11 +137,22 @@
       :clusterId="selectedHost.id ? selectedHost.clusterid : null"
       @select="handleVolumeToPoolChange" />
 
+    <a-alert
+      v-if="isUserVm && selectedHost.requiresStorageMotion && !migrateWithStorage"
+      type="info"
+      show-icon
+      :message="$t('message.vm.storage.operation.auto')"
+      class="top-spaced" />
+    <vm-operation-volumes
+      v-if="isUserVm && selectedHost.id"
+      :volumes="volumes"
+      :mappings="migrateWithStorage ? volumeToPoolSelection : []"
+      :unresolved-target="requiresStorageMigration() ? 'label.auto.assign' : 'label.vm.storage.operation.keep'" />
     <a-divider />
 
     <div class="actions">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
-      <a-button type="primary" ref="submit" :disabled="!selectedHost.id || (migrateWithStorage && migrateMode === 1 && !volumeToPoolSelection.length)" @click="submitForm">{{ $t('label.ok') }}</a-button>
+      <a-button type="primary" ref="submit" :loading="submitting" :disabled="!formSubmitAllowed" @click="submitForm">{{ $t('label.ok') }}</a-button>
     </div>
   </div>
 </template>
@@ -148,6 +162,8 @@ import { getAPI, postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 import InstanceVolumesStoragePoolSelectListView from '@/components/view/InstanceVolumesStoragePoolSelectListView'
+import VmOperationVolumes from './VmOperationVolumes.vue'
+import { readAllocationList } from '@/utils/volumeAllocation'
 
 import { vmDisplayName } from '@/utils/vmIdentity'
 
@@ -156,7 +172,8 @@ export default {
   components: {
     TooltipLabel,
     StoragePoolSelectView,
-    InstanceVolumesStoragePoolSelectListView
+    InstanceVolumesStoragePoolSelectListView,
+    VmOperationVolumes
   },
   props: {
     resource: {
@@ -167,6 +184,12 @@ export default {
   data () {
     return {
       loading: true,
+      volumesLoading: false,
+      submitting: false,
+      hostLookupError: '',
+      volumeLookupError: '',
+      hostRequest: 0,
+      volumeRequest: 0,
       hosts: [],
       selectedHost: {},
       searchQuery: '',
@@ -224,7 +247,6 @@ export default {
 
     // 진짜 값이 있을 때만 (빈문자열, "undefined", "null" 모두 제외)
     if (_asString !== '' && _asString.toLowerCase() !== 'undefined' && _asString.toLowerCase() !== 'null') {
-      console.log('extraconfig-1 :', _rawExtraCfg1)
       this.extraConfigExist = true
     }
     this.fetchData()
@@ -235,14 +257,29 @@ export default {
     },
     hasVolumes () {
       return this.volumes && this.volumes.length > 0
+    },
+    lookupError () {
+      return this.hostLookupError || this.volumeLookupError
+    },
+    formSubmitAllowed () {
+      if (this.loading || this.volumesLoading || this.submitting || this.lookupError || !this.selectedHost.id || this.selectedHost.suitableformigration === false) return false
+      if (!this.migrateWithStorage) return true
+      return this.volumeToPoolSelection.length > 0 || (this.migrateMode === 2 && this.selectedHost.requiresStorageMotion === true)
     }
   },
   watch: {
+    migrateWithStorage (enabled) {
+      if (!enabled) this.volumeToPoolSelection = []
+    },
     searchQuery (newValue, oldValue) {
       if (newValue !== oldValue) {
         this.page = 1
       }
     }
+  },
+  beforeUnmount () {
+    this.hostRequest++
+    this.volumeRequest++
   },
   methods: {
     arrayHasItems (array) {
@@ -250,32 +287,34 @@ export default {
     },
     fetchData () {
       this.fetchHostsForMigration()
-      this.fetchVolumes()
+      if (this.isUserVm) this.fetchVolumes()
     },
     fetchHostsForMigration () {
+      const request = ++this.hostRequest
       this.loading = true
+      this.hostLookupError = ''
       getAPI('findHostsForMigration', {
         virtualmachineid: this.resource.id,
         keyword: this.searchQuery,
         page: this.page,
         pagesize: this.pageSize
-      }).then(response => {
+      }, { preserveOnFailure: true }).then(response => {
+        if (request !== this.hostRequest) return
         this.hosts = response.findhostsformigrationresponse.host || []
         this.hosts.sort((a, b) => {
           return b.suitableformigration - a.suitableformigration
         })
-        for (const key in this.hosts) {
-          if (this.hosts[key].suitableformigration && !this.hosts[key].requiresstoragemigration) {
-            this.hosts.unshift({ id: -1, name: this.$t('label.auto.assign'), suitableformigration: true, requiresstoragemigration: false })
-            break
-          }
+        const suitable = this.hosts.filter(host => host.suitableformigration)
+        const storageMotionRequired = suitable.every(host => host.requiresStorageMotion === true)
+        const volumeAutoSelect = this.$store.getters.apis?.migrateVirtualMachineWithVolume?.params?.some(param => param.name === 'autoselect')
+        if (suitable.length && (!storageMotionRequired || (this.isUserVm && volumeAutoSelect))) {
+          this.hosts.unshift({ id: -1, name: this.$t('label.auto.assign'), suitableformigration: true, requiresStorageMotion: storageMotionRequired })
         }
         this.totalCount = response.findhostsformigrationresponse.count
       }).catch(error => {
-        this.$notifyError(error)
-        this.closeModal()
+        if (request === this.hostRequest) this.hostLookupError = error.message || this.$t('message.vm.storage.operation.lookup.failed')
       }).finally(() => {
-        this.loading = false
+        if (request === this.hostRequest) this.loading = false
       })
     },
     handleChangePage (page, pageSize) {
@@ -295,9 +334,7 @@ export default {
       this.selectedHost = host
       this.selectedVolumeForStoragePoolSelection = {}
       this.volumeToPoolSelection = []
-      if (this.migrateWithStorage) {
-        this.$refs.volumeToPoolSelect.resetSelection()
-      }
+      this.$refs.volumeToPoolSelect?.resetSelection()
     },
     handleMigrateModeChange () {
       this.volumeToPoolSelection = []
@@ -306,27 +343,30 @@ export default {
       this.volumeToPoolSelection = []
       for (const volume of this.volumes) {
         if (storagePool && storagePool.id && storagePool.id !== -1) {
-          this.volumeToPoolSelection.push({ volume: volume.id, pool: storagePool.id })
+          this.volumeToPoolSelection.push({ volume: volume.id, pool: storagePool.id, poolName: storagePool.name })
         }
       }
     },
     handleVolumeToPoolChange (volumeToPool) {
       this.volumeToPoolSelection = volumeToPool
     },
-    fetchVolumes () {
-      this.loading = true
-      this.volumes = []
-      getAPI('listVolumes', {
-        listAll: true,
-        virtualmachineid: this.resource.id
-      }).then(response => {
-        this.volumes = response?.listvolumesresponse?.volume || []
-      }).finally(() => {
-        this.loading = false
-      })
+    async fetchVolumes () {
+      const request = ++this.volumeRequest
+      const current = () => request === this.volumeRequest
+      this.volumesLoading = true
+      this.volumeLookupError = ''
+      try {
+        const volumes = await readAllocationList(getAPI, 'listVolumes', 'volume',
+          { listall: true, virtualmachineid: this.resource.id }, current)
+        if (current() && volumes) this.volumes = volumes
+      } catch (error) {
+        if (current()) this.volumeLookupError = this.$t('message.vm.storage.operation.lookup.failed')
+      } finally {
+        if (current()) this.volumesLoading = false
+      }
     },
     requiresStorageMigration () {
-      if (this.selectedHost.requiresStorageMotion || this.volumeToPoolSelection.length > 0) {
+      if (this.selectedHost.requiresStorageMotion || (this.migrateWithStorage && this.volumeToPoolSelection.length > 0)) {
         return true
       }
       if (this.selectedHost.id === -1 && this.hasVolumes) {
@@ -339,16 +379,14 @@ export default {
       return false
     },
     handleKeyboardSubmit () {
-      if (this.selectedHost.id) {
-        this.submitForm()
-      }
+      if (this.formSubmitAllowed) this.submitForm()
     },
     closeModal () {
       this.$emit('close-action')
     },
     submitForm () {
-      if (this.loading) return
-      this.loading = true
+      if (!this.formSubmitAllowed) return
+      this.submitting = true
       const migrateApi = this.isUserVm
         ? this.requiresStorageMigration()
           ? 'migrateVirtualMachineWithVolume'
@@ -365,7 +403,7 @@ export default {
         }
       }
       const resourceName = this.isUserVm ? vmDisplayName(this.resource) : this.resource.name
-      postAPI(migrateApi, params).then(response => {
+      postAPI(migrateApi, params, { preserveOnFailure: true }).then(response => {
         const jobId = response[migrateApi.toLowerCase() + 'response'].jobid
         this.$pollJob({
           jobId: jobId,
@@ -393,7 +431,7 @@ export default {
           duration: 0
         })
       }).finally(() => {
-        this.loading = false
+        this.submitting = false
       })
     }
   }

@@ -33,7 +33,7 @@
           </span>
         </template>
         <template v-if="column.key === 'selectedstorage'">
-          <span>{{ record.selectedstoragename || '' }}</span>
+          <span>{{ record.selectedstoragename || $t('label.vm.storage.operation.unassigned') }}</span>
         </template>
         <template v-if="column.key === 'select'">
           <div style="display: flex; justify-content: flex-end;"><a-button @click="openVolumeStoragePoolSelector(record)">{{ record.selectedstorageid ? $t('label.change') : $t('label.select') }}</a-button></div>
@@ -118,28 +118,6 @@ export default {
       selectedVolumeForStoragePoolSelection: {},
       selectedClusterId: null,
       volumesWithClusterStoragePool: []
-    }
-  },
-  beforeCreate () {
-    this.apiParams = {}
-    if (this.$route.meta.name === 'vm') {
-      this.apiConfig = this.$store.getters.apis.migrateVirtualMachineWithVolume || {}
-      this.apiConfig.params.forEach(param => {
-        this.apiParams[param.name] = param
-      })
-      this.apiConfig = this.$store.getters.apis.migrateVirtualMachine || {}
-      this.apiConfig.params.forEach(param => {
-        if (!(param.name in this.apiParams)) {
-          this.apiParams[param.name] = param
-        }
-      })
-    } else {
-      this.apiConfig = this.$store.getters.apis.migrateSystemVm || {}
-      this.apiConfig.params.forEach(param => {
-        if (!(param.name in this.apiParams)) {
-          this.apiParams[param.name] = param
-        }
-      })
     }
   },
   created () {
@@ -229,7 +207,7 @@ export default {
       this.volumesWithClusterStoragePool = []
       for (const volume of this.volumes) {
         if (volume.selectedstorageid && volume.selectedstorageid !== -1) {
-          this.volumeToPoolSelection.push({ volume: volume.id, pool: volume.selectedstorageid })
+          this.volumeToPoolSelection.push({ volume: volume.id, pool: volume.selectedstorageid, poolName: volume.selectedstoragename })
         }
         if (!this.clusterId && volume.selectedstorageclusterid) {
           clusterId = volume.selectedstorageclusterid
