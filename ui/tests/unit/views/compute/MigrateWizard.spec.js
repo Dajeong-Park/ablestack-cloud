@@ -102,6 +102,17 @@ const factory = (opts = {}) => {
 
 router.push('/')
 
+it('reads the serialized live migration plan for the selected host and VM', async () => {
+  const params = { hostid: 'target', virtualmachineid: 'source' }
+  const plan = { ...params, supported: true, volume: [{ id: 'root' }, { id: 'data' }] }
+  mockAxios.mockResolvedValue({ getlivevmstoragemigrationplanresponse: { livemigrationplan: plan } })
+
+  await expect(MigrateWizard.methods.readLivePlan(params)).resolves.toEqual({
+    ...plan,
+    volume: [{ id: 'data' }, { id: 'root' }]
+  })
+})
+
 it('sends only volumes that the rechecked plan actually moves', async () => {
   const plan = {
     supported: true,
