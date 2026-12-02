@@ -20,7 +20,7 @@ under the License.
 <template>
   <section v-if="volumes.length" class="vm-operation-volumes" :aria-label="$t('label.vm.storage.operation.review')">
     <h4>{{ $t('label.vm.storage.operation.review') }}</h4>
-    <a-table :columns="columns" :data-source="volumes" row-key="id" size="small" :pagination="false" :scroll="{ x: 520 }">
+    <a-table :columns="columns" :data-source="orderedVolumes" row-key="id" size="small" :pagination="false" :scroll="{ x: 520 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'volume'">
           <strong>{{ record.name || record.id }}</strong>
@@ -51,6 +51,10 @@ export default {
     unresolvedTarget: { type: String, default: 'label.vm.storage.operation.keep' }
   },
   computed: {
+    orderedVolumes () {
+      const device = volume => Number(volume.deviceid ?? (volume.type === 'ROOT' ? 0 : Number.MAX_SAFE_INTEGER))
+      return [...this.volumes].sort((left, right) => device(left) - device(right))
+    },
     columns () {
       return [
         { key: 'volume', title: this.$t('label.volumeid') },

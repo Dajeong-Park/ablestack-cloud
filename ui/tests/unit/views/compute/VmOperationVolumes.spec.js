@@ -17,6 +17,18 @@
 
 import VmOperationVolumes from '@/views/compute/VmOperationVolumes.vue'
 
+test('shows clone and migration volumes in device order without changing the API result', () => {
+  const volumes = [
+    { id: 'archive', type: 'DATADISK' },
+    { id: 'backup', type: 'DATADISK', deviceid: '10' },
+    { id: 'boot', type: 'ROOT' },
+    { id: 'data', type: 'DATADISK', deviceid: 2 }
+  ]
+  const ordered = VmOperationVolumes.computed.orderedVolumes.call({ volumes })
+  expect(ordered.map(volume => volume.id)).toEqual(['boot', 'data', 'backup', 'archive'])
+  expect(volumes[0].id).toBe('archive')
+})
+
 test.each([
   [{}, 'label.vm.storage.operation.keep'],
   [{ unresolvedTarget: 'label.auto.assign' }, 'label.auto.assign'],
