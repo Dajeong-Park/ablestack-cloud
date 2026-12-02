@@ -15,12 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-package org.apache.cloudstack.engine.subsystem.api.storage;
+package org.apache.cloudstack.command;
 
 import java.util.Map;
 import java.util.Optional;
 
-import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 
 import com.cloud.agent.api.MigrateCommand.MigrateDiskInfo;

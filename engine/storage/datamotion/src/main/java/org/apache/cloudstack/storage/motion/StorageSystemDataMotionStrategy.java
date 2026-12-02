@@ -42,6 +42,7 @@ import javax.inject.Inject;
 import com.cloud.resource.ResourceManager;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.backup.InternalBackupService;
+import org.apache.cloudstack.command.LiveStorageMigrationJournal;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 import org.apache.cloudstack.command.ReconcileMigrateCommand;
@@ -57,7 +58,6 @@ import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreCapabilities;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
-import org.apache.cloudstack.engine.subsystem.api.storage.LiveStorageMigrationJournal;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPoint;
 import org.apache.cloudstack.engine.subsystem.api.storage.EndPointSelector;
 import org.apache.cloudstack.engine.subsystem.api.storage.HostScope;
@@ -95,6 +95,8 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.GetVolumeAllocationCapabilitiesAnswer;
+import com.cloud.agent.api.GetVolumeAllocationCapabilitiesCommand;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.CheckVirtualMachineAnswer;
 import com.cloud.agent.api.CheckVirtualMachineCommand;
@@ -2054,7 +2056,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
             VMInstanceVO vmInstance = _vmDao.findById(vmTO.getId());
             vmTO.setState(vmInstance.getState());
-            Map<String, RuntimeDisk> sourceDisks = verifySourceDisksForFileMigration(volumeDataStoreMap, vmInstance, srcHost);
+            Map<String, RuntimeDisk> sourceDisks = verifySourceDisksForFileMigration(volumeDataStoreMap, vmInstance, srcHost, destHost);
             Map<Long, Map<String, String>> explicitAllocations = getLiveMigrationAllocations(volumeDataStoreMap, sourceDisks);
             List<MigrateDiskInfo> migrateDiskInfoList = new ArrayList<MigrateDiskInfo>();
 
@@ -2151,7 +2153,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                             MigrateCommand.MigrateDiskInfo.Source.FILE,
                             connectHostToVolume(destHost, destVolumeInfo.getPoolId(), volumeIdentifier));
                 } else {
-                    String backingPath = explicitAllocations.isEmpty() ? generateBackingPath(destStoragePool, destVolumeInfo) : null;
+                    String backingPath = MigrationOptions.Type.LinkedClone.equals(migrationType) ? generateBackingPath(destStoragePool, destVolumeInfo) : null;
                     migrateDiskInfo = configureMigrateDiskInfo(srcVolumeInfo, destPath, backingPath);
                     migrateDiskInfo = updateMigrateDiskInfoForBlockDevice(migrateDiskInfo, destStoragePool);
                     migrateDiskInfo.setSourceDiskOnStorageFileSystem(isStoragePoolTypeOfFile(sourceStoragePool));
@@ -2318,7 +2320,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     private Map<String, RuntimeDisk> verifySourceDisksForFileMigration(Map<VolumeInfo, DataStore> placements,
-            VMInstanceVO vm, Host sourceHost) {
+            VMInstanceVO vm, Host sourceHost, Host destinationHost) {
         if (placements.isEmpty() || placements.entrySet().stream().anyMatch(entry ->
                 !isFileMigrationPool(entry.getKey().getPoolId()) || !isFileMigrationPool(entry.getValue().getId())
                         || StringUtils.isNotBlank(entry.getKey().getEncryptFormat()))) {
@@ -2329,11 +2331,16 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             throw new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED");
         }
         Map<String, RuntimeDisk> sourceDisks = new HashMap<>();
-        for (VolumeInfo volume : placements.keySet()) {
+        Set<String> verifiedMounts = new HashSet<>();
+        for (Map.Entry<VolumeInfo, DataStore> placement : placements.entrySet()) {
+            VolumeInfo volume = placement.getKey();
             StoragePoolVO sourcePool = _storagePoolDao.findById(volume.getPoolId());
+            StoragePoolVO destinationPool = _storagePoolDao.findById(placement.getValue().getId());
             if (volume.getFormat() == null || volume.getSize() == null || StringUtils.isAnyBlank(sourcePool.getPath(), volume.getPath())) {
                 throw new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED: " + volume.getUuid());
             }
+            verifyGfs2Mount(sourceHost, sourcePool, volume.getFormat(), verifiedMounts);
+            verifyGfs2Mount(destinationHost, destinationPool, volume.getFormat(), verifiedMounts);
             String path = Path.of(sourcePool.getPath()).resolve(volume.getPath()).normalize().toString();
             RuntimeDisk disk = runtime.findLiveDisk(path, volume.getFormat().name(), volume.getSize())
                     .orElseThrow(() -> new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED: " + volume.getUuid()));
@@ -2347,10 +2354,33 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         return sourceDisks;
     }
 
-    private boolean isFileMigrationPool(long poolId) {
+    protected boolean isFileMigrationPool(long poolId) {
         StoragePoolVO pool = _storagePoolDao.findById(poolId);
         return pool != null && !pool.isManaged()
                 && (pool.getPoolType() == StoragePoolType.Filesystem || pool.getPoolType() == StoragePoolType.SharedMountPoint);
+    }
+
+    private void verifyGfs2Mount(Host host, StoragePool storagePool, ImageFormat format, Set<String> verifiedMounts) {
+        if (storagePool.getPoolType() != StoragePoolType.SharedMountPoint) {
+            return;
+        }
+        String imageFormat = format.name().toLowerCase(java.util.Locale.ROOT);
+        String key = host.getId() + ":" + storagePool.getId() + ":" + imageFormat;
+        if (verifiedMounts.contains(key)) {
+            return;
+        }
+        Answer response = agentManager.easySend(host.getId(),
+                new GetVolumeAllocationCapabilitiesCommand(storagePool.getUuid(), imageFormat, "create"));
+        if (!(response instanceof GetVolumeAllocationCapabilitiesAnswer) || !response.getResult()) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_GFS2_UNVERIFIED: " + storagePool.getUuid());
+        }
+        GetVolumeAllocationCapabilitiesAnswer capability = (GetVolumeAllocationCapabilitiesAnswer)response;
+        if (!storagePool.getUuid().equals(capability.getPoolUuid()) || !imageFormat.equals(capability.getFormat())
+                || !"create".equals(capability.getOperation()) || capability.getContractVersion() != 1
+                || !"GFS2".equals(capability.getBackend()) || capability.getMethods() == null || capability.getMethods().isEmpty()) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_GFS2_UNVERIFIED: " + storagePool.getUuid());
+        }
+        verifiedMounts.add(key);
     }
 
     private ReconcileMigrateAnswer inspectMigrationRuntime(VMInstanceVO vm, Host host) {

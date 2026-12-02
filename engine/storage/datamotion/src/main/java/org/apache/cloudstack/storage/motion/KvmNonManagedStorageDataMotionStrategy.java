@@ -20,7 +20,6 @@ package org.apache.cloudstack.storage.motion;
 
 import java.io.File;
 import java.util.Map;
-import java.util.Set;
 
 import javax.inject.Inject;
 
@@ -87,10 +86,11 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
             return StrategyPriority.HYPERVISOR;
         }
 
-        Set<VolumeInfo> volumeInfoSet = volumeMap.keySet();
-        for (VolumeInfo volumeInfo : volumeInfoSet) {
-            StoragePoolVO storagePoolVO = _storagePoolDao.findById(volumeInfo.getPoolId());
-            if (!supportStoragePoolType(storagePoolVO.getPoolType())) {
+        for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
+            StoragePoolVO source = _storagePoolDao.findById(placement.getKey().getPoolId());
+            if (source == null || (!supportStoragePoolType(source.getPoolType())
+                    && !(source.getPoolType() == StoragePoolType.SharedMountPoint
+                        && isFileMigrationPool(source.getId()) && isFileMigrationPool(placement.getValue().getId())))) {
                 return StrategyPriority.CANT_HANDLE;
             }
         }
@@ -211,7 +211,9 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
      */
     @Override
     protected boolean shouldMigrateVolume(StoragePoolVO sourceStoragePool, Host destHost, StoragePoolVO destStoragePool) {
-        return supportStoragePoolType(sourceStoragePool.getPoolType());
+        return supportStoragePoolType(sourceStoragePool.getPoolType())
+                || (sourceStoragePool.getPoolType() == StoragePoolType.SharedMountPoint
+                    && !sourceStoragePool.isManaged() && isFileMigrationPool(destStoragePool.getId()));
     }
 
     /**
