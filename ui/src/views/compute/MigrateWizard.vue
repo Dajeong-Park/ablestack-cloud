@@ -407,8 +407,10 @@ export default {
     },
     migrationReason (reason) {
       if (!reason) return this.$t('message.live.migration.blocked')
+      if (!/^LIVE_MIGRATION_[A-Z_]+$/.test(reason)) return reason
       const key = 'message.live.migration.reason.' + reason
-      return this.$te(key) ? this.$t(key) : reason
+      const translated = this.$t(key)
+      return translated === key ? reason : translated
     },
     migrationMappingParams (mappings) {
       const params = {}
