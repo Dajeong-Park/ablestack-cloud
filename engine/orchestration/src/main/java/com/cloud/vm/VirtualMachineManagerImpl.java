@@ -3823,7 +3823,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * Some context: VMware migration workflow requires all volumes to be mapped (even if volume stays on its current pool);
      *  however, this is not necessary/desirable for the KVM flow.
      */
-    protected boolean shouldMapVolume(VirtualMachineProfile profile, StoragePoolVO currentPool) {
+    protected boolean shouldMapVolume(VirtualMachineProfile profile, StoragePool currentPool) {
         boolean isManaged = currentPool.isManaged();
         boolean isNotKvm = HypervisorType.KVM != profile.getHypervisorType();
         boolean isClvm = ClvmPoolManager.isClvmPoolType(currentPool.getPoolType());
@@ -4011,6 +4011,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         profile.setHost(destHost);
 
         final Map<Volume, StoragePool> volumeToPoolMap = createMappingVolumeAndStoragePool(profile, destHost, volumeToPool);
+        if (volumeToPoolMap != null) {
+            removeUnchangedSharedPoolsForMigration(profile, volumeToPoolMap);
+        }
 
         if (volumeToPoolMap == null || volumeToPoolMap.isEmpty()) {
             throw new InvalidParameterValueException("Migration of the vm " + vm + "from host " + srcHost + " to destination host " + destHost +
@@ -4122,6 +4125,15 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             work.setStep(Step.Done);
             _workDao.update(work.getId(), work);
         }
+    }
+
+    protected void removeUnchangedSharedPoolsForMigration(VirtualMachineProfile profile, Map<Volume, StoragePool> volumeToPoolMap) {
+        // Do not let a retained shared disk determine the data-motion strategy for disks being copied.
+        volumeToPoolMap.entrySet().removeIf(entry -> {
+            StoragePool pool = entry.getValue();
+            return Objects.equals(entry.getKey().getPoolId(), pool.getId()) && !ScopeType.HOST.equals(pool.getScope()) &&
+                    !shouldMapVolume(profile, pool);
+        });
     }
 
     protected void endSnapshotChainForVolumes(Map<Volume, StoragePool> volumeToPoolMap, HypervisorType hypervisorType) {
