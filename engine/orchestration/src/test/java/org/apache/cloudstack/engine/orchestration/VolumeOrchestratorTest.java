@@ -40,6 +40,7 @@ import com.cloud.storage.Volume;
 import com.cloud.storage.Volume.Type;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.storage.dao.VolumeDetailsDao;
 import com.cloud.user.Account;
 import com.cloud.user.ResourceLimitService;
 import com.cloud.uservm.UserVm;
@@ -95,6 +96,8 @@ public class VolumeOrchestratorTest {
     protected VolumeDataFactory volumeDataFactory;
     @Mock
     protected VolumeDao volumeDao;
+    @Mock
+    private VolumeDetailsDao details;
     @Mock
     private org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao allocationDetailsDao;
     @Mock
@@ -1005,9 +1008,7 @@ public class VolumeOrchestratorTest {
 
     @Test
     public void snapshotTargetSelectionDoesNotPretendAllocatedRootIsCreated() throws Exception {
-        com.cloud.storage.dao.VolumeDetailsDao details = Mockito.mock(com.cloud.storage.dao.VolumeDetailsDao.class);
         com.cloud.vm.dao.UserVmDao userVms = Mockito.mock(com.cloud.vm.dao.UserVmDao.class);
-        org.springframework.test.util.ReflectionTestUtils.setField(volumeOrchestrator, "_volDetailDao", details);
         org.springframework.test.util.ReflectionTestUtils.setField(volumeOrchestrator, "_userVmDao", userVms);
         com.cloud.vm.UserVmVO vm = Mockito.mock(com.cloud.vm.UserVmVO.class);
         Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.User);

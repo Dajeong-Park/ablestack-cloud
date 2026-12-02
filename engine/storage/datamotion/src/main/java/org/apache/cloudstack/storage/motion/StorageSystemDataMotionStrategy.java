@@ -46,6 +46,7 @@ import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 import org.apache.cloudstack.command.ReconcileMigrateCommand;
+import org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao;
 import org.apache.cloudstack.storage.command.CreateObjectAnswer;
 import org.apache.cloudstack.storage.command.CreateObjectCommand;
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferCommand;
@@ -211,6 +212,8 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     private VolumeDataFactory _volumeDataFactory;
     @Inject
     private VolumeDetailsDao volumeDetailsDao;
+    @Inject
+    private DiskOfferingDetailsDao diskOfferingDetailsDao;
 
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
@@ -2099,7 +2102,16 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                         : MigrationOptions.Type.FullClone;
                 migrateNonSharedInc = migrateNonSharedInc || MigrationOptions.Type.LinkedClone.equals(migrationType);
 
-                VolumeVO destVolume = duplicateVolumeOnAnotherStorage(srcVolume, destStoragePool);
+                Map<String, String> allocation = explicitAllocations.get(srcVolumeInfo.getId());
+                Long targetOffering = null;
+                if (allocation != null && VolumeAllocationLifecycle.usesRbd(sourceStoragePool, destStoragePool) &&
+                        sourceStoragePool.isLocal() != destStoragePool.isLocal()) {
+                    targetOffering = getSuitableDiskOfferingForVolumeOnPool(srcVolume, destStoragePool, allocation);
+                    if (targetOffering == null) {
+                        throw new CloudRuntimeException("LIVE_MIGRATION_RBD_OFFERING_UNAVAILABLE");
+                    }
+                }
+                VolumeVO destVolume = duplicateVolumeOnAnotherStorage(srcVolume, destStoragePool, targetOffering);
                 VolumeInfo destVolumeInfo = _volumeDataFactory.getVolume(destVolume.getId(), destDataStore);
 
                 // move the volume from Allocated to Creating
@@ -2109,7 +2121,6 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 // move the volume from Ready to Migrating
                 destVolumeInfo.processEvent(Event.MigrationRequested);
 
-                Map<String, String> allocation = explicitAllocations.get(srcVolumeInfo.getId());
                 if (allocation == null) {
                     setVolumeMigrationOptions(srcVolumeInfo, destVolumeInfo, vmTO, srcHost, destStoragePool, migrationType);
                 }
@@ -2780,7 +2791,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 if (Objects.equals(srcVolumeInfo.getDiskOfferingId(), destVolumeInfo.getDiskOfferingId())) {
                     if (srcPoolVO != null && destPoolVO != null &&
                             ((srcPoolVO.isShared() && destPoolVO.isLocal()) || (srcPoolVO.isLocal() && destPoolVO.isShared()))) {
-                        Long offeringId = getSuitableDiskOfferingForVolumeOnPool(volumeVO, destPoolVO);
+                        Long offeringId = getSuitableDiskOfferingForVolumeOnPool(volumeVO, destPoolVO, Map.of());
                         if (offeringId != null) {
                             volumeVO.setDiskOfferingId(offeringId);
                         }
@@ -2839,10 +2850,15 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         }
     }
 
-    private Long getSuitableDiskOfferingForVolumeOnPool(VolumeVO volume, StoragePoolVO pool) {
+    private Long getSuitableDiskOfferingForVolumeOnPool(VolumeVO volume, StoragePoolVO pool, Map<String, String> allocation) {
         List<DiskOfferingVO> diskOfferings = _diskOfferingDao.listAllActiveAndNonComputeDiskOfferings();
         for (DiskOfferingVO diskOffering : diskOfferings) {
             try {
+                if (!allocation.isEmpty() && ((diskOffering.getDiskSize() != 0 && diskOffering.getDiskSize() != volume.getSize()) ||
+                        diskOffering.getEncrypt() || !allocation.equals(VolumeAllocationLifecycle.intent(
+                                diskOfferingDetailsDao.listDetailsKeyPairs(diskOffering.getId()))))) {
+                    continue;
+                }
                 if (_volumeApiService.validateConditionsToReplaceDiskOfferingOfVolume(volume, diskOffering, pool)) {
                     logger.debug("Found suitable disk offering {} for the volume {}", diskOffering, volume);
                     return diskOffering.getId();
@@ -2855,6 +2871,10 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     private VolumeVO duplicateVolumeOnAnotherStorage(Volume volume, StoragePoolVO storagePoolVO) {
+        return duplicateVolumeOnAnotherStorage(volume, storagePoolVO, null);
+    }
+
+    private VolumeVO duplicateVolumeOnAnotherStorage(Volume volume, StoragePoolVO storagePoolVO, Long targetOffering) {
         Long lastPoolId = volume.getPoolId();
 
         VolumeVO newVol = new VolumeVO(volume);
@@ -2867,6 +2887,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
         newVol.setPoolType(storagePoolVO.getPoolType());
         newVol.setLastPoolId(lastPoolId);
         newVol.setLastId(volume.getId());
+        if (targetOffering != null) {
+            newVol.setDiskOfferingId(targetOffering);
+        }
 
         if (volume.getKmsKeyId() != null) {
             newVol.setKmsKeyId(volume.getKmsKeyId());

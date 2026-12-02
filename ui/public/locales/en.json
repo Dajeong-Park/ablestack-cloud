@@ -11445,6 +11445,7 @@
   "message.live.migration.reason.LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED": "RBD live migration requires a verified RAW disk with allocation off and a supported Glue Block pool.",
   "message.live.migration.reason.LIVE_MIGRATION_RBD_CAPABILITY_UNAVAILABLE": "RAW migration support or pool access could not be verified on the source and destination agents.",
   "message.live.migration.reason.LIVE_MIGRATION_RBD_VOLUME_SNAPSHOTS": "A disk with volume snapshots cannot be live-migrated across pools involving RBD.",
+  "message.live.migration.reason.LIVE_MIGRATION_RBD_OFFERING_UNAVAILABLE": "No disk offering can preserve RAW off in the destination storage scope.",
   "message.live.migration.reason.LIVE_MIGRATION_RECOVERY_REQUIRED": "The migration result is uncertain. Verify the VM and disks on both hosts before retrying.",
   "message.live.migration.reason.LIVE_MIGRATION_VM_SNAPSHOTS": "Remove the instance snapshots before moving its storage.",
   "message.live.migration.reason.LIVE_MIGRATION_STRATEGY_UNAVAILABLE": "The selected source and destination storage combination has no live transfer strategy.",

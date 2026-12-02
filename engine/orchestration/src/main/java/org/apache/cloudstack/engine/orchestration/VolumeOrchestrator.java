@@ -1979,7 +1979,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         for (Map.Entry<Volume, StoragePool> placement : volumeToPool.entrySet()) {
             Volume volume = placement.getKey();
             Map<String, String> details = _volDetailDao.listDetailsKeyPairs(volume.getId());
-            StoragePoolVO source = _storagePoolDao.findById(volume.getPoolId());
+            StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
             StoragePool target = placement.getValue();
             if (VolumeAllocationLifecycle.usesRbd(source, target)) {
                 if (source != null && source.getId() == target.getId()) {

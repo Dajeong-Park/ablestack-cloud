@@ -39,6 +39,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -12215,9 +12216,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (cmd.getCount() < 1 || cmd.getCount() > CloneVMCmd.MAX_CLONE_COUNT) {
             throw new InvalidParameterValueException("count must be an integer from 1 to " + CloneVMCmd.MAX_CLONE_COUNT);
         }
-        Long sourceHostId = getFastCloneHostId(vm);
+        Long sourceHostId = findExplicitCloneSourceHostId(vm, cmd.getTargetHostId());
         if (sourceHostId == null) {
-            throw new InvalidParameterValueException("CLONE_SOURCE_HOST_UNAVAILABLE: no last host recorded for the source VM");
+            throw new InvalidParameterValueException("CLONE_SOURCE_HOST_UNAVAILABLE: no available host can access every source disk");
         }
         HostVO sourceHost = _hostDao.findById(sourceHostId);
         HostVO targetHost = _hostDao.findById(cmd.getTargetHostId());
@@ -12306,14 +12307,36 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 host.getResourceState() == ResourceState.Enabled && host.getHypervisorType() == HypervisorType.KVM;
     }
 
+    private Long findExplicitCloneSourceHostId(UserVm vm, long targetHostId) {
+        Long knownHost = getFastCloneHostId(vm);
+        if (knownHost != null || vm.getState() != State.Stopped) {
+            return knownHost;
+        }
+        List<StoragePoolVO> pools = getSharedMountPointCloneSourceVolumes(vm.getId()).stream()
+                .map(volume -> volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId()))
+                .distinct().collect(Collectors.toList());
+        if (pools.isEmpty() || pools.contains(null)) {
+            return null;
+        }
+        return _hostDao.listAllRoutingHostsByZoneAndHypervisorType(vm.getDataCenterId(), HypervisorType.KVM).stream()
+                .filter(host -> isAvailableCloneHost(host, vm.getDataCenterId()) &&
+                        pools.stream().allMatch(pool -> canAccessCloneCopyPool(pool, host, true)))
+                .min(Comparator.comparing((HostVO host) -> host.getId() != targetHostId).thenComparingLong(HostVO::getId))
+                .map(HostVO::getId).orElse(null);
+    }
+
     private void requireCloneCopyPool(StoragePoolVO pool, HostVO host, boolean allowRbd) {
-        if (pool == null || pool.getDataCenterId() != host.getDataCenterId() || pool.getStatus() != StoragePoolStatus.Up || pool.isManaged() ||
-                !(pool.getPoolType() == StoragePoolType.SharedMountPoint || (pool.getPoolType() == StoragePoolType.Filesystem && pool.isLocal()) ||
-                        (allowRbd && pool.getPoolType() == StoragePoolType.RBD)) ||
-                cloneStoragePoolHostDao.findByPoolHost(pool.getId(), host.getId()) == null ||
-                !storageManager.checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool)) {
+        if (!canAccessCloneCopyPool(pool, host, allowRbd)) {
             throw new InvalidParameterValueException("CLONE_POOL_ACCESS_MISMATCH: host must be connected to the selected primary storage pool");
         }
+    }
+
+    private boolean canAccessCloneCopyPool(StoragePoolVO pool, HostVO host, boolean allowRbd) {
+        return pool != null && pool.getDataCenterId() == host.getDataCenterId() && pool.getStatus() == StoragePoolStatus.Up && !pool.isManaged() &&
+                (pool.getPoolType() == StoragePoolType.SharedMountPoint || (pool.getPoolType() == StoragePoolType.Filesystem && pool.isLocal()) ||
+                        (allowRbd && pool.getPoolType() == StoragePoolType.RBD)) &&
+                cloneStoragePoolHostDao.findByPoolHost(pool.getId(), host.getId()) != null &&
+                storageManager.checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, pool);
     }
 
     private void requireRbdClonePair(VolumeVO source, StoragePool sourcePool, HostVO sourceHost, Map<String, String> sourceIntent,
@@ -12480,7 +12503,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new CloudRuntimeException("CLONE_SOURCE_CHANGED: the source placement or state changed before copy");
         }
         checkNoActiveBackupForClone(vm.getId());
-        Long sourceHostId = getFastCloneHostId(vm);
+        Long sourceHostId = findExplicitCloneSourceHostId(vm, work.getTargetHostId());
         HostVO sourceHost = sourceHostId == null ? null : _hostDao.findById(sourceHostId);
         HostVO targetHost = _hostDao.findById(work.getTargetHostId());
         if (!isAvailableCloneHost(sourceHost, vm.getDataCenterId()) || !isAvailableCloneHost(targetHost, vm.getDataCenterId())) {

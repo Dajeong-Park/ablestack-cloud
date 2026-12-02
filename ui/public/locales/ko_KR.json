@@ -11453,6 +11453,7 @@
   "message.live.migration.reason.LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED": "RBD 라이브 이동에는 할당 정책 off가 검증된 RAW 디스크와 지원되는 Glue Block 풀이 필요합니다.",
   "message.live.migration.reason.LIVE_MIGRATION_RBD_CAPABILITY_UNAVAILABLE": "원본과 대상 Agent의 RAW 이동 기능 또는 스토리지 접근을 확인하지 못했습니다.",
   "message.live.migration.reason.LIVE_MIGRATION_RBD_VOLUME_SNAPSHOTS": "볼륨 스냅샷이 있는 디스크는 RBD를 포함한 풀 간 라이브 이동을 할 수 없습니다.",
+  "message.live.migration.reason.LIVE_MIGRATION_RBD_OFFERING_UNAVAILABLE": "대상 스토리지 범위에서 RAW off를 유지할 수 있는 디스크 오퍼링이 없습니다.",
   "message.live.migration.reason.LIVE_MIGRATION_RECOVERY_REQUIRED": "이동 결과를 확정하지 못했습니다. 재시도 전에 두 호스트의 가상머신과 디스크를 확인해 주세요.",
   "message.live.migration.reason.LIVE_MIGRATION_VM_SNAPSHOTS": "스토리지를 이동하려면 먼저 가상머신 스냅샷을 정리해 주세요.",
   "message.live.migration.reason.LIVE_MIGRATION_STRATEGY_UNAVAILABLE": "선택한 원본·대상 스토리지 조합에 사용할 수 있는 라이브 전송 경로가 없습니다.",

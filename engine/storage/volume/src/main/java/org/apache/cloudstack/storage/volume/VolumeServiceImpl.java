@@ -142,6 +142,7 @@ import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.VMTemplateStorageResourceAssoc.Status;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeAllocationLifecycle;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.Volume.State;
 import com.cloud.storage.VolumeDetailVO;
@@ -2828,13 +2829,21 @@ public class VolumeServiceImpl implements VolumeService {
         for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
             VolumeInfo volume = placement.getKey();
             Map<String, String> details = _volumeDetailsDao.listDetailsKeyPairs(volume.getId());
-            if (com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()) {
+            StoragePoolVO source = volume.getPoolId() == null ? null : storagePoolDao.findById(volume.getPoolId());
+            StoragePoolVO target = storagePoolDao.findById(placement.getValue().getId());
+            boolean kvm = sourceHost != null && destinationHost != null &&
+                    sourceHost.getHypervisorType() == HypervisorType.KVM && destinationHost.getHypervisorType() == HypervisorType.KVM;
+            if (VolumeAllocationLifecycle.usesRbd(source, target)) {
+                if (!kvm || !VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target,
+                        volume.getFormat(), volume.getEncryptFormat())) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED");
+                }
                 continue;
             }
-            if (sourceHost == null || destinationHost == null
-                    || sourceHost.getHypervisorType() != HypervisorType.KVM || destinationHost.getHypervisorType() != HypervisorType.KVM
-                    || !com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(details,
-                        storagePoolDao.findById(volume.getPoolId()), storagePoolDao.findById(placement.getValue().getId()),
+            if (VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                continue;
+            }
+            if (!kvm || !VolumeAllocationLifecycle.supportsLocalLiveMigration(details, source, target,
                         volume.getFormat(), volume.getEncryptFormat())) {
                 com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
             }
