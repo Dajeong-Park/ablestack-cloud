@@ -3463,13 +3463,15 @@ Mold 작업 경로 정리가 끝나도 원래 메타데이터 정리가 남으�
 조회해서 `UNKNOWN` 또는 `Staging admission request is not ready`가 표시되면 조회 처리 문제를 확인한다.
 이 문구만으로 이미 확정된 `COMMITTED / COMPLETED` 결과가 취소되거나 복원이 다시 실패한 것은 아니다.
 
-ABLESTACK KVM 복원 후에는 VM에 이미 연결된 볼륨의 디스크 번호를 유지한다. NetBackup·Veeam·Commvault의
+ABLESTACK KVM 복원 후에는 VM에 이미 연결된 ROOT·DATA 볼륨의 디스크 번호를 유지한다. NetBackup·Veeam·Commvault의
 볼륨별 스테이징 복원과 ABLESTACK NAS에 적용하며, 기존 CloudStack 공급자의 복원 경로는 유지한다.
 이전 코드에서는 연결된 DATA 볼륨을 다시 연결하면서 자기 번호를 사용 중으로 계산해 다음 빈 번호로 바꿀 수 있었다.
+ROOT 번호가 `0`이 아닌 이관 VM도 복원 후 ROOT 번호를 `0`으로 고정하면 백업 당시의 디스크 구성과 달라진다.
+기존 연결이 확인된 ROOT는 원래 번호를 보존하며, 새로 연결하는 ROOT는 기본 번호 `0`을 사용한다.
 예를 들어 백업의 DATA `deviceId=1`이 복원 후 DB에서 `2`가 되면, 다음 복원은
 `VM volume device or capacity differs from the selected backup`으로 차단된다.
 이미 바뀐 디스크 번호는 자동으로 정정하지 않는다. VM을 Mold에서 정지하고, 원본 매니페스트와 현재 볼륨의
-UUID·용량이 일치하며 원래 번호가 비어 있는지 확인한 뒤 해당 DATA 볼륨의 `volumes.device_id`만 원래 값으로 정정한다.
+UUID·용량이 일치하며 원래 번호가 비어 있는지 확인한 뒤 해당 ROOT·DATA 볼륨의 `volumes.device_id`만 원래 값으로 정정한다.
 Windows에서 디스크를 Online으로 전환하는 동작은
 이 DB 번호 변경의 원인이 아니며, 게스트 디스크가 오프라인인 이유는 별도로 확인한다.
 
