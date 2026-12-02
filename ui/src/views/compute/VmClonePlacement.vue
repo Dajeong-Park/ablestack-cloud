@@ -32,10 +32,18 @@ option-filter-prop="label"
 :placeholder="$t(conversionOnly ? 'label.vm.storage.conversion.worker' : 'label.clone.placement.host')"
 @change="selectHost" />
     </a-form-item>
-    <a-table v-if="hostId" size="small" row-key="id" :columns="columns" :data-source="volumes" :pagination="false" :scroll="{ x: 620 }">
+    <a-table
+      v-if="hostId"
+      size="small"
+      table-layout="fixed"
+      row-key="id"
+      :columns="columns"
+      :data-source="volumes"
+      :pagination="false"
+      :scroll="{ x: 620 }">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'volume'">
-          <strong>{{ record.name || record.id }}</strong>
+          <strong class="placement-volume-name">{{ record.name || record.id }}</strong>
           <div class="placement-secondary">{{ record.type }} · {{ $t('label.deviceid') }} {{ record.deviceid ?? '—' }}</div>
         </template>
         <template v-else-if="column.key === 'pool'">
@@ -95,8 +103,8 @@ export default {
     columns () {
       return [
         { key: 'volume', title: this.$t('label.volumeid') },
-        { key: 'pool', title: this.$t('label.selected.storage') },
-        { key: 'offering', title: this.$t('label.diskoffering') }
+        { key: 'pool', width: 190, title: this.$t('label.selected.storage') },
+        { key: 'offering', width: 220, title: this.$t('label.diskoffering') }
       ]
     },
     hostOptions () { return this.hosts.map(host => ({ value: host.id, label: host.name })) },
@@ -282,7 +290,8 @@ export default {
 </script>
 <style scoped lang="less">
 .placement-notice { margin-top: 12px; }
-.placement-selector { width: 100%; min-width: 160px; }
+.placement-selector { width: 100%; }
+.placement-volume-name { overflow-wrap: anywhere; }
 .placement-secondary { color: var(--ui-text-secondary); font-size: 12px; }
-.placement-error { color: var(--ant-error-color, #b43429); margin-top: 4px; }
+.placement-error { color: var(--ui-error-text); margin-top: 4px; }
 </style>

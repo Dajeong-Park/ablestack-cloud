@@ -26,7 +26,7 @@
       v-focus="true" />
     <a-table
       size="small"
-      style="overflow-y: auto"
+      :scroll="dialogLayout ? { x: 700 } : undefined"
       :loading="loading"
       :columns="columns"
       :dataSource="storagePools"
@@ -101,6 +101,7 @@ import { getAPI } from '@/api'
 export default {
   name: 'VolumeStoragePoolSelector',
   props: {
+    dialogLayout: Boolean,
     resource: {
       type: Object,
       required: true
@@ -276,6 +277,6 @@ export default {
     margin-top: 20px;
   }
   .table-tooltip-icon {
-    color: rgba(0,0,0,.45);
+    color: var(--ui-text-muted);
   }
 </style>
