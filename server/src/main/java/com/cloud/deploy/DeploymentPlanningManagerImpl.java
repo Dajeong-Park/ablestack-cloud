@@ -1813,7 +1813,9 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                     !requiredPool.equals(toBeCreated.getPoolId())) {
                 throw new com.cloud.exception.InvalidParameterValueException("First-deployment volume was moved away from its selected storage");
             }
-            if ((plan.getPoolId() != null || (toBeCreated.getVolumeType() == Volume.Type.DATADISK && toBeCreated.getPoolId() != null && toBeCreated.getState() == Volume.State.Ready)) &&
+            boolean readyOnSelectedPool = requiredPool != null && toBeCreated.getState() == Volume.State.Ready;
+            if ((plan.getPoolId() != null || readyOnSelectedPool ||
+                    (toBeCreated.getVolumeType() == Volume.Type.DATADISK && toBeCreated.getPoolId() != null && toBeCreated.getState() == Volume.State.Ready)) &&
                     checkIfPoolCanBeReused(vmProfile, plan, avoid, suitableVolumeStoragePools, readyAndReusedVolumes, toBeCreated)) {
                 continue;
             }

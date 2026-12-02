@@ -836,6 +836,33 @@ public class DeploymentPlanningManagerImplTest {
 
     }
 
+    @Inject
+    private com.cloud.storage.VmStorageSelectionService firstDeploymentStorage;
+
+    @Test
+    public void readyRootOnRequiredFirstDeploymentPoolDoesNotNeedAnotherAllocation() {
+        VolumeVO root = new VolumeVO("ready-clone-root", dataCenterId, podId, 1L, 1L, instanceId, "folder", "ready-root",
+                Storage.ProvisioningType.THIN, 10L << 30, Volume.Type.ROOT);
+        root.setState(Volume.State.Ready);
+        root.setPoolId(11L);
+        PrimaryDataStore selectedPool = Mockito.mock(PrimaryDataStore.class);
+        Mockito.when(selectedPool.getId()).thenReturn(11L);
+        Mockito.when(selectedPool.getDataCenterId()).thenReturn(dataCenterId);
+        Mockito.when(selectedPool.getPodId()).thenReturn(podId);
+        Mockito.when(selectedPool.getClusterId()).thenReturn(clusterId);
+        Mockito.when(_dataStoreManager.getPrimaryDataStore(11L)).thenReturn(selectedPool);
+        Mockito.when(vmProfile.getId()).thenReturn(instanceId);
+        Mockito.when(volDao.findUsableVolumesForInstance(instanceId)).thenReturn(List.of(root));
+        Mockito.when(volDao.findByInstanceAndType(instanceId, Volume.Type.ROOT)).thenReturn(List.of(root));
+        Mockito.when(firstDeploymentStorage.requiredPool(Mockito.same(root), Mockito.any())).thenReturn(11L);
+        DataCenterDeployment plan = new DataCenterDeployment(dataCenterId, podId, clusterId, null, null, null);
+
+        var result = _dpm.findSuitablePoolsForVolumes(vmProfile, plan, new ExcludeList(), 10);
+
+        Assert.assertEquals(List.of(selectedPool), result.first().get(root));
+        Assert.assertEquals(List.of(root), result.second());
+    }
+
     // This is so ugly but everything is so intertwined...
     private DeploymentClusterPlanner setupMocksForPlanDeploymentHostTests(HostVO host, VolumeVO vol1) {
         long diskOfferingId = 345L;
