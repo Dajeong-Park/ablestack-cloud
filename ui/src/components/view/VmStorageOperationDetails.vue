@@ -91,7 +91,7 @@
       :confirm-loading="submitting"
       :ok-button-props="{ danger: true, disabled: !displayOperation.cancelable }"
       @ok="cancelOperation">
-      <p>{{ $t('message.vm.operation.cancel.confirm') }}</p>
+      <p>{{ $t(cancelConfirmationKey) }}</p>
       <a-typography-text code>{{ confirmationId }}</a-typography-text>
     </a-modal>
   </a-card>
@@ -130,6 +130,11 @@ export default {
     hasProgress () { return Number.isFinite(this.displayOperation?.progress) },
     completedTargets () { return (this.batch?.targets || []).filter(target => target.phase === 'SUCCEEDED').length },
     showCancel () { return !!this.$store.getters.apis?.[VM_STORAGE_CANCEL_API] && !this.isTerminal },
+    cancelConfirmationKey () {
+      return this.displayOperation?.kind === 'SAME_HOST_STORAGE_MIGRATION'
+        ? 'message.vm.operation.cancel.confirm.same.host'
+        : 'message.vm.operation.cancel.confirm'
+    },
     statusColor () {
       if (this.displayOperation?.phase === 'SUCCEEDED') return 'success'
       if (this.displayOperation?.phase === 'FAILED') return 'error'

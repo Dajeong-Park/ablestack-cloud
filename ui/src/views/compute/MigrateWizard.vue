@@ -583,18 +583,26 @@ export default {
         Object.assign(params, this.migrationMappingParams(this.volumeToPoolSelection))
       }
       const resourceName = this.isUserVm ? vmDisplayName(this.resource) : this.resource.name
+      const sameHostStorage = this.sameHostStorage
       postAPI(migrateApi, params, { preserveOnFailure: true }).then(response => {
         const jobId = response[migrateApi.toLowerCase() + 'response'].jobid
         this.$pollJob({
           jobId: jobId,
           title: `${this.$t('label.migrating')} ${resourceName}`,
           description: resourceName,
+          action: sameHostStorage ? { suppressErrorNotification: true } : null,
           successMessage: `${this.$t('message.success.migrating')} ${resourceName}`,
           successMethod: () => {
             this.closeModal()
           },
           errorMessage: this.$t('message.migrating.failed'),
           errorMethod: () => {
+            if (sameHostStorage) {
+              this.$notification.info({
+                message: this.$t('label.vm.storage.migration.action'),
+                description: this.$t('message.vm.storage.migration.same.host.check.events')
+              })
+            }
             this.closeModal()
           },
           loadingMessage: `${this.$t('message.migrating.processing')} ${resourceName}`,
