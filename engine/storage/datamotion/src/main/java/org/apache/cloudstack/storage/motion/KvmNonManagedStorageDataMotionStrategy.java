@@ -150,7 +150,8 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
     protected MigrateCommand.MigrateDiskInfo configureMigrateDiskInfo(VolumeInfo srcVolumeInfo, String destPath, String backingPath) {
             return new MigrateCommand.MigrateDiskInfo(srcVolumeInfo.getPath(),
                     MigrateCommand.MigrateDiskInfo.DiskType.FILE,
-                    MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
+                    srcVolumeInfo.getFormat() == Storage.ImageFormat.RAW ? MigrateCommand.MigrateDiskInfo.DriverType.RAW
+                            : MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
                     MigrateCommand.MigrateDiskInfo.Source.FILE,
                     destPath,
                     backingPath);

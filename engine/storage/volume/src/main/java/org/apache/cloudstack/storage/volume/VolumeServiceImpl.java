@@ -2645,7 +2645,7 @@ public class VolumeServiceImpl implements VolumeService {
 
     @Override
     public AsyncCallFuture<CommandResult> migrateVolumes(Map<VolumeInfo, DataStore> volumeMap, VirtualMachineTO vmTo, Host srcHost, Host destHost) {
-        requireAllocationMigration(volumeMap);
+        requireAllocationMigration(volumeMap, srcHost, destHost);
         AsyncCallFuture<CommandResult> future = new AsyncCallFuture<>();
         CommandResult res = new CommandResult();
         try {
@@ -2824,9 +2824,19 @@ public class VolumeServiceImpl implements VolumeService {
         }
     }
 
-    private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap) {
-        for (VolumeInfo volume : volumeMap.keySet()) {
-            requireQualifiedAllocationLifecycle(volume.getId(), "VM storage migration");
+    private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap, Host sourceHost, Host destinationHost) {
+        for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
+            VolumeInfo volume = placement.getKey();
+            Map<String, String> details = _volumeDetailsDao.listDetailsKeyPairs(volume.getId());
+            if (com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                continue;
+            }
+            if (sourceHost.getHypervisorType() != HypervisorType.KVM || destinationHost.getHypervisorType() != HypervisorType.KVM
+                    || !com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(details,
+                        storagePoolDao.findById(volume.getPoolId()), storagePoolDao.findById(placement.getValue().getId()),
+                        volume.getFormat(), volume.getEncryptFormat())) {
+                com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
+            }
         }
     }
 

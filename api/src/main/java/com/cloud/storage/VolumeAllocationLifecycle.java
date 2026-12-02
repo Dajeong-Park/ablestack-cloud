@@ -33,6 +33,25 @@ public final class VolumeAllocationLifecycle {
         return result;
     }
 
+    /** File-backed Local live migration preserves the declared format and prepares a new image on its owning host. */
+    public static boolean supportsLocalLiveMigration(Map<String, String> details, StoragePool source, StoragePool destination,
+            Storage.ImageFormat actualFormat, String encryption) {
+        if (source == null || destination == null || !source.isLocal() || !destination.isLocal()
+                || source.isManaged() || destination.isManaged()
+                || source.getPoolType() != Storage.StoragePoolType.Filesystem
+                || destination.getPoolType() != Storage.StoragePoolType.Filesystem || actualFormat == null
+                || (encryption != null && !encryption.isBlank())) {
+            return false;
+        }
+        Map<String, String> intent = intent(details);
+        String policy = intent.get(VolumeAllocationPolicy.POLICY);
+        String format = intent.get(VolumeAllocationPolicy.FORMAT);
+        return actualFormat.name().equalsIgnoreCase(format) && "LOCAL".equals(details.get(VolumeAllocationPolicy.BACKEND))
+                && ((actualFormat == Storage.ImageFormat.RAW && "off".equals(policy))
+                    || (actualFormat == Storage.ImageFormat.QCOW2 && "metadata".equals(policy)))
+                && "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
+    }
+
     /** Changing an offering never performs an allocation conversion. */
     public static void requireCompatibleOffering(Map<String, String> sourceDetails, Map<String, String> targetDetails,
             Storage.ProvisioningType sourceLegacy, Storage.ProvisioningType targetLegacy) {

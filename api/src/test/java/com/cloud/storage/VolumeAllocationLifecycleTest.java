@@ -22,8 +22,11 @@ import java.util.LinkedHashMap;
 import org.junit.Test;
 import com.cloud.exception.InvalidParameterValueException;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class VolumeAllocationLifecycleTest {
     private static Map<String, String> intent(String policy, String format) {
@@ -54,6 +57,25 @@ public class VolumeAllocationLifecycleTest {
         }
     }
     @Test public void explicitToLegacyCannotRemoveGuarantees() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(intent("full", "raw"), Map.of(), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }
+
+    @Test
+    public void localLiveMigrationRequiresVerifiedPreservedFormatAndPolicy() {
+        StoragePool source = mock(StoragePool.class);
+        StoragePool destination = mock(StoragePool.class);
+        when(source.isLocal()).thenReturn(true);
+        when(destination.isLocal()).thenReturn(true);
+        when(source.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        when(destination.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        Map<String, String> metadata = verified("LOCAL", "metadata", "qcow2");
+
+        assertTrue(VolumeAllocationLifecycle.supportsLocalLiveMigration(metadata, source, destination, Storage.ImageFormat.QCOW2, null));
+        assertTrue(VolumeAllocationLifecycle.supportsLocalLiveMigration(verified("LOCAL", "off", "raw"), source, destination, Storage.ImageFormat.RAW, null));
+        assertFalse(VolumeAllocationLifecycle.supportsLocalLiveMigration(intent("metadata", "qcow2"), source, destination, Storage.ImageFormat.QCOW2, null));
+        assertFalse(VolumeAllocationLifecycle.supportsLocalLiveMigration(metadata, source, destination, Storage.ImageFormat.RAW, null));
+        assertFalse(VolumeAllocationLifecycle.supportsLocalLiveMigration(metadata, source, destination, Storage.ImageFormat.QCOW2, "luks"));
+        when(destination.isLocal()).thenReturn(false);
+        assertFalse(VolumeAllocationLifecycle.supportsLocalLiveMigration(metadata, source, destination, Storage.ImageFormat.QCOW2, null));
+    }
     @Test public void legacyToExplicitCannotInventEvidence() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(Map.of(), intent("full", "raw"), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }
     @Test public void policyChangeCannotMasqueradeAsMetadata() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(intent("falloc", "raw"), intent("full", "raw"), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }
     @Test public void imageFormatChangeCannotMasqueradeAsMetadata() { rejected(() -> VolumeAllocationLifecycle.requireCompatibleOffering(intent("full", "qcow2"), intent("full", "raw"), Storage.ProvisioningType.FAT, Storage.ProvisioningType.FAT), "ALLOCATION_CONVERSION_UNSUPPORTED"); }

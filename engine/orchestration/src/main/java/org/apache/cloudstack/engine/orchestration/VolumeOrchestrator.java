@@ -1974,9 +1974,18 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
     }
 
-    private void requireAllocationMigration(Map<Volume, StoragePool> volumeToPool) {
-        for (Volume volume : volumeToPool.keySet()) {
-            com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(_volDetailDao.listDetailsKeyPairs(volume.getId()), "VM storage migration");
+    private void requireAllocationMigration(VirtualMachine vm, Map<Volume, StoragePool> volumeToPool) {
+        for (Map.Entry<Volume, StoragePool> placement : volumeToPool.entrySet()) {
+            Volume volume = placement.getKey();
+            Map<String, String> details = _volDetailDao.listDetailsKeyPairs(volume.getId());
+            if (com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                continue;
+            }
+            StoragePoolVO source = _storagePoolDao.findById(volume.getPoolId());
+            if (vm.getHypervisorType() != HypervisorType.KVM || !com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(
+                    details, source, placement.getValue(), volume.getFormat(), volume.getEncryptFormat())) {
+                com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
+            }
         }
     }
 
@@ -1986,7 +1995,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         // Check if the storage pool is of the right type.
         // Create a VolumeInfo to DataStore map too.
 
-        requireAllocationMigration(volumeToPool);
+        requireAllocationMigration(vm, volumeToPool);
 
         Map<VolumeInfo, DataStore> volumeMap = new HashMap<VolumeInfo, DataStore>();
         for (Map.Entry<Volume, StoragePool> entry : volumeToPool.entrySet()) {

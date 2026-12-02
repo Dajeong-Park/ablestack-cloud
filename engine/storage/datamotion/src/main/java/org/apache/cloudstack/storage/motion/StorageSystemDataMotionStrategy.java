@@ -45,6 +45,8 @@ import org.apache.cloudstack.backup.InternalBackupService;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 import org.apache.cloudstack.command.ReconcileMigrateCommand;
+import org.apache.cloudstack.storage.command.CreateObjectAnswer;
+import org.apache.cloudstack.storage.command.CreateObjectCommand;
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferCommand;
 import org.apache.cloudstack.engine.subsystem.api.storage.ChapInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.ClusterScope;
@@ -137,6 +139,8 @@ import com.cloud.storage.VMTemplateStoragePoolVO;
 import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeAllocationLifecycle;
+import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeDetailVO;
 import com.cloud.storage.VolumeVO;
@@ -2050,6 +2054,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             VMInstanceVO vmInstance = _vmDao.findById(vmTO.getId());
             vmTO.setState(vmInstance.getState());
             Map<String, RuntimeDisk> sourceDisks = verifySourceDisksForFileMigration(volumeDataStoreMap, vmInstance, srcHost);
+            Map<Long, Map<String, String>> explicitAllocations = getLiveMigrationAllocations(volumeDataStoreMap, sourceDisks);
             List<MigrateDiskInfo> migrateDiskInfoList = new ArrayList<MigrateDiskInfo>();
 
             Map<String, MigrateCommand.MigrateDiskInfo> migrateStorage = new HashMap<>();
@@ -2080,7 +2085,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     continue;
                 }
 
-                MigrationOptions.Type migrationType = decideMigrationTypeAndCopyTemplateIfNeeded(destHost, vmInstance, srcVolumeInfo, sourceStoragePool, destStoragePool, destDataStore);
+                MigrationOptions.Type migrationType = explicitAllocations.isEmpty()
+                        ? decideMigrationTypeAndCopyTemplateIfNeeded(destHost, vmInstance, srcVolumeInfo, sourceStoragePool, destStoragePool, destDataStore)
+                        : MigrationOptions.Type.FullClone;
                 migrateNonSharedInc = migrateNonSharedInc || MigrationOptions.Type.LinkedClone.equals(migrationType);
 
                 VolumeVO destVolume = duplicateVolumeOnAnotherStorage(srcVolume, destStoragePool);
@@ -2093,7 +2100,10 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 // move the volume from Ready to Migrating
                 destVolumeInfo.processEvent(Event.MigrationRequested);
 
-                setVolumeMigrationOptions(srcVolumeInfo, destVolumeInfo, vmTO, srcHost, destStoragePool, migrationType);
+                Map<String, String> allocation = explicitAllocations.get(srcVolumeInfo.getId());
+                if (allocation == null) {
+                    setVolumeMigrationOptions(srcVolumeInfo, destVolumeInfo, vmTO, srcHost, destStoragePool, migrationType);
+                }
 
                 if (ClvmPoolManager.isClvmPoolType(destStoragePool.getPoolType())) {
                     destVolumeInfo.setDestinationHostId(destHost.getId());
@@ -2103,7 +2113,12 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 }
 
                 // create a volume on the destination storage
-                destDataStore.getDriver().createAsync(destDataStore, destVolumeInfo, null);
+                if (allocation == null) {
+                    destDataStore.getDriver().createAsync(destDataStore, destVolumeInfo, null);
+                } else {
+                    srcVolumeInfoToDestVolumeInfo.put(srcVolumeInfo, destVolumeInfo);
+                    createLiveAllocationTarget(destHost, destVolumeInfo, allocation);
+                }
 
                 managedStorageDestination = destStoragePool.isManaged();
                 String volumeIdentifier = managedStorageDestination ? destVolumeInfo.get_iScsiName() : destVolumeInfo.getUuid();
@@ -2135,7 +2150,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                             MigrateCommand.MigrateDiskInfo.Source.FILE,
                             connectHostToVolume(destHost, destVolumeInfo.getPoolId(), volumeIdentifier));
                 } else {
-                    String backingPath = generateBackingPath(destStoragePool, destVolumeInfo);
+                    String backingPath = explicitAllocations.isEmpty() ? generateBackingPath(destStoragePool, destVolumeInfo) : null;
                     migrateDiskInfo = configureMigrateDiskInfo(srcVolumeInfo, destPath, backingPath);
                     migrateDiskInfo = updateMigrateDiskInfoForBlockDevice(migrateDiskInfo, destStoragePool);
                     migrateDiskInfo.setSourceDiskOnStorageFileSystem(isStoragePoolTypeOfFile(sourceStoragePool));
@@ -2339,6 +2354,50 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     private ReconcileMigrateAnswer inspectMigrationRuntime(VMInstanceVO vm, Host host) {
         Answer answer = agentManager.easySend(host.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
         return answer instanceof ReconcileMigrateAnswer ? (ReconcileMigrateAnswer) answer : null;
+    }
+
+    private Map<Long, Map<String, String>> getLiveMigrationAllocations(Map<VolumeInfo, DataStore> placements,
+            Map<String, RuntimeDisk> sourceDisks) {
+        Map<Long, Map<String, String>> allocations = new HashMap<>();
+        for (Map.Entry<VolumeInfo, DataStore> placement : placements.entrySet()) {
+            VolumeInfo volume = placement.getKey();
+            Map<String, String> details = volumeDetailsDao.listDetailsKeyPairs(volume.getId());
+            Map<String, String> intent = VolumeAllocationLifecycle.intent(details);
+            if (intent.isEmpty()) {
+                continue;
+            }
+            if (sourceDisks.isEmpty() || !VolumeAllocationLifecycle.supportsLocalLiveMigration(details,
+                    _storagePoolDao.findById(volume.getPoolId()), _storagePoolDao.findById(placement.getValue().getId()),
+                    volume.getFormat(), volume.getEncryptFormat())) {
+                throw new CloudRuntimeException("LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING");
+            }
+            allocations.put(volume.getId(), intent);
+        }
+        return allocations;
+    }
+
+    private void createLiveAllocationTarget(Host host, VolumeInfo volume, Map<String, String> intent)
+            throws AgentUnavailableException, OperationTimedoutException {
+        VolumeObjectTO target = (VolumeObjectTO)volume.getTO();
+        target.setAllocation(intent);
+        Answer answer = agentManager.send(host.getId(), new CreateObjectCommand(target));
+        if (!(answer instanceof CreateObjectAnswer) || !answer.getResult()
+                || !(((CreateObjectAnswer)answer).getData() instanceof VolumeObjectTO)) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_TARGET_ALLOCATION_FAILED: " + volume.getUuid());
+        }
+        VolumeObjectTO created = (VolumeObjectTO)((CreateObjectAnswer)answer).getData();
+        Map<String, String> receipt = created.getAllocation();
+        if (!Objects.equals(volume.getUuid(), created.getPath()) || !Objects.equals(volume.getSize(), created.getSize())
+                || volume.getFormat() != created.getFormat() || !intent.equals(VolumeAllocationLifecycle.intent(receipt))
+                || !(created.getDataStore() instanceof PrimaryDataStoreTO)
+                || !volume.getDataStore().getUuid().equals(((PrimaryDataStoreTO)created.getDataStore()).getUuid())
+                || !"LOCAL".equals(receipt.get(VolumeAllocationPolicy.BACKEND))
+                || !"create".equals(receipt.get(VolumeAllocationPolicy.OPERATION))
+                || !"stat-st-blocks-times-512".equals(receipt.get(VolumeAllocationPolicy.OBSERVED_SOURCE))
+                || !"verified".equals(VolumeAllocationPolicy.describe(receipt, null, created.getFormat().name()).get("evidence"))) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_TARGET_ALLOCATION_UNVERIFIED: " + volume.getUuid());
+        }
+        receipt.forEach((key, value) -> volumeDetailsDao.addDetail(volume.getId(), key, value, false));
     }
 
     protected boolean matchesMigrationDisks(ReconcileMigrateAnswer runtime, Map<String, RuntimeDisk> source,
@@ -2596,8 +2655,12 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 VolumeVO volumeVO = _volumeDao.findById(destVolumeInfo.getId());
                 StoragePoolVO srcPoolVO = _storagePoolDao.findById(srcVolumeInfo.getPoolId());
                 StoragePoolVO destPoolVO = _storagePoolDao.findById(destVolumeInfo.getPoolId());
-                volumeVO.setFormat(destPoolVO != null && destPoolVO.getPoolType() == StoragePoolType.CLVM
-                        ? ImageFormat.RAW : ImageFormat.QCOW2);
+                if (srcPoolVO != null && destPoolVO != null && isFileMigrationPool(srcPoolVO.getId()) && isFileMigrationPool(destPoolVO.getId())) {
+                    volumeVO.setFormat(srcVolumeInfo.getFormat());
+                } else {
+                    volumeVO.setFormat(destPoolVO != null && destPoolVO.getPoolType() == StoragePoolType.CLVM
+                            ? ImageFormat.RAW : ImageFormat.QCOW2);
+                }
                 volumeVO.setLastId(srcVolumeInfo.getId());
 
                 if (Objects.equals(srcVolumeInfo.getDiskOfferingId(), destVolumeInfo.getDiskOfferingId())) {

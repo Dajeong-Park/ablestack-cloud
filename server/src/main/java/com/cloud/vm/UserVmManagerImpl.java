@@ -9076,7 +9076,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     target.getStatus() != StoragePoolStatus.Up ||
                     !storageManager.checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, target)) {
                 reason = "LIVE_MIGRATION_POOL_UNREACHABLE";
-            } else if (storageMotion && !com.cloud.storage.VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(volume.getId())).isEmpty()) {
+            } else if (moves && !supportsLiveAllocationPlacement(volume, source, target)) {
                 reason = "LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING";
             } else if (moves) {
                 DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
@@ -9123,11 +9123,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return runtime.findLiveDisk(sourcePath, volume.getFormat().name(), volume.getSize()).isPresent();
     }
 
+    private boolean supportsLiveAllocationPlacement(VolumeVO volume, StoragePool source, StoragePool target) {
+        Map<String, String> details = volumeDetailsDao.listDetailsKeyPairs(volume.getId());
+        return com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()
+                || com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(details, source, target,
+                    volume.getFormat(), volume.getEncryptFormat());
+    }
+
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "migrating VM", async = true)
     public VirtualMachine migrateVirtualMachineWithVolume(Long vmId, Host destinationHost, Map<String, String> volumeToPool) throws ResourceUnavailableException,
     ConcurrentOperationException, ManagementServerException, VirtualMachineMigrationException {
-        requireUnqualifiedVmAllocation(vmId, "VM storage migration");
         checkFastCloneOperationAllowed(vmId, "migrate");
         // Access check - only root administrator can migrate VM.
         Account caller = CallContext.current().getCallingAccount();
@@ -9145,6 +9151,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         if (vm.getHypervisorType() == HypervisorType.KVM && VirtualMachine.Type.User.equals(vm.getType())) {
             ablestackBackupOperationGuard.checkLiveMigration(vmId);
+        } else {
+            requireUnqualifiedVmAllocation(vmId, "VM storage migration");
         }
 
         // OfflineVmwareMigration: this would be it ;) if multiple paths exist: unify
