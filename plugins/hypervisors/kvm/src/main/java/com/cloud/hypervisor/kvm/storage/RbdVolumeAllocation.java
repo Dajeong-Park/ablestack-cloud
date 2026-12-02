@@ -90,7 +90,7 @@ public class RbdVolumeAllocation {
     }
 
     /** Credentials remain in a mode-0600 temporary config, never in the export receipt. */
-    VolumeObjectTO exportVolume(VolumeObjectTO source, KVMStoragePool pool, Path directory, long timeout) throws IOException {
+    VolumeObjectTO exportVolume(VolumeObjectTO source, KVMStoragePool pool, Path directory, long timeout, boolean requireIdle) throws IOException {
         if (pool.getType() != Storage.StoragePoolType.RBD || source.getFormat() != Storage.ImageFormat.RAW ||
                 source.getPath() == null || !source.getPath().matches("[A-Za-z0-9_.-]+")) {
             throw new CloudRuntimeException("VOLUME_EXPORT_RBD_SOURCE_INVALID");
@@ -99,15 +99,28 @@ public class RbdVolumeAllocation {
         try (Context context = new Context(pool, timeout)) {
             String image = pool.getSourceDir() + "/" + source.getPath();
             JsonObject before = exportIdentity(context.rbd("info", image, "--format", "json"));
+            if (requireIdle) {
+                requireNoWatchers(context, image);
+            }
             result = new VerifiedVolumeExport((command, remaining) -> context.run(command.toArray(new String[0])))
                     .export(source, pool.getUuid(), context.uri(image), directory, timeout);
             if (!before.equals(exportIdentity(context.rbd("info", image, "--format", "json")))) {
                 throw new CloudRuntimeException("VOLUME_EXPORT_RBD_SOURCE_CHANGED");
             }
+            if (requireIdle) {
+                requireNoWatchers(context, image);
+            }
             return result;
         } catch (RuntimeException | IOException failure) {
             if (result != null) { Files.deleteIfExists(directory.resolve(result.getPath())); }
             throw failure;
+        }
+    }
+
+    private static void requireNoWatchers(Context context, String image) {
+        JsonObject status = json(context.rbd("status", image, "--format", "json"));
+        if (status.getAsJsonArray("watchers") == null || status.getAsJsonArray("watchers").size() != 0) {
+            throw new CloudRuntimeException("CLONE_RBD_SOURCE_BUSY: stop active clients of the source image before copying");
         }
     }
 

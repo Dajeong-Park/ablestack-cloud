@@ -738,9 +738,9 @@ public class KVMStorageProcessor implements StorageProcessor {
         KVMStoragePool secondaryStoragePool = null;
 
         try {
-            if (cmd.isCloneStaging() && (!List.of(StoragePoolType.Filesystem, StoragePoolType.SharedMountPoint).contains(primaryStore.getPoolType()) ||
+            if (cmd.isCloneStaging() && (!List.of(StoragePoolType.Filesystem, StoragePoolType.SharedMountPoint, StoragePoolType.RBD).contains(primaryStore.getPoolType()) ||
                     destVolumePath == null || !destVolumePath.matches("clone-staging/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))) {
-                throw new CloudRuntimeException("CLONE_STAGING_UNSUPPORTED: a file-backed primary pool and a dedicated clone directory are required");
+                throw new CloudRuntimeException("CLONE_STAGING_UNSUPPORTED: a qualified primary pool and a dedicated clone directory are required");
             }
             final String volumeName = UUID.randomUUID().toString();
 
@@ -765,7 +765,7 @@ public class KVMStorageProcessor implements StorageProcessor {
                 try {
                     if (primaryStore.getPoolType() == StoragePoolType.RBD) {
                         exported = new RbdVolumeAllocation(Gfs2AllocationCommandRunner::run)
-                                .exportVolume(srcVol, primaryPool, directory, cmd.getWaitInMillSeconds());
+                                .exportVolume(srcVol, primaryPool, directory, cmd.getWaitInMillSeconds(), cmd.isCloneStaging());
                     } else if (primaryStore.getPoolType() == StoragePoolType.SharedMountPoint || cmd.isCloneStaging()) {
                         java.nio.file.Path root = cmd.isCloneStaging() ? Gfs2VolumeAllocation.forFilePool(primaryPool).root(primaryPool) :
                                 java.nio.file.Path.of(primaryPool.getLocalPath()).toRealPath();

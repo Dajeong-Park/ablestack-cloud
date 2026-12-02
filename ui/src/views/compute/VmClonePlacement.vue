@@ -17,6 +17,7 @@ under the License.
 <template>
   <a-spin :spinning="loading">
     <a-alert type="info" show-icon :message="$t('message.clone.placement.full')" />
+    <a-alert v-if="showRbdScope" type="info" show-icon class="placement-notice" :message="$t('message.clone.placement.rbd.scope')" />
     <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="placement-notice">
       <template #description><a-button @click="retryLookup">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
@@ -39,7 +40,7 @@ option-filter-prop="label"
         <template v-else-if="column.key === 'pool'">
           <a-select
 :value="targets[record.id]?.pool?.id"
-:options="poolOptions"
+:options="poolOptions(record)"
 show-search
 option-filter-prop="label"
             :aria-label="$t('label.selected.storage') + ' ' + record.type"
@@ -85,7 +86,7 @@ export default {
   },
   emits: ['change'],
   data () {
-    return { hosts: [], pools: [], offerings: [], hostId: undefined, targets: {}, loading: false, lookupError: '', revision: 0 }
+    return { hosts: [], pools: [], sourcePools: {}, offerings: [], hostId: undefined, targets: {}, loading: false, lookupError: '', revision: 0 }
   },
   computed: {
     columns () {
@@ -96,7 +97,10 @@ export default {
       ]
     },
     hostOptions () { return this.hosts.map(host => ({ value: host.id, label: host.name })) },
-    poolOptions () { return this.pools.map(pool => ({ value: pool.id, label: pool.name })) },
+    showRbdScope () {
+      return this.resource.state === 'Stopped' &&
+        (this.pools.some(pool => pool.type === 'RBD') || Object.values(this.sourcePools).includes('RBD'))
+    },
     capacityExceeded () {
       return this.pools.some(pool => {
         if (!(Number(pool.disksizetotal) > 0) || pool.disksizeused == null) return false
@@ -136,13 +140,17 @@ export default {
       this.lookupError = ''
       try {
         const scope = { zoneid: this.resource.zoneid }
-        const [hosts, offerings] = await Promise.all([
+        const [hosts, offerings, sourcePools] = await Promise.all([
           readAllocationList(getAPI, 'listHosts', 'host', { ...scope, type: 'Routing', state: 'Up' }, current),
-          readAllocationList(getAPI, 'listDiskOfferings', 'diskoffering', { ...scope, listall: true }, current)
+          readAllocationList(getAPI, 'listDiskOfferings', 'diskoffering', { ...scope, listall: true }, current),
+          this.resource.state === 'Stopped'
+            ? readAllocationList(getAPI, 'listStoragePools', 'storagepool', scope, current)
+            : []
         ])
         if (!current()) return
         this.hosts = hosts.filter(host => host.hypervisor === 'KVM' && host.state === 'Up' && host.resourcestate === 'Enabled')
         this.offerings = offerings
+        this.sourcePools = Object.fromEntries(sourcePools.map(pool => [pool.id, pool.type]))
         if (!this.hosts.length) this.lookupError = this.$t('message.clone.placement.no.hosts')
       } catch (error) {
         if (current()) this.lookupError = this.$t('message.clone.placement.lookup')
@@ -162,7 +170,8 @@ export default {
         const pools = await readAllocationList(getAPI, 'listStoragePools', 'storagepool',
           { zoneid: this.resource.zoneid, hostid: hostId, status: 'Up' }, current)
         if (!current()) return
-        this.pools = pools.filter(pool => !pool.managed && (pool.type === 'SharedMountPoint' || (pool.type === 'Filesystem' && pool.scope === 'HOST')))
+        this.pools = pools.filter(pool => !pool.managed && (pool.type === 'SharedMountPoint' ||
+          (pool.type === 'Filesystem' && pool.scope === 'HOST') || (pool.type === 'RBD' && this.resource.state === 'Stopped')))
         if (!this.pools.length) this.lookupError = this.$t('message.clone.placement.no.pools')
       } catch (error) {
         if (current()) this.lookupError = this.$t('message.clone.placement.lookup')
@@ -173,6 +182,16 @@ export default {
     retryLookup () {
       if (this.hostId) this.selectHost(this.hostId)
       else this.fetchChoices()
+    },
+    poolOptions (volume) {
+      const sourceRbd = (this.sourcePools[volume.storageid] || this.resource.pooltype) === 'RBD'
+      const legacyRbdThin = sourceRbd && volume.allocation?.policyorigin === 'legacy' &&
+        volume.allocation?.requestedpolicy?.toLowerCase() === 'thin'
+      const rbdEligible = volume.allocation?.actualformat === 'raw' &&
+        (allocationIntent(volume)?.policy === 'off' || legacyRbdThin)
+      return this.pools
+        .filter(pool => (pool.type !== 'RBD' && !sourceRbd) || rbdEligible)
+        .map(pool => ({ value: pool.id, label: pool.name }))
     },
     selectPool (volume, poolId) {
       const pool = this.pools.find(choice => choice.id === poolId)
@@ -186,10 +205,12 @@ export default {
       const local = pool.type === 'Filesystem'
       const format = volume.allocation?.actualformat
       const sourceIntent = allocationIntent(volume)
+      const usesRbd = pool.type === 'RBD' || (this.sourcePools[volume.storageid] || this.resource.pooltype) === 'RBD'
       return this.offerings.filter(offering => {
         const intent = allocationIntent(offering)
         const size = Number(offering.disksize || 0)
         return intent?.format === format && (!sourceIntent || sourceIntent.policy === intent.policy) &&
+          (!usesRbd || intent.policy === 'off') &&
           offeringAllocationPolicies(format, local).includes(intent.policy) && !offering.encrypt &&
           (offering.storagetype === 'local') === local && (!size || size * 1024 ** 3 === Number(volume.size))
       }).map(offering => ({ value: offering.id, label: offering.name + ' · ' + allocationIntent(offering).policy }))

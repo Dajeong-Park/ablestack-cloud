@@ -104,7 +104,7 @@
         </template>
         <a-input v-model:value="form.name" v-focus="true" />
       </a-form-item>
-      <a-form-item v-if="resource.pooltype == 'RBD'" ref="clonetype" name="clonetype">
+      <a-form-item v-if="resource.pooltype == 'RBD' && !placementEnabled" ref="clonetype" name="clonetype">
         <template #label>
           <tooltip-label :title="$t('label.clonetype')" :tooltip="apiParams.clonetype.description"/>
         </template>
@@ -226,7 +226,7 @@ export default {
     },
     placementSupported () {
       return (this.resource.state === 'Stopped' || this.runningPlacementSupported) && this.resource.hypervisor === 'KVM' &&
-        ['Filesystem', 'SharedMountPoint'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
+        ['Filesystem', 'SharedMountPoint', 'RBD'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
         Boolean(this.apiParams?.targethostid) && ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
         .every(api => api in this.$store.getters.apis)
     },
@@ -238,12 +238,12 @@ export default {
     },
     showRunningPlacementUnavailable () {
       return this.resource.state === 'Running' && this.resource.hypervisor === 'KVM' &&
-        ['Filesystem', 'SharedMountPoint'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
+        ['Filesystem', 'SharedMountPoint', 'RBD'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
         this.sourceVolumes.length > 0 && !this.rawSourceRequiresStop && !this.runningPlacementSupported
     },
     cloneBlocked () {
       return this.extraConfigDiskAttached || this.allocationLookupLoading || !!this.allocationLookupError ||
-        this.rawSourceRequiresStop || (this.hasFullRbdAllocation && this.form.clonetype === 'linked') ||
+        this.rawSourceRequiresStop || (!this.placementEnabled && this.hasFullRbdAllocation && this.form.clonetype === 'linked') ||
         (this.placementEnabled && !this.placement.params)
     }
   },
