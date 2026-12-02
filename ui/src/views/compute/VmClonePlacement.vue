@@ -16,19 +16,19 @@ under the License.
 -->
 <template>
   <a-spin :spinning="loading">
-    <a-alert type="info" show-icon :message="$t('message.clone.placement.full')" />
+    <a-alert type="info" show-icon :message="$t(conversionOnly ? 'message.vm.storage.conversion.stopped' : 'message.clone.placement.full')" />
     <a-alert v-if="showRbdScope" type="info" show-icon class="placement-notice" :message="$t('message.clone.placement.rbd.scope')" />
     <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="placement-notice">
       <template #description><a-button @click="retryLookup">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
-    <a-form-item :label="$t('label.clone.placement.host')" class="placement-notice">
+    <a-form-item :label="$t(conversionOnly ? 'label.vm.storage.conversion.worker' : 'label.clone.placement.host')" class="placement-notice">
       <a-select
 :value="hostId"
 :options="hostOptions"
 show-search
 option-filter-prop="label"
         :disabled="loading"
-:placeholder="$t('label.clone.placement.host')"
+:placeholder="$t(conversionOnly ? 'label.vm.storage.conversion.worker' : 'label.clone.placement.host')"
 @change="selectHost" />
     </a-form-item>
     <a-table v-if="hostId" size="small" row-key="id" :columns="columns" :data-source="volumes" :pagination="false" :scroll="{ x: 620 }">
@@ -82,7 +82,8 @@ export default {
   props: {
     resource: { type: Object, required: true },
     volumes: { type: Array, required: true },
-    count: { type: Number, required: true }
+    count: { type: Number, required: true },
+    conversionOnly: { type: Boolean, default: false }
   },
   emits: ['change'],
   data () {
@@ -119,10 +120,12 @@ export default {
           convertsFormat: this.convertsFormat(volume, row.offering)
         }] : []
       })
-      if (!this.hostId || !this.volumes.length || this.loading || this.lookupError || this.capacityExceeded ||
-          !this.volumes.every(volume => this.targets[volume.id]?.verified)) {
+      const selected = this.conversionOnly ? mappings.map(mapping => mapping.volume) : this.volumes.map(volume => volume.id)
+      if (!this.hostId || !selected.length || this.loading || this.lookupError || this.capacityExceeded ||
+          !selected.every(volume => this.targets[volume]?.verified)) {
         return { params: null, mappings }
       }
+      if (this.conversionOnly) return { params: {}, mappings }
       const params = { targethostid: this.hostId, clonetype: 'full' }
       this.volumes.forEach((volume, index) => {
         const row = this.targets[volume.id]
@@ -201,13 +204,14 @@ export default {
       const sameRbdFormat = this.resource.state === 'Stopped' && volume.allocation?.actualformat === 'raw' &&
         (allocationIntent(volume)?.policy === 'off' || legacyRbdThin)
       return this.pools
-        .filter(pool => (pool.type !== 'RBD' && sourceType !== 'RBD') || sameRbdFormat ||
-          !!rbdFormatTarget(volume, sourceType, pool.type))
+        .filter(pool => rbdFormatTarget(volume, sourceType, pool.type) ||
+          (!this.conversionOnly && ((pool.type !== 'RBD' && sourceType !== 'RBD') || sameRbdFormat)))
         .map(pool => ({ value: pool.id, label: pool.name }))
     },
     selectPool (volume, poolId) {
       const pool = this.pools.find(choice => choice.id === poolId)
       this.targets[volume.id] = { pool }
+      if (this.conversionOnly) return
       const equivalent = this.offeringOptions(volume).find(choice => choice.value === volume.diskofferingid)
       if (equivalent) this.selectOffering(volume, equivalent.value)
     },
@@ -227,7 +231,7 @@ export default {
         if (size && size * 1024 ** 3 !== Number(volume.size)) return false
         if (conversion && conversion.format === intent.format && conversion.policy === intent.policy &&
             !offering.shareable && !offering.kvdoenable) return true
-        return intent.format === format && (!sourceIntent || sourceIntent.policy === intent.policy) &&
+        return !this.conversionOnly && intent.format === format && (!sourceIntent || sourceIntent.policy === intent.policy) &&
           (!usesRbd || intent.policy === 'off') && offeringAllocationPolicies(format, local).includes(intent.policy)
       }).map(offering => {
         const { policy, format } = allocationIntent(offering)

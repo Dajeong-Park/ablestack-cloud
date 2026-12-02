@@ -35,6 +35,9 @@
       <a-radio class="radio-style" :value="2">
         {{ $t('label.migrate.instance.specific.storages') }}
       </a-radio>
+      <a-radio v-if="conversionAvailable" class="radio-style" :value="3">
+        {{ $t('label.vm.storage.conversion.mode') }}
+      </a-radio>
     </a-radio-group>
     <div v-if="migrateMode == 1">
       <storage-pool-select-view
@@ -43,16 +46,24 @@
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
-      v-else
+      v-else-if="migrateMode === 2"
       :resource="resource"
       @select="handleVolumeToPoolChange" />
+    <vm-clone-placement
+      v-else
+      conversion-only
+      :resource="resource"
+      :volumes="volumes"
+      :count="1"
+      @change="handleConversionChange" />
 
     <vm-operation-volumes
       v-if="isUserVm"
       :volumes="volumes"
       :pool="migrateMode === 1 && selectedPool.id ? selectedPool : null"
-      :mappings="volumeToPoolSelection"
-      :unresolved-target="migrateMode === 2 && volumeToPoolSelection.length ? 'label.auto.assign' : 'label.vm.storage.operation.unassigned'" />
+      :mappings="migrateMode === 3 ? conversion.mappings : volumeToPoolSelection"
+      :unresolved-target="migrateMode === 3 ? 'label.vm.storage.operation.keep' :
+        migrateMode === 2 && volumeToPoolSelection.length ? 'label.auto.assign' : 'label.vm.storage.operation.unassigned'" />
     <a-divider />
 
     <div class="actions">
@@ -67,6 +78,7 @@ import { getAPI, postAPI } from '@/api'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 import InstanceVolumesStoragePoolSelectListView from '@/components/view/InstanceVolumesStoragePoolSelectListView'
 import VmOperationVolumes from './VmOperationVolumes.vue'
+import VmClonePlacement from './VmClonePlacement.vue'
 import { readAllocationList } from '@/utils/volumeAllocation'
 import { vmDisplayName } from '@/utils/vmIdentity'
 
@@ -75,7 +87,8 @@ export default {
   components: {
     StoragePoolSelectView,
     InstanceVolumesStoragePoolSelectListView,
-    VmOperationVolumes
+    VmOperationVolumes,
+    VmClonePlacement
   },
   props: {
     resource: {
@@ -88,6 +101,7 @@ export default {
       migrateMode: 1,
       selectedPool: {},
       volumeToPoolSelection: [],
+      conversion: { params: null, mappings: [] },
       volumes: [],
       volumesLoading: false,
       lookupError: '',
@@ -111,8 +125,15 @@ export default {
     migrateVmWithVolumeAllowed () {
       return this.$route.meta.name === 'vm' && this.migrateVmWithVolumeApiParams?.hostid?.required === false
     },
+    conversionAvailable () {
+      return this.isUserVm && this.resource.hypervisor === 'KVM' && this.resource.state === 'Stopped' &&
+        this.$store.getters.userInfo?.roletype === 'Admin' &&
+        ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
+          .every(api => api in this.$store.getters.apis)
+    },
     formSubmitAllowed () {
       if (this.submitting || this.volumesLoading || this.lookupError) return false
+      if (this.migrateMode === 3) return this.conversionAvailable && !!this.conversion.params
       return this.migrateMode === 2 ? this.volumeToPoolSelection.length > 0 : Boolean(this.selectedPool.id)
     }
   },
@@ -136,12 +157,16 @@ export default {
       this.migrateMode = value
       this.selectedPool = {}
       this.volumeToPoolSelection = []
+      this.conversion = { params: null, mappings: [] }
     },
     handleStoragePoolChange (storagePool) {
       this.selectedPool = storagePool
     },
     handleVolumeToPoolChange (volumeToPool) {
       this.volumeToPoolSelection = volumeToPool
+    },
+    handleConversionChange (conversion) {
+      this.conversion = conversion
     },
     handleKeyboardSubmit () {
       if (this.formSubmitAllowed) {
@@ -150,8 +175,9 @@ export default {
     },
     submitForm () {
       if (!this.formSubmitAllowed) return
-      if (this.isUserVm && this.migrateMode === 2) {
-        this.migrateVm('migrateVirtualMachineWithVolume', null, this.volumeToPoolSelection)
+      if (this.isUserVm && this.migrateMode !== 1) {
+        const mappings = this.migrateMode === 3 ? this.conversion.mappings : this.volumeToPoolSelection
+        this.migrateVm('migrateVirtualMachineWithVolume', null, mappings)
         return
       }
       this.migrateVm(this.isUserVm ? 'migrateVirtualMachine' : 'migrateSystemVm', this.selectedPool.id, null)
@@ -160,11 +186,15 @@ export default {
       var params = {
         virtualmachineid: this.resource.id
       }
-      if (this.migrateMode === 2) {
+      if (volumeToPool) {
         for (var i = 0; i < volumeToPool.length; i++) {
           const mapping = volumeToPool[i]
           params['migrateto[' + i + '].volume'] = mapping.volume
           params['migrateto[' + i + '].pool'] = mapping.pool
+          if (mapping.convertsFormat) {
+            params['migrateto[' + i + '].convertformat'] = true
+            params['migrateto[' + i + '].diskofferingid'] = mapping.targetOffering.id
+          }
         }
       } else {
         params.storageid = storageId

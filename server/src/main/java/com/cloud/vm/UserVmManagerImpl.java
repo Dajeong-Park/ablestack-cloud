@@ -159,6 +159,7 @@ import org.apache.cloudstack.engine.subsystem.api.storage.SnapshotService;
 import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeDataFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeInfo;
+import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreStateMachine.Event;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService;
 import org.apache.cloudstack.engine.subsystem.api.storage.VolumeService.VolumeApiResult;
 import org.apache.cloudstack.engine.subsystem.api.storage.ZoneScope;
@@ -8346,6 +8347,211 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return findMigratedVm(vm.getId(), vm.getType());
     }
 
+    @Override
+    @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "converting VM storage", async = true)
+    public VirtualMachine convertVmStorage(Long vmId, Map<String, String> volumeToPool, Map<String, String> conversionOfferings) {
+        VMInstanceVO vm = preVmStorageMigrationCheck(vmId);
+        AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        if (context.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
+            throw new CloudRuntimeException("Cannot enqueue format conversion from a nested VM work job");
+        }
+        CallContext caller = CallContext.current();
+        VmWorkRbdStorageConversion work = new VmWorkRbdStorageConversion(caller.getCallingUserId(), caller.getCallingAccountId(),
+                vmId, VM_WORK_JOB_HANDLER, volumeToPool, conversionOfferings);
+        VmWorkJobVO job = submitVmStorageWork(work);
+        AsyncJob result = waitForVmStorageWork(context, job);
+        if (result == null || result.getStatus() != JobInfo.Status.SUCCEEDED) {
+            Object failure = result == null ? null : fastCloneJobManager.unmarshallResultObject(result);
+            if (failure instanceof RuntimeException) {
+                throw (RuntimeException) failure;
+            }
+            throw new CloudRuntimeException("Unable to convert stopped VM storage", failure instanceof Throwable ? (Throwable) failure : null);
+        }
+        return findMigratedVm(vmId, vm.getType());
+    }
+
+    @com.cloud.utils.ReflectionUse
+    protected Pair<JobInfo.Status, String> orchestrateOfflineRbdConversion(VmWorkRbdStorageConversion work) throws Exception {
+        VMInstanceVO vm = preVmStorageMigrationCheck(work.getVmId());
+        try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
+                org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(vm.getUuid())) {
+            performOfflineRbdConversion(work, vm);
+        }
+        return new Pair<>(JobInfo.Status.SUCCEEDED, fastCloneJobManager.marshallResultObject(Boolean.TRUE));
+    }
+
+    private void performOfflineRbdConversion(VmWorkRbdStorageConversion work, VMInstanceVO vm) throws Exception {
+        if (vm.getType() != VirtualMachine.Type.User || vm.getHypervisorType() != HypervisorType.KVM ||
+                work.getConversionOfferings().isEmpty() || !work.getVolumeToPool().keySet().equals(work.getConversionOfferings().keySet())) {
+            throw new InvalidParameterValueException("RBD_CONVERSION_SELECTION_UNSUPPORTED: select a pool and an offering for each disk to convert");
+        }
+        checkFastCloneOperationAllowed(vm.getId(), "migrate");
+        if (CollectionUtils.isNotEmpty(backupDao.listByVmId(null, vm.getId()))) {
+            throw new InvalidParameterValueException("RBD_CONVERSION_BACKUP_TRACKING_UNSUPPORTED");
+        }
+        List<VolumeVO> sources = getSharedMountPointCloneSourceVolumes(vm.getId());
+        Set<String> known = sources.stream().map(VolumeVO::getUuid).collect(Collectors.toSet());
+        if (!known.containsAll(work.getVolumeToPool().keySet())) {
+            throw new InvalidParameterValueException("RBD_CONVERSION_SOURCE_CHANGED");
+        }
+        Set<StoragePoolVO> beforePools = new HashSet<>();
+        Set<StoragePoolVO> afterPools = new HashSet<>();
+        List<CloneStorageDisk> plan = new ArrayList<>();
+        Account owner = _accountDao.findById(vm.getAccountId());
+        DataCenter zone = _entityMgr.findById(DataCenter.class, vm.getDataCenterId());
+        for (VolumeVO source : sources) {
+            StoragePoolVO origin = source.getPoolId() == null ? null : _storagePoolDao.findById(source.getPoolId());
+            beforePools.add(origin);
+            if (!work.getConversionOfferings().containsKey(source.getUuid())) {
+                afterPools.add(origin);
+                continue;
+            }
+            StoragePoolVO target = _storagePoolDao.findByUuid(work.getVolumeToPool().get(source.getUuid()));
+            DiskOfferingVO offering = _diskOfferingDao.findByUuid(work.getConversionOfferings().get(source.getUuid()));
+            if (origin == null || target == null || target.getId() == origin.getId() ||
+                    source.getState() != Volume.State.Ready || StringUtils.isBlank(source.getPath()) ||
+                    source.getSize() == null || source.getSize() <= 0 ||
+                    offering == null || offering.getRemoved() != null || offering.getState() != DiskOffering.State.Active ||
+                    offering.isUseLocalStorage() != target.isLocal() || offering.getEncrypt() || offering.getShareable() ||
+                    offering.getKvdoEnable() || (offering.getDiskSize() != 0 && offering.getDiskSize() != source.getSize())) {
+                throw new InvalidParameterValueException("RBD_CONVERSION_TARGET_OFFERING_UNSUPPORTED");
+            }
+            _accountMgr.checkAccess(owner, offering, zone);
+            Map<String, String> intent = VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(offering.getId()));
+            requireRbdConversionSource(vm.getId(), source, origin, target, volumeDetailsDao.listDetailsKeyPairs(source.getId()), intent);
+            afterPools.add(target);
+            plan.add(new CloneStorageDisk(source, target, offering, intent));
+        }
+        HostVO sourceHost = findOfflineConversionHost(vm, beforePools);
+        HostVO targetHost = findOfflineConversionHost(vm, afterPools);
+        validateStrictHostTagCheck(vm, targetHost);
+        Set<String> verified = new HashSet<>();
+        Map<Long, Long> targetBytes = new HashMap<>();
+        for (CloneStorageDisk disk : plan) {
+            StoragePoolVO origin = _storagePoolDao.findById(disk.source.getPoolId());
+            requireRbdCopyAgents(sourceHost, origin, targetHost, disk.targetPool, verified);
+            if (!storageManager.storagePoolHasEnoughSpace(
+                    targetBytes.merge(disk.targetPool.getId(), disk.source.getSize(), Math::addExact), disk.targetPool)) {
+                throw new InvalidParameterValueException("RBD_CONVERSION_TARGET_CAPACITY");
+            }
+            allocationService.validateCreateForOffering(disk.intent, disk.offering.getProvisioningType(), vm.getDataCenterId(),
+                    disk.targetPool.getId(), disk.offering.getTagsArray(), disk.targetPool.isLocal(), targetHost.getId());
+        }
+        DataStore staging = requireCloneStagingStore(vm.getDataCenterId());
+        List<VolumeVO> staged = new ArrayList<>();
+        List<VolumeInfo> migratingSources = new ArrayList<>();
+        boolean committed = false;
+        try {
+            if (storageOperations != null) {
+                storageOperations.offlineConversionTransfer(sourceHost.getId());
+            }
+            for (CloneStorageDisk disk : plan) {
+                VolumeInfo source = volFactory.getVolume(disk.source.getId());
+                source.processEvent(Event.MigrationRequested);
+                migratingSources.add(source);
+            }
+            for (CloneStorageDisk disk : plan) {
+                if (storageOperations != null) {
+                    storageOperations.offlineConversionTransfer(sourceHost.getId());
+                }
+                VolumeVO target = allocateOfflineConversionTarget(disk);
+                staged.add(target);
+                copyCloneDiskThroughImageStore(sourceHost, targetHost, disk.source, disk.source.getPath(), target, staging);
+            }
+            if (storageOperations != null) {
+                storageOperations.checkpoint(com.cloud.vm.VmStorageOperationVO.Phase.VERIFYING,
+                        com.cloud.vm.VmStorageOperationVO.Kind.OFFLINE_STORAGE_MIGRATION, sourceHost.getId());
+            }
+            switchOfflineConversionDisks(vm, targetHost, plan, staged);
+            committed = true;
+        } finally {
+            if (!committed) {
+                for (VolumeInfo source : migratingSources) {
+                    source.processEvent(Event.OperationFailed);
+                }
+                for (VolumeVO target : staged) {
+                    retireOfflineConversionVolume(target.getId());
+                }
+            }
+        }
+        for (CloneStorageDisk disk : plan) {
+            retireOfflineConversionVolume(disk.source.getId());
+        }
+    }
+
+    private HostVO findOfflineConversionHost(VMInstanceVO vm, Set<StoragePoolVO> pools) {
+        return _hostDao.listAllRoutingHostsByZoneAndHypervisorType(vm.getDataCenterId(), HypervisorType.KVM).stream()
+                .filter(host -> isAvailableCloneHost(host, vm.getDataCenterId()) &&
+                        pools.stream().allMatch(pool -> canAccessCloneCopyPool(pool, host, true)))
+                .min(Comparator.comparing((HostVO host) -> !Objects.equals(host.getId(), vm.getLastHostId())).thenComparingLong(HostVO::getId))
+                .orElseThrow(() -> new InvalidParameterValueException("RBD_CONVERSION_POOL_ACCESS_MISMATCH"));
+    }
+
+    private VolumeVO allocateOfflineConversionTarget(CloneStorageDisk disk) {
+        return Transaction.execute((TransactionCallback<VolumeVO>) status -> {
+            VolumeVO target = new VolumeVO(disk.source);
+            target.setUuid(_uuidMgr.generateUuid(Volume.class, null));
+            target.setInstanceId(null);
+            target.setLastId(disk.source.getId());
+            target.setLastPoolId(disk.source.getPoolId());
+            target.setPoolId(disk.targetPool.getId());
+            target.setPoolType(disk.targetPool.getPoolType());
+            target.setPodId(disk.targetPool.getPodId());
+            target.setDiskOfferingId(disk.offering.getId());
+            target.setProvisioningType(disk.offering.getProvisioningType());
+            target.setFormat(ImageFormat.valueOf(disk.intent.get(VolumeAllocationPolicy.FORMAT).toUpperCase(Locale.ROOT)));
+            target.setPath(target.getUuid());
+            target.setFolder(null);
+            target.setChainInfo(null);
+            target = _volsDao.persist(target);
+            long targetId = target.getId();
+            disk.intent.forEach((key, value) -> volumeDetailsDao.addDetail(targetId, key, value, false));
+            return target;
+        });
+    }
+
+    private void switchOfflineConversionDisks(VMInstanceVO vm, HostVO targetHost, List<CloneStorageDisk> plan, List<VolumeVO> staged) {
+        Transaction.execute((TransactionCallback<Void>) status -> {
+            VMInstanceVO current = _vmInstanceDao.lockRow(vm.getId(), true);
+            if (current == null || current.getState() != State.Stopped) {
+                throw new CloudRuntimeException("RBD_CONVERSION_SOURCE_CHANGED");
+            }
+            for (int index = 0; index < plan.size(); index++) {
+                VolumeVO original = plan.get(index).source;
+                VolumeVO source = _volsDao.lockRow(original.getId(), true);
+                VolumeVO target = _volsDao.lockRow(staged.get(index).getId(), true);
+                if (source == null || source.getState() != Volume.State.Migrating || !Objects.equals(source.getInstanceId(), vm.getId()) ||
+                        !Objects.equals(source.getUuid(), original.getUuid()) || !Objects.equals(source.getPath(), original.getPath()) ||
+                        !Objects.equals(source.getPoolId(), original.getPoolId()) || target == null || target.getState() != Volume.State.Ready ||
+                        target.getInstanceId() != null || !Objects.equals(target.getLastId(), original.getId())) {
+                    throw new CloudRuntimeException("RBD_CONVERSION_SOURCE_OR_TARGET_CHANGED");
+                }
+                source.setState(Volume.State.Ready);
+                if (!_volsDao.update(source.getId(), source) || !_volsDao.updateUuid(source.getId(), target.getId())) {
+                    throw new CloudRuntimeException("Unable to publish converted virtual disk");
+                }
+                _volsDao.detachVolume(source.getId());
+            }
+            current.setLastHostId(targetHost.getId());
+            if (!_vmInstanceDao.update(current.getId(), current)) {
+                throw new CloudRuntimeException("Unable to record the converted VM storage placement");
+            }
+            return null;
+        });
+    }
+
+    private void retireOfflineConversionVolume(long volumeId) {
+        try {
+            _volService.destroyVolume(volumeId);
+            VolumeInfo disk = volFactory.getVolume(volumeId);
+            if (disk != null && !_volService.expungeVolumeAsync(disk).get().isSuccess()) {
+                logger.warn("Offline RBD conversion volume {} requires expunge retry", volumeId);
+            }
+        } catch (Exception e) {
+            logger.warn("Unable to expunge offline RBD conversion volume {}", volumeId, e);
+        }
+    }
+
     private void checkIfDestinationPoolHasSameStorageAccessGroups(StoragePool destPool, VMInstanceVO vm) {
         Long hostId = vm.getHostId();
         if (hostId != null) {
@@ -13374,9 +13580,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected VmWorkJobVO submitFastCloneVmWork(VmWorkSharedMountPointClone work) {
+        return submitVmStorageWork(work);
+    }
+
+    private VmWorkJobVO submitVmStorageWork(VmWork work) {
         VmWorkJobVO job = new VmWorkJobVO(CallContext.current().getContextId());
         job.setDispatcher(VmWorkConstants.VM_WORK_JOB_DISPATCHER);
-        job.setCmd(VmWorkSharedMountPointClone.class.getName());
+        job.setCmd(work.getClass().getName());
         job.setAccountId(work.getAccountId());
         job.setUserId(work.getUserId());
         job.setStep(VmWorkJobVO.Step.Prepare);
@@ -13400,6 +13610,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new CloudRuntimeException("Cannot enqueue SharedMountPoint clone work from a nested VM work job.");
         }
         VmWorkJobVO job = submitFastCloneVmWork(work);
+        AsyncJob result = waitForVmStorageWork(context, job);
+        if (result == null || result.getStatus() != JobInfo.Status.SUCCEEDED) {
+            throw getFastCloneWorkFailure(work, job.getId(), result);
+        }
+    }
+
+    private AsyncJob waitForVmStorageWork(AsyncJobExecutionContext context, VmWorkJobVO job) {
         context.joinJob(job.getId());
         try {
             fastCloneJobManager.waitAndCheck(job, new String[] {AsyncJob.Topics.JOB_STATE}, TimeUnit.SECONDS.toMillis(3), -1, () -> {
@@ -13409,10 +13626,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         } finally {
             context.disjoinJob(job.getId());
         }
-        AsyncJob result = fastCloneJobManager.getAsyncJob(job.getId());
-        if (result == null || result.getStatus() != JobInfo.Status.SUCCEEDED) {
-            throw getFastCloneWorkFailure(work, job.getId(), result);
-        }
+        return fastCloneJobManager.getAsyncJob(job.getId());
     }
 
     protected CloudRuntimeException getFastCloneWorkFailure(VmWorkSharedMountPointClone work, long jobId, AsyncJob result) {

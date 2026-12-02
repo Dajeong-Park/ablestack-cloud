@@ -47,6 +47,7 @@ public class VmStorageOperations {
     private static final Logger LOGGER = LogManager.getLogger(VmStorageOperations.class);
     private static final String VM_WORK_DISPATCHER = "VmWorkJobDispatcher";
     private static final String STOP_BEFORE_NEXT_CLONE = "STOP_BEFORE_NEXT_CLONE";
+    private static final String STOP_BEFORE_CONVERSION_SWITCH = "STOP_BEFORE_CONVERSION_SWITCH";
     @Inject
     private VmStorageOperationDao operations;
     @Inject
@@ -123,8 +124,9 @@ public class VmStorageOperations {
     }
 
     public boolean acceptsCooperativeCancellation(VmStorageOperationVO operation) {
-        return operation.getPhase() == Phase.TRANSFERRING && operation.getKind() == Kind.CLONE
-                && STOP_BEFORE_NEXT_CLONE.equals(operation.getReason());
+        return operation.getPhase() == Phase.TRANSFERRING &&
+                ((operation.getKind() == Kind.CLONE && STOP_BEFORE_NEXT_CLONE.equals(operation.getReason())) ||
+                 (operation.getKind() == Kind.OFFLINE_STORAGE_MIGRATION && STOP_BEFORE_CONVERSION_SWITCH.equals(operation.getReason())));
     }
 
     public boolean requestPreparationCancellation(String uuid) {
@@ -154,6 +156,10 @@ public class VmStorageOperations {
 
     public void cloneTargetTransfer(boolean completedTargets, boolean hasNextTarget) {
         checkpoint(Phase.TRANSFERRING, Kind.CLONE, null, completedTargets, hasNextTarget ? STOP_BEFORE_NEXT_CLONE : null);
+    }
+
+    public void offlineConversionTransfer(Long sourceHost) {
+        checkpoint(Phase.TRANSFERRING, Kind.OFFLINE_STORAGE_MIGRATION, sourceHost, false, STOP_BEFORE_CONVERSION_SWITCH);
     }
 
     private void checkpoint(Phase phase, Kind kind, Long sourceHost, boolean completedTargets, String reason) {
