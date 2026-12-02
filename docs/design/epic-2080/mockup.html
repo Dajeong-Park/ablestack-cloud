@@ -36,12 +36,15 @@ under the License.
     <select id="epic2080-workstream" data-review="workstream">
       <option value="offering">1. 디스크 오퍼링 추가·복제</option>
       <option value="placement">2. 로컬 볼륨 배치</option>
-      <option value="clone">3. 정지 VM Full 복제</option>
-      <option value="preflight">4. 라이브 이동 사전 검사</option>
-      <option value="live">5. 라이브 전송·복구</option>
-      <option value="running-clone">6. 실행 중 VM Full 복제</option>
-      <option value="rbd">7. RBD 지원 조합</option>
-      <option value="same-host">8. 동일 호스트 스토리지 이동</option>
+      <option value="legacy-ops">3. 기존 복제·마이그레이션</option>
+      <option value="clone">4. 정지 VM Full 복제</option>
+      <option value="preflight">5. 라이브 이동 사전 검사</option>
+      <option value="live">6. 라이브 전송·복구</option>
+      <option value="operation-events">7. 이벤트 진행·작업 중단</option>
+      <option value="running-clone">8. 실행 중 VM Full 복제</option>
+      <option value="rbd">9. RBD 지원 조합</option>
+      <option value="qcow2-rbd">10. QCOW2·RBD 양방향 변환</option>
+      <option value="same-host">11. 동일 호스트 스토리지 이동</option>
     </select>
     <label for="epic2080-scenario">예시 상태</label>
     <select id="epic2080-scenario" data-review="scenario"></select>
@@ -141,6 +144,9 @@ under the License.
 #epic2080-review .mold-footer .ant-btn + .ant-btn { margin: 0; }
 #epic2080-review .mold-step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
 #epic2080-review .mold-step-list li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+#epic2080-review .mold-operation-footer { justify-content: flex-start; }
+#epic2080-review .mold-operation-progress { display: grid; gap: 2px; }
+#epic2080-review .mold-operation-confirm { display: grid; gap: 8px; }
 @container epic2080 (min-width: 390px) {
   #epic2080-review .mold-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -288,10 +294,11 @@ under the License.
       (label ? actionButton(action, label, disabled, 'primary') : '') + '</div>';
   }
 
-  function actionButton(action, label, disabled = false, type = 'default') {
+  function actionButton(action, label, disabled = false, type = 'default', danger = false) {
     return widget(Button, {
       type,
       disabled,
+      danger,
       onClick: event => performAction(action, event.currentTarget.closest('[data-side]').dataset.side)
     }, { default: () => label }, '', 'span');
   }
@@ -559,11 +566,12 @@ under the License.
           blocked ? badge('error', qcow ? '형식 불일치' : '물리 할당 미확인') : badge('ok', '지원 확인')],
         [source === 'rbd-prod-a' ? 'rbd-prod-b' : 'rbd-backup', qcow ? 'RAW 필요' : format,
           badge('warn', '풀 접근 확인 필요')]
-      ]) + (qcow ? alert('error', 'QCOW2 이미지를 RBD로 이동할 수 없습니다.', 'RBD 대상은 RAW 조합만 지원합니다. 호환되는 파일 스토리지를 선택하세요.') :
+      ]) + (qcow ? alert('warn', '동일 형식 경로에서 QCOW2 → RBD를 선택할 수 없습니다.', '형식 변환 검토에서 대상 RAW 정책을 확인하세요.') :
         full ? alert('warn', 'RAW full 적용 증거 필요', '이 조합의 물리 할당 확인이 끝나기 전에는 시작할 수 없습니다.') :
           alert('ok', 'RAW off 교차 풀 조합 확인', '형식과 정책을 유지합니다. 이 화면은 검증 통과 시 표시되는 예시입니다.'));
     return dialog('current', vmPath, title, '명시적 할당 정책', existing, footer('existing', '확인', migration)) +
-      dialog('future', vmPath, title, 'RBD 교차 풀 대상 확인', next, footer('rbd-submit', migration ? '이동 검토' : '복제', blocked));
+      dialog('future', vmPath, title, 'RBD 교차 풀 대상 확인', next, qcow ? footer('open-conversion', '형식 변환 검토') :
+        footer('rbd-submit', migration ? '이동 검토' : '복제', blocked));
   }
 
   function sameHost() {
@@ -591,15 +599,194 @@ under the License.
           !validated && !split && !alternative));
   }
 
+  function legacyOperations() {
+    const kind = state.scenario;
+    const flatten = kind === 'flatten';
+    const onlyHost = kind === 'host-only';
+    const offline = kind === 'offline';
+    const paused = !!state.fields['flatten-paused'];
+    const source = flatten ? 'GFS2 · QCOW2' : 'RBD · RAW off';
+    const cloneSummary = 'rocky-app-01 · ' + source;
+    if (flatten) {
+      const current = facts([['원본 VM', 'rocky-app-01'], ['상태', badge('info', 'flatten 진행 중')],
+        ['진행률', '38%']]) + inputField('old-flatten-rate', 'flatten 대역폭 (MiB/s)', '64');
+      const next = facts([['복제 VM', 'rocky-app-02'], ['유형', 'GFS2 빠른 복제'], ['볼륨', 'DATA · 1'],
+        ['상태', badge(paused ? 'warn' : 'info', paused ? '일시 정지' : 'flatten 진행 중')]]) +
+        widget(Progress, { percent: 38, status: paused ? 'normal' : 'active' }) +
+        alert('info', '원본 스냅샷 의존관계 유지', '지원 확인 후 flatten 일시 정지·재개를 제공합니다. 복제본과 원본 디스크는 유지합니다.');
+      return dialog('current', vmPath, '가상머신 상세', cloneSummary, current, footer('cancel', '닫기', false, '')) +
+        dialog('future', vmPath, '가상머신 상세', cloneSummary, next, footer('flatten-toggle', paused ? '다시 시작' : '일시 정지', false, '닫기'));
+    }
+    if (onlyHost || offline) {
+      const title = onlyHost ? '가상머신 마이그레이션' : '스토리지 마이그레이션';
+      const status = onlyHost ? 'rocky-app-01 · 실행 중' : 'rocky-app-01 · 정지';
+      const pool = state.fields['legacy-cold-pool'] || 'gfs2-prod-b';
+      const host = state.fields['legacy-host'] || 'kvm-02';
+      const coldMode = state.fields['legacy-cold-mode'] || 'all';
+      const modes = [['all', '하나의 스토리지'], ['map', '볼륨별 지정']];
+      const poolChoices = ['gfs2-prod-b', 'gfs2-prod-c'];
+      const current = onlyHost ?
+        selectField('old-legacy-host', '대상 호스트', ['kvm-02', 'kvm-03'], 'kvm-02') +
+          checkbox('old-legacy-storage', '스토리지와 함께 마이그레이션', false) :
+        radioRow('old-legacy-mode', '스토리지 선택 방식', modes, state.fields['old-legacy-mode'] || 'all') +
+          selectField('old-legacy-pool', '대상 스토리지', poolChoices, 'gfs2-prod-b');
+      const targets = ['ROOT · 0', 'DATA · 1'].map((disk, index) => [disk, 'gfs2-prod-a',
+        onlyHost ? 'gfs2-prod-a' : coldMode === 'all' ? pool : selectControl('legacy-cold-disk-' + index, disk + ' 대상 풀', poolChoices, pool)]);
+      const next = (onlyHost ? selectField('legacy-host', '대상 호스트', ['kvm-02', 'kvm-03'], host) :
+        radioRow('legacy-cold-mode', '스토리지 선택 방식', modes, coldMode) +
+        (coldMode === 'all' ? selectField('legacy-cold-pool', '전체 볼륨 대상 풀', poolChoices, pool) : '')) +
+        facts([['이동 방식', onlyHost ? '실행 중 · 호스트만 이동' : '정지 상태 · 스토리지 이동'],
+          ['호스트', onlyHost ? 'kvm-01 → ' + host : '대상 풀에서 다음 시작 시 배치']]) +
+        table(['볼륨', '원본 풀', '대상 풀'], targets) +
+        alert('ok', onlyHost ? '공유 스토리지 접근 확인' : '정지 VM 대상 풀 확인',
+          onlyHost ? 'ROOT와 DATA는 기존 풀에 유지됩니다.' : '대상 풀의 형식·용량을 확인했습니다. 작업 뒤에도 VM은 정지 상태를 유지합니다.');
+      return dialog('current', vmPath, title, status, current, footer('existing', '확인')) +
+        dialog('future', vmPath, title, status, next, footer('legacy-review', '이동 검토'));
+    }
+    const full = kind === 'same-pool-full';
+    const selection = state.fields['legacy-copy-kind'] || (full ? 'Full' : 'Linked');
+    const invalid = full && selection === 'Linked';
+    const choices = ['Full', ['Linked', 'Linked', full]];
+    const current = inputField('old-legacy-name', '복제 VM 이름', 'rocky-app-02') +
+      selectField('old-legacy-copy-kind', '복제 유형', choices, full ? 'Full' : 'Linked') +
+      inputField('old-legacy-count', '배포 수', 1, 'number');
+    const next = inputField('legacy-name', '복제 VM 이름', 'rocky-app-02') +
+      selectField('legacy-copy-kind', '복제 유형', choices, selection) +
+      columns(inputField('legacy-count', '배포 수', 1, 'number'), checkbox('legacy-boot', '복제 후 시작', false)) +
+      facts([['대상 배치', '원본 풀 유지'], ['ROOT / DATA', 'rbd-prod-a'], ['원본 할당 정책', full ? 'RAW · full' : 'RAW · off']]) +
+      (full ? alert('warn', 'Full 할당은 독립 복제가 필요합니다.', '동일 풀이라도 RAW full은 Linked를 선택할 수 없습니다.') :
+        selection === 'Linked' ? alert('info', 'Linked · 원본 스냅샷 의존', '복제본이 참조하는 동안 부모 스냅샷은 유지됩니다.') :
+          alert('info', 'Full · 독립 복제', '복제본은 원본 스냅샷을 참조하지 않습니다.'));
+    return dialog('current', vmPath, '가상머신 복제', cloneSummary, current, footer('existing', '확인', invalid)) +
+      dialog('future', vmPath, '가상머신 복제', cloneSummary, next, footer('legacy-review', '복제 검토', invalid));
+  }
+
+  const operationSurfaces = [
+    ['events', '이벤트'], ['vm', '가상머신 이벤트'], ['recent', '최근 이벤트'], ['alerts', '경보']
+  ];
+
+  function operationProgress(label, percent) {
+    return '<div class="mold-operation-progress"><span>' + label + '</span><div role="progressbar" aria-label="' +
+      label + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percent + '">' +
+      widget(Progress, { percent }) + '</div></div>';
+  }
+
+  function operationEvents() {
+    const scenario = state.scenario;
+    const isClone = ['clone', 'cancelled'].includes(scenario);
+    const isOffline = scenario === 'nometrics';
+    const surface = state.fields['operation-surface'] || (scenario === 'unknown' ? 'alerts' : 'recent');
+    const node = operationSurfaces.find(([key]) => key === surface);
+    const surfaceLabel = node[1];
+    const opId = isClone ? 'VM.CLONE' : 'VM.MIGRATE';
+    const subject = isClone ? 'rocky-app-01 · 3대 복제' : 'rocky-app-01';
+    const done = scenario === 'cancelled' || state.fields['operation-phase'] === 'cancelled';
+    const requested = state.fields['operation-phase'] === 'requested';
+    const confirming = !!state.fields['operation-confirm'];
+    const unknown = scenario === 'unknown';
+    const cutover = scenario === 'cutover';
+    const readOnly = scenario === 'read-only';
+    const canCancel = !done && !requested && !unknown && !cutover && !readOnly && !isOffline;
+    const alertIssued = unknown;
+    const count = isClone ? '1/3대 완료' : 'ROOT 및 DATA';
+    const percent = isClone ? 42 : 62;
+    const stage = isClone ? '복제본 2번 디스크 복사' : isOffline ? '대상 스토리지 복사' : '전환 전 디스크 전송';
+    const phase = done ? '중단 완료' : requested ? '중단 요청됨' : unknown ? '응답 유실 · 재확인 중' :
+      cutover ? 'VM 전환·대상 검증 중' : stage;
+    const tone = done ? 'ok' : unknown || cutover || requested ? 'warn' : 'info';
+    const oldContent = surface === 'alerts' ?
+      (alertIssued ? table(['이름', '설명'], [['VM 마이그레이션', '대상 실행 상태를 확인할 수 없습니다.']]) : '<p class="mold-hint">관련 경보 없음</p>') :
+      table(['유형', '상태', '설명'], [[opId, 'Started', isClone ? '가상머신 복제 시작' : '가상머신 마이그레이션 시작']]);
+    const controls = radioRow('operation-surface', '조회 위치', operationSurfaces, surface);
+    const alerts = surface === 'alerts' ? (
+      alertIssued ? table(['경보', '연결 작업'], [['VM 이동 응답 유실', opId + '<small>' + phase + '</small>']]) :
+        alert('info', '관련 경보 없음', '현재 진행은 연결된 작업 상세에서 확인할 수 있습니다.')
+    ) : table(['작업', '리소스', '최신 단계'], [[opId, subject, badge(tone, phase)]]);
+    const data = done ? alert('ok', '중단 완료', isClone ?
+      '완료된 1대와 원본 VM을 유지했습니다. 미완료 2대의 작업 소유 자원을 확인하고 정리했습니다.' :
+      '원본 VM 실행과 디스크 위치를 확인했습니다. 대상 준비 자원을 정리했습니다.') :
+      requested ? alert('warn', '중단 요청됨', 'Agent 중단 및 정리 결과를 확인하는 중입니다.') :
+      unknown ? alert('warn', '중단 보류', '원본과 대상의 실행 상태를 확인하기 전에는 중단이나 정리를 요청할 수 없습니다.') :
+      cutover ? alert('warn', '전환 시작 후 중단 불가', '대상 VM과 모든 볼륨의 일치를 확인합니다.') :
+      isOffline ? alert('info', '디스크 복사 중 · 진행률 미제공', '이 경로는 정량 진행률과 검증된 중단을 아직 제공하지 않습니다.') :
+      operationProgress(isClone ? '복제본 2번 디스크' : '디스크 전송', percent) +
+      (readOnly ? alert('info', '조회 권한만 있음', '작업 중단 권한이 있는 운영자가 요청할 수 있습니다.') : '');
+    const confirm = confirming && canCancel
+      ? '<div class="mold-operation-confirm">' + alert('warn', '작업 중단을 요청하시겠습니까?', isClone ?
+        '원본 VM과 완료된 복제본을 유지합니다. 아직 완료되지 않은 복제만 중단합니다.' :
+        '전환 전에만 요청합니다. 원본 VM 실행과 디스크 위치를 확인한 뒤 대상 작업 자원을 정리합니다.') +
+        '<div class="mold-footer mold-operation-footer">' + actionButton('operation-dismiss', '계속 실행') +
+        actionButton('operation-submit', '중단 요청', false, 'primary', true) + '</div></div>'
+      : '';
+    const next = controls + alerts + section('작업 상세', facts([['상태', badge(tone, phase)], ['작업 범위', count],
+      ['최근 확인', unknown ? '09:42:18 · 재확인 중' : '09:42:24']])) +
+      '<div role="status">' + data + '</div>' + confirm;
+    const footerActions = '<div class="mold-footer">' + actionButton('operation-refresh', '상태 새로고침') +
+      actionButton('operation-confirm', '작업 중단', !canCancel || confirming, 'default', true) + '</div>';
+    return dialog('current', 'Mold / ' + surfaceLabel, surfaceLabel, '', oldContent, footer('cancel', '닫기', false, '')) +
+      dialog('future', 'Mold / ' + surfaceLabel, surfaceLabel, '', next, footerActions);
+  }
+
+  function convertRbdFormats() {
+    const scenario = state.scenario;
+    const reverse = ['clone-to-qcow2', 'live-to-qcow2'].includes(scenario);
+    const liveMove = ['live-qualification', 'live-to-rbd', 'live-to-qcow2'].includes(scenario);
+    const qualification = scenario === 'live-qualification';
+    const activeSnapshot = scenario === 'snapshot-block';
+    const sourcePool = reverse ? 'rbd-prod-a' : 'gfs2-prod-a';
+    const sourceIntent = reverse ? 'RAW · off' : 'QCOW2 · metadata';
+    const targetIntent = reverse ? 'QCOW2 · metadata' : 'RAW · off';
+    const targetPools = reverse ? ['gfs2-prod-b', 'local-kvm02'] : ['rbd-prod-b', 'rbd-prod-c'];
+    const targetPool = state.fields['convert-target-pool'] || targetPools[0];
+    const policy = state.fields['convert-policy'] || (reverse ? 'metadata' : 'off');
+    const offeringName = (reverse ? 'europa-qcow2-' : 'europa-rbd-') + policy;
+    const verified = !qualification && !activeSnapshot && policy !== 'full';
+    const acknowledged = !!state.fields['convert-confirmation'];
+    const title = liveMove ? '가상머신 라이브 마이그레이션' : '가상머신 복제';
+    const summary = 'rocky-app-01 · ' + (liveMove ? '실행 중' : '정지');
+    const current = liveMove ? selectField('old-convert-host', '대상 호스트', ['kvm-02'], 'kvm-02') +
+      alert('error', '형식 변환 경로 미지원', 'Europa 명시적 정책의 스토리지 간 라이브 이동은 형식 변환을 제공하지 않습니다.') :
+      inputField('old-convert-vm', '복제 VM 이름', 'rocky-app-02') +
+      facts([['현재 원본 풀', sourcePool], ['원본 형식·정책', sourceIntent]]) +
+      '<p class="mold-hint">복제 시 형식 변환과 대상 풀을 지정할 수 없습니다.</p>';
+    const next = facts([['전환 방향', reverse ? 'RBD RAW → QCOW2' : 'QCOW2 → RBD RAW'],
+      ['작업', liveMove ? '다른 호스트로 라이브 마이그레이션' : '독립 Full 복제'], ['대상 호스트', 'kvm-02']]) +
+      columns(selectField('convert-target-pool', '대상 풀', targetPools, targetPool),
+        selectField('convert-policy', '대상 할당 정책', [reverse ? 'metadata' : 'off', ['full', 'full · 별도 검증']], policy)) +
+      facts([['대상 디스크 오퍼링', offeringName]]) +
+      table(['볼륨', '원본 풀·형식', '대상 풀·형식'], ['ROOT · 0', 'DATA · 1'].map(disk => [
+        disk, sourcePool + '<small>' + sourceIntent + '</small>',
+        targetPool + '<small>' + (policy === 'full' ? (reverse ? 'QCOW2 · full' : 'RAW · full') : targetIntent) + '</small>'
+      ])) +
+      (qualification ? alert('warn', '라이브 변환 조합 검증 필요', '대상 이미지·게스트 쓰기 전송·전환 복구를 검증한 호스트에서만 실행할 수 있습니다.') :
+        activeSnapshot ? alert('error', '활성 스냅샷이 연결되어 있습니다.', '스냅샷 이력의 처리가 검증된 경로에서 변환할 수 있습니다.') :
+          policy === 'full' ? alert('warn', '대상 full 적용 증거 미확인', '물리 할당과 전송 이후 검증 조건을 확인해야 합니다.') :
+            alert('info', liveMove ? '검증 통과 시 표시 예시' : '대상 형식과 정책 확인',
+              '대상 디스크 오퍼링과 적용 정책을 새로 확정합니다. 원본 형식·정책은 작업 이력에 기록됩니다.')) +
+      (verified ? checkbox('convert-confirmation', '대상 디스크의 형식·할당 정책 변경 확인', acknowledged) : '');
+    return dialog('current', vmPath, title, summary, current, footer('existing', '확인', liveMove)) +
+      dialog('future', vmPath, title, summary, next,
+        footer('convert-review', liveMove ? '변환 및 이동 검토' : '변환 및 복제 검토', !verified || !acknowledged));
+  }
+
   const work = {
     offering: { render: offering, scenarios: [['create', 'Europa 오퍼링 추가'], ['duplicate', '로컬 오퍼링 복제'], ['invalid', 'RAW와 metadata 충돌']] },
     placement: { render: placement, scenarios: [['data', '데이터 볼륨 생성 및 연결'], ['root', 'VM 루트 디스크'], ['host', '다른 호스트의 로컬 풀'],
       ['capacity', '용량 부족'], ['unknown', 'Agent 조회 실패'], ['ready', '볼륨 상세의 적용 증거']] },
+    'legacy-ops': { render: legacyOperations, scenarios: [['same-pool-linked', '동일 풀 Full·Linked 복제'], ['same-pool-full', 'RAW full의 Linked 차단'],
+      ['flatten', 'GFS2 빠른 복제의 flatten'], ['host-only', '공유 풀을 유지하는 호스트 이동'], ['offline', '정지 VM 스토리지 이동']] },
     clone: { render: clone, scenarios: [['select', '정지 VM의 대상 풀 지정'], ['offering-mismatch', '대상 오퍼링 불일치'], ['retry', '배치 일부 실패']] },
     preflight: { render: preflight, scenarios: [['mapping', '이동 및 공유 풀 유지'], ['wrong', '접근 불가능한 로컬 풀'], ['expired', '사전 검사 만료'], ['protected', '보호 작업 진행 중']] },
     live: { render: live, scenarios: [['transferring', '디스크 전송'], ['unknown', 'Agent 응답 유실'], ['complete', '전환 및 대상 검증 완료'], ['failed', '전환 전 실패']] },
+    'operation-events': { render: operationEvents, scenarios: [['clone', '복제 진행 및 작업 중단'], ['migration', '전환 전 라이브 마이그레이션'],
+      ['cutover', '전환 시작 후 중단 차단'], ['unknown', '경보에서 응답 유실 확인'], ['nometrics', '정량 진행률 미제공'], ['cancelled', '복제 배치 중단 완료'],
+      ['read-only', '조회 권한만 있는 사용자']] },
     'running-clone': { render: runningClone, scenarios: [['qcow2', 'QCOW2 일관 시점 확보'], ['raw', '실행 중 RAW 원본'], ['quiesce-failed', '일관 시점 확보 실패'], ['copied', '대상 증거 검증 완료']] },
     rbd: { render: rbd, scenarios: [['rbd-clone', 'RBD RAW off 교차 풀 복제'], ['rbd-migrate', '파일 → RBD RAW off 라이브 이동'], ['qcow', 'QCOW2 → RBD 요청'], ['full', 'RBD full 미검증']] },
+    'qcow2-rbd': { render: convertRbdFormats, scenarios: [['clone-to-rbd', '정지 VM QCOW2 → RBD RAW Full 복제'],
+      ['clone-to-qcow2', '정지 VM RBD RAW → QCOW2 Full 복제'], ['live-qualification', '라이브 변환 검증 전'],
+      ['live-to-rbd', '라이브 QCOW2 → RBD RAW 검증 통과 예시'], ['live-to-qcow2', '라이브 RBD RAW → QCOW2 검증 통과 예시'],
+      ['snapshot-block', '활성 스냅샷에 따른 차단']] },
     'same-host': { render: sameHost, scenarios: [['pending', '지원 검증 전'], ['validated', '검증을 통과한 예시'], ['partial', '일부 디스크 전환 후 응답 유실']] }
   };
   const actions = {
@@ -610,6 +797,8 @@ under the License.
     'preflight-next': '사전 검사에 통과한 매핑으로 이동을 검토합니다.',
     'rbd-submit': '원본의 RAW off 형식과 정책을 유지하는 요청을 확인했습니다.',
     'same-submit': '선택한 이동 방식과 대상 매핑을 확인했습니다.',
+    'legacy-review': '기존 작업 방식과 대상 배치를 확인했습니다.',
+    'convert-review': '디스크별 대상 형식·정책 변경을 확인했습니다.',
     refresh: '작업 상태를 다시 조회했습니다.'
   };
 
@@ -664,6 +853,7 @@ under the License.
     if (field === 'old-format') state.fields['old-policy'] = validPolicy(value);
     if (field === 'clone-target') ['clone-root', 'clone-data1', 'clone-data2'].forEach(key => delete state.fields[key]);
     if (field === 'new-migrate-host') delete state.fields['migrate-root'];
+    if (field === 'convert-target-pool' || field === 'convert-policy') state.fields['convert-confirmation'] = false;
     if (field === 'new-migrate-host' || field === 'migrate-root') {
       state.fields['preflight-changed'] = true;
       state.fields['checked-preflight'] = false;
@@ -680,9 +870,23 @@ under the License.
   });
 
   function performAction(action, side) {
+    if (action === 'open-conversion') {
+      activate('qcow2-rbd', 'clone-to-rbd');
+      remember();
+      return;
+    }
     if (action === 'cancel') state.closed = side;
     else if (action === 'reopen') state.closed = '';
     else if (action === 'preflight-check') state.fields['checked-preflight'] = true;
+    else if (action === 'flatten-toggle') state.fields['flatten-paused'] = !state.fields['flatten-paused'];
+    else if (action === 'operation-confirm') state.fields['operation-confirm'] = true;
+    else if (action === 'operation-dismiss') state.fields['operation-confirm'] = false;
+    else if (action === 'operation-submit') {
+      state.fields['operation-confirm'] = false;
+      state.fields['operation-phase'] = 'requested';
+    } else if (action === 'operation-refresh' && state.fields['operation-phase'] === 'requested') {
+      state.fields['operation-phase'] = 'cancelled';
+    }
     else if (action === 'existing') state.feedback = { side: 'current', text: '현행 화면의 입력 항목을 확인했습니다.' };
     else if (actions[action]) state.feedback = { side: 'future', text: actions[action] };
     render();
@@ -695,7 +899,7 @@ under the License.
 
   const saved = window.openai?.widgetState?.modelContent;
   const query = new URLSearchParams(window.location.search);
-  activate(saved?.workstream || query.get('work') || 'offering', saved?.scenario || query.get('scenario'));
+  activate(saved?.workstream || query.get('work') || 'operation-events', saved?.scenario || query.get('scenario'));
 })();
 </script>
 </main>

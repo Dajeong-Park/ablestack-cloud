@@ -33,6 +33,12 @@ under the License.
 node docs/design/epic-2080/build.cjs <출력 경로>/epic-2080-mold-preview.html
 ```
 
+## 목업 기준본 관리
+
+- 최초 검토본 v1의 소스와 라이트·다크 비교 16장은 `4bd01bc53b303bf3c3d74b2a0c9b6a99ac54018d`를 가리키는 전용 보존 브랜치에 남겼다. [v1 기준본](https://github.com/dhslove/ablestack-cloud/tree/dhslove/epic-2080-ui-baseline-v1/docs/design/epic-2080)
+- 기존 비교 이미지는 원래 경로를 유지한다. 새 화면과 상태는 별도 이름의 비교 이미지에 추가한다. 앞으로 변경할 때는 관련 이슈, 목업 커밋, 변경 이유, 새 캡처를 함께 기록한다. [기존 작업·이벤트·양방향 변환 보완 설계](vm-operation-review.ko.md)
+- 최종 검토에서 하위 이슈별 목업과 구현 UI를 같은 화면 조건으로 대조한다. 기존 진입점, 기본값과 활성·비활성 이유, 진행 및 실패/중단 상태를 라이트·다크와 좁은 화면에서 확인한다. 목업 커밋, 제품 커밋, 비교 캡처, 차이와 이유를 이슈 또는 Epic PR에 남긴다.
+
 ## 구현 순서
 
 | 순서 | 우선순위 | 작업 | 선행 작업 | 비교 화면 |
