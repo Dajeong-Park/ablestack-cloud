@@ -174,7 +174,11 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
             return new PrepareForMigrationAnswer(command, e.toString());
         } finally {
             if (!skipDisconnect) {
-                storagePoolMgr.disconnectPhysicalDisksViaVmSpec(vm);
+                try {
+                    storagePoolMgr.disconnectPhysicalDisksViaVmSpec(vm);
+                } catch (RuntimeException e) {
+                    logger.warn("Could not disconnect disks while cleaning up failed migration preparation for VM {}", vm.getName(), e);
+                }
             }
         }
     }

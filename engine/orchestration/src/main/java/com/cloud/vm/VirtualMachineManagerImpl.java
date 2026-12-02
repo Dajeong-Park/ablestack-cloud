@@ -4181,14 +4181,33 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private void recoverVerifiedLiveStorageMigration(VMInstanceVO reportedVm) {
         long vmId = reportedVm.getId();
-        if (CollectionUtils.isNotEmpty(_workJobDao.listPendingWorkJobs(VirtualMachine.Type.Instance, vmId))) {
-            return;
+        final GlobalLock recoveryLock = GlobalLock.getInternLock("vmmgr.live.storage.recovery." + vmId);
+        try {
+            if (!recoveryLock.lock(1)) {
+                return;
+            }
+            try {
+                if (CollectionUtils.isEmpty(_workJobDao.listPendingWorkJobs(VirtualMachine.Type.Instance, vmId))) {
+                    reconcileLiveStorageMigration(reportedVm);
+                } else {
+                    logger.debug("Live storage migration recovery is waiting for existing VM work for {}", vmId);
+                }
+            } finally {
+                recoveryLock.unlock();
+            }
+        } finally {
+            recoveryLock.releaseRef();
         }
+    }
+
+    private void reconcileLiveStorageMigration(VMInstanceVO reportedVm) {
+        long vmId = reportedVm.getId();
         try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
                 org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(reportedVm.getUuid())) {
             VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
             ItWorkVO work = _workDao.findByOutstandingWork(vmId, State.Migrating);
             if (detail == null || work == null) {
+                logger.debug("Missing live storage migration detail or outstanding transition for VM {}", vmId);
                 return;
             }
             LiveStorageMigrationJournal journal = LiveStorageMigrationJournal.decode(detail.getValue()).orElse(null);
@@ -4197,6 +4216,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     || work.getResourceId() != journal.getDestinationHostId()
                     || !Objects.equals(vm.getLastHostId(), journal.getSourceHostId())
                     || (vm.getState() == State.Migrating && !Objects.equals(vm.getHostId(), journal.getDestinationHostId()))) {
+                logger.debug("Live storage migration journal does not match the VM transition for VM {} (journal decoded: {}, work host: {}, current host: {}, last host: {})",
+                        vmId, journal != null, work.getResourceId(), vm == null ? null : vm.getHostId(), vm == null ? null : vm.getLastHostId());
                 return;
             }
             HostVO source = _hostDao.findById(journal.getSourceHostId());
@@ -4217,7 +4238,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             if (vm.getState() == State.Running && !Objects.equals(vm.getHostId(), switched ? destination.getId() : source.getId())) {
                 return;
             }
-            if ((!switched && !sourceRetained) || !recoverLiveStorageVolumePlacement(vm, journal, source, destination, switched)) {
+            if (!switched && !sourceRetained) {
+                logger.debug("Live storage migration of VM {} awaits conclusive source and destination observations", vmId);
+                return;
+            }
+            if (!recoverLiveStorageVolumePlacement(vm, journal, source, destination, switched)) {
+                logger.debug("Live storage migration of VM {} awaits confirmed placement of all operation volumes", vmId);
                 return;
             }
             VirtualMachineProfile sourceProfile = new VirtualMachineProfileImpl(vm);
