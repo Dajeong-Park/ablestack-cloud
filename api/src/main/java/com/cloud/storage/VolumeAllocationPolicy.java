@@ -171,7 +171,7 @@ public final class VolumeAllocationPolicy {
             allowed.put("falloc", "qemu-preallocation-falloc");
             allowed.put("qcow2".equals(format) ? "metadata" : "off",
                     "qcow2".equals(format) ? "qemu-preallocation-metadata" : "qemu-preallocation-off");
-        } else if ("LOCAL".equals(backend) && List.of("create", "copy").contains(operation)) {
+        } else if ("LOCAL".equals(backend) && ("create".equals(operation) || "copy".equals(operation))) {
             allowed.put("qcow2".equals(format) ? "metadata" : "off",
                     "qcow2".equals(format) ? "qemu-preallocation-metadata" : "qemu-preallocation-off");
         } else if ("RBD".equals(backend) && "raw".equals(format)) {

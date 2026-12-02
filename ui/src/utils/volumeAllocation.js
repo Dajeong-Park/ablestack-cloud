@@ -115,8 +115,11 @@ export async function readAllocationCapability (api, pool, format, operation = '
     const capability = response.getvolumeallocationcapabilitiesresponse?.volumeallocationcapability
     if (capability?.contractversion !== 1 || capability.storageid !== pool.id || capability.allocationformat !== format ||
         capability.operation !== operation || !capability.hostid || capability.backend !== 'LOCAL' || capability.supported !== true) {
-      const reason = { LOCAL_STORAGE_DISABLED: 'message.volume.storage.local.disabled',
-        LOCAL_STORAGE_OWNER_MISMATCH: 'message.volume.storage.local.owner.mismatch' }[capability?.reason]
+      const reasons = {
+        LOCAL_STORAGE_DISABLED: 'message.volume.storage.local.disabled',
+        LOCAL_STORAGE_OWNER_MISMATCH: 'message.volume.storage.local.owner.mismatch'
+      }
+      const reason = reasons[capability?.reason]
       throw new Error(reason || 'message.allocation.capability.failed')
     }
     const policy = offeringAllocationPolicies(format, true)[0]
