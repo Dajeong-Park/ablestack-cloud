@@ -329,6 +329,46 @@ def pci_source(node):
     return "%04x:%02x:%02x.%x" % tuple(int(node.get(key), 16) for key in parts)
 
 
+def vm_gpu_attachments(name, expected_uuid):
+    # Domain names and UUIDs come from Mold, never from a host or device supplied by a user.
+    expected_uuid = str(uuid.UUID(expected_uuid))
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
+        raise GpuError("Invalid domain name")
+    xml = ET.fromstring(invoke("virsh", "--connect", "qemu:///system", "dumpxml", name, timeout=4))
+    domain_id = xml.get("id", "")
+    if not domain_id.isdecimal() or xml.findtext("uuid") != expected_uuid or xml.findtext("name") != name:
+        raise GpuError("The running VM identity could not be verified")
+    boot_id = read(Path("/proc/sys/kernel/random/boot_id"))
+    if not boot_id:
+        raise GpuError("The host boot identity could not be verified")
+    devices = set()
+    for hostdev in xml.findall("./devices/hostdev"):
+        source = hostdev.find("./source/address")
+        if source is None:
+            continue
+        if hostdev.get("type") == "mdev" and source.get("uuid"):
+            devices.add(str(uuid.UUID(source.get("uuid"))))
+        elif hostdev.get("type") == "pci":
+            bdf = pci_source(source)
+            if bdf:
+                devices.add(bdf)
+    return {"generation": boot_id + ":" + domain_id, "addresses": sorted(devices)}
+
+
+def vm_gpu_usage(name, expected_uuid, generation, candidates):
+    from gpu_usage import collect_usage
+
+    before = vm_gpu_attachments(name, expected_uuid)
+    if before["generation"] != generation:
+        raise GpuError("The VM attachment generation changed")
+    snapshot = collect_usage(PCI, MDEVS)
+    if vm_gpu_attachments(name, expected_uuid) != before:
+        raise GpuError("The VM GPU attachments changed during collection")
+    snapshot["devices"] = {key: value for key, value in snapshot["devices"].items()
+                           if key in candidates and key in before["addresses"]}
+    return snapshot
+
+
 def ensure_unused(device, identifiers=None):
     pci_ids = {device.name, *(vf.name for vf in functions(device))}
     for uuid in MDEVS.glob("*"):
@@ -654,6 +694,14 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("inspect")
     commands.add_parser("usage")
+    attachments = commands.add_parser("vm-gpu-attachments")
+    attachments.add_argument("name")
+    attachments.add_argument("uuid")
+    usage = commands.add_parser("vm-gpu-usage")
+    usage.add_argument("name")
+    usage.add_argument("uuid")
+    usage.add_argument("generation")
+    usage.add_argument("candidates", nargs="+")
     commands.add_parser("migration-fingerprint").add_argument("identifiers", nargs="+")
     commands.add_parser("enable-sriov").add_argument("address")
     commands.add_parser("enable-configured").add_argument("config", type=Path)
@@ -675,6 +723,10 @@ def main():
         elif args.command == "usage":
             from gpu_usage import collect_usage
             print(json.dumps(collect_usage(PCI, MDEVS)))
+        elif args.command == "vm-gpu-attachments":
+            print(json.dumps(vm_gpu_attachments(args.name, args.uuid)))
+        elif args.command == "vm-gpu-usage":
+            print(json.dumps(vm_gpu_usage(args.name, args.uuid, args.generation, set(args.candidates))))
         elif args.command == "migration-fingerprint":
             print(json.dumps(migration_fingerprints(args.identifiers)))
         elif args.command == "enable-sriov":

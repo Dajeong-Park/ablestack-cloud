@@ -42,6 +42,36 @@ class GpuReadinessTest(unittest.TestCase):
             (node / key).write_text(value)
         return node
 
+    def test_reads_only_pci_and_mdev_addresses_from_matching_running_domain(self):
+        guest = "12345678-1234-1234-1234-123456789abc"
+        mdev = "8b973ebf-fae7-5401-8417-eb9a23b96e06"
+        xml = f"""<domain id="23"><name>i-2-5-VM</name><uuid>{guest}</uuid><devices>
+          <hostdev type="mdev"><source><address uuid="{mdev}"/></source></hostdev>
+          <hostdev type="pci"><source><address domain="0x0000" bus="0x31" slot="0x00" function="0x1"/></source></hostdev>
+          <hostdev type="usb"><source><address bus="1" device="2"/></source></hostdev>
+        </devices></domain>"""
+        with patch.object(gpu, "invoke", return_value=xml), patch.object(gpu, "read", return_value="test-host-boot"):
+            self.assertEqual({"generation": "test-host-boot:23", "addresses": ["0000:31:00.1", mdev]},
+                             gpu.vm_gpu_attachments("i-2-5-VM", guest))
+            with self.assertRaisesRegex(gpu.GpuError, "identity"):
+                gpu.vm_gpu_attachments("i-2-5-VM", mdev)
+
+    def test_vm_usage_rejects_a_device_change_during_sampling(self):
+        before = {"generation": "before", "addresses": ["0000:31:00.1"]}
+        after = {"generation": "after", "addresses": ["0000:31:00.1"]}
+        with patch.object(gpu, "vm_gpu_attachments", side_effect=[before, after]), \
+                patch("gpu_usage.collect_usage", return_value={"devices": {}}):
+            with self.assertRaisesRegex(gpu.GpuError, "changed during collection"):
+                gpu.vm_gpu_usage("i-2-5-VM", "uuid", "before", {"0000:31:00.1"})
+
+    def test_vm_usage_filters_unassigned_device_samples(self):
+        current = {"generation": "verified", "addresses": ["0000:31:00.1"]}
+        snapshot = {"devices": {"0000:31:00.1": {"test": 1}, "0000:31:00.2": {"test": 2}}}
+        with patch.object(gpu, "vm_gpu_attachments", return_value=current), \
+                patch("gpu_usage.collect_usage", return_value=snapshot):
+            result = gpu.vm_gpu_usage("i-2-5-VM", "uuid", "verified", {"0000:31:00.1", "0000:31:00.2"})
+            self.assertEqual({"0000:31:00.1": {"test": 1}}, result["devices"])
+
     def test_external_and_managed_persistent_devices_are_counted_once(self):
         pf = self.pci("0000:31:00.0", "0x030200")
         vf = self.pci("0000:31:00.4", "0x030200")

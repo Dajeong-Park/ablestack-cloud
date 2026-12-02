@@ -35,7 +35,8 @@ import java.util.function.Supplier;
 
 final class HostGpuUsageCache {
     private static final Logger LOGGER = LogManager.getLogger(HostGpuUsageCache.class);
-    private static final long POLL_MILLIS = TimeUnit.SECONDS.toMillis(30);
+    static final long POLL_SECONDS = 30;
+    private static final long POLL_MILLIS = TimeUnit.SECONDS.toMillis(POLL_SECONDS);
     private static final long HISTORY_MILLIS = TimeUnit.MINUTES.toMillis(15);
     private static final int MAX_SAMPLES = 31;
 
@@ -46,14 +47,24 @@ final class HostGpuUsageCache {
         private final Long vmId;
         private final boolean active;
         private final boolean available;
+        private final String owner;
 
         Device(String id, String address, boolean virtual, Long vmId, boolean active, boolean available) {
+            this(id, address, virtual, vmId, active, available, null);
+        }
+
+        Device(String id, String address, boolean virtual, Long vmId, boolean active, boolean available, String owner) {
             this.id = id;
             this.address = address;
             this.virtual = virtual;
             this.vmId = vmId;
             this.active = active;
             this.available = available;
+            this.owner = owner;
+        }
+
+        String address() {
+            return address;
         }
 
         @Override
@@ -63,21 +74,32 @@ final class HostGpuUsageCache {
             }
             Device device = (Device) other;
             return id.equals(device.id) && address.equals(device.address) && virtual == device.virtual &&
-                    Objects.equals(vmId, device.vmId) && active == device.active && available == device.available;
+                    Objects.equals(vmId, device.vmId) && active == device.active && available == device.available &&
+                    Objects.equals(owner, device.owner);
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(id, address, virtual, vmId, active, available);
+            return Objects.hash(id, address, virtual, vmId, active, available, owner);
         }
     }
 
     private final Clock clock;
+    private final boolean includeMemoryHistory;
     private final Cache<Long, HostHistory> hosts = CacheBuilder.newBuilder()
             .maximumSize(1024).expireAfterAccess(15, TimeUnit.MINUTES).build();
 
     HostGpuUsageCache(Clock clock) {
+        this(clock, false);
+    }
+
+    HostGpuUsageCache(Clock clock, boolean includeMemoryHistory) {
         this.clock = clock;
+        this.includeMemoryHistory = includeMemoryHistory;
+    }
+
+    void invalidate(long scope) {
+        hosts.invalidate(scope);
     }
 
     JsonObject read(long hostId, Supplier<List<Device>> inventory, Supplier<JsonObject> collector) {
@@ -90,7 +112,7 @@ final class HostGpuUsageCache {
                 try {
                     JsonObject snapshot = collector.get();
                     List<Device> current = inventory.get();
-                    host.measure(devices, current, snapshot, now);
+                    host.measure(devices, current, snapshot, now, includeMemoryHistory);
                     devices = current;
                     host.failed = false;
                 } catch (RuntimeException error) {
@@ -139,7 +161,7 @@ final class HostGpuUsageCache {
         private long nextPoll = Long.MIN_VALUE;
         private boolean failed;
 
-        private void measure(List<Device> before, List<Device> current, JsonObject snapshot, long now) {
+        private void measure(List<Device> before, List<Device> current, JsonObject snapshot, long now, boolean includeMemoryHistory) {
             JsonObject reported = snapshot.getAsJsonObject("devices");
             long observedAt = numeric(snapshot, "observedAt", now);
             if (observedAt > now + POLL_MILLIS || observedAt < now - HISTORY_MILLIS) {
@@ -160,7 +182,7 @@ final class HostGpuUsageCache {
                 }
                 JsonObject metrics = value.getAsJsonObject("metrics");
                 Reading reading = readings.computeIfAbsent(device, unused -> new Reading("pending"));
-                reading.record(value.get("status").getAsString(), metrics, observedAt);
+                reading.record(value.get("status").getAsString(), metrics, observedAt, includeMemoryHistory);
             }
         }
     }
@@ -181,20 +203,35 @@ final class HostGpuUsageCache {
             this.status = status;
         }
 
-        private void record(String state, JsonObject metrics, long time) {
+        private void record(String state, JsonObject metrics, long time, boolean includeMemoryHistory) {
             status = state;
             latest = metrics.entrySet().isEmpty() ? null : metrics;
             observedAt = time;
             long utilization = numeric(metrics, "utilizationPercent", -1);
             long utilizationAt = numeric(metrics, "utilizationObservedAt", time);
-            if (utilization < 0 || utilization > 100 || utilizationAt > time + POLL_MILLIS ||
-                    utilizationAt < time - HISTORY_MILLIS ||
-                    (!samples.isEmpty() && utilizationAt <= samples.getLast().get("observedAt").getAsLong())) {
+            boolean hasUtilization = utilization >= 0 && utilization <= 100 && utilizationAt <= time + POLL_MILLIS &&
+                    utilizationAt >= time - HISTORY_MILLIS;
+            long used = numeric(metrics, "memoryUsedBytes", -1);
+            long total = numeric(metrics, "memoryTotalBytes", -1);
+            boolean hasMemory = includeMemoryHistory && used >= 0;
+            if (!hasUtilization && !hasMemory) {
+                return;
+            }
+            long sampleAt = hasMemory ? time : utilizationAt;
+            if (!samples.isEmpty() && sampleAt <= samples.getLast().get("observedAt").getAsLong()) {
                 return;
             }
             JsonObject sample = new JsonObject();
-            sample.addProperty("observedAt", utilizationAt);
-            sample.addProperty("utilizationPercent", utilization);
+            sample.addProperty("observedAt", sampleAt);
+            if (hasUtilization) {
+                sample.addProperty("utilizationPercent", utilization);
+            }
+            if (hasMemory) {
+                sample.addProperty("memoryUsedBytes", used);
+                if (total > 0) {
+                    sample.addProperty("memoryTotalBytes", total);
+                }
+            }
             samples.add(sample);
             while (samples.size() > MAX_SAMPLES || samples.getFirst().get("observedAt").getAsLong() < time - HISTORY_MILLIS) {
                 samples.removeFirst();

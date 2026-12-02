@@ -17,6 +17,8 @@
 package org.apache.cloudstack.gpu;
 
 import com.cloud.agent.api.VgpuTypesInfo;
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
+import com.cloud.user.AccountManager;
 import com.cloud.agent.api.to.GPUDeviceTO;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.ActionEventUtils;
@@ -70,6 +72,7 @@ import org.apache.cloudstack.api.command.admin.gpu.UnmanageGpuDeviceCmd;
 import org.apache.cloudstack.api.command.admin.gpu.UpdateGpuCardCmd;
 import org.apache.cloudstack.api.command.admin.gpu.UpdateGpuDeviceCmd;
 import org.apache.cloudstack.api.command.admin.gpu.UpdateVgpuProfileCmd;
+import org.apache.cloudstack.api.command.user.gpu.GetVirtualMachineGpuUsageCmd;
 import org.apache.cloudstack.api.command.user.gpu.ListGpuCardsCmd;
 import org.apache.cloudstack.api.command.user.gpu.ListGpuDevicesCmd;
 import org.apache.cloudstack.api.command.user.gpu.ListVgpuProfilesCmd;
@@ -143,6 +146,9 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
     @Inject
     private AgentManager agentManager;
 
+    @Inject
+    private AccountManager accountManager;
+
     @Override
     public boolean configure(String name, java.util.Map<String, Object> params) throws ConfigurationException {
         logger.info("Configuring GpuServiceImpl: {}", name);
@@ -173,6 +179,7 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         cmdList.add(CreateGpuDeviceCmd.class);
         cmdList.add(GetHostGpuCapabilitiesCmd.class);
         cmdList.add(GetHostGpuUsageCmd.class);
+        cmdList.add(GetVirtualMachineGpuUsageCmd.class);
         cmdList.add(ManageHostGpuPartitionCmd.class);
         cmdList.add(UpdateGpuDeviceCmd.class);
         cmdList.add(DeleteGpuDeviceCmd.class);
@@ -194,11 +201,139 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
                 () -> JsonParser.parseString(runHostGpuCommand(host, "usage", List.of())).getAsJsonObject()).toString();
     }
 
+    private final HostGpuUsageCache vmGpuUsage = new HostGpuUsageCache(Clock.systemUTC(), true);
+
+    private UserVmVO requireGpuVm(long id) {
+        UserVmVO vm = userVmManager.getVirtualMachine(id);
+        if (vm == null || vm.getRemoved() != null || vm.getState() == VirtualMachine.State.Expunging) {
+            throw new InvalidParameterValueException("User VM not found");
+        }
+        accountManager.checkAccess(CallContext.current().getCallingAccount(), AccessType.ListEntry, true, vm);
+        return vm;
+    }
+
+    @Override
+    public String getVirtualMachineGpuUsage(long vmId, boolean includeUsage) {
+        UserVmVO vm = requireGpuVm(vmId);
+        List<GpuDeviceVO> devices = gpuDeviceDao.listByVmId(vmId);
+        Long hostId = vm.getHostId();
+        HostVO host = hostId == null ? null : hostDao.findById(hostId);
+        if (devices.isEmpty() || vm.getState() != VirtualMachine.State.Running || host == null ||
+                vm.getHypervisorType() != Hypervisor.HypervisorType.KVM || host.getStatus() != Status.Up) {
+            vmGpuUsage.invalidate(vmId);
+            return projectVmGpuUsage(vm, devices, null, null, "pending").toString();
+        }
+
+        List<String> arguments = List.of(vm.getInstanceName(), vm.getUuid());
+        JsonObject attached = vmGpuAttachments(host, arguments);
+        if (attached == null) {
+            vmGpuUsage.invalidate(vmId);
+            return projectVmGpuUsage(vm, devices, null, null, "failed").toString();
+        }
+
+        Set<String> addresses = attachmentAddresses(attached);
+        String generation = attached.get("generation").getAsString();
+        String owner = hostId + ":" + generation;
+        List<String> query = new ArrayList<>(arguments);
+        query.add(generation);
+        List<HostGpuUsageCache.Device> candidates = vmUsageInventory(hostId, vmId, owner, addresses);
+        query.addAll(candidates.stream().map(HostGpuUsageCache.Device::address).distinct().collect(Collectors.toList()));
+        JsonObject readings = includeUsage && !candidates.isEmpty() ? vmGpuUsage.read(vmId, () -> vmUsageInventory(hostId, vmId, owner, addresses),
+                () -> JsonParser.parseString(runHostGpuCommand(host, "vm-gpu-usage", query)).getAsJsonObject()) : null;
+        JsonObject rechecked = vmGpuAttachments(host, arguments);
+        UserVmVO current = requireGpuVm(vmId);
+        List<GpuDeviceVO> currentDevices = gpuDeviceDao.listByVmId(vmId);
+        if (!attached.equals(rechecked) || current.getState() != VirtualMachine.State.Running ||
+                !java.util.Objects.equals(hostId, current.getHostId()) || vm.getUpdated() != current.getUpdated() ||
+                !candidates.equals(vmUsageInventory(hostId, vmId, owner, addresses))) {
+            vmGpuUsage.invalidate(vmId);
+            return projectVmGpuUsage(current, currentDevices, null, null, "pending").toString();
+        }
+        return projectVmGpuUsage(current, currentDevices, addresses, readings, "pending").toString();
+    }
+
+    private JsonObject vmGpuAttachments(HostVO host, List<String> arguments) {
+        try {
+            JsonObject result = JsonParser.parseString(runHostGpuCommand(host, "vm-gpu-attachments", arguments)).getAsJsonObject();
+            if (StringUtils.isBlank(result.get("generation").getAsString()) || !result.get("addresses").isJsonArray()) {
+                return null;
+            }
+            return result;
+        } catch (RuntimeException error) {
+            logger.debug("Could not verify GPU attachments for host {}", host.getId(), error);
+            return null;
+        }
+    }
+
+    private Set<String> attachmentAddresses(JsonObject attached) {
+        Set<String> addresses = new HashSet<>();
+        attached.getAsJsonArray("addresses").forEach(value -> addresses.add(value.getAsString()));
+        return addresses;
+    }
+
+    private boolean isVirtualGpuDevice(GpuDeviceVO device) {
+        return device.getParentGpuDeviceId() != null || device.getType() == GpuDevice.DeviceType.MDEV;
+    }
+
+    private List<HostGpuUsageCache.Device> vmUsageInventory(long hostId, long vmId, String owner, Set<String> addresses) {
+        return gpuDeviceDao.listByHostAndVm(hostId, vmId).stream()
+                .filter(device -> device.getState() == GpuDevice.State.Allocated &&
+                        addresses.contains(gpuAddressKey(device.getBusAddress())))
+                .sorted(Comparator.comparing(GpuDeviceVO::getUuid))
+                .map(device -> new HostGpuUsageCache.Device(device.getUuid(), gpuAddressKey(device.getBusAddress()),
+                        isVirtualGpuDevice(device), vmId, true, true, owner))
+                .collect(Collectors.toList());
+    }
+
+    private JsonObject projectVmGpuUsage(UserVmVO vm, List<GpuDeviceVO> devices, Set<String> attached, JsonObject readings, String unverifiedStatus) {
+        JsonObject response = new JsonObject();
+        response.addProperty("vmState", vm.getState().toString());
+        response.addProperty("intervalSeconds", HostGpuUsageCache.POLL_SECONDS);
+        JsonObject entries = new JsonObject();
+        JsonObject measured = readings == null ? new JsonObject() : readings.getAsJsonObject("devices");
+        for (GpuDeviceVO device : devices) {
+            JsonObject reading = new JsonObject();
+            String connection;
+            String status;
+            if (device.getState() == GpuDevice.State.Error) {
+                connection = "unavailable";
+                status = "unavailable";
+            } else if (vm.getState() == VirtualMachine.State.Stopped) {
+                connection = "reserved";
+                status = "inactive";
+            } else if (vm.getHypervisorType() != Hypervisor.HypervisorType.KVM) {
+                connection = "checking";
+                status = "unsupported";
+            } else if (attached != null && java.util.Objects.equals(vm.getHostId(), device.getHostId()) &&
+                    device.getState() == GpuDevice.State.Allocated && attached.contains(gpuAddressKey(device.getBusAddress()))) {
+                connection = "connected";
+                if (measured.has(device.getUuid())) {
+                    reading = measured.getAsJsonObject(device.getUuid()).deepCopy();
+                }
+                status = reading.has("status") ? reading.get("status").getAsString() : "pending";
+            } else {
+                connection = "checking";
+                status = unverifiedStatus;
+            }
+            reading.addProperty("status", status);
+            reading.addProperty("connection", connection);
+            reading.addProperty("mode", isVirtualGpuDevice(device) ? "vgpu" : "passthrough");
+            JsonObject metrics = reading.getAsJsonObject("metrics");
+            if (metrics != null) {
+                metrics.remove("powerWatts");
+                metrics.remove("temperatureCelsius");
+            }
+            entries.add(device.getUuid(), reading);
+        }
+        response.add("devices", entries);
+        return response;
+    }
+
     private List<HostGpuUsageCache.Device> usageInventory(long hostId) {
         Map<Long, VMInstanceVO> instances = new HashMap<>();
         List<HostGpuUsageCache.Device> devices = new ArrayList<>();
         for (GpuDeviceVO device : gpuDeviceDao.listByHostId(hostId)) {
-            boolean virtual = device.getParentGpuDeviceId() != null || device.getType() == GpuDevice.DeviceType.MDEV;
+            boolean virtual = isVirtualGpuDevice(device);
             Long vmId = device.getVmId();
             VMInstanceVO vm = virtual && vmId != null ? instances.computeIfAbsent(vmId, vmInstanceDao::findById) : null;
             boolean active = vm != null && vm.getHostId() != null && vm.getHostId() == hostId &&
@@ -891,6 +1026,12 @@ public class GpuServiceImpl extends ManagerBase implements GpuService, Pluggable
         }
         String keyword = cmd.getKeyword();
         Long vmId = cmd.getVmId();
+        if (!(cmd instanceof ListGpuDevicesCmdByAdmin)) {
+            if (vmId == null) {
+                throw new InvalidParameterValueException("A virtual machine ID is required");
+            }
+            requireGpuVm(vmId);
+        }
 
         Pair<List<GpuDeviceVO>, Integer> gpuDevicesAndCount = gpuDeviceDao.searchAndCountGpuDevices(id, keyword, hostId,
                 vmId, gpuCardId, vgpuProfileId, cmd.getStartIndex(), cmd.getPageSizeVal());

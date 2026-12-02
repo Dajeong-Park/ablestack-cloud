@@ -58,6 +58,8 @@ public interface GpuService extends Manager {
 
     String getHostGpuUsage(long hostId);
 
+    String getVirtualMachineGpuUsage(long virtualMachineId, boolean includeUsage);
+
     String getLiveGpuMigrationBlocker(VirtualMachine vm, Host source, Host destination, boolean targetReserved);
 
     List<String> listSourceGpuMigrationAddresses(long vmId, long sourceHostId);

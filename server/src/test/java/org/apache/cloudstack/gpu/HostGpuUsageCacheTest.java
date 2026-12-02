@@ -75,6 +75,36 @@ public class HostGpuUsageCacheTest {
         assertFalse(record.has("metrics"));
     }
 
+    @Test
+    public void vmGenerationChangeClearsPriorAttachmentMetrics() {
+        HostGpuUsageCache scoped = new HostGpuUsageCache(clock, true);
+        HostGpuUsageCache.Device first = new HostGpuUsageCache.Device("device", ADDRESS, true, 2L, true, true, "host:boot:1");
+        HostGpuUsageCache.Device next = new HostGpuUsageCache.Device("device", ADDRESS, true, 2L, true, true, "host:boot:2");
+        when(clock.millis()).thenReturn(100_000L, 101_000L);
+        scoped.read(2, () -> List.of(first), () -> snapshot("vgpu"));
+        JsonObject current = scoped.read(2, () -> List.of(next), () -> snapshot("vgpu"));
+        JsonObject device = current.getAsJsonObject("devices").getAsJsonObject("device");
+        assertEquals("pending", device.get("status").getAsString());
+        assertFalse(device.has("metrics"));
+    }
+
+    @Test
+    public void vmUsageRetainsMemoryHistoryWithoutAComputeSample() {
+        HostGpuUsageCache scoped = new HostGpuUsageCache(clock, true);
+        HostGpuUsageCache.Device device = new HostGpuUsageCache.Device("device", ADDRESS, true, 2L, true, true, "run");
+        when(clock.millis()).thenReturn(100_000L);
+        JsonObject snapshot = snapshot("vgpu");
+        JsonObject values = snapshot.getAsJsonObject("devices").getAsJsonObject(ADDRESS).getAsJsonObject("metrics");
+        values.remove("utilizationPercent");
+        values.addProperty("memoryUsedBytes", 0);
+        values.addProperty("memoryTotalBytes", 104857600);
+        JsonObject result = scoped.read(2, () -> List.of(device), () -> snapshot);
+        JsonObject sample = result.getAsJsonObject("devices").getAsJsonObject("device").getAsJsonArray("history")
+                .get(0).getAsJsonObject();
+        assertEquals(0, sample.get("memoryUsedBytes").getAsInt());
+        assertFalse(sample.has("utilizationPercent"));
+    }
+
     private JsonObject snapshot(String scope) {
         JsonObject result = new JsonObject();
         result.addProperty("observedAt", 100_000L);

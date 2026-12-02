@@ -43,6 +43,13 @@ import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmManager;
+import com.cloud.vm.UserVmVO;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
+import com.cloud.exception.PermissionDeniedException;
+import com.google.gson.JsonParser;
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
+import org.apache.cloudstack.context.CallContext;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -621,6 +628,46 @@ public class GpuServiceImplTest {
         when(gpuDeviceDao.findById(GPU_DEVICE_ID_LONG)).thenReturn(device);
 
         gpuService.updateGpuDevice(cmd);
+    }
+
+    @Mock
+    private AccountManager accountManager;
+
+    @Test
+    public void testVmGpuUsageChecksReadAccessBeforeInspectingInventory() {
+        UserVmVO vm = mock(UserVmVO.class);
+        CallContext context = mock(CallContext.class);
+        Account caller = mock(Account.class);
+        when(context.getCallingAccount()).thenReturn(caller);
+        when(userVmManager.getVirtualMachine(51L)).thenReturn(vm);
+        Mockito.doThrow(new PermissionDeniedException("not this VM")).when(accountManager)
+                .checkAccess(caller, AccessType.ListEntry, true, vm);
+        try (MockedStatic<CallContext> active = Mockito.mockStatic(CallContext.class)) {
+            active.when(CallContext::current).thenReturn(context);
+            org.junit.Assert.assertThrows(PermissionDeniedException.class, () -> gpuService.getVirtualMachineGpuUsage(51L, true));
+        }
+        verify(gpuDeviceDao, never()).listByVmId(51L);
+        Mockito.verifyNoInteractions(agentManager);
+    }
+
+    @Test
+    public void testStoppedVmGpuAssignmentReportsInactiveWithoutAnAgentQuery() {
+        UserVmVO vm = mock(UserVmVO.class);
+        GpuDeviceVO allocation = mock(GpuDeviceVO.class);
+        CallContext context = mock(CallContext.class);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(userVmManager.getVirtualMachine(52L)).thenReturn(vm);
+        when(gpuDeviceDao.listByVmId(52L)).thenReturn(List.of(allocation));
+        when(allocation.getUuid()).thenReturn("reserved-device");
+        try (MockedStatic<CallContext> active = Mockito.mockStatic(CallContext.class)) {
+            active.when(CallContext::current).thenReturn(context);
+            var result = JsonParser.parseString(gpuService.getVirtualMachineGpuUsage(52L, true)).getAsJsonObject();
+            var record = result.getAsJsonObject("devices").getAsJsonObject("reserved-device");
+            assertEquals("reserved", record.get("connection").getAsString());
+            assertEquals("inactive", record.get("status").getAsString());
+            assertFalse(record.has("metrics"));
+        }
+        Mockito.verifyNoInteractions(agentManager);
     }
 
     @Test
