@@ -1,0 +1,211 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+package org.apache.cloudstack.vm;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import javax.inject.Inject;
+
+import com.cloud.alert.AlertVO;
+import com.cloud.alert.dao.AlertDao;
+import com.cloud.event.EventVO;
+import com.cloud.event.dao.EventDao;
+import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.exception.PermissionDeniedException;
+import com.cloud.projects.Project.ListProjectResourcesCriteria;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
+import com.cloud.utils.Ternary;
+import com.cloud.utils.component.PluggableService;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VmStorageOperationVO;
+import com.cloud.vm.VmStorageOperationVO.Kind;
+import com.cloud.vm.VmStorageOperationVO.Phase;
+import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VmStorageOperationDao;
+
+import org.apache.cloudstack.acl.SecurityChecker.AccessType;
+import org.apache.cloudstack.api.ApiErrorCode;
+import org.apache.cloudstack.api.ResponseGenerator;
+import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.api.command.user.vm.CancelVmStorageOperationCmd;
+import org.apache.cloudstack.api.command.user.vm.ListVmStorageOperationsCmd;
+import org.apache.cloudstack.api.response.ListResponse;
+import org.apache.cloudstack.api.response.VmStorageOperationResponse;
+import org.apache.cloudstack.context.CallContext;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
+import org.apache.cloudstack.framework.jobs.dao.AsyncJobDao;
+import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
+import org.apache.cloudstack.jobs.JobInfo;
+
+public class VmStorageOperationManager implements VmStorageOperationService, PluggableService {
+    @Inject
+    private VmStorageOperationDao operations;
+    @Inject
+    private VmStorageOperations tracker;
+    @Inject
+    private AsyncJobDao jobs;
+    @Inject
+    private VMInstanceDao vms;
+    @Inject
+    private EventDao events;
+    @Inject
+    private AlertDao alerts;
+    @Inject
+    private AccountManager accounts;
+    @Inject
+    private ResponseGenerator responses;
+
+    @Override
+    public List<Class<?>> getCommands() {
+        return List.of(ListVmStorageOperationsCmd.class, CancelVmStorageOperationCmd.class);
+    }
+
+    @Override
+    public ListResponse<VmStorageOperationResponse> list(ListVmStorageOperationsCmd command) {
+        Account caller = CallContext.current().getCallingAccount();
+        boolean admin = accounts.isRootAdmin(caller.getId());
+        List<Long> permitted = new ArrayList<>();
+        Ternary<Long, Boolean, ListProjectResourcesCriteria> scope =
+                new Ternary<>(command.getDomainId(), command.isRecursive(), null);
+        accounts.buildACLSearchParameters(caller, null, command.getAccountName(), command.getProjectId(), permitted, scope,
+                command.listAll(), false);
+        Map<String, VmStorageOperationVO> results = new LinkedHashMap<>();
+        if (command.includesActive()) {
+            operations.listActive(permitted.isEmpty() ? null : permitted).forEach(row -> addCandidate(results, row, true));
+        }
+        List<Long> eventIds = command.getEventIds().stream().distinct().map(events::findByUuid)
+                .filter(Objects::nonNull).filter(EventVO::isDisplay)
+                .map(event -> event.getStartId() == 0 ? event.getId() : event.getStartId()).toList();
+        operations.listByEvents(eventIds).forEach(row -> addCandidate(results, row, false));
+        if (admin) {
+            List<Long> alertIds = command.getAlertIds().stream().distinct().map(alerts::findByUuid)
+                    .filter(Objects::nonNull).map(AlertVO::getId).toList();
+            operations.listByAlerts(alertIds).forEach(row -> addCandidate(results, row, false));
+        }
+        List<VmStorageOperationResponse> visible = new ArrayList<>();
+        results.values().stream().sorted(Comparator.comparing(VmStorageOperationVO::getUpdated).reversed()).forEach(operation -> {
+            VMInstanceVO vm = vms.findByIdIncludingRemoved(operation.getVmId());
+            if ((permitted.isEmpty() || permitted.contains(operation.getAccountId())) && canRead(caller, operation, vm)) {
+                VmStorageOperationResponse response = response(caller, operation, vm);
+                if (response != null) {
+                    visible.add(response);
+                }
+            }
+        });
+        ListResponse<VmStorageOperationResponse> response = new ListResponse<>();
+        response.setResponses(visible);
+        return response;
+    }
+
+    private void addCandidate(Map<String, VmStorageOperationVO> results, VmStorageOperationVO operation, boolean activeOnly) {
+        EventVO event = events.findById(operation.getStartEventId());
+        if (event == null || !event.isDisplay() || activeOnly && (event.getArchived() || phase(operation).isTerminal())) {
+            return;
+        }
+        results.put(operation.getUuid(), operation);
+    }
+
+    @Override
+    public VmStorageOperationResponse cancel(String operationUuid, String attemptUuid) {
+        if (operationUuid == null || !operationUuid.equals(attemptUuid)) {
+            throw new InvalidParameterValueException("The exact VM storage operation attempt is required");
+        }
+        Account caller = CallContext.current().getCallingAccount();
+        VmStorageOperationVO operation = operations.findByUuid(operationUuid);
+        VMInstanceVO vm = operation == null ? null : vms.findById(operation.getVmId());
+        if (operation == null || !canRead(caller, operation, vm) || !canOperate(caller, operation, vm)) {
+            throw new PermissionDeniedException("The VM storage operation is unavailable to this account");
+        }
+        if (!tracker.requestPreparationCancellation(operationUuid)) {
+            throw new ServerApiException(ApiErrorCode.RESOURCE_IN_USE_ERROR, "VM_STORAGE_OPERATION_CANNOT_CANCEL");
+        }
+        return response(caller, operations.findByUuid(operationUuid), vm);
+    }
+
+    private boolean canRead(Account caller, VmStorageOperationVO operation, VMInstanceVO vm) {
+        if (vm == null || vm.getAccountId() != operation.getAccountId()) {
+            return false;
+        }
+        try {
+            accounts.checkAccess(caller, AccessType.ListEntry, false, vm);
+            return true;
+        } catch (PermissionDeniedException e) {
+            return false;
+        }
+    }
+
+    private boolean canOperate(Account caller, VmStorageOperationVO operation, VMInstanceVO vm) {
+        if (vm.getRemoved() != null) {
+            return false;
+        }
+        if (accounts.isRootAdmin(caller.getId())) {
+            return true;
+        }
+        if (operation.getKind() != Kind.CLONE) {
+            return false;
+        }
+        try {
+            accounts.checkAccess(caller, AccessType.OperateEntry, true, vm);
+            return true;
+        } catch (PermissionDeniedException e) {
+            return false;
+        }
+    }
+
+    private Phase phase(VmStorageOperationVO operation) {
+        Phase recorded = operation.getPhase();
+        if (recorded.isTerminal() || recorded == Phase.RECOVERING) {
+            return recorded;
+        }
+        AsyncJobVO job = jobs.findByUuidIncludingRemoved(operation.getUuid());
+        if (job != null && job.getStatus() == JobInfo.Status.SUCCEEDED) {
+            return Phase.SUCCEEDED;
+        }
+        if (job != null && job.getStatus() == JobInfo.Status.FAILED) {
+            return Phase.FAILED;
+        }
+        return recorded;
+    }
+
+    private VmStorageOperationResponse response(Account caller, VmStorageOperationVO operation, VMInstanceVO vm) {
+        EventVO event = events.findById(operation.getStartEventId());
+        if (event == null || !event.isDisplay()) {
+            return null;
+        }
+        Phase phase = phase(operation);
+        boolean allowed = canOperate(caller, operation, vm);
+        boolean cancelable = allowed && tracker.acceptsPreparationCancellation(phase);
+        String cancelReason = null;
+        if (!allowed) {
+            cancelReason = "PERMISSION";
+        } else if (!cancelable) {
+            cancelReason = phase == Phase.RECOVERING ? "RECONCILIATION" : "UNSAFE_PHASE";
+        }
+        AlertVO alert = operation.getAlertId() == null || !accounts.isRootAdmin(caller.getId()) ? null : alerts.findById(operation.getAlertId());
+        return new VmStorageOperationResponse(operation.getUuid(), vm.getUuid(), operation.getKind().name(), phase.name(),
+                operation.getUpdated(), phase.isTerminal() ? null : operation.getProgressPercent(),
+                operation.getReason(), cancelable, cancelReason, alert == null ? null : alert.getUuid(),
+                responses.createEventResponse(event), operation.getBatchUuid());
+    }
+}
