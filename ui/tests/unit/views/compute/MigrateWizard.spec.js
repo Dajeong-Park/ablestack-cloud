@@ -311,7 +311,7 @@ describe('Views > compute > MigrateWizard.vue', () => {
         await wrapper.vm.fetchHostsForMigration()
         await flushPromises()
 
-        expect(wrapper.vm.hostLookupError).toBe(mockError.message)
+        expect(wrapper.vm.hostLookupError).toBe(i18n.global.t('message.vm.storage.operation.lookup.failed'))
         expect(wrapper.emitted('close-action')).toBeUndefined()
         done()
       })
