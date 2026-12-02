@@ -57,7 +57,7 @@ final class LibvirtAblestackRestoreAllocation {
             BackupVolumeAllocation policy = entry.getValue();
             KVMStoragePool pool = pool(manager, policy);
             boolean rbd = "RBD".equals(policy.backend);
-            if (!rbd && !Path.of(entry.getKey()).toAbsolutePath().getParent().toRealPath().equals(Path.of(pool.getLocalPath()).toRealPath())) {
+            if (!rbd && !Path.of(entry.getKey()).toAbsolutePath().getParent().toRealPath().startsWith(Path.of(pool.getLocalPath()).toRealPath())) {
                 throw new CloudRuntimeException("Restore allocation destination is outside its primary pool");
             }
             String capabilityKey = policy.backend + ":" + policy.poolUuid + ":" + policy.format;

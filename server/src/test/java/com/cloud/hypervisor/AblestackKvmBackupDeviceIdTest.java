@@ -54,6 +54,7 @@ public class AblestackKvmBackupDeviceIdTest {
     private final VolumeVO data = mock(VolumeVO.class);
     private final Backup backup = mock(Backup.class);
     private final BackupProvider provider = mock(BackupProvider.class);
+    private final AtomicReference<Long> rootDevice = new AtomicReference<>(0L);
     private final AtomicReference<Long> device = new AtomicReference<>(1L);
     private MockedStatic<UsageEventUtils> usage;
 
@@ -70,7 +71,7 @@ public class AblestackKvmBackupDeviceIdTest {
         when(root.getId()).thenReturn(11L);
         when(root.getUuid()).thenReturn("root");
         when(root.getInstanceId()).thenReturn(318L);
-        when(root.getDeviceId()).thenReturn(0L);
+        when(root.getDeviceId()).thenAnswer(call -> rootDevice.get());
         when(data.getId()).thenReturn(12L);
         when(data.getUuid()).thenReturn("data");
         when(data.getInstanceId()).thenReturn(318L);
@@ -80,6 +81,7 @@ public class AblestackKvmBackupDeviceIdTest {
         when(volumes.findByInstance(318L)).thenAnswer(call -> new ArrayList<>(List.of(root, data)));
         when(capabilities.getMaxDataVolumesLimit(Hypervisor.HypervisorType.KVM, "default")).thenReturn(16);
         doAnswer(call -> {
+            if (call.<Long>getArgument(0) == 11L) { rootDevice.set(call.getArgument(2)); }
             if (call.<Long>getArgument(0) == 12L) { device.set(call.getArgument(2)); }
             return null;
         }).when(volumes).attachVolume(anyLong(), anyLong(), anyLong());
@@ -107,6 +109,39 @@ public class AblestackKvmBackupDeviceIdTest {
         device.set(4L);
         finishRestore();
         assertEquals(Long.valueOf(4L), device.get());
+    }
+
+    @Test public void repeatedRestoresKeepImportedRootAndDataSlotsForAllAblestackProviders() {
+        when(vm.getBackupVolumeList()).thenReturn(List.of(
+                new Backup.VolumeInfo("root", "imported/root.qcow2", Volume.Type.ROOT, 100L << 30, 1L, null, null, null),
+                new Backup.VolumeInfo("data", "data.qcow2", Volume.Type.DATADISK, 100L << 30, 2L, null, null, null)));
+        for (String name : List.of("ablestack-nas", "ablestack-netbackup", "ablestack-veeam", "ablestack-commvault")) {
+            when(provider.getName()).thenReturn(name);
+            rootDevice.set(1L);
+            device.set(2L);
+            finishRestore();
+            assertEquals(name, Long.valueOf(1L), rootDevice.get());
+            assertEquals(name, Long.valueOf(2L), device.get());
+            finishRestore();
+            assertEquals(name, Long.valueOf(1L), rootDevice.get());
+            assertEquals(name, Long.valueOf(2L), device.get());
+        }
+    }
+
+    @Test public void detachedRootStillReceivesTheDefaultRootSlot() {
+        when(root.getInstanceId()).thenReturn(null);
+        rootDevice.set(1L);
+        finishRestore();
+        assertEquals(Long.valueOf(0L), rootDevice.get());
+    }
+
+    @Test public void nativeCloudStackProvidersKeepTheDefaultRootSlot() {
+        for (String name : List.of("nas", "netbackup", "veeam", "commvault", "networker")) {
+            when(provider.getName()).thenReturn(name);
+            rootDevice.set(4L);
+            finishRestore();
+            assertEquals(name, Long.valueOf(0L), rootDevice.get());
+        }
     }
 
     @Test public void nativeCloudStackProvidersKeepTheirExistingImportBehavior() {

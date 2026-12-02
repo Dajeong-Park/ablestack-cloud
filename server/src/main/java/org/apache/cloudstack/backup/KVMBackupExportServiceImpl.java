@@ -563,7 +563,7 @@ public class KVMBackupExportServiceImpl extends ManagerBase implements KVMBackup
     private String getVolumePathForFileBasedBackend(Volume volume) {
         StoragePoolVO storagePool = primaryDataStoreDao.findById(volume.getPoolId());
         String volumePathPrefix = getVolumePathPrefix(storagePool);
-        return volumePathPrefix + "/" + volume.getPath();
+        return AblestackBackupFrameworkUtils.resolveBackupVolumePath(volumePathPrefix, volume.getPath(), storagePool.getPoolType());
     }
 
     private ImageTransferVO createUploadImageTransfer(VolumeVO volume, ImageTransfer.Backend backend) {

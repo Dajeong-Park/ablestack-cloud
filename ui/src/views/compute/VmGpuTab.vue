@@ -60,7 +60,7 @@ size="small"
       </template>
     </detail-tab-table>
 
-    <section v-if="selected" class="vm-gpu-monitor" aria-live="polite">
+    <section v-if="usageSelection" class="vm-gpu-monitor" aria-live="polite">
       <div class="vm-gpu-summary">
         <strong>{{ $t('label.vm.gpu.usage.device', { device: selectedName }) }}</strong>
         <a-button size="small" :loading="usageLoading" @click="refreshUsage">{{ $t('label.refresh') }}</a-button>
@@ -117,6 +117,14 @@ import MoldDialogActions from '@/components/view/MoldDialogActions'
 import ResourceTableToolbar from '@/components/view/ResourceTableToolbar'
 import { gpuMode, gpuPercent, gpuMemory, makeGpuTrend } from '@/utils/gpuPresentation'
 
+const vgpuProfileKey = device => gpuMode(device) === 'vgpu' && device.gpucardid && device.vgpuprofileid
+  ? device.gpucardid + ':' + device.vgpuprofileid
+  : null
+
+const usageLabel = device => gpuMode(device) === 'vgpu'
+  ? device.vgpuprofilename || device.gpucardname
+  : device.gpucardname
+
 export default {
   name: 'VmGpuTab',
   components: { MoldDialog, MoldDialogActions, ResourceTableToolbar },
@@ -125,7 +133,7 @@ export default {
     return {
       devices: [],
       readings: {},
-      selectedId: null,
+      usageSelection: null,
       detail: null,
       loading: false,
       failed: false,
@@ -140,8 +148,16 @@ export default {
     admin () { return this.$store.getters.userInfo.roletype === 'Admin' },
     scope () { return [this.resource.id, this.resource.hostid, this.resource.state].join(':') },
     requestedCount () { return Number(this.resource.gpucount) || (this.resource.gpucardname ? 1 : 0) },
-    selected () { return this.devices.find(device => device.id === this.selectedId) },
-    selectedName () { return this.selected?.vgpuprofilename && this.mode(this.selected) !== 'passthrough' ? this.selected.vgpuprofilename : this.selected?.gpucardname },
+    selected () {
+      const selection = this.usageSelection
+      if (!selection || selection.vmId !== this.resource.id) return null
+      const assigned = this.devices.find(device => device.id === selection.deviceId)
+      if (assigned || !selection.profile) return assigned
+      const matching = this.devices.filter(device => vgpuProfileKey(device) === selection.profile)
+      return matching.length === 1 ? matching[0] : null
+    },
+    selectedId () { return this.selected?.id },
+    selectedName () { return this.selected ? usageLabel(this.selected) : this.usageSelection?.label },
     selectedReading () { return this.readings[this.selectedId] },
     readingStatus () {
       return this.usageFailed ? (this.selectedReading?.metrics ? 'stale' : 'failed') : this.selectedReading?.status || 'pending'
@@ -173,14 +189,15 @@ export default {
       this.stopRequests()
       this.devices = []
       this.readings = {}
-      this.selectedId = null
+      this.usageFailed = false
+      if (this.usageSelection?.vmId !== this.resource.id) this.usageSelection = null
       this.detail = null
       if (this.active) this.refresh()
     }
   },
   mounted () {
     this.timer = setInterval(() => {
-      if (this.active && this.selectedId && !this.usageLoading && !document.hidden) this.refreshUsage()
+      if (this.active && this.usageSelection && !this.loading && !this.usageLoading && !document.hidden) this.refresh()
     }, 30000)
   },
   beforeUnmount () {
@@ -211,7 +228,10 @@ export default {
         if (request !== this.listRequest) return
         this.devices = data.listgpudevicesresponse?.gpudevice || []
         this.failed = false
-        if (this.selectedId && !this.selected) this.selectedId = null
+        if (this.usageSelection && !this.selected && this.resource.state !== 'Migrating' &&
+          (this.devices.length || !this.requestedCount)) {
+          this.usageSelection = null
+        }
         await this.refreshUsage()
       } catch {
         if (request === this.listRequest) this.failed = true
@@ -220,7 +240,17 @@ export default {
       }
     },
     selectUsage (id) {
-      this.selectedId = id
+      const device = this.devices.find(device => device.id === id)
+      if (!device) return
+      const profile = vgpuProfileKey(device)
+      // A destination has new inventory IDs. Only reselect when a profile identifies one attachment on each host.
+      const uniqueProfile = profile && this.devices.filter(device => vgpuProfileKey(device) === profile).length === 1
+      this.usageSelection = {
+        vmId: this.resource.id,
+        deviceId: id,
+        profile: uniqueProfile ? profile : null,
+        label: usageLabel(device)
+      }
       this.refreshUsage()
     },
     async refreshUsage () {

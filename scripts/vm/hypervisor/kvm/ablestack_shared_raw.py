@@ -30,6 +30,15 @@ import xml.etree.ElementTree as ET
 DIRECTORY = ".ablestack-offline-raw"
 
 
+def source_matches(path, identity):
+    """Match the pool-relative disk identity, including imported subdirectories."""
+    source, relative = Path(path), Path(identity)
+    parts = relative.parts
+    return (source.is_absolute() and not relative.is_absolute() and bool(parts)
+            and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", part) for part in parts)
+            and source.parts[-len(parts):] == parts)
+
+
 def command(args, timeout=30):
     result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False,
                             env=dict(os.environ, LC_ALL="C"))
@@ -274,7 +283,7 @@ def export_nas(payload):
             or not files or len(set(files)) != len(files)):
         raise RuntimeError("Invalid offline NAS Full plan")
     for path, disk, name in zip(paths, plan["disks"], files):
-        if (Path(path).name != disk["path"] or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:raw|qcow2)", name) or Path(name).suffix != "." + disk["format"]
+        if (not source_matches(path, disk["path"]) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.(?:raw|qcow2)", name) or Path(name).suffix != "." + disk["format"]
                 or disk["format"] not in {"raw", "qcow2"} or disk["bytes"] <= 0):
             raise RuntimeError("Invalid offline NAS source or destination")
     job_directory = os.environ.get("ABLESTACK_BACKUP_JOB_DIR")

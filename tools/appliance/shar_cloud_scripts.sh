@@ -33,11 +33,14 @@ cd ${CURR_DIR}
 TMPDIR=${TMPDIR:-/tmp}
 TMPDIR=${TMPDIR%/}
 TEMP_DIR=`mktemp -d ${TMPDIR}/shar_cloud.XXXXXXXX`
+trap 'rm -rf -- "$TEMP_DIR"' EXIT
 
 cd ${TEMP_DIR}
 mkdir cloud_scripts
 mkdir -p cloud_scripts/opt/cloudstack
 cp -r ${CLOUDSTACK_DIR}/systemvm/debian/* cloud_scripts/
+python3 "${CLOUDSTACK_DIR}/tools/build/prepare-storage-runtime-template.py" \
+  --root "${TEMP_DIR}/cloud_scripts"
 # Build-only native helpers are carried into the isolated Packer guest. They are
 # removed after the network ACL probe; no prebuilt unverified binary is embedded.
 mkdir -p cloud_scripts/usr/share/cloud/sharedfs-build
@@ -47,8 +50,9 @@ done
 
 
 mkdir -p cloud_scripts/usr/share/cloud
-cd ${CLOUDSTACK_DIR}/systemvm/debian
-tar -cf ${TEMP_DIR}/cloud_scripts/usr/share/cloud/cloud-scripts.tar *
+tar -C "${TEMP_DIR}/cloud_scripts" --exclude='./usr/share/cloud/sharedfs-build' \
+  -cf "${TEMP_DIR}/cloud-scripts.tar" .
+mv "${TEMP_DIR}/cloud-scripts.tar" "${TEMP_DIR}/cloud_scripts/usr/share/cloud/cloud-scripts.tar"
 
 cd ${TEMP_DIR}
 shar $(find . -type f -print) > "${CURR_DIR}"/cloud_scripts_shar_archive.sh

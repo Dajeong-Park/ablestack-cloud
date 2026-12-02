@@ -694,7 +694,7 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
             volumePools.add(dataStore != null ? (PrimaryDataStoreTO) dataStore.getTO() : null);
 
             final String volumePathPrefix = getVolumePathPrefix(storagePool);
-            volumePaths.add(String.format("%s/%s", volumePathPrefix, volume.getPath()));
+            volumePaths.add(AblestackBackupFrameworkUtils.resolveBackupVolumePath(volumePathPrefix, volume.getPath(), storagePool.getPoolType()));
         }
         return new Pair<>(volumePools, volumePaths);
     }

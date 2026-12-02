@@ -363,6 +363,33 @@ public class AblestackNetBackupBackupModeTest {
         verify(backups, never()).listByVmIdAndOffering(1L, 10L, 2L);
     }
 
+    @Test public void v2kAbsolutePathIsPreservedForSourceValidationAndBackupDispatch() {
+        when(root.getPath()).thenReturn("/mnt/primary/v2k-root");
+        AblestackNetBackupTakeBackupCommand command = start(false);
+        List<String> expectedPaths = List.of("/mnt/primary/v2k-root");
+        verify(staging).validateBackupSources(host, expectedPaths, List.of(Storage.StoragePoolType.SharedMountPoint));
+        assertEquals(expectedPaths, command.getVolumePaths());
+        assertEquals(List.of("root.root-volume.qcow2"), command.getBackupFiles());
+    }
+
+    @Test public void normalAndImportedVolumesKeepTheirSourcePathsAndDeviceOrder() {
+        VolumeVO data = mock(VolumeVO.class);
+        when(data.getUuid()).thenReturn("imported-data");
+        when(data.getVolumeType()).thenReturn(Volume.Type.DATADISK);
+        when(data.getState()).thenReturn(Volume.State.Ready);
+        when(data.getPoolId()).thenReturn(20L);
+        when(data.getDeviceId()).thenReturn(1L);
+        when(data.getSize()).thenReturn(10L << 30);
+        when(data.getPath()).thenReturn("/mnt/primary/v2k-data");
+        when(volumes.findByInstance(10L)).thenAnswer(call -> new ArrayList<>(List.of(data, root)));
+        AblestackNetBackupTakeBackupCommand command = start(false);
+        List<String> expectedPaths = List.of("/mnt/primary/root-volume", "/mnt/primary/v2k-data");
+        verify(staging).validateBackupSources(host, expectedPaths,
+                List.of(Storage.StoragePoolType.SharedMountPoint, Storage.StoragePoolType.SharedMountPoint));
+        assertEquals(expectedPaths, command.getVolumePaths());
+        assertEquals(List.of("root.root-volume.qcow2", "datadisk.imported-data.qcow2"), command.getBackupFiles());
+    }
+
     @Test public void enabledIncrementalStillStartsWithFullWhenNoParentExists() {
         enabled();
         assertFull(start(false), ".qcow2");
@@ -390,6 +417,21 @@ public class AblestackNetBackupBackupModeTest {
                         .put("id", "volume-id").put("attributes", new JSONObject().put("backupStatus", 0)
                                 .put("numCopies", 1).put("primaryCopy", 1)
                                 .put("expiration", java.time.Instant.now().minusSeconds(60).toString()))).toString())));
+        assertFull(start(false), ".qcow2");
+    }
+
+    @Test public void aPurgedPrimaryCopyStartsFullEvenWhenItsOffsiteImageIsStillInTheCatalog() {
+        enabled();
+        BackupVO previous = parent();
+        previous.getDetails().put(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY, new JSONObject()
+                .put("backupUuid", previous.getUuid()).put("version", 2).put("copies", new JSONObject()
+                        .put("volume-id:1", new JSONObject()).put("volume-id:2", new JSONObject())).toString());
+        when(backups.listByVmIdAndOffering(1L, 10L, 2L)).thenReturn(List.of(previous));
+        netbackup.stubFor(get(urlEqualTo("/netbackup/catalog/images/volume-id"))
+                .willReturn(aResponse().withStatus(200).withBody(new JSONObject().put("data", new JSONObject()
+                        .put("id", "volume-id").put("attributes", new JSONObject().put("backupStatus", 0)
+                                .put("numCopies", 1).put("primaryCopy", 2)
+                                .put("expiration", java.time.Instant.now().plusSeconds(7200).toString()))).toString())));
         assertFull(start(false), ".qcow2");
     }
 

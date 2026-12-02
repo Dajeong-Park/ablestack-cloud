@@ -30,6 +30,7 @@ import com.cloud.storage.Volume;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -125,5 +126,23 @@ public class AblestackVeeamArtifactJobCleanupTest {
         saved.put(ThirdPartyBackupManifest.DETAIL_KEY, current.toJson());
         assertThrows(CloudRuntimeException.class, this::retire);
         verify(client, never()).retireVolumeArtifactJob(any(), anyBoolean());
+    }
+
+    @Test public void volumeCompletionStillRequiresJobRetirementAndDoesNotOptIntoEarlyStagingRelease() {
+        String original = manifest(CURRENT, null).toJson();
+        saved.put(ThirdPartyBackupManifest.DETAIL_KEY, original);
+        ThirdPartyBackupVolumeService.Transfer transfer = ReflectionTestUtils.invokeMethod(provider, "volumeTransfer",
+                mock(com.cloud.vm.VirtualMachine.class), backup, mock(com.cloud.host.Host.class));
+        assertFalse(transfer.prepareStagingRelease(backup));
+        doThrow(new CloudRuntimeException("Veeam job detach is pending")).doNothing()
+                .when(client).retireVolumeArtifactJob(any(), anyBoolean());
+        assertThrows(CloudRuntimeException.class, () -> transfer.completed(backup));
+        assertEquals("WAITING", saved.get("veeam.artifact.jobs.cleanup"));
+        assertFalse(transfer.prepareStagingRelease(backup));
+        assertEquals(original, saved.get(ThirdPartyBackupManifest.DETAIL_KEY));
+        transfer.completed(backup);
+        assertEquals("COMPLETED", saved.get("veeam.artifact.jobs.cleanup"));
+        assertEquals(original, saved.get(ThirdPartyBackupManifest.DETAIL_KEY));
+        verify(client, never()).deleteVolumeArtifact(any(), anyBoolean(), anyBoolean());
     }
 }
