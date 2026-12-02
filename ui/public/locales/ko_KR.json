@@ -9722,6 +9722,7 @@
   "label.vm.storage.required": "필요 용량",
   "message.vm.storage.size.pending": "용량 입력 후 확인",
   "message.vm.storage.insufficient": "용량 부족",
+  "message.vm.storage.local.root.physical": "루트 템플릿을 복사할 물리 여유 공간 부족",
   "message.vm.storage.empty": "선택한 오퍼링과 배포 조건에 맞는 기본 스토리지가 없습니다.",
   "message.vm.storage.wait": "오퍼링과 이미지를 선택하면 스토리지를 조회합니다.",
   "message.vm.storage.fetch.failed": "스토리지 정보를 가져올 수 없습니다. 업데이트를 눌러 다시 시도하세요.",

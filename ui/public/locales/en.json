@@ -9713,6 +9713,7 @@
   "label.vm.storage.required": "Required capacity",
   "message.vm.storage.size.pending": "Enter the size to check capacity",
   "message.vm.storage.insufficient": "Insufficient capacity",
+  "message.vm.storage.local.root.physical": "Insufficient physical space to copy the root template",
   "message.vm.storage.empty": "No primary storage matches the offering and deployment constraints.",
   "message.vm.storage.wait": "Select an offering and image to load storage candidates.",
   "message.vm.storage.fetch.failed": "Unable to load storage information. Select Update to retry.",

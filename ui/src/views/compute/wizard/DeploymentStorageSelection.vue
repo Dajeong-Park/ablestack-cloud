@@ -44,6 +44,7 @@
         <template v-else-if="column.key === 'requiredbytes'">
           {{ bytes(record.requiredbytes) }}
           <div v-if="record.unsuitablereason === 'allocation'" class="storage-meta storage-warning">{{ $t('message.volume.storage.local.capability') }}</div>
+          <div v-else-if="record.unsuitablereason === 'physical'" class="storage-meta storage-warning">{{ $t('message.vm.storage.local.root.physical') }}</div>
           <div v-else-if="record.requiredbytes == null" class="storage-meta">{{ $t('message.vm.storage.size.pending') }}</div>
           <div v-else-if="!record.suitable" class="storage-meta storage-warning">{{ $t(record.unsuitablereason === 'iops' ? 'message.vm.storage.iops.insufficient' : 'message.vm.storage.insufficient') }}</div>
         </template>
