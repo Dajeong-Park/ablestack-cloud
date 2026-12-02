@@ -49,6 +49,10 @@ public class FindHostsForMigrationCmd extends BaseListCmd {
                description = "Find hosts to which this Instance can be migrated and flag the hosts with enough " + "CPU/RAM to host the Instance")
     private Long virtualMachineId;
 
+    @Parameter(name = "explicitstorageplacement", type = CommandType.BOOLEAN,
+            description = "List hosts for a KVM user Instance when explicitly selected storage will be verified in the migration plan")
+    private Boolean explicitStoragePlacement;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -68,7 +72,9 @@ public class FindHostsForMigrationCmd extends BaseListCmd {
         Map<Host, Boolean> hostsRequiringStorageMotion;
 
         Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> hostsForMigration =
-            _mgr.listHostsForMigrationOfVM(getVirtualMachineId(), this.getStartIndex(), this.getPageSizeVal(), this.getKeyword());
+                Boolean.TRUE.equals(explicitStoragePlacement)
+                ? _mgr.listHostsForMigrationOfVM(getVirtualMachineId(), getStartIndex(), getPageSizeVal(), getKeyword(), true)
+                : _mgr.listHostsForMigrationOfVM(getVirtualMachineId(), getStartIndex(), getPageSizeVal(), getKeyword());
         result = hostsForMigration.first();
         List<? extends Host> hostsWithCapacity = hostsForMigration.second();
         hostsRequiringStorageMotion = hostsForMigration.third();

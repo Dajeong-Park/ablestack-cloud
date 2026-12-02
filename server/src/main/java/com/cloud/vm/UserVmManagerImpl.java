@@ -9311,14 +9311,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             DrVmOperationGuard.check(vmId, Operation.MIGRATE);
             checkFastCloneOperationAllowed(vmId, "migrate");
             ablestackBackupOperationGuard.checkLiveMigration(vmId);
-            var candidates = _managementServer.listHostsForMigrationOfVM(vmId, 0L, 100L, host.getName());
+            Map<Long, Long> requested = getVolumePoolMappingForMigrateVmWithStorage(vm, targets);
+            var candidates = requested.isEmpty()
+                    ? _managementServer.listHostsForMigrationOfVM(vmId, 0L, 100L, host.getName())
+                    : _managementServer.listHostsForMigrationOfVM(vmId, 0L, 100L, host.getName(), true);
             if (candidates.second() == null || candidates.second().stream().noneMatch(candidate -> candidate.getId() == hostId)) {
                 response.setResult(false, "LIVE_MIGRATION_HOST_UNSUITABLE");
                 return response;
             }
             storageRequired = candidates.third().entrySet().stream()
                     .anyMatch(entry -> entry.getKey().getId() == hostId && Boolean.TRUE.equals(entry.getValue()));
-            Map<Long, Long> requested = getVolumePoolMappingForMigrateVmWithStorage(vm, targets);
             Map<Volume, StoragePool> placement = storageRequired || !requested.isEmpty() ?
                     _itMgr.planLiveStorageMigration(vm, host, requested) : Collections.emptyMap();
             if (placement == null) {

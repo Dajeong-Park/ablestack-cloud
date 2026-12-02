@@ -1768,8 +1768,14 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
     @Override
     public Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> listHostsForMigrationOfVM(final Long vmId, final Long startIndex, final Long pageSize,
                                                                                                                             final String keyword) {
+        return listHostsForMigrationOfVM(vmId, startIndex, pageSize, keyword, false);
+    }
+
+    @Override
+    public Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> listHostsForMigrationOfVM(
+            Long vmId, Long startIndex, Long pageSize, String keyword, boolean explicitStoragePlacement) {
         final VMInstanceVO vm = _vmInstanceDao.findById(vmId);
-        return listHostsForMigrationOfVM(vm, startIndex, pageSize, keyword, Collections.emptyList());
+        return listHostsForMigrationOfVM(vm, startIndex, pageSize, keyword, Collections.emptyList(), explicitStoragePlacement);
     }
 
     protected boolean zoneWideVolumeRequiresStorageMotion(PrimaryDataStore volumeDataStore,
@@ -1789,8 +1795,14 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
     @Override
     public Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> listHostsForMigrationOfVM(final VirtualMachine vm, final Long startIndex, final Long pageSize,
             final String keyword, List<VirtualMachine> vmList) {
+        return listHostsForMigrationOfVM(vm, startIndex, pageSize, keyword, vmList, false);
+    }
 
+    private Ternary<Pair<List<? extends Host>, Integer>, List<? extends Host>, Map<Host, Boolean>> listHostsForMigrationOfVM(
+            VirtualMachine vm, Long startIndex, Long pageSize, String keyword, List<VirtualMachine> vmList, boolean explicitStoragePlacement) {
         validateVmForHostMigration(vm);
+        boolean deferPoolSelection = explicitStoragePlacement && vm.getType() == VirtualMachine.Type.User
+                && vm.getHypervisorType() == HypervisorType.KVM;
 
         if (_serviceOfferingDetailsDao.findDetail(vm.getServiceOfferingId(), GPU.Keys.pciDevice.toString()) != null) {
             logger.info(" Live Migration of GPU enabled VM : " + vm.getInstanceName() + " is not supported");
@@ -1883,7 +1895,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
                             } else {
                                 boolean hostSupportsStorageMigration = (srcHostVersion != null && srcHostVersion.equals(hostVersion)) ||
                                         _hypervisorCapabilitiesDao.isStorageMotionSupported(host.getHypervisorType(), hostVersion);
-                                if (hostSupportsStorageMigration && hasSuitablePoolsForVolume(volume, host, vmProfile)) {
+                                if (hostSupportsStorageMigration && (deferPoolSelection || hasSuitablePoolsForVolume(volume, host, vmProfile))) {
                                     requiresStorageMotion.put(host, true);
                                 } else {
                                     iterator.remove();

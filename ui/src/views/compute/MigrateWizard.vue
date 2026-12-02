@@ -107,11 +107,11 @@
       </template>
       <a-switch
         v-model:checked="migrateWithStorage"
-        :disabled="!selectedHost || !selectedHost.id || selectedHost.id === -1" />
+        :disabled="!explicitStoragePlacementAvailable && (!selectedHost.id || selectedHost.id === -1)" />
     </a-form-item>
 
     <a-radio-group
-      v-if="migrateWithStorage"
+      v-if="showStoragePlacement"
       v-model:value="migrateMode"
       @change="e => { handleMigrateModeChange(e.target.value) }">
       <a-radio class="radio-style" :value="1">
@@ -125,7 +125,7 @@
       </a-radio>
     </a-radio-group>
 
-    <div v-if="migrateWithStorage && migrateMode === 1" :key="selectedHost.id">
+    <div v-if="showStoragePlacement && migrateMode === 1" :key="selectedHost.id">
       <storage-pool-select-view
         ref="storagePoolSelection"
         :autoAssignAllowed="false"
@@ -134,7 +134,7 @@
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
-      v-if="migrateWithStorage && migrateMode === 2"
+      v-if="showStoragePlacement && migrateMode === 2"
       :key="selectedHost.id"
       class="top-spaced"
       :resource="resource"
@@ -142,7 +142,7 @@
       :clusterId="selectedHost.id ? selectedHost.clusterid : null"
       @select="handleVolumeToPoolChange" />
     <vm-clone-placement
-      v-if="migrateWithStorage && migrateMode === 3 && conversionAvailable"
+      v-if="showStoragePlacement && migrateMode === 3 && conversionAvailable"
       :key="selectedHost.id"
       :fixed-host-id="selectedHost.id"
       conversion-only
@@ -290,16 +290,25 @@ export default {
     lookupError () {
       return this.hostLookupError || this.volumeLookupError
     },
+    hasLivePlan () {
+      return this.isUserVm && this.resource.hypervisor === 'KVM' && Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
+    },
     useLivePlan () {
-      return this.isUserVm && this.resource.hypervisor === 'KVM' && this.selectedHost.id && this.selectedHost.id !== -1 &&
-        Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
+      return this.hasLivePlan && this.selectedHost.id && this.selectedHost.id !== -1
+    },
+    explicitStoragePlacementAvailable () {
+      return this.hasLivePlan && this.$store.getters.apis?.findHostsForMigration?.params?.some(param => param.name === 'explicitstorageplacement')
+    },
+    showStoragePlacement () {
+      return this.migrateWithStorage && this.selectedHost.id && this.selectedHost.id !== -1
     },
     conversionAvailable () {
       return this.useLivePlan && ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
         .every(api => api in this.$store.getters.apis)
     },
     livePlanParams () {
-      if (!this.useLivePlan || this.volumesLoading || this.lookupError) return null
+      if (!this.useLivePlan || this.volumesLoading || this.lookupError ||
+          (this.migrateWithStorage && this.explicitStoragePlacementAvailable && !this.volumeToPoolSelection.length)) return null
       return {
         virtualmachineid: this.resource.id,
         hostid: this.selectedHost.id,
@@ -329,6 +338,7 @@ export default {
     livePlanParams: 'refreshLivePlan',
     migrateWithStorage (enabled) {
       if (!enabled) this.volumeToPoolSelection = []
+      if (this.explicitStoragePlacementAvailable) this.fetchHostsForMigration(true)
     },
     searchQuery (newValue, oldValue) {
       if (newValue !== oldValue) {
@@ -349,15 +359,17 @@ export default {
       this.fetchHostsForMigration()
       if (this.isUserVm) this.fetchVolumes()
     },
-    fetchHostsForMigration () {
+    fetchHostsForMigration (refreshSelection = false) {
       const request = ++this.hostRequest
       this.loading = true
       this.hostLookupError = ''
+      const explicit = this.explicitStoragePlacementAvailable && this.migrateWithStorage
       getAPI('findHostsForMigration', {
         virtualmachineid: this.resource.id,
         keyword: this.searchQuery,
         page: this.page,
-        pagesize: this.pageSize
+        pagesize: this.pageSize,
+        ...(explicit ? { explicitstorageplacement: true } : {})
       }, { preserveOnFailure: true }).then(response => {
         if (request !== this.hostRequest) return
         this.hosts = response.findhostsformigrationresponse.host || []
@@ -367,8 +379,17 @@ export default {
         const suitable = this.hosts.filter(host => host.suitableformigration)
         const storageMotionRequired = suitable.every(host => host.requiresStorageMotion === true)
         const volumeAutoSelect = this.$store.getters.apis?.migrateVirtualMachineWithVolume?.params?.some(param => param.name === 'autoselect')
-        if (suitable.length && (!storageMotionRequired || (this.isUserVm && volumeAutoSelect))) {
+        if (!explicit && suitable.length && (!storageMotionRequired || (this.isUserVm && volumeAutoSelect))) {
           this.hosts.unshift({ id: -1, name: this.$t('label.auto.assign'), suitableformigration: true, requiresStorageMotion: storageMotionRequired })
+        }
+        if (refreshSelection === true && this.selectedHost.id) {
+          const selected = this.hosts.find(host => host.id === this.selectedHost.id && host.suitableformigration)
+          if (selected) {
+            this.selectedHost = selected
+          } else {
+            this.selectedHost = {}
+            this.volumeToPoolSelection = []
+          }
         }
         this.totalCount = response.findhostsformigrationresponse.count
       }).catch(error => {

@@ -149,6 +149,33 @@ it('submits the selected conversion for each moved volume and omits volumes stay
   expect(params.get('migrateto[1].volume')).toBeNull()
 })
 
+it('searches for explicit storage placement without offering automatic migration', async () => {
+  const host = { id: 'target', name: 'Compute host', suitableformigration: true, requiresStorageMotion: true }
+  const vm = {
+    hostRequest: 0,
+    resource: { id: 'vm' },
+    selectedHost: { id: -1 },
+    volumeToPoolSelection: [],
+    explicitStoragePlacementAvailable: true,
+    migrateWithStorage: true,
+    isUserVm: true,
+    $store: { getters: { apis: { migrateVirtualMachineWithVolume: { params: [{ name: 'autoselect' }] } } } },
+    $t: key => key
+  }
+  mockAxios.mockResolvedValue({ findhostsformigrationresponse: { count: 1, host: [host] } })
+  MigrateWizard.methods.fetchHostsForMigration.call(vm, true)
+  await flushPromises()
+  expect(mockAxios.mock.calls.at(-1)[0].params.explicitstorageplacement).toBe(true)
+  expect(vm.hosts).toEqual([host])
+  expect(vm.selectedHost).toEqual({})
+
+  vm.migrateWithStorage = false
+  MigrateWizard.methods.fetchHostsForMigration.call(vm, true)
+  await flushPromises()
+  expect(mockAxios.mock.calls.at(-1)[0].params).not.toHaveProperty('explicitstorageplacement')
+  expect(vm.hosts[0].id).toBe(-1)
+})
+
 it('requires the operator to review a changed placement before submitting', async () => {
   const original = { supported: true, volume: [{ id: 'root', targetpoolid: 'first', move: true }] }
   const rechecked = { supported: true, volume: [{ id: 'root', targetpoolid: 'second', move: true }] }
