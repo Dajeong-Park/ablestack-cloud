@@ -14085,5 +14085,9 @@
   "message.vm.operation.cancel.unsafe_phase": "Cancellation is unavailable at this stage.",
   "message.vm.operation.cancel.confirm": "Cancel this attempt? The source and completed clone targets are preserved. A copy already in progress may finish before the remaining targets are cancelled.",
   "message.vm.operation.progress.unavailable": "This stage has no measured percentage.",
-  "message.vm.operation.request.failed": "The cancellation could not be confirmed. Check the current state."
+  "message.vm.operation.request.failed": "The cancellation could not be confirmed. Check the current state.",
+  "message.clone.running.capture": "All QCOW2 disks on this GFS2 pool are captured together at one crash-consistent point. The source VM keeps running.",
+  "message.clone.running.stop": "Stop the source VM to choose another storage pool for this disk layout.",
+  "label.clone.batch.phase.capturing_source": "Capturing source disks",
+  "label.clone.batch.phase.copying": "Copying captured disks"
 }

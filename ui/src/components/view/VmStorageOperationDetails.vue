@@ -52,7 +52,7 @@
                 <a-space wrap>
                   <router-link v-if="item.id" :to="'/vm/' + item.id">{{ item.name }}</router-link>
                   <span v-else>{{ item.name }}</span>
-                  <a-tag>{{ item.phase || item.state }}</a-tag>
+                  <a-tag>{{ cloneTargetPhaseLabel(item.phase || item.state, $t) }}</a-tag>
                   <a-tag v-for="(disk, position) in item.volumes || []" :key="disk.id || position">
                     {{ disk.type }} · {{ disk.state || '-' }}
                   </a-tag>
@@ -100,7 +100,7 @@
 <script>
 import { getAPI, postAPI } from '@/api'
 import { eventProjectScope } from '@/utils/eventTimeline'
-import { listVmStorageOperations, storageOperationPhaseLabel, terminalOperationPhase, VM_STORAGE_CANCEL_API, VM_STORAGE_OPERATIONS_API } from '@/utils/vmStorageOperations'
+import { cloneTargetPhaseLabel, listVmStorageOperations, storageOperationPhaseLabel, terminalOperationPhase, VM_STORAGE_CANCEL_API, VM_STORAGE_OPERATIONS_API } from '@/utils/vmStorageOperations'
 
 export default {
   name: 'VmStorageOperationDetails',
@@ -172,6 +172,7 @@ export default {
   },
   methods: {
     phaseLabel: storageOperationPhaseLabel,
+    cloneTargetPhaseLabel,
     refreshAll () {
       this.$emit('updated')
       this.refresh()

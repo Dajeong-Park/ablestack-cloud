@@ -14093,5 +14093,9 @@
   "message.vm.operation.cancel.unsafe_phase": "현재 단계에서는 작업을 중단할 수 없습니다.",
   "message.vm.operation.cancel.confirm": "이 시도를 중단하시겠습니까? 원본과 완료된 복제 대상은 유지됩니다. 복제 중인 대상은 끝까지 처리한 뒤 나머지 대상을 중단할 수 있습니다.",
   "message.vm.operation.progress.unavailable": "현재 단계에서 확인된 진행률이 없습니다.",
-  "message.vm.operation.request.failed": "중단 요청 결과를 확인하지 못했습니다. 현재 작업 상태를 확인하세요."
+  "message.vm.operation.request.failed": "중단 요청 결과를 확인하지 못했습니다. 현재 작업 상태를 확인하세요.",
+  "message.clone.running.capture": "같은 GFS2 풀의 QCOW2 디스크를 한 시점에 캡처합니다. 캡처본은 크래시 일관성을 갖고 원본 가상머신은 계속 실행됩니다.",
+  "message.clone.running.stop": "이 디스크 배치에서 다른 풀로 복제하려면 원본 가상머신을 정지하세요.",
+  "label.clone.batch.phase.capturing_source": "원본 디스크 일관 시점 확보 중",
+  "label.clone.batch.phase.copying": "캡처한 디스크 복사 중"
 }

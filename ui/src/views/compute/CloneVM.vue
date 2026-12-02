@@ -60,7 +60,7 @@
           </template>
           <template v-else-if="column.key === 'outcome'">
             <div>{{ record.phase === 'ACCESS_RESTRICTED' ? $t('label.clone.batch.restricted') : record.created ? $t('label.clone.batch.created') : $t('label.clone.batch.notcreated') }} · {{ record.state }}</div>
-            <div>{{ record.phase }} · {{ $t('label.clone.batch.action.' + record.retryaction) }}</div>
+            <div>{{ cloneTargetPhaseLabel(record.phase, $t) }} · {{ $t('label.clone.batch.action.' + record.retryaction) }}</div>
             <div v-if="record.error" class="batch-error">{{ record.error }}</div>
           </template>
           <template v-else-if="column.key === 'cleanup'">
@@ -125,6 +125,10 @@
       <a-form-item v-if="placementSupported" :label="$t('label.clone.placement.title')">
         <a-switch v-model:checked="placementEnabled" />
       </a-form-item>
+      <a-alert v-if="placementEnabled && resource.state === 'Running'" type="info" show-icon
+        :message="$t('message.clone.running.capture')" />
+      <a-alert v-else-if="showRunningPlacementUnavailable" type="info" show-icon
+        :message="$t('message.clone.running.stop')" />
       <vm-clone-placement
 v-if="placementEnabled"
 :resource="resource"
@@ -146,6 +150,7 @@ import { batchStorageKey, newCloneRequest, cloneAttemptParams, retryableTargets,
 import { hasExtraConfigDisk } from '@/utils/vmClone'
 import { vmDisplayName } from '@/utils/vmIdentity'
 import { readAllocationList } from '@/utils/volumeAllocation'
+import { cloneTargetPhaseLabel } from '@/utils/vmStorageOperations'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import VmOperationVolumes from './VmOperationVolumes.vue'
 import VmClonePlacement from './VmClonePlacement.vue'
@@ -214,10 +219,21 @@ export default {
         this.sourceVolumes.some(v => v.allocation?.actualformat === 'raw')
     },
     placementSupported () {
-      return this.resource.state === 'Stopped' && this.resource.hypervisor === 'KVM' &&
+      return (this.resource.state === 'Stopped' || this.runningPlacementSupported) && this.resource.hypervisor === 'KVM' &&
         ['Filesystem', 'SharedMountPoint'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
         Boolean(this.apiParams?.targethostid) && ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
         .every(api => api in this.$store.getters.apis)
+    },
+    runningPlacementSupported () {
+      const disks = this.sourceVolumes.filter(disk => ['ROOT', 'DATADISK'].includes(disk.type))
+      const poolId = disks[0]?.storageid
+      return this.resource.state === 'Running' && this.resource.pooltype === 'SharedMountPoint' && !!poolId &&
+        disks.every(disk => disk.storageid === poolId && disk.allocation?.actualformat?.toLowerCase() === 'qcow2')
+    },
+    showRunningPlacementUnavailable () {
+      return this.resource.state === 'Running' && this.resource.hypervisor === 'KVM' &&
+        ['Filesystem', 'SharedMountPoint'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
+        this.sourceVolumes.length > 0 && !this.rawSourceRequiresStop && !this.runningPlacementSupported
     },
     cloneBlocked () {
       return this.extraConfigDiskAttached || this.allocationLookupLoading || !!this.allocationLookupError ||
@@ -247,6 +263,7 @@ export default {
   },
   methods: {
     vmDisplayName,
+    cloneTargetPhaseLabel,
     updatePlacement (selection) { this.placement = selection },
     async fetchSourceVolumes () {
       this.allocationLookupLoading = true

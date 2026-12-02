@@ -189,6 +189,7 @@ import org.apache.cloudstack.storage.command.CopyCmdAnswer;
 import org.apache.cloudstack.storage.command.DettachCommand;
 import org.apache.cloudstack.storage.command.FlattenSharedMountPointCommand;
 import org.apache.cloudstack.storage.command.PrepareSharedMountPointCloneCommand;
+import org.apache.cloudstack.storage.command.CaptureRunningCloneSourceCommand;
 import org.apache.cloudstack.storage.command.PrepareSharedMountPointCloneCommand.VolumeCloneSpec;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -888,6 +889,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private static final String FAST_CLONE_FLATTEN_RUNNING_DETAIL_PREFIX = FAST_CLONE_FLATTEN_RUNNING + ":";
     private static final String FAST_CLONE_HOST_ID = "clone.fast.host.id";
     private static final String FAST_CLONE_SOURCE_PREPARING = "preparing";
+    private static final String FAST_CLONE_CAPTURE_JOB = "clone.fast.running.capture.job";
     private static final String FAST_CLONE_SOURCE_PREPARED = "prepared";
     private static final String FAST_CLONE_SOURCE_COMMITTING = "committing";
     private static final String FAST_CLONE_SOURCE_FAILED = "failed";
@@ -12165,8 +12167,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (!_accountMgr.isRootAdmin(caller.getId())) {
             throw new PermissionDeniedException("Explicit clone host and storage placement requires a root administrator");
         }
-        if (vm.getHypervisorType() != HypervisorType.KVM || vm.getState() != State.Stopped || !"full".equals(cmd.getType())) {
-            throw new InvalidParameterValueException("CLONE_PLACEMENT_STATE_UNSUPPORTED: stop the KVM source and select Full");
+        if (vm.getHypervisorType() != HypervisorType.KVM || (vm.getState() != State.Stopped && vm.getState() != State.Running)
+                || !"full".equals(cmd.getType())) {
+            throw new InvalidParameterValueException("CLONE_PLACEMENT_STATE_UNSUPPORTED: a running or stopped KVM source and Full are required");
         }
         if (cmd.getTargetHostId() == null || cmd.getDiskTargets().isEmpty()) {
             throw new InvalidParameterValueException("CLONE_PLACEMENT_INCOMPLETE: select a host and a pool for every source disk");
@@ -12193,6 +12196,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         Account owner = _accountDao.findById(vm.getAccountId());
         DataCenter zone = _entityMgr.findById(DataCenter.class, vm.getDataCenterId());
         List<VolumeVO> sources = getSharedMountPointCloneSourceVolumes(vm.getId());
+        if (vm.getState() == State.Running && !supportsRunningCrossPoolClone(sources)) {
+            throw new InvalidParameterValueException("CLONE_RUNNING_SOURCE_UNSUPPORTED: stop the source to clone from this disk layout");
+        }
         Map<String, CloneVMCmd.DiskTarget> targets = cmd.getDiskTargets();
         if (sources.stream().filter(v -> v.getVolumeType() == Volume.Type.ROOT).count() != 1 ||
                 !targets.keySet().equals(sources.stream().map(VolumeVO::getUuid).collect(Collectors.toSet()))) {
@@ -12237,6 +12243,25 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return plan;
     }
 
+    private boolean supportsRunningCrossPoolClone(List<VolumeVO> disks) {
+        if (disks.isEmpty()) {
+            return false;
+        }
+        Long poolId = disks.get(0).getPoolId();
+        StoragePoolVO pool = poolId == null ? null : _storagePoolDao.findById(poolId);
+        return pool != null && pool.getPoolType() == StoragePoolType.SharedMountPoint && disks.stream().allMatch(disk ->
+                Objects.equals(disk.getPoolId(), poolId) && disk.getFormat() == ImageFormat.QCOW2);
+    }
+
+    private boolean hasRecordedCloneCapture(VolumeVO disk, VolumeCloneSpec spec, String operation) {
+        VolumeDetailVO owner = volumeDetailsDao.findDetail(disk.getId(), FAST_CLONE_OPERATION_ID);
+        VolumeDetailVO backing = volumeDetailsDao.findDetail(disk.getId(), FAST_CLONE_BACKING_PATH);
+        VolumeDetailVO overlay = volumeDetailsDao.findDetail(disk.getId(), FAST_CLONE_OVERLAY_PATH);
+        return owner != null && operation.equals(owner.getValue()) && backing != null && overlay != null
+                && spec.getSourceVolumePath().equals(backing.getValue()) && spec.getSourceOverlayPath().equals(overlay.getValue())
+                && overlay.getValue().equals(disk.getPath());
+    }
+
     private boolean isAvailableCloneHost(HostVO host, long zoneId) {
         return host != null && host.getDataCenterId() == zoneId && host.getStatus() == Status.Up &&
                 host.getResourceState() == ResourceState.Enabled && host.getHypervisorType() == HypervisorType.KVM;
@@ -12258,12 +12283,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                         "CLONE_STAGING_UNAVAILABLE: writable NFS secondary storage is required in the source zone"));
     }
 
-    private Optional<UserVm> copyStoppedCloneToPools(CloneVMCmd cmd, UserVmVO sourceVm, Account owner, String batchName)
+    private Optional<UserVm> copyCloneToPools(CloneVMCmd cmd, UserVmVO sourceVm, Account owner, String batchName)
             throws ResourceAllocationException, ResourceUnavailableException, InsufficientCapacityException {
         List<CloneStorageDisk> plan = validateCloneStoragePlacement(cmd, sourceVm);
+        boolean running = sourceVm.getState() == State.Running;
         checkNoActiveFastCloneOperation(sourceVm.getId());
         String operation = UUID.randomUUID().toString();
-        beginFastCloneSourceOperation(sourceVm.getId(), operation);
+        beginFastCloneSourceOperation(sourceVm.getId(), operation, running ? AsyncJobExecutionContext.getOriginJobId() : null);
         UserVm last = null;
         try {
             for (int index : cmd.getCloneIndices()) {
@@ -12277,16 +12303,28 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     for (CloneStorageDisk disk : plan) {
                         VolumeVO target = allocateCrossPoolCloneDisk(cmd, owner, sourceVm.getDataCenterId(), disk);
                         disks.add(target);
-                        VolumeCloneSpec entry = new VolumeCloneSpec(disk.source.getId(), disk.source.getPath(), null,
+                        String overlay = running ? getFastCloneSourceOverlayPath(disk.source, operation) : null;
+                        VolumeCloneSpec entry = new VolumeCloneSpec(disk.source.getId(), disk.source.getPath(), overlay,
                                 target.getId(), target.getUuid(), disk.source.getSize());
                         entry.setSourceFormat(disk.source.getFormat().toString().toLowerCase(Locale.ROOT));
                         entries.add(entry);
                     }
                     CallContext caller = CallContext.current();
+                    if (running && FAST_CLONE_SOURCE_PREPARING.equals(getFastCloneSourcePhase(sourceVm.getId()))) {
+                        if (cloneBatches != null) { cloneBatches.phase(cmd, "CAPTURING_SOURCE"); }
+                        VmWorkSharedMountPointClone capture = new VmWorkSharedMountPointClone(caller.getCallingUserId(),
+                                caller.getCallingAccountId(), sourceVm.getId(), VM_WORK_JOB_HANDLER,
+                                VmWorkSharedMountPointClone.Operation.CaptureSourceForCopy, operation, null, entries);
+                        capture.setRunningSource(true);
+                        capture.setTargetHostId(cmd.getTargetHostId());
+                        executeFastCloneVmWork(capture);
+                    }
                     VmWorkSharedMountPointClone work = new VmWorkSharedMountPointClone(caller.getCallingUserId(),
                             caller.getCallingAccountId(), sourceVm.getId(), VM_WORK_JOB_HANDLER,
                             VmWorkSharedMountPointClone.Operation.CopyToPools, operation, null, entries);
                     work.setTargetHostId(cmd.getTargetHostId());
+                    work.setRunningSource(running);
+                    if (cloneBatches != null && running) { cloneBatches.phase(cmd, "COPYING"); }
                     executeFastCloneVmWork(work);
 
                     targetVm = createCloneVM(cmd, disks.get(0).getId());
@@ -12325,7 +12363,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             return Optional.ofNullable(last);
         } finally {
-            clearFastCloneVmStatus(sourceVm.getId());
+            if (running) {
+                finishRunningCrossPoolCapture(sourceVm, operation);
+            } else {
+                clearFastCloneVmStatus(sourceVm.getId());
+            }
         }
     }
 
@@ -12350,12 +12392,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         });
     }
 
-    private void orchestrateCopyStoppedClone(VmWorkSharedMountPointClone work) throws Exception {
+    private void orchestrateCopyClone(VmWorkSharedMountPointClone work) throws Exception {
         UserVmVO vm = _vmDao.findById(work.getVmId());
         VMInstanceDetailVO operation = vmInstanceDetailsDao.findDetail(work.getVmId(), FAST_CLONE_OPERATION_ID);
-        if (vm == null || vm.getState() != State.Stopped || operation == null || !Objects.equals(operation.getValue(), work.getOperationId()) ||
-                !FAST_CLONE_SOURCE_PREPARING.equals(getFastCloneSourcePhase(vm.getId()))) {
-            throw new CloudRuntimeException("CLONE_SOURCE_CHANGED: the source must remain stopped throughout the copy");
+        String phase = getFastCloneSourcePhase(work.getVmId());
+        boolean capture = work.getOperation() == VmWorkSharedMountPointClone.Operation.CaptureSourceForCopy;
+        String expectedPhase = work.isRunningSource() && !capture ? FAST_CLONE_SOURCE_PREPARED : FAST_CLONE_SOURCE_PREPARING;
+        if (vm == null || vm.getState() != (work.isRunningSource() ? State.Running : State.Stopped)
+                || operation == null || !Objects.equals(operation.getValue(), work.getOperationId())
+                || !expectedPhase.equals(phase)) {
+            throw new CloudRuntimeException("CLONE_SOURCE_CHANGED: the source placement or state changed before copy");
         }
         checkNoActiveBackupForClone(vm.getId());
         Long sourceHostId = getFastCloneHostId(vm);
@@ -12370,11 +12416,17 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (!sources.keySet().equals(expected)) {
             throw new CloudRuntimeException("CLONE_SOURCE_CHANGED: the attached disks changed before copy");
         }
+        if (capture) {
+            captureRunningCrossPoolClone(work, vm, sourceHost, sources);
+            return;
+        }
         DataStore stagingStore = requireCloneStagingStore(vm.getDataCenterId());
         for (VolumeCloneSpec spec : work.getVolumeCloneSpecs()) {
             VolumeVO source = sources.get(spec.getSourceVolumeId());
             VolumeVO target = _volsDao.findById(spec.getCloneVolumeId());
-            if (source.getState() != Volume.State.Ready || !Objects.equals(source.getPath(), spec.getSourceVolumePath()) ||
+            boolean sourceVerified = work.isRunningSource() ? hasRecordedCloneCapture(source, spec, work.getOperationId())
+                    : Objects.equals(source.getPath(), spec.getSourceVolumePath());
+            if (source.getState() != Volume.State.Ready || !sourceVerified ||
                     !source.getSize().equals(spec.getSize()) || !source.getFormat().toString().equalsIgnoreCase(spec.getSourceFormat()) ||
                     target == null || target.getInstanceId() != null || target.getAccountId() != vm.getAccountId() ||
                     target.getState() != Volume.State.Allocated || !target.getUuid().equals(spec.getCloneVolumePath())) {
@@ -12382,14 +12434,97 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             requireCloneFilePool(_storagePoolDao.findById(source.getPoolId()), sourceHost);
             requireCloneFilePool(_storagePoolDao.findById(target.getPoolId()), targetHost);
-            copyCloneDiskThroughImageStore(sourceHost, targetHost, source, target, stagingStore);
+            copyCloneDiskThroughImageStore(sourceHost, targetHost, source, spec.getSourceVolumePath(), target, stagingStore);
         }
     }
 
-    private void copyCloneDiskThroughImageStore(HostVO sourceHost, HostVO targetHost, VolumeVO source, VolumeVO target, DataStore stagingStore) throws Exception {
+    private void captureRunningCrossPoolClone(VmWorkSharedMountPointClone work, UserVmVO vm, HostVO sourceHost,
+            Map<Long, VolumeVO> sources) throws Exception {
+        List<VolumeVO> disks = new ArrayList<>(sources.values());
+        if (!supportsRunningCrossPoolClone(disks) || vmInstanceDetailsDao.findDetail(vm.getId(), FAST_CLONE_CAPTURE_JOB) == null) {
+            throw new CloudRuntimeException("CLONE_RUNNING_SOURCE_UNSUPPORTED: stop the VM to clone from this disk layout");
+        }
+        Long poolId = disks.get(0).getPoolId();
+        requireCloneFilePool(_storagePoolDao.findById(poolId), sourceHost);
+        for (VolumeCloneSpec spec : work.getVolumeCloneSpecs()) {
+            VolumeVO disk = sources.get(spec.getSourceVolumeId());
+            if (disk.getState() != Volume.State.Ready || !Objects.equals(disk.getPath(), spec.getSourceVolumePath())
+                    || !Objects.equals(disk.getSize(), spec.getSize())
+                    || !getFastCloneSourceOverlayPath(disk, work.getOperationId()).equals(spec.getSourceOverlayPath())) {
+                throw new CloudRuntimeException("CLONE_RUNNING_SOURCE_CHANGED");
+            }
+        }
+        // Record both paths before the Agent call so an interrupted capture can reconcile either runtime.
+        Transaction.execute((TransactionCallback<Void>) status -> {
+            for (VolumeCloneSpec spec : work.getVolumeCloneSpecs()) {
+                recordFastCloneSourcePaths(sources.get(spec.getSourceVolumeId()), spec, work.getOperationId(), sourceHost.getId());
+            }
+            return null;
+        });
+        try {
+            DataStore store = _dataStoreMgr.getDataStore(poolId, DataStoreRole.Primary);
+            CaptureRunningCloneSourceCommand command = new CaptureRunningCloneSourceCommand((PrimaryDataStoreTO) store.getTO(),
+                    vm.getInstanceName(), vm.getUuid(), work.getOperationId(), work.getVolumeCloneSpecs());
+            Answer result = _agentMgr.send(sourceHost.getId(), command);
+            if (result == null || !result.getResult() || !"sourceSnapshotCaptured".equals(result.getDetails())) {
+                throw new CloudRuntimeException("CLONE_RUNNING_CAPTURE_UNVERIFIED");
+            }
+            Transaction.execute((TransactionCallback<Void>) status -> {
+                for (VolumeCloneSpec spec : work.getVolumeCloneSpecs()) {
+                    VolumeVO disk = sources.get(spec.getSourceVolumeId());
+                    disk.setPath(spec.getSourceOverlayPath());
+                    if (!_volsDao.update(disk.getId(), disk)) {
+                        throw new CloudRuntimeException("Unable to record the captured source path");
+                    }
+                }
+                setFastCloneSourcePhase(vm.getId(), FAST_CLONE_SOURCE_PREPARED);
+                return null;
+            });
+        } catch (Exception e) {
+            setFastCloneSourcePhase(vm.getId(), FAST_CLONE_SOURCE_FAILED);
+            throw e;
+        }
+    }
+
+    private void finishRunningCrossPoolCapture(UserVmVO vm, String operation) {
+        String phase = getFastCloneSourcePhase(vm.getId());
+        if (FAST_CLONE_SOURCE_PREPARED.equals(phase)) {
+            setFastCloneSourcePhase(vm.getId(), VmDetailConstants.FAST_CLONE_SOURCE_PHASE_READY);
+            if (storageOperations != null) {
+                storageOperations.enterPhase(storageOperations.currentOperation(), com.cloud.vm.VmStorageOperationVO.Phase.VERIFYING, null, null);
+            }
+            CallContext caller = CallContext.current();
+            try {
+                executeFastCloneVmWork(new VmWorkSharedMountPointClone(caller.getCallingUserId(), caller.getCallingAccountId(),
+                        vm.getId(), VM_WORK_JOB_HANDLER, VmWorkSharedMountPointClone.Operation.Commit, operation, null, null));
+                if (vmInstanceDetailsDao.findDetail(vm.getId(), FAST_CLONE_CAPTURE_JOB) == null) {
+                    return;
+                }
+                throw new CloudRuntimeException("CLONE_RUNNING_SOURCE_CLEANUP_REQUIRED");
+            } catch (Exception e) {
+                markRunningCloneRecovery(storageOperations == null ? null : storageOperations.currentOperation());
+                throw new CloudRuntimeException("CLONE_RUNNING_SOURCE_CLEANUP_REQUIRED", e);
+            }
+        }
+        if (FAST_CLONE_SOURCE_PREPARING.equals(phase)
+                && CollectionUtils.isEmpty(volumeDetailsDao.findDetails(FAST_CLONE_OPERATION_ID, operation, false))) {
+            clearFastCloneVmStatus(vm.getId());
+        } else if (FAST_CLONE_SOURCE_FAILED.equals(phase)) {
+            markRunningCloneRecovery(storageOperations == null ? null : storageOperations.currentOperation());
+        }
+    }
+
+    private void markRunningCloneRecovery(String operationId) {
+        if (storageOperations != null && operationId != null) {
+            storageOperations.complete(operationId, com.cloud.vm.VmStorageOperationVO.Phase.RECOVERING, "CLONE_RUNNING_SOURCE_CLEANUP_REQUIRED");
+        }
+    }
+
+    private void copyCloneDiskThroughImageStore(HostVO sourceHost, HostVO targetHost, VolumeVO source, String copyPath, VolumeVO target, DataStore stagingStore) throws Exception {
         DataStore sourceStore = _dataStoreMgr.getDataStore(source.getPoolId(), DataStoreRole.Primary);
         DataStore targetStore = _dataStoreMgr.getDataStore(target.getPoolId(), DataStoreRole.Primary);
         VolumeObjectTO sourceTo = new VolumeObjectTO(volFactory.getVolume(source.getId(), sourceStore));
+        sourceTo.setPath(copyPath);
         VolumeObjectTO targetTo = new VolumeObjectTO(volFactory.getVolume(target.getId(), targetStore));
         Map<String, String> intent = com.cloud.storage.VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(target.getId()));
         targetTo.setAllocation(intent);
@@ -12506,7 +12641,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         _accountMgr.checkAccess(caller, null, true, volume);
         if (cmd.getTargetHostId() != null) {
-            return copyStoppedCloneToPools(cmd, curVm, curVmAccount, orgName);
+            return copyCloneToPools(cmd, curVm, curVmAccount, orgName);
         }
         if (isSharedMountPointQcow2CloneCandidate(curVm.getId()) || isStoppedAllocatedGfsClone(curVm)) {
             enterCloneTransfer(false);
@@ -13071,6 +13206,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected void beginFastCloneSourceOperation(long vmId, String operationId) {
+        beginFastCloneSourceOperation(vmId, operationId, null);
+    }
+
+    private void beginFastCloneSourceOperation(long vmId, String operationId, String captureJob) {
         Transaction.execute(new TransactionCallbackNoReturn() {
             @Override
             public void doInTransactionWithoutResult(TransactionStatus status) {
@@ -13080,6 +13219,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 checkNoActiveFastCloneOperation(vmId);
                 markFastCloneVmStatus(vmId, FAST_CLONE_FLATTEN_RUNNING, operationId);
                 setFastCloneSourcePhase(vmId, FAST_CLONE_SOURCE_PREPARING);
+                if (captureJob != null) {
+                    setFastCloneVmDetail(vmId, FAST_CLONE_CAPTURE_JOB, captureJob);
+                }
             }
         });
     }
@@ -13168,8 +13310,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     @com.cloud.utils.ReflectionUse
     protected Pair<JobInfo.Status, String> orchestrateFastClone(VmWorkSharedMountPointClone work) throws Exception {
-        if (work.getOperation() == VmWorkSharedMountPointClone.Operation.CopyToPools) {
-            orchestrateCopyStoppedClone(work);
+        if (work.getOperation() == VmWorkSharedMountPointClone.Operation.CopyToPools ||
+                work.getOperation() == VmWorkSharedMountPointClone.Operation.CaptureSourceForCopy) {
+            orchestrateCopyClone(work);
         } else if (work.getOperation() == VmWorkSharedMountPointClone.Operation.Prepare) {
             orchestrateFastClonePreparation(work);
         } else if (work.getOperation() == VmWorkSharedMountPointClone.Operation.Commit) {
@@ -13306,11 +13449,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         for (VolumeVO sourceVolume : sourceVolumes) {
             if (materialized) { continue; }
             VolumeCloneSpec spec = specsBySourceVolumeId.get(sourceVolume.getId());
-            volumeDetailsDao.addDetail(sourceVolume.getId(), FAST_CLONE_ROLE, FAST_CLONE_ROLE_SOURCE, false);
-            volumeDetailsDao.addDetail(sourceVolume.getId(), FAST_CLONE_OPERATION_ID, operationId, false);
-            volumeDetailsDao.addDetail(sourceVolume.getId(), FAST_CLONE_BACKING_PATH, spec.getSourceVolumePath(), false);
-            volumeDetailsDao.addDetail(sourceVolume.getId(), FAST_CLONE_OVERLAY_PATH, spec.getSourceOverlayPath(), false);
-            volumeDetailsDao.addDetail(sourceVolume.getId(), FAST_CLONE_HOST_ID, String.valueOf(hostId), false);
+            recordFastCloneSourcePaths(sourceVolume, spec, operationId, hostId);
             sourceVolume.setPath(spec.getSourceOverlayPath());
             if (!_volsDao.update(sourceVolume.getId(), sourceVolume)) {
                 throw new CloudRuntimeException("Unable to persist source overlay path: " + sourceVolume.getId());
@@ -13340,6 +13479,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             volumeDetailsDao.addDetail(cloneVolume.getId(), FAST_CLONE_FLATTEN_PROGRESS, "0.00", false);
             volumeDetailsDao.addDetail(cloneVolume.getId(), FAST_CLONE_HOST_ID, String.valueOf(hostId), false);
         }
+    }
+
+    private void recordFastCloneSourcePaths(VolumeVO disk, VolumeCloneSpec spec, String operation, long hostId) {
+        volumeDetailsDao.addDetail(disk.getId(), FAST_CLONE_ROLE, FAST_CLONE_ROLE_SOURCE, false);
+        volumeDetailsDao.addDetail(disk.getId(), FAST_CLONE_OPERATION_ID, operation, false);
+        volumeDetailsDao.addDetail(disk.getId(), FAST_CLONE_BACKING_PATH, spec.getSourceVolumePath(), false);
+        volumeDetailsDao.addDetail(disk.getId(), FAST_CLONE_OVERLAY_PATH, spec.getSourceOverlayPath(), false);
+        volumeDetailsDao.addDetail(disk.getId(), FAST_CLONE_HOST_ID, String.valueOf(hostId), false);
     }
 
     protected void attachFastCloneDataVolumes(CloneVMCmd cmd, List<VolumeVO> cloneVolumes) {
@@ -13425,6 +13572,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected void clearFastCloneVmStatus(long vmId) {
+        vmInstanceDetailsDao.removeDetail(vmId, FAST_CLONE_CAPTURE_JOB);
         vmInstanceDetailsDao.removeDetail(vmId, VmDetailConstants.FAST_CLONE_BANDWIDTH);
         vmInstanceDetailsDao.removeDetail(vmId, VmDetailConstants.FAST_CLONE_BANDWIDTH_STATUS);
         vmInstanceDetailsDao.removeDetail(vmId, VmDetailConstants.FAST_CLONE_CLONE_PHASE);
@@ -13733,6 +13881,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected boolean recoverFastCloneSourceOverlayCommit() {
+        markInterruptedRunningCloneCaptures();
         for (VMInstanceDetailVO detail : vmInstanceDetailsDao.findDetails(VmDetailConstants.FAST_CLONE_SOURCE_PHASE, FAST_CLONE_SOURCE_FAILED, false)) {
             long vmId = detail.getResourceId();
             VMInstanceDetailVO operation = vmInstanceDetailsDao.findDetail(vmId, FAST_CLONE_OPERATION_ID);
@@ -13766,6 +13915,38 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         return recovered;
+    }
+
+    private void markInterruptedRunningCloneCaptures() {
+        for (String phase : List.of(FAST_CLONE_SOURCE_PREPARING, FAST_CLONE_SOURCE_PREPARED)) {
+            for (VMInstanceDetailVO detail : vmInstanceDetailsDao.findDetails(VmDetailConstants.FAST_CLONE_SOURCE_PHASE, phase, false)) {
+                long vmId = detail.getResourceId();
+                VMInstanceDetailVO capture = vmInstanceDetailsDao.findDetail(vmId, FAST_CLONE_CAPTURE_JOB);
+                if (capture == null || !capture.getValue().matches("[0-9]+")
+                        || CollectionUtils.isNotEmpty(fastCloneWorkJobDao.listPendingWorkJobs(VirtualMachine.Type.Instance, vmId))) {
+                    continue;
+                }
+                AsyncJob origin = fastCloneJobManager.getAsyncJob(Long.parseLong(capture.getValue()));
+                if (origin != null && origin.getStatus() == JobInfo.Status.IN_PROGRESS) {
+                    continue;
+                }
+                Transaction.execute((TransactionCallback<Void>) status -> {
+                    if (_vmDao.lockRow(vmId, true) != null && phase.equals(getFastCloneSourcePhase(vmId))
+                            && vmInstanceDetailsDao.findDetail(vmId, FAST_CLONE_CAPTURE_JOB) != null) {
+                        VMInstanceDetailVO operation = vmInstanceDetailsDao.findDetail(vmId, FAST_CLONE_OPERATION_ID);
+                        if (operation != null && CollectionUtils.isEmpty(volumeDetailsDao.findDetails(FAST_CLONE_OPERATION_ID, operation.getValue(), false))) {
+                            clearFastCloneVmStatus(vmId);
+                        } else {
+                            setFastCloneSourcePhase(vmId, FAST_CLONE_SOURCE_FAILED);
+                        }
+                    }
+                    return null;
+                });
+                if (origin != null && FAST_CLONE_SOURCE_FAILED.equals(getFastCloneSourcePhase(vmId))) {
+                    markRunningCloneRecovery(origin.getUuid());
+                }
+            }
+        }
     }
 
     protected boolean checkOneRunningSharedMountPointFastCloneVolume() {
@@ -13977,6 +14158,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             Map<String, String> verificationOptions) throws Exception {
         VolumeInfo volumeInfo = volFactory.getVolume(volume.getId());
         VolumeObjectTO volumeTO = new VolumeObjectTO(volumeInfo);
+        if ("checkSourceOverlay".equals(operation) && verificationOptions.containsKey("plannedOverlay")) {
+            volumeTO.setPath(overlayPath);
+        }
         FlattenSharedMountPointCommand flattenCommand = new FlattenSharedMountPointCommand(volumeTO);
         Map<String, String> options = new HashMap<>();
         options.putAll(verificationOptions);
@@ -14047,8 +14231,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             reconcileUnpreparedFastCloneSource(vm, operationId, sources);
             return;
         }
+        boolean plannedCapture = vm.getState() == State.Running && vmInstanceDetailsDao.findDetail(vmId, FAST_CLONE_CAPTURE_JOB) != null;
         boolean pendingClones = hasPendingFastCloneVolumes(operationId);
-        Map<VolumeVO, String> committedSources = new HashMap<>();
+        Map<VolumeVO, String> verifiedPaths = new HashMap<>();
         for (VolumeVO volume : sources) {
             VolumeDetailVO role = volumeDetailsDao.findDetail(volume.getId(), FAST_CLONE_ROLE);
             VolumeDetailVO diskOperation = volumeDetailsDao.findDetail(volume.getId(), FAST_CLONE_OPERATION_ID);
@@ -14064,20 +14249,24 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                         && (pendingClones || !Objects.equals(volume.getPath(), backing.getValue())))) {
                 throw new CloudRuntimeException("Incomplete or inconsistent prepared clone metadata for source volume " + volume.getId());
             }
-            Answer answer = sendSharedMountPointFlattenCommand(volume, "checkSourceOverlay", backing.getValue(), overlay.getValue());
+            Answer answer = plannedCapture
+                    ? sendSharedMountPointFlattenCommand(volume, "checkSourceOverlay", backing.getValue(), overlay.getValue(), Map.of("plannedOverlay", "true"))
+                    : sendSharedMountPointFlattenCommand(volume, "checkSourceOverlay", backing.getValue(), overlay.getValue());
             // Require an explicit read-only verification result, including with older agents.
             if (answer == null || !answer.getResult()) {
                 throw new CloudRuntimeException("Prepared source verification failed for volume " + volume.getId() + ": "
                         + (answer == null ? "No agent answer" : answer.getDetails()));
             }
             if ("sourceCommitted".equals(answer.getDetails()) && !pendingClones) {
-                committedSources.put(volume, backing.getValue());
+                verifiedPaths.put(volume, backing.getValue());
             } else if (!"sourceVerified".equals(answer.getDetails())) {
                 throw new CloudRuntimeException("Unexpected prepared source verification result for volume " + volume.getId() + ": " + answer.getDetails());
+            } else if (plannedCapture) {
+                verifiedPaths.put(volume, overlay.getValue());
             }
         }
         // Reconcile lost pivot acknowledgements only after every source disk has been verified.
-        for (Map.Entry<VolumeVO, String> entry : committedSources.entrySet()) {
+        for (Map.Entry<VolumeVO, String> entry : verifiedPaths.entrySet()) {
             entry.getKey().setPath(entry.getValue());
             if (!_volsDao.update(entry.getKey().getId(), entry.getKey())) {
                 throw new CloudRuntimeException("Unable to reconcile committed source disk " + entry.getKey().getId());
@@ -14407,6 +14596,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             return;
         }
         setFastCloneSourcePhase(vmId, FAST_CLONE_SOURCE_COMMITTING);
+        VMInstanceDetailVO capture = vmInstanceDetailsDao.findDetail(vmId, FAST_CLONE_CAPTURE_JOB);
         try {
             List<Long> sourceIds = new ArrayList<>();
             for (VolumeDetailVO detail : volumeDetailsDao.findDetails(FAST_CLONE_OPERATION_ID, operationId, false)) {
@@ -14447,6 +14637,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     clearCompletedFastCloneCloneDetails(operationId);
                 }
             });
+            if (capture != null && capture.getValue().matches("[0-9]+") && storageOperations != null) {
+                AsyncJob origin = fastCloneJobManager.getAsyncJob(Long.parseLong(capture.getValue()));
+                if (origin != null && origin.getStatus() == JobInfo.Status.FAILED) {
+                    storageOperations.complete(origin.getUuid(), com.cloud.vm.VmStorageOperationVO.Phase.FAILED, "SOURCE_RETAINED");
+                }
+            }
         } catch (Exception e) {
             setFastCloneSourcePhase(vmId, FAST_CLONE_SOURCE_FAILED);
             logger.error("Source overlay finalization failed for VM [{}], operation [{}]. Power operations remain blocked; reconcile the disk state before retrying.", vmId, operationId, e);

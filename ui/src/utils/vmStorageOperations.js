@@ -24,6 +24,13 @@ export const terminalOperationPhase = phase => ['SUCCEEDED', 'FAILED', 'PARTIAL'
 
 export const storageOperationPhaseLabel = phase => 'label.vm.operation.phase.' + String(phase || '').toLowerCase()
 
+export function cloneTargetPhaseLabel (phase, translate) {
+  if (phase === 'CAPTURING_SOURCE' || phase === 'COPYING') {
+    return translate('label.clone.batch.phase.' + phase.toLowerCase())
+  }
+  return phase
+}
+
 export function storageOperationLabel (operation, translate) {
   const phase = translate(storageOperationPhaseLabel(operation.phase))
   return Number.isFinite(operation.progress) ? phase + ' · ' + operation.progress + '%' : phase
