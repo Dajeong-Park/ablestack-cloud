@@ -178,7 +178,11 @@
       :message="planError || migrationReason(migrationPlan.reason)">
       <template #description><a-button size="small" @click="refreshLivePlan">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
-    <a-alert v-else-if="sameHostStorage && migrationPlan?.supported" type="success" show-icon class="top-spaced"
+    <a-alert
+      v-else-if="sameHostStorage && migrationPlan?.supported"
+      type="success"
+      show-icon
+      class="top-spaced"
       :message="$t('message.vm.storage.migration.same.host.verified')" />
     <vm-operation-volumes
       v-if="isUserVm && selectedHost.id"
