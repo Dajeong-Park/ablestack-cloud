@@ -2831,7 +2831,8 @@ public class VolumeServiceImpl implements VolumeService {
             if (com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()) {
                 continue;
             }
-            if (sourceHost.getHypervisorType() != HypervisorType.KVM || destinationHost.getHypervisorType() != HypervisorType.KVM
+            if (sourceHost == null || destinationHost == null
+                    || sourceHost.getHypervisorType() != HypervisorType.KVM || destinationHost.getHypervisorType() != HypervisorType.KVM
                     || !com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(details,
                         storagePoolDao.findById(volume.getPoolId()), storagePoolDao.findById(placement.getValue().getId()),
                         volume.getFormat(), volume.getEncryptFormat())) {
