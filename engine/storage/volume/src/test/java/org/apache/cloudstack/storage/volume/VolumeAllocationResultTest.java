@@ -18,7 +18,7 @@ package org.apache.cloudstack.storage.volume;
 
 import java.time.Instant;
 import java.util.Map;
-import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
+import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import com.cloud.storage.Storage;
@@ -46,7 +46,10 @@ public class VolumeAllocationResultTest {
     private Map<String, String> intent;
     @Before public void setup() {
         object = new VolumeObject(); details = mock(VolumeDetailsDao.class); object.volumeDetailsDao = details;
-        object.dataStore = mock(DataStore.class); when(object.dataStore.getUuid()).thenReturn("pool");
+        PrimaryDataStore store = mock(PrimaryDataStore.class);
+        when(store.getUuid()).thenReturn("pool");
+        when(store.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        object.dataStore = store;
         volume = mock(VolumeVO.class); when(volume.getId()).thenReturn(1L); when(volume.getUuid()).thenReturn("volume"); when(volume.getSize()).thenReturn(67108864L);
         intent = VolumeAllocationPolicy.request("full", "raw", null); when(details.listDetailsKeyPairs(1L)).thenReturn(intent);
         result = new VolumeObjectTO(); result.setPath("volume"); result.setSize(67108864L); result.setFormat(Storage.ImageFormat.RAW);
@@ -88,6 +91,19 @@ public class VolumeAllocationResultTest {
     }
     @Test public void gfsFallocCannotReportSparseSuccess() { gfs("falloc", "raw", 0); reject(); }
     @Test public void gfsCannotSupplyRbdReceiptForSamePoolUuid() { gfs("full", "raw", 67108864); result.setAllocation(VolumeAllocationPolicy.evidence(intent, "RBD", "create", "rbd-thick-create", 67108864L, Instant.now(), "rbd-du-exact-image-used-size")); reject(); }
+    @Test public void localFileReceiptMatchesHostLocalBackend() {
+        gfs("metadata", "qcow2", 1048576);
+        when(((PrimaryDataStore) object.dataStore).getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        result.setAllocation(VolumeAllocationPolicy.evidence(intent, "LOCAL", "copy", "qemu-preallocation-metadata",
+                1048576L, Instant.now(), "stat-st-blocks-times-512"));
+        object.validateAllocationResult(result, volume);
+        verify(details).addDetail(1L, VolumeAllocationPolicy.BACKEND, "LOCAL", false);
+    }
+    @Test public void localPoolRejectsSharedFileReceipt() {
+        gfs("metadata", "qcow2", 1048576);
+        when(((PrimaryDataStore) object.dataStore).getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        reject();
+    }
     @Test public void gfsCannotReturnDifferentActualFormat() { gfs("full", "qcow2", 67108864); result.setFormat(Storage.ImageFormat.RAW); reject(); }
 
 }
