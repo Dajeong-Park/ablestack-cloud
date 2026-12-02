@@ -65,9 +65,9 @@ export default {
     columns () {
       return [
         { key: 'volume', title: this.$t('label.volumeid') },
-        { key: 'source', title: this.$t('label.current.storage') },
-        { key: 'destination', title: this.$t('label.selected.storage') },
-        { key: 'allocation', title: this.$t('label.allocation.requested') }
+        { key: 'source', width: 128, title: this.$t('label.current.storage') },
+        { key: 'destination', width: 148, title: this.$t('label.selected.storage') },
+        { key: 'allocation', width: 188, title: this.$t('label.allocation.requested') }
       ]
     }
   },
@@ -86,6 +86,6 @@ export default {
 </script>
 
 <style lang="less" scoped>
-.vm-operation-volumes { margin: 16px 0; }
+.vm-operation-volumes { margin: 16px 0; overflow-wrap: anywhere; }
 .volume-detail { color: var(--ui-text-secondary); font-size: 12px; }
 </style>

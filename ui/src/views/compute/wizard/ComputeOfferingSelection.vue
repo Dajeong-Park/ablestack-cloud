@@ -37,7 +37,8 @@
       :customRow="onClickRow"
       :loading="loading"
       size="middle"
-      :scroll="dialogLayout ? { x: 700 } : { y: 225 }"
+      :table-layout="dialogLayout ? 'fixed' : undefined"
+      :scroll="tableScroll"
     >
       <template #headerCell="{ column }">
         <template v-if="column.key === 'cpu'"><appstore-outlined /> {{ $t('label.cpu') }}</template>
@@ -228,7 +229,13 @@ export default {
         })
       }
 
-      return baseColumns
+      if (!this.dialogLayout) return baseColumns
+      const widths = { name: 220, cpu: 150, ram: 128, kvdo: 112, gpu: 150, hosttags: 132, storagetags: 132 }
+      return baseColumns.map(column => ({ ...column, width: widths[column.key] }))
+    },
+    tableScroll () {
+      if (!this.dialogLayout) return { y: 225 }
+      return { x: this.columns.reduce((width, column) => width + column.width, 32) }
     },
     tableSource () {
       return this.computeItems.map((item) => {
