@@ -20,7 +20,8 @@
     <a-table
       class="top-spaced"
       size="small"
-      style="max-height: 250px; overflow-y: auto"
+      :style="dialogLayout ? undefined : { maxHeight: '250px', overflowY: 'auto' }"
+      :scroll="dialogLayout ? { x: 650 } : undefined"
       :loading="volumesLoading"
       :columns="volumeColumns"
       :dataSource="volumes"
@@ -41,7 +42,12 @@
       </template>
     </a-table>
 
-    <a-modal
+    <component
+      :is="dialogLayout ? 'MoldDialog' : 'a-modal'"
+      :class="{ 'vm-action-form-dialog': dialogLayout }"
+      :size="dialogLayout ? 'lg' : undefined"
+      :form-actions="dialogLayout"
+      :focus-guard="dialogLayout"
       :visible="!(!selectedVolumeForStoragePoolSelection.id)"
       :title="$t('label.select.ps')"
       :closable="true"
@@ -53,26 +59,30 @@
       width="auto">
       <volume-storage-pool-select-form
         :resource="selectedVolumeForStoragePoolSelection"
+        :dialog-layout="dialogLayout"
         :clusterId="storagePoolsClusterId"
         :hostId="hostId"
         :autoAssignAllowed="storagePoolsClusterId != null"
         :isOpen="!(!selectedVolumeForStoragePoolSelection.id)"
         @close-action="closeVolumeStoragePoolSelector()"
         @select="handleVolumeStoragePoolSelection" />
-    </a-modal>
+    </component>
   </div>
 </template>
 
 <script>
 import { getAPI } from '@/api'
+import MoldDialog from '@/components/view/MoldDialog'
 import VolumeStoragePoolSelectForm from '@/components/view/VolumeStoragePoolSelectForm'
 
 export default {
   name: 'InstanceVolumesStoragePoolSelectListView',
   components: {
+    MoldDialog,
     VolumeStoragePoolSelectForm
   },
   props: {
+    dialogLayout: Boolean,
     resource: {
       type: Object,
       required: true

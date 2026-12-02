@@ -17,6 +17,7 @@
 
 <template>
   <a-form
+    class="vm-action-form reinstall-form"
     v-ctrl-enter="handleSubmit"
     @finish="handleSubmit"
     layout="vertical">
@@ -71,6 +72,7 @@
         :preFillContent="dataPreFill"
         :isIsoSelected="false"
         :isRootDiskOffering="true"
+        dialog-layout
         @on-selected-disk-size="onSelectDiskSize"
         @handle-search-filter="($event) => fetchDiskOfferings($event)"
       />
@@ -116,22 +118,20 @@
         @change="val => { expungeDisk = val }"
       />
     </a-form-item>
-    <div
-      :span="24"
-      class="action-button"
-    >
+    <mold-dialog-actions>
       <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
       <a-button
         ref="submit"
         type="primary"
         @click="handleSubmit"
       >{{ $t('label.ok') }}</a-button>
-    </div>
+    </mold-dialog-actions>
   </a-form>
 </template>
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import DiskOfferingSelection from '@views/compute/wizard/DiskOfferingSelection'
 import DiskSizeSelection from '@views/compute/wizard/DiskSizeSelection'
 import OsBasedImageSelection from '@views/compute/wizard/OsBasedImageSelection'
@@ -142,6 +142,7 @@ import _ from 'lodash'
 export default {
   name: 'ReinstallVM',
   components: {
+    MoldDialogActions,
     DiskOfferingSelection,
     DiskSizeSelection,
     TemplateIsoSelection,
@@ -409,15 +410,19 @@ export default {
 }
 </script>
 
-<style
-  scoped
-  lang="scss"
->
-.ant-form {
-  width: 90vw;
+<style scoped lang="less">
+.reinstall-form {
+  > .ant-alert { margin-bottom: 16px; }
 
-  @media (min-width: 700px) {
-    width: 50vw;
+  :deep(.template-iso-selection > .search-input) {
+    position: static;
+    width: min(100%, 320px);
+    margin-bottom: 8px;
   }
+
+  :deep(.filter-group) { display: flex; flex-wrap: wrap; row-gap: 8px; }
+  :deep(.filter-group .ant-select), :deep(.filter-group .ant-input-search) { max-width: 100%; }
+  :deep(.ant-list .ant-spin-container) { max-height: none; overflow: visible; }
+  :deep(.ant-list-item-meta), :deep(.ant-list-item-meta-content) { min-width: 0; }
 }
 </style>

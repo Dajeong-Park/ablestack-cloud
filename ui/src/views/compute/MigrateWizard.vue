@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <div class="form" v-ctrl-enter="handleKeyboardSubmit">
+  <div class="form vm-action-form" v-ctrl-enter="handleKeyboardSubmit">
     <a-alert v-if="!sameHostStorage" :type="extraConfigExist ? 'warning': 'info'">
       <template #message>
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
@@ -45,7 +45,7 @@
       v-if="!sameHostStorage"
       class="top-spaced"
       size="small"
-      style="overflow-y: auto"
+      :scroll="isUserVm ? { x: 760 } : undefined"
       :loading="loading"
       :columns="columns"
       :dataSource="hosts"
@@ -142,6 +142,7 @@
         ref="storagePoolSelection"
         :autoAssignAllowed="false"
         :hostId="useLivePlan ? selectedHost.id : null"
+        :dialog-layout="isUserVm"
         :resource="resource"
         @select="handleStoragePoolChange" />
     </div>
@@ -152,6 +153,7 @@
       :resource="resource"
       :hostId="useLivePlan ? selectedHost.id : null"
       :clusterId="selectedHost.id ? selectedHost.clusterid : null"
+      :dialog-layout="isUserVm"
       @select="handleVolumeToPoolChange" />
     <vm-clone-placement
       v-if="showStoragePlacement && migrateMode === 3 && conversionAvailable"
@@ -189,17 +191,16 @@
       :volumes="volumes"
       :mappings="reviewMappings"
       :unresolved-target="requiresStorageMigration() ? 'label.auto.assign' : 'label.vm.storage.operation.keep'" />
-    <a-divider />
-
-    <div class="actions">
+    <mold-dialog-actions :busy="submitting">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
       <a-button type="primary" ref="submit" :loading="submitting" :disabled="!formSubmitAllowed" @click="submitForm">{{ $t('label.ok') }}</a-button>
-    </div>
+    </mold-dialog-actions>
   </div>
 </template>
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 import InstanceVolumesStoragePoolSelectListView from '@/components/view/InstanceVolumesStoragePoolSelectListView'
@@ -212,6 +213,7 @@ import { vmDisplayName } from '@/utils/vmIdentity'
 export default {
   name: 'VMMigrateWizard',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     StoragePoolSelectView,
     InstanceVolumesStoragePoolSelectListView,
@@ -694,18 +696,7 @@ export default {
     margin-top: 20px;
   }
 
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 20px;
-
-    button {
-      &:not(:last-child) {
-        margin-right: 10px;
-      }
-    }
-  }
   .table-tooltip-icon {
-    color: rgba(0,0,0,.45);
+    color: var(--ui-text-muted);
   }
 </style>

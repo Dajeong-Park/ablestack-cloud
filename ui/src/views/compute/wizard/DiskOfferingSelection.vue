@@ -20,7 +20,7 @@
     <a-alert v-if="error" type="error" show-icon :message="$t('message.disk.offering.lookup.failed')" :description="error" />
     <a-button v-if="error" :loading="loading" style="margin: 8px 0" @click="$emit('retry')">{{ $t('label.retry') }}</a-button>
     <a-input-search
-      style="width: 25vw;float: right;margin-bottom: 10px; z-index: 8"
+      :style="{ width: dialogLayout ? 'min(100%, 320px)' : '25vw', float: 'right', marginBottom: '10px' }"
       :placeholder="$t('label.search')"
       v-model:value="filter"
       @search="handleSearch" />
@@ -32,7 +32,7 @@
       :rowSelection="rowSelection"
       :customRow="onClickRow"
       size="middle"
-      :scroll="{ y: 225 }">
+      :scroll="dialogLayout ? { x: 480 } : { y: 225 }">
       <template #headerCell="{ column }">
         <template v-if="column.key === 'diskSize'"><hdd-outlined /> {{ $t('label.disksize') }}</template>
         <template v-if="column.key === 'iops'"><rocket-outlined /> {{ $t('label.minmaxiops') }}</template>
@@ -79,6 +79,7 @@ export default {
     rowCount: { type: Number, default: 0 },
     value: { type: String, default: '' },
     loading: Boolean,
+    dialogLayout: Boolean,
     error: { type: String, default: '' },
     // DeployVM provides a complete, scope-qualified collection. Other consumers
     // retain their server pagination contract and use the API's total count.

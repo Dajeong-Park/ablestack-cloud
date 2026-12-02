@@ -16,10 +16,11 @@
 // under the License.
 
 <template>
-  <div class="form" v-ctrl-enter="handleKeyboardSubmit">
+  <div class="form vm-action-form" v-ctrl-enter="handleKeyboardSubmit">
     <storage-pool-select-view
       ref="selectionView"
       :resource="resource"
+      :dialog-layout="dialogLayout"
       :clusterId="clusterId"
       :hostId="hostId"
       :suitabilityEnabled="suitabilityEnabled"
@@ -37,25 +38,28 @@
 
     <a-divider />
 
-    <div class="actions">
+    <component :is="dialogLayout ? 'MoldDialogActions' : 'div'" :class="{ actions: !dialogLayout }">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
       <a-button type="primary" ref="submit" :disabled="!selectedStoragePool" @click="submitForm">{{ $t('label.ok') }}</a-button>
-    </div>
+    </component>
 
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 
 export default {
   name: 'VolumeStoragePoolSelectionForm',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     StoragePoolSelectView
   },
   props: {
+    dialogLayout: Boolean,
     resource: {
       type: Object,
       required: true

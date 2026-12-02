@@ -18,13 +18,13 @@
 <template>
   <div>
     <a-alert v-if="autoscale" type="info" show-icon :message="$t('message.autoscale.fixed.offering.required')" style="margin-bottom: 12px" />
-    <div style="margin-bottom: 16px; display: flex; justify-content: right; align-items: center;">
+    <div :class="{ 'dialog-offering-toolbar': dialogLayout }" style="margin-bottom: 16px; display: flex; justify-content: flex-end; align-items: center;">
       <div v-if="showGpuFilter" style="display: flex; align-items: center; margin-right: 16px;">
         <span>{{ $t('label.show.only.gpu.enabled.offerings') }}</span>
         <a-switch style="margin-left: 8px;" v-model:checked="showGpu" @change="handleSearch(this.filter)" />
       </div>
       <a-input-search
-        style="width: 25vw; margin-right: 16px;"
+        :style="dialogLayout ? { width: 'min(100%, 320px)' } : { width: '25vw', marginRight: '16px' }"
         :placeholder="$t('label.search')"
         v-model:value="filter"
         @search="handleSearch" />
@@ -37,7 +37,7 @@
       :customRow="onClickRow"
       :loading="loading"
       size="middle"
-      :scroll="{ y: 225 }"
+      :scroll="dialogLayout ? { x: 700 } : { y: 225 }"
     >
       <template #headerCell="{ column }">
         <template v-if="column.key === 'cpu'"><appstore-outlined /> {{ $t('label.cpu') }}</template>
@@ -106,6 +106,7 @@ export default {
   props: {
     nameOnly: Boolean,
     hideInheritanceNote: Boolean,
+    dialogLayout: Boolean,
     computeItems: {
       type: Array,
       default: () => []

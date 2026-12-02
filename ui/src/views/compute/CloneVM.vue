@@ -28,17 +28,17 @@
       show-icon
       :message="$t('message.clone.extraconfig.disk.blocked')"
       style="margin-bottom: 16px" />
-    <section v-if="sourceVolumes.length" class="clone-source">
+    <section v-if="sourceVolumes.length" class="clone-source vm-action-form">
       <a-descriptions size="small" :column="1">
         <a-descriptions-item :label="$t('label.vm.storage.operation.source')">{{ vmDisplayName(resource) }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.clonetype')">{{ cloneMethod }}</a-descriptions-item>
       </a-descriptions>
       <vm-operation-volumes
-:volumes="sourceVolumes"
-:mappings="placementEnabled ? placement.mappings : []"
+        :volumes="sourceVolumes"
+        :mappings="placementEnabled ? placement.mappings : []"
         :unresolved-target="placementEnabled ? 'label.clone.placement.unselected' : 'label.vm.storage.operation.keep'" />
     </section>
-    <section v-if="batchRequest" class="clone-batch-result" :aria-label="$t('label.clone.batch.title')">
+    <section v-if="batchRequest" class="clone-batch-result vm-action-form" :aria-label="$t('label.clone.batch.title')">
       <a-alert :type="batchResult?.status === 'SUCCEEDED' ? 'success' : batchBusy ? 'info' : 'warning'" show-icon :message="$t('label.clone.batch.title')" style="margin-bottom: 12px">
         <template #description>
           <div>{{ batchRequest.params.name }} · {{ $t('label.deploy.vm.number') }}: {{ batchRequest.params.count }} · {{ batchResult?.status || 'UNKNOWN' }}</div>
@@ -74,18 +74,18 @@
         </template>
       </a-table>
       <p v-if="!batchBusy && !retryTargets.length && batchResult?.status !== 'SUCCEEDED'">{{ $t('message.clone.batch.inspect') }}</p>
-      <div class="batch-actions">
+      <mold-dialog-actions class="batch-actions">
         <a-button :loading="queryingBatch" @click="refreshBatch">{{ $t('label.refresh') }}</a-button>
         <a-button v-if="batchUnconfirmed" :loading="loading" :disabled="queryingBatch" @click="submitBatch">{{ $t('label.clone.batch.resend') }}</a-button>
         <a-button v-if="retryTargets.length" type="primary" :disabled="batchBusy || loading || queryingBatch" @click="retryBatch">{{ $t('label.clone.batch.retry') }} ({{ retryTargets.map(t => t.index).join(', ') }})</a-button>
         <a-button v-if="batchResult?.cleanupavailable" :disabled="batchBusy || loading || queryingBatch" @click="cleanupBatch">{{ $t('label.clone.batch.cleanup.retry') }}</a-button>
         <a-button :disabled="batchBusy || batchUnconfirmed || loading || queryingBatch" @click="newBatch">{{ $t('label.clone.batch.new') }}</a-button>
         <a-button @click="closeAction">{{ $t('label.close') }}</a-button>
-      </div>
+      </mold-dialog-actions>
     </section>
     <a-form
       v-else
-      class="form-layout"
+      class="form-layout vm-action-form"
       :class="{ 'with-placement': placementEnabled }"
       layout="vertical"
       :ref="formRef"
@@ -136,22 +136,23 @@
         show-icon
         :message="$t('message.clone.running.stop')" />
       <vm-clone-placement
-v-if="placementEnabled"
-:resource="resource"
+        v-if="placementEnabled"
+        :resource="resource"
         :volumes="sourceVolumes"
-:count="Number(form.count || 0)"
-@change="updatePlacement" />
+        :count="Number(form.count || 0)"
+        @change="updatePlacement" />
 
-      <div :span="24" class="action-button">
+      <mold-dialog-actions>
         <a-button :loading="loading" @click="closeAction">{{ $t('label.cancel') }}</a-button>
         <a-button :loading="loading" :disabled="cloneBlocked" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-      </div>
+      </mold-dialog-actions>
     </a-form>
   </a-spin>
 </template>
 <script>
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { batchStorageKey, newCloneRequest, cloneAttemptParams, retryableTargets, cloneBatchBusy, retryCloneRequest, readCloneRequest } from '@/utils/cloneBatch'
 import { hasExtraConfigDisk } from '@/utils/vmClone'
 import { vmDisplayName } from '@/utils/vmIdentity'
@@ -164,6 +165,7 @@ import VmClonePlacement from './VmClonePlacement.vue'
 export default {
   name: 'CloneVM',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     VmOperationVolumes,
     VmClonePlacement
@@ -430,7 +432,7 @@ export default {
   .clone-batch-result { width: 82vw; max-width: 1100px; }
   .clone-source { width: 80vw; max-width: 760px; }
   .batch-uuid { overflow-wrap: anywhere; font-size: 12px; margin-top: 4px; }
-  .batch-error { color: #c9190b; overflow-wrap: anywhere; }
+  .batch-error { color: var(--ui-error-text); overflow-wrap: anywhere; }
   .batch-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   .form-layout {
     width: 80vw;
