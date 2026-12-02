@@ -2034,9 +2034,11 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                     updateClvmLockHostAfterMigration(volume, destPool, "vm-migrated");
                 }
             }
-        } catch (InterruptedException |  ExecutionException e) {
-            logger.error("Failed to migrate VM [{}] along with its volumes due to [{}].", vm, e.getMessage());
-            logger.debug("Exception: ", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CloudRuntimeException("Interrupted while waiting for VM storage migration", e);
+        } catch (ExecutionException e) {
+            throw new CloudRuntimeException("Unable to obtain VM storage migration result", e);
         }
     }
 

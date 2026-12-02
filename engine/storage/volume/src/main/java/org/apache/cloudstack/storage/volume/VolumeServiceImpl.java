@@ -35,7 +35,9 @@ import javax.inject.Inject;
 
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import org.apache.cloudstack.annotation.AnnotationService;
 import org.apache.cloudstack.annotation.dao.AnnotationDao;
 import org.apache.cloudstack.api.command.user.volume.CheckAndRepairVolumeCmd;
@@ -180,6 +182,8 @@ public class VolumeServiceImpl implements VolumeService {
     VolumeDao volDao;
     @Inject
     VMInstanceDao vmDao;
+    @Inject
+    VMInstanceDetailsDao vmInstanceDetailsDao;
     @Inject
     PrimaryDataStoreProviderManager dataStoreMgr;
     @Inject
@@ -2692,6 +2696,10 @@ public class VolumeServiceImpl implements VolumeService {
                 res.setResult(result.getResult());
                 for (Map.Entry<VolumeInfo, DataStore> entry : volumeToPool.entrySet()) {
                     VolumeInfo volume = entry.getKey();
+                    Long vmId = volume.getInstanceId();
+                    if (vmId != null && vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null) {
+                        continue;
+                    }
                     volume.processEvent(Event.OperationFailed);
                 }
                 future.complete(res);

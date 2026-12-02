@@ -9009,6 +9009,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new InvalidParameterValueException("A KVM user VM and destination host are required");
         }
         LiveVmStorageMigrationPlanResponse response = new LiveVmStorageMigrationPlanResponse(vm.getUuid(), host.getUuid());
+        if (vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null) {
+            response.setResult(false, "LIVE_MIGRATION_RECOVERY_REQUIRED");
+            return response;
+        }
         if (vm.getState() != State.Running || vm.getHostId() == null || vm.getHostId() == hostId ||
                 !isAvailableCloneHost(host, vm.getDataCenterId())) {
             response.setResult(false, "LIVE_MIGRATION_HOST_UNAVAILABLE");
@@ -9112,13 +9116,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private boolean matchesLiveFileDisk(ReconcileMigrateAnswer runtime, StoragePool source, VolumeVO volume) {
-        if (runtime == null || runtime.getVmState() != State.Running || runtime.getRuntimeDisks() == null ||
-                volume.getFormat() == null || StringUtils.isAnyBlank(source.getPath(), volume.getPath())) {
+        if (runtime == null || volume.getFormat() == null || StringUtils.isAnyBlank(source.getPath(), volume.getPath())) {
             return false;
         }
         String sourcePath = java.nio.file.Path.of(source.getPath()).resolve(volume.getPath()).normalize().toString();
-        return runtime.getRuntimeDisks().stream().anyMatch(disk -> sourcePath.equals(disk.getSource())
-                && volume.getFormat().name().equalsIgnoreCase(disk.getFormat()) && volume.getSize() == disk.getCapacity());
+        return runtime.findLiveDisk(sourcePath, volume.getFormat().name(), volume.getSize()).isPresent();
     }
 
     @Override
@@ -13402,6 +13404,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected void checkFastCloneOperationAllowed(long vmId, String operation) {
+        if (vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_RECOVERY_REQUIRED: confirm migration placement on both hosts");
+        }
         checkVbmcOperationAllowed(vmId);
         VMInstanceDetailVO sourcePhase = vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.FAST_CLONE_SOURCE_PHASE);
         if (sourcePhase != null) {
@@ -14594,7 +14599,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (source != null && source.getHypervisorType() == HypervisorType.KVM) {
             parameters.putAll(PciTopologyDetails.sourceProfile(parameters));
         }
-        parameters.keySet().removeIf(key -> key.startsWith("clone.fast."));
+        parameters.keySet().removeIf(key -> key.startsWith("clone.fast.") || key.equals(VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL));
         return parameters;
     }
 

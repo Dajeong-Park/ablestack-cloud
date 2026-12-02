@@ -28,6 +28,8 @@ import static org.mockito.MockitoAnnotations.initMocks;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.apache.cloudstack.command.ReconcileMigrateAnswer;
+import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataObject;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore;
@@ -57,6 +59,7 @@ import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.vm.VirtualMachine;
 import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -97,6 +100,25 @@ public class StorageSystemDataMotionStrategyTest {
         dataObjectDestination = mock(VolumeObject.class);
 
         initMocks(strategy);
+    }
+
+    @Test
+    public void verifiesMovedAndRetainedDiskIdentityBeforeAcceptingDestination() {
+        RuntimeDisk sourceLocal = new RuntimeDisk("sda", "/source/image", "qcow2", 1024L);
+        RuntimeDisk targetLocal = new RuntimeDisk("sda", "/target/image", "qcow2", 1024L);
+        RuntimeDisk shared = new RuntimeDisk("sdb", "/dev/rbd/pool/shared", "raw", 2048L);
+        Map<String, RuntimeDisk> original = Map.of("image", sourceLocal, shared.getSource(), shared);
+        MigrateCommand.MigrateDiskInfo move = new MigrateCommand.MigrateDiskInfo("image",
+                MigrateCommand.MigrateDiskInfo.DiskType.FILE, MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
+                MigrateCommand.MigrateDiskInfo.Source.FILE, targetLocal.getSource());
+        ReconcileMigrateAnswer runtime = new ReconcileMigrateAnswer("i-2-3-VM", VirtualMachine.State.Running);
+        runtime.setRuntimeDisks(List.of(targetLocal, shared));
+        assertTrue(strategy.matchesMigrationDisks(runtime, original, Map.of("image", move)));
+
+        runtime.setRuntimeDisks(List.of(new RuntimeDisk("sdc", targetLocal.getSource(), "qcow2", 1024L), shared));
+        assertFalse(strategy.matchesMigrationDisks(runtime, original, Map.of("image", move)));
+        runtime.setRuntimeDisks(List.of(targetLocal, new RuntimeDisk("sdb", "/different/shared", "raw", 2048L)));
+        assertFalse(strategy.matchesMigrationDisks(runtime, original, Map.of("image", move)));
     }
 
     @Test

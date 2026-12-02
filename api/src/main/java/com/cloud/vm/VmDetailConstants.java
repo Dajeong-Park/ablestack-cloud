@@ -42,6 +42,7 @@ public interface VmDetailConstants {
     String KVM_VNC_ADDRESS = "kvm.vnc.address";
     String TPM_VERSION = "tpmversion";
     String KVM_VNC_PASSWORD = "kvm.vnc.password";
+    String LIVE_STORAGE_MIGRATION_JOURNAL = "migration.live.storage.pending";
     String FAST_CLONE_SOURCE_PHASE = "clone.fast.source.phase";
     String FAST_CLONE_SOURCE_PHASE_READY = "ready";
     String FAST_CLONE_CLONE_PHASE = "clone.fast.clone.phase";

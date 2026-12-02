@@ -21,6 +21,7 @@ package org.apache.cloudstack.storage.motion;
 import static org.apache.cloudstack.vm.UnmanagedVMsManager.KVM_VM_IMPORT_DEFAULT_TEMPLATE_NAME;
 import static org.apache.cloudstack.vm.UnmanagedVMsManager.VM_IMPORT_DEFAULT_TEMPLATE_NAME;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -41,6 +42,9 @@ import javax.inject.Inject;
 import com.cloud.resource.ResourceManager;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.backup.InternalBackupService;
+import org.apache.cloudstack.command.ReconcileMigrateAnswer;
+import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
+import org.apache.cloudstack.command.ReconcileMigrateCommand;
 import org.apache.cloudstack.storage.clvm.command.ClvmLockTransferCommand;
 import org.apache.cloudstack.engine.subsystem.api.storage.ChapInfo;
 import org.apache.cloudstack.engine.subsystem.api.storage.ClusterScope;
@@ -152,7 +156,9 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.google.common.base.Preconditions;
 
 public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
@@ -196,6 +202,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     private VolumeDataFactory _volumeDataFactory;
     @Inject
     private VolumeDetailsDao volumeDetailsDao;
+
+    @Inject
+    private VMInstanceDetailsDao vmInstanceDetailsDao;
     @Inject
     private VolumeService _volumeService;
     @Inject
@@ -2027,6 +2036,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     public void copyAsync(Map<VolumeInfo, DataStore> volumeDataStoreMap, VirtualMachineTO vmTO, Host srcHost, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback) {
         String errMsg = null;
         boolean success = false;
+        boolean destinationMayBeRunning = false;
         Map<VolumeInfo, VolumeInfo> srcVolumeInfoToDestVolumeInfo = new HashMap<>();
         List<VolumeInfo> samePoolClvmVolumes = new ArrayList<>();
 
@@ -2039,6 +2049,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
             VMInstanceVO vmInstance = _vmDao.findById(vmTO.getId());
             vmTO.setState(vmInstance.getState());
+            Map<String, RuntimeDisk> sourceDisks = verifySourceDisksForFileMigration(volumeDataStoreMap, vmInstance, srcHost);
             List<MigrateDiskInfo> migrateDiskInfoList = new ArrayList<MigrateDiskInfo>();
 
             Map<String, MigrateCommand.MigrateDiskInfo> migrateStorage = new HashMap<>();
@@ -2199,11 +2210,20 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             migrateCommand.setAutoConvergence(kvmAutoConvergence);
 
             MigrateAnswer migrateAnswer = null;
+            if (!sourceDisks.isEmpty()) {
+                if (!sourceDisks.keySet().containsAll(migrateStorage.keySet()) || migrateStorage.size() != volumeDataStoreMap.size()) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED");
+                }
+                vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL,
+                        srcHost.getId() + ":" + destHost.getId(), false);
+                migrateCommand.deferSourceStorageCleanup();
+                destinationMayBeRunning = true;
+            }
             try {
                 migrateAnswer = (MigrateAnswer)agentManager.send(srcHost.getId(), migrateCommand);
                 success = migrateAnswer != null && migrateAnswer.getResult();
             } catch (OperationTimedoutException ex) {
-                if (HypervisorType.KVM.equals(vm.getHypervisorType())) {
+                if (sourceDisks.isEmpty() && HypervisorType.KVM.equals(vm.getHypervisorType())) {
                     final Answer answer = agentManager.send(destHost.getId(), new CheckVirtualMachineCommand(vm.getInstanceName()));
                     if (answer != null && answer.getResult() && answer instanceof CheckVirtualMachineAnswer) {
                         final CheckVirtualMachineAnswer vmAnswer = (CheckVirtualMachineAnswer)answer;
@@ -2213,12 +2233,34 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                         }
                     }
                 }
-                if (!success) {
+                if (!success && sourceDisks.isEmpty()) {
                     throw ex;
+                }
+            } catch (AgentUnavailableException ex) {
+                if (sourceDisks.isEmpty()) {
+                    throw ex;
+                }
+            }
+            if (!sourceDisks.isEmpty()) {
+                ReconcileMigrateAnswer destination = inspectMigrationRuntime(vm, destHost);
+                ReconcileMigrateAnswer source = inspectMigrationRuntime(vm, srcHost);
+                success = source != null && source.confirmsInactiveDomain() &&
+                        matchesMigrationDisks(destination, sourceDisks, migrateStorage);
+                if (!success) {
+                    boolean rejected = migrateAnswer != null && !migrateAnswer.getResult();
+                    boolean restored = rejected && destination != null && destination.confirmsInactiveDomain()
+                            && matchesMigrationDisks(source, sourceDisks, Collections.emptyMap());
+                    if (!restored) {
+                        throw new CloudRuntimeException("LIVE_MIGRATION_RECOVERY_REQUIRED: both hosts and all moved disks must be verified before cleanup");
+                    }
+                    destinationMayBeRunning = false;
                 }
             }
 
             handlePostMigration(success, srcVolumeInfoToDestVolumeInfo, vmTO, srcHost, destHost);
+            if (!sourceDisks.isEmpty() && !success) {
+                vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+            }
 
             if (!success) {
                 if (migrateAnswer == null) {
@@ -2231,7 +2273,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     throw new CloudRuntimeException(errMsg);
                 }
             }
-        } catch (AgentUnavailableException | OperationTimedoutException | CloudRuntimeException ex) {
+        } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException ex) {
             String volumesAndStorages = volumeDataStoreMap.entrySet().stream().map(entry -> formatEntryOfVolumesAndStoragesAsJsonToDisplayOnLog(entry)).collect(Collectors.joining(","));
 
             errMsg = String.format("Copy volume(s) to storage(s) [%s] and VM to host [%s] failed in StorageSystemDataMotionStrategy.copyAsync. Error message: [%s].", volumesAndStorages, formatMigrationElementsAsJsonToDisplayOnLog("vm", vmTO.getId(), srcHost.getId(), destHost.getId()), ex.getMessage());
@@ -2239,7 +2281,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
             throw new CloudRuntimeException(errMsg);
         } finally {
-            if (!success && !srcVolumeInfoToDestVolumeInfo.isEmpty()) {
+            if (!success && !destinationMayBeRunning && !srcVolumeInfoToDestVolumeInfo.isEmpty()) {
                 for (VolumeInfo destVolumeInfo : srcVolumeInfoToDestVolumeInfo.values()) {
                     logger.info(String.format("Expunging dest volume [id: %s, state: %s] as part of failed VM migration with volumes command for VM [%s].", destVolumeInfo.getId(), destVolumeInfo.getState(), vmTO.getId()));
                     destVolumeInfo.processEvent(Event.OperationFailed);
@@ -2256,6 +2298,62 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
             callback.complete(result);
         }
+    }
+
+    private Map<String, RuntimeDisk> verifySourceDisksForFileMigration(Map<VolumeInfo, DataStore> placements,
+            VMInstanceVO vm, Host sourceHost) {
+        if (placements.isEmpty() || placements.entrySet().stream().anyMatch(entry ->
+                !isFileMigrationPool(entry.getKey().getPoolId()) || !isFileMigrationPool(entry.getValue().getId())
+                        || StringUtils.isNotBlank(entry.getKey().getEncryptFormat()))) {
+            return Collections.emptyMap();
+        }
+        ReconcileMigrateAnswer runtime = inspectMigrationRuntime(vm, sourceHost);
+        if (runtime == null) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED");
+        }
+        Map<String, RuntimeDisk> sourceDisks = new HashMap<>();
+        for (VolumeInfo volume : placements.keySet()) {
+            StoragePoolVO sourcePool = _storagePoolDao.findById(volume.getPoolId());
+            if (volume.getFormat() == null || volume.getSize() == null || StringUtils.isAnyBlank(sourcePool.getPath(), volume.getPath())) {
+                throw new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED: " + volume.getUuid());
+            }
+            String path = Path.of(sourcePool.getPath()).resolve(volume.getPath()).normalize().toString();
+            RuntimeDisk disk = runtime.findLiveDisk(path, volume.getFormat().name(), volume.getSize())
+                    .orElseThrow(() -> new CloudRuntimeException("LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED: " + volume.getUuid()));
+            sourceDisks.put(volume.getPath(), disk);
+        }
+        for (RuntimeDisk disk : runtime.getRuntimeDisks()) {
+            if (!sourceDisks.containsValue(disk)) {
+                sourceDisks.put(disk.getSource(), disk);
+            }
+        }
+        return sourceDisks;
+    }
+
+    private boolean isFileMigrationPool(long poolId) {
+        StoragePoolVO pool = _storagePoolDao.findById(poolId);
+        return pool != null && !pool.isManaged()
+                && (pool.getPoolType() == StoragePoolType.Filesystem || pool.getPoolType() == StoragePoolType.SharedMountPoint);
+    }
+
+    private ReconcileMigrateAnswer inspectMigrationRuntime(VMInstanceVO vm, Host host) {
+        Answer answer = agentManager.easySend(host.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
+        return answer instanceof ReconcileMigrateAnswer ? (ReconcileMigrateAnswer) answer : null;
+    }
+
+    protected boolean matchesMigrationDisks(ReconcileMigrateAnswer runtime, Map<String, RuntimeDisk> source,
+            Map<String, MigrateDiskInfo> placement) {
+        if (runtime == null || runtime.getRuntimeDisks() == null || runtime.getRuntimeDisks().size() != source.size()) {
+            return false;
+        }
+        return source.entrySet().stream().allMatch(entry -> {
+            RuntimeDisk sourceDisk = entry.getValue();
+            MigrateDiskInfo target = placement.get(entry.getKey());
+            String path = target == null ? sourceDisk.getSource() : target.getSourceText();
+            String format = target == null ? sourceDisk.getFormat() : target.getDriverType().toString();
+            return runtime.findLiveDisk(path, format, sourceDisk.getCapacity())
+                    .map(disk -> sourceDisk.getDevice().equals(disk.getDevice())).orElse(false);
+        });
     }
 
     private void prepareDisksForMigrationForClvm(VirtualMachineTO vmTO, Map<VolumeInfo, DataStore> volumeDataStoreMap, Host srcHost) {

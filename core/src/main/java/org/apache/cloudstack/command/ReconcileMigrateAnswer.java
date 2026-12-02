@@ -22,6 +22,7 @@ package org.apache.cloudstack.command;
 import com.cloud.vm.VirtualMachine;
 
 import java.util.List;
+import java.util.Optional;
 
 public class ReconcileMigrateAnswer extends ReconcileAnswer {
 
@@ -75,6 +76,18 @@ public class ReconcileMigrateAnswer extends ReconcileAnswer {
 
     public void setRuntimeDisks(List<RuntimeDisk> runtimeDisks) {
         this.runtimeDisks = runtimeDisks;
+    }
+
+    public Optional<RuntimeDisk> findLiveDisk(String source, String format, long capacity) {
+        if (vmState != VirtualMachine.State.Running || runtimeDisks == null) {
+            return Optional.empty();
+        }
+        return runtimeDisks.stream().filter(disk -> source.equals(disk.getSource())
+                && format.equalsIgnoreCase(disk.getFormat()) && capacity == disk.getCapacity()).findFirst();
+    }
+
+    public boolean confirmsInactiveDomain() {
+        return vmState == VirtualMachine.State.Stopped && runtimeDisks != null && runtimeDisks.isEmpty();
     }
 
     public static class RuntimeDisk {

@@ -346,7 +346,9 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     LibvirtComputingResource.modifyClvmVolumesStateForMigration(disks, to, LibvirtComputingResource.ClvmVolumeState.DEACTIVATE);
                 }
 
-                deleteOrDisconnectDisksOnSourcePool(libvirtComputingResource, migrateDiskInfoList, disks);
+                if (!command.isSourceStorageCleanupDeferred()) {
+                    deleteOrDisconnectDisksOnSourcePool(libvirtComputingResource, migrateDiskInfoList, disks);
+                }
                 libvirtComputingResource.cleanOldSecretsByDiskDef(conn, disks);
             }
 
@@ -382,7 +384,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     }
                 }
                 if (dm != null) {
-                    if (dm.isPersistent() == 1) {
+                    if (dm.isPersistent() == 1 && !(result != null && command.isSourceStorageCleanupDeferred())) {
                         dm.undefine();
                     }
                     dm.free();

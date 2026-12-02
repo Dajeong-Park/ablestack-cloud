@@ -44,6 +44,7 @@ public class MigrateCommand extends Command {
 
     private int newVmCpuShares;
     private boolean clvmCrossPoolMigration;
+    private boolean deferSourceStorageCleanup;
     private Map<String, String> gpuAddressMapping;
 
     Map<String, Boolean> vlanToPersistenceMap = new HashMap<>();
@@ -166,6 +167,14 @@ public class MigrateCommand extends Command {
 
     public void setClvmCrossPoolMigration(boolean clvmCrossPoolMigration) {
         this.clvmCrossPoolMigration = clvmCrossPoolMigration;
+    }
+
+    public boolean isSourceStorageCleanupDeferred() {
+        return deferSourceStorageCleanup;
+    }
+
+    public void deferSourceStorageCleanup() {
+        this.deferSourceStorageCleanup = true;
     }
 
     public static class MigrateDiskInfo {
