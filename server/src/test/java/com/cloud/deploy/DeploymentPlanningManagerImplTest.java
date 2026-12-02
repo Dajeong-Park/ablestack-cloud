@@ -245,6 +245,7 @@ public class DeploymentPlanningManagerImplTest {
     @Before
     public void testSetUp() {
         closeable = MockitoAnnotations.openMocks(this);
+        Mockito.when(storageSelectionService.requiredPool(Mockito.any(), Mockito.any())).thenReturn(null);
 
         ComponentContext.initComponentsLifeCycle();
 
@@ -836,9 +837,6 @@ public class DeploymentPlanningManagerImplTest {
 
     }
 
-    @Inject
-    private com.cloud.storage.VmStorageSelectionService firstDeploymentStorage;
-
     @Test
     public void readyRootOnRequiredFirstDeploymentPoolDoesNotNeedAnotherAllocation() {
         VolumeVO root = new VolumeVO("ready-clone-root", dataCenterId, podId, 1L, 1L, instanceId, "folder", "ready-root",
@@ -854,7 +852,7 @@ public class DeploymentPlanningManagerImplTest {
         Mockito.when(vmProfile.getId()).thenReturn(instanceId);
         Mockito.when(volDao.findUsableVolumesForInstance(instanceId)).thenReturn(List.of(root));
         Mockito.when(volDao.findByInstanceAndType(instanceId, Volume.Type.ROOT)).thenReturn(List.of(root));
-        Mockito.when(firstDeploymentStorage.requiredPool(Mockito.same(root), Mockito.any())).thenReturn(11L);
+        Mockito.when(storageSelectionService.requiredPool(Mockito.same(root), Mockito.any())).thenReturn(11L);
         DataCenterDeployment plan = new DataCenterDeployment(dataCenterId, podId, clusterId, null, null, null);
 
         var result = _dpm.findSuitablePoolsForVolumes(vmProfile, plan, new ExcludeList(), 10);
