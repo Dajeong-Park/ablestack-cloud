@@ -35,6 +35,7 @@
         </template>
       </a-alert>
       <DiskOfferingForm
+        organized
         ref="formRef"
         :initialValues="form"
         :apiParams="apiParams"
@@ -136,7 +137,7 @@ export default {
         this.form.disksizestrictness = r.disksizestrictness
       }
       if (r.encrypt !== undefined) {
-        this.form.encryptdisk = r.encrypt
+        this.form.encryptdisk = isTrueValue(r.encrypt)
       }
       if (r.kvdoenable !== undefined) {
         this.form.kvdoenable = isTrueValue(r.kvdoenable)

@@ -11028,6 +11028,8 @@
   "label.offering.disk.size": "Disk size (GiB)",
   "label.offering.memory.size": "Memory (MiB)",
   "label.offering.storage.shared": "Shared storage",
+  "label.offering.storage.local": "Host-local storage",
+  "message.offering.allocation.local.policy": "For host-local storage, select RAW with off or QCOW2 with metadata.",
   "message.offering.tags.placeholder": "For example: gfs2, ssd",
   "message.offering.root.size.default": "Template default",
   "message.offering.encryption.unsupported": "Encrypted volume deployment is not currently supported with Europa policies.",

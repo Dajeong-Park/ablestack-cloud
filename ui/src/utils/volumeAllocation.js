@@ -22,8 +22,9 @@ export function newOfferingAllocation (apiParams = {}) {
     ? { allocationmode: 'explicit', allocationformat: 'raw', allocationpolicy: 'off' }
     : { allocationmode: 'legacy', provisioningtype: 'thin' }
 }
-export function offeringAllocationPolicies (format) {
-  return format === 'raw' ? ['off', 'falloc', 'full'] : format === 'qcow2' ? ['metadata', 'falloc', 'full'] : []
+export function offeringAllocationPolicies (format, local = false) {
+  const policies = format === 'raw' ? ['off'] : format === 'qcow2' ? ['metadata'] : []
+  return local || !policies.length ? policies : [...policies, 'falloc', 'full']
 }
 export function allocationIntent (resource) {
   const a = resource?.allocation
@@ -43,18 +44,28 @@ export function allocationParams (values, linked = false) {
   }
   return { provisioningtype: values.provisioningtype || 'thin' }
 }
+export function diskOfferingStorageLabel (type) {
+  if (type === 'local') return 'label.offering.storage.local'
+  if (type === 'shared') return 'label.offering.storage.shared'
+  return 'label.unknown'
+}
+
 export function allocationLabel (resource, t) {
   const i = allocationIntent(resource)
   return i ? t('label.allocation.policy.' + i.policy) + ' · ' + i.format.toUpperCase()
     : t('label.allocation.legacy') + ': ' + (resource?.provisioningtype || t('label.allocation.unknown'))
 }
-export function allocationDetailFields (resource, t, bytes, { volume = false, inheritance = false } = {}) {
+export function allocationDetailFields (resource, t, bytes, { volume = false, inheritance = false, definitionOnly = false } = {}) {
+  const requested = { label: 'label.allocation.requested', value: allocationLabel(resource, t) }
+  if (definitionOnly) {
+    return { 'allocation.requested': { ...requested, help: t('message.allocation.offering.conditions') } }
+  }
   const a = resource?.allocation || {}
   const verified = a.evidence === 'verified'
   const unknown = t('label.allocation.unknown')
   const policy = value => value && value !== 'unknown' ? t('label.allocation.policy.' + value) : unknown
   const fields = [
-    ['requested', allocationLabel(resource, t), !volume ? t('message.allocation.offering.conditions') + (inheritance ? ' ' + t('message.allocation.inheritance') : '') : undefined],
+    ['requested', requested.value, !volume ? t('message.allocation.offering.conditions') + (inheritance ? ' ' + t('message.allocation.inheritance') : '') : undefined],
     ['fixed', verified ? policy(a.fixedpolicy) : unknown],
     ['applied', verified ? policy(a.effectivepolicy) : unknown],
     ['method', verified ? a.appliedmethod : unknown],

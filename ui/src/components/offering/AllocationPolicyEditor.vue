@@ -36,7 +36,7 @@
             <a-select-option value="raw">RAW</a-select-option>
             <a-select-option value="qcow2">QCOW2</a-select-option>
           </a-select>
-          <p class="allocation-note">{{ form.allocationformat === 'qcow2' ? $t('label.offering.allocation.gfs2.only') : 'GFS2 · RBD' }}</p>
+          <p class="allocation-note">{{ localDefinition ? $t('label.offering.storage.local') : form.allocationformat === 'qcow2' ? $t('label.offering.allocation.gfs2.only') : 'GFS2 · RBD' }}</p>
         </a-form-item>
         <a-form-item :label="$t('label.offering.allocation.policy')" name="allocationpolicy">
           <a-select :value="form.allocationpolicy" @change="change({ allocationpolicy: $event })" :aria-label="$t('label.offering.allocation.policy')">
@@ -44,6 +44,8 @@
           </a-select>
         </a-form-item>
       </div>
+      <p v-if="localDefinition && !policies.includes(form.allocationpolicy)" class="allocation-error" role="alert">{{ $t('message.offering.allocation.local.policy') }}</p>
+      <p v-if="allowLocal && form.encryptdisk" class="allocation-error" role="alert">{{ $t('message.offering.encryption.unsupported') }}</p>
       <p v-if="form.allocationpolicy" class="allocation-note">{{ $t('message.allocation.cost.' + form.allocationpolicy) }}</p>
       <details class="allocation-support">
         <summary>{{ $t('label.offering.allocation.support') }}</summary>
@@ -54,6 +56,12 @@
           <dd>metadata · falloc · full</dd>
           <dt>RBD · RAW</dt>
           <dd>off · full</dd>
+          <template v-if="allowLocal">
+            <dt>{{ $t('label.offering.storage.local') }} · RAW</dt>
+            <dd>off</dd>
+            <dt>{{ $t('label.offering.storage.local') }} · QCOW2</dt>
+            <dd>metadata</dd>
+          </template>
         </dl>
         <p class="allocation-note">{{ $t('message.offering.allocation.rbd') }}</p>
       </details>
@@ -65,10 +73,15 @@
 import { offeringAllocationPolicies } from '@/utils/volumeAllocation'
 export default {
   name: 'AllocationPolicyEditor',
-  props: { form: { type: Object, required: true }, apiParams: { type: Object, default: () => ({}) } },
+  props: {
+    form: { type: Object, required: true },
+    apiParams: { type: Object, default: () => ({}) },
+    allowLocal: { type: Boolean, default: false }
+  },
   emits: ['change'],
   computed: {
-    policies () { return offeringAllocationPolicies(this.form.allocationformat) },
+    localDefinition () { return this.allowLocal && this.form.storagetype === 'local' },
+    policies () { return offeringAllocationPolicies(this.form.allocationformat, this.localDefinition) },
     canDefine () { return !!(this.apiParams.allocationpolicy && this.apiParams.allocationformat) || !!this.form.allocationoriginal }
   },
   methods: {
@@ -77,17 +90,21 @@ export default {
       if (mode === 'explicit') {
         if (!this.canDefine) return
         const format = ['raw', 'qcow2'].includes(this.form.allocationformat) ? this.form.allocationformat : 'raw'
-        const policies = offeringAllocationPolicies(format)
-        this.change({ allocationmode: mode, allocationformat: format, allocationpolicy: policies.includes(this.form.allocationpolicy) ? this.form.allocationpolicy : policies[0], storagetype: 'shared', encryptdisk: false })
+        const policies = offeringAllocationPolicies(format, this.localDefinition)
+        const allocationpolicy = policies.includes(this.form.allocationpolicy) ? this.form.allocationpolicy : policies[0]
+        const sharedOnlyFields = this.allowLocal ? {} : { storagetype: 'shared', encryptdisk: false }
+        this.change({ allocationmode: mode, allocationformat: format, allocationpolicy, ...sharedOnlyFields })
       } else this.change({ allocationmode: 'legacy' })
     },
     changeFormat (format) {
-      const policies = offeringAllocationPolicies(format)
+      const policies = offeringAllocationPolicies(format, this.localDefinition)
       this.change({ allocationformat: format, allocationpolicy: policies.includes(this.form.allocationpolicy) ? this.form.allocationpolicy : policies[0] })
     },
     validate () {
       if (this.form.allocationmode !== 'explicit') return Promise.resolve()
-      if (!this.canDefine || !this.policies.includes(this.form.allocationpolicy) || this.form.storagetype === 'local' || this.form.encryptdisk) return Promise.reject(new Error(this.$t('message.offering.allocation.invalid')))
+      if (this.allowLocal && this.form.encryptdisk) return Promise.reject(new Error(this.$t('message.offering.encryption.unsupported')))
+      if (this.localDefinition && !this.policies.includes(this.form.allocationpolicy)) return Promise.reject(new Error(this.$t('message.offering.allocation.local.policy')))
+      if (!this.canDefine || !this.policies.includes(this.form.allocationpolicy) || (!this.allowLocal && this.form.storagetype === 'local') || this.form.encryptdisk) return Promise.reject(new Error(this.$t(this.allowLocal ? 'message.allocation.select' : 'message.offering.allocation.invalid')))
       return Promise.resolve()
     }
   }
@@ -95,6 +112,7 @@ export default {
 </script>
 <style scoped>
 .allocation-note { margin: 6px 0 12px; color: var(--ui-text-secondary, #666); font-size: 12px; overflow-wrap: anywhere; }
+.allocation-error { margin: 6px 0 12px; color: var(--ui-text-danger, #cf1322); font-size: 12px; }
 .allocation-editor :deep(.ant-radio-group) { display: flex; flex-wrap: wrap; gap: 8px; }
 .allocation-editor :deep(.ant-radio-button-wrapper) { border-left-width: 1px; border-radius: 3px; height: auto; white-space: normal; }
 .allocation-editor :deep(.ant-radio-button-wrapper::before) { display: none; }

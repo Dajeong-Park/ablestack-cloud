@@ -106,6 +106,9 @@
         <Status v-if="['enabled', 'state'].includes(column.key) && text != null" :text="String(text)" :display-label="kmsValue(column.key, text)" display-text />
         <template v-else>{{ kmsValue(column.key, text) }}</template>
       </TableOverflowText>
+      <TableOverflowText
+        v-else-if="$route.meta?.name === 'diskoffering' && ['storagetype', 'allocation.requested'].includes(column.key)"
+        :text="column.key === 'storagetype' ? $t(diskOfferingStorageLabel(record.storagetype)) : allocationLabel(record, $t)" />
       <TableOverflowText v-else-if="$route.meta?.name === 'oauthsetting' && ['description', 'clientid', 'redirecturi'].includes(column.key)" :text="text || '—'" />
       <TableOverflowText v-else-if="isProjectMainList && column.key === 'displaytext'" :text="text || '—'" />
       <TableOverflowText
@@ -1437,6 +1440,7 @@
 </template>
 
 <script>
+import { allocationLabel, diskOfferingStorageLabel } from '@/utils/volumeAllocation'
 import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import { runtimeCatalogListQuery } from '@/utils/runtimeCatalog'
 import { changedSelectionAnchor, defaultListContextEntries, isListRowClick, listGroupActionAvailable, listSelectionForClick, MOLD_SELECTION_WIDTH, moldListRecords, visibleListRowKeys } from '@/utils/moldListSelection'
@@ -1953,6 +1957,8 @@ export default {
     }
   },
   methods: {
+    allocationLabel,
+    diskOfferingStorageLabel,
     gpuInventoryMode,
     profileVram,
     runtimeCatalogListQuery,

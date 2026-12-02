@@ -268,7 +268,7 @@ export default {
         }
         return params
       },
-      columns: ['name', 'displaytext', 'state', 'disksize', 'domain', 'zone', 'kvdoenable', 'order'],
+      columns: ['name', 'displaytext', 'state', 'disksize', 'storagetype', 'allocation.requested', 'domain', 'zone', 'kvdoenable', 'order'],
       filters: ['active', 'inactive'],
       details: () => {
         var fields = ['name', 'id', 'displaytext', 'disksize', 'provisioningtype', 'storagetype', 'iscustomized', 'disksizestrictness', 'iscustomizediops',

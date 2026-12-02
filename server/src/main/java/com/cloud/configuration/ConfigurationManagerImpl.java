@@ -4766,7 +4766,17 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             throw new InvalidParameterValueException(String.format("The maximum size for a disk is %d GB.", maxVolumeSizeInGb));
         }
         final ProvisioningType typedProvisioningType = ProvisioningType.getProvisioningType(provisioningType);
-        VolumeAllocationPolicy.validateStored(details);
+        final Map<String, String> allocation = VolumeAllocationPolicy.validateStored(details);
+        if (!allocation.isEmpty() && encrypt) {
+            throw new InvalidParameterValueException("Encrypted disk offerings do not support Europa allocation policies");
+        }
+        if (localStorageRequired && !allocation.isEmpty()) {
+            final String policy = allocation.get(VolumeAllocationPolicy.POLICY);
+            final String supported = "raw".equals(allocation.get(VolumeAllocationPolicy.FORMAT)) ? "off" : "metadata";
+            if (!supported.equals(policy)) {
+                throw new InvalidParameterValueException("Host-local disk offerings support RAW off and QCOW2 metadata");
+            }
+        }
 
         if (numGibibytes != null) {
             diskSize = numGibibytes * 1024 * 1024 * 1024;

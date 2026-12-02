@@ -11036,6 +11036,8 @@
   "label.offering.disk.size": "디스크 크기 (GiB)",
   "label.offering.memory.size": "메모리 (MiB)",
   "label.offering.storage.shared": "공유 스토리지",
+  "label.offering.storage.local": "호스트 로컬 스토리지",
+  "message.offering.allocation.local.policy": "호스트 로컬 스토리지에는 RAW의 off 또는 QCOW2의 metadata를 선택하세요.",
   "message.offering.tags.placeholder": "예: gfs2, ssd",
   "message.offering.root.size.default": "템플릿 기본값",
   "message.offering.encryption.unsupported": "Europa 방식의 암호화 볼륨 배포는 현재 지원하지 않습니다.",
