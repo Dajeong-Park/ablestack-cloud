@@ -106,6 +106,18 @@ public class FtctlDrReverseExportCoordinator {
             journal.operation = operation;
             journal.runUuid = command.getRunUuid();
             journal.selectedHost = null;
+            if (!start) {
+                // A worker shared with the forward site can have received a later export
+                // transition outside this journal. Refresh its STOP receipt for this generation.
+                for (Map.Entry<Long, String> entry : journal.hosts.entrySet()) {
+                    if ("REVOKED".equals(entry.getValue())) {
+                        HostVO host = hostDao.findById(entry.getKey());
+                        if (host != null && host.getRemoved() == null && host.getStatus() == Status.Up) {
+                            entry.setValue("UNKNOWN");
+                        }
+                    }
+                }
+            }
             store.save(plan, journal);
         }
         // A repeated uncertain START must contact its recorded worker, never grant elsewhere.

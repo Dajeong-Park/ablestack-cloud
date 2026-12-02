@@ -5936,33 +5936,6 @@ export default {
   align-items: center;
 }
 
-.autogen-action-dropdown__trigger {
-  display: inline-block;
-}
-
-.autogen-action-dropdown__button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.autogen-action-dropdown__content {
-  width: 272px;
-  max-height: ~"min(70vh, 640px)";
-  overflow-x: hidden;
-  overflow-y: auto;
-  padding: 4px;
-  background: var(--ui-bg-elevated);
-  border: 1px solid var(--ui-border);
-  border-radius: 6px;
-  box-shadow: 0 8px 24px var(--ui-shadow);
-}
-
-.autogen-action-dropdown__content :deep(.row-action-button--dataview) {
-  width: 100%;
-  min-width: 0;
-}
-
 .hide {
   display: none !important;
 }

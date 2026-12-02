@@ -34,7 +34,11 @@ import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
 import com.cloud.dr.dao.DrTargetResourceClaimDao;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.storage.Storage.ImageFormat;
+import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 
@@ -44,6 +48,8 @@ public class DrTargetResourceOwnershipServiceTest {
     @Mock private DrReplicaDao replicaDao;
     @Mock private DrReplicaDiskDao replicaDiskDao;
     @Mock private VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Mock private VolumeDao volumeDao;
+    @Mock private UserVmDao userVmDao;
     @InjectMocks private DrTargetResourceOwnershipService service;
 
     @Test
@@ -99,6 +105,51 @@ public class DrTargetResourceOwnershipServiceTest {
                 .thenReturn(Collections.singletonList(removedDisk));
 
         service.assertVolumeOwnedBy(plan, replica, disk, volume);
+    }
+
+    @Test
+    public void recoversOnlyDetachedVolumesWithTheSameActiveClaimAndLocator() {
+        DrPlanVO plan = Mockito.mock(DrPlanVO.class);
+        DrReplicaVO replica = Mockito.mock(DrReplicaVO.class);
+        DrReplicaDiskVO disk = Mockito.mock(DrReplicaDiskVO.class);
+        VolumeVO root = Mockito.mock(VolumeVO.class);
+        DrTargetResourceClaimVO claim = Mockito.mock(DrTargetResourceClaimVO.class);
+        Mockito.when(plan.getId()).thenReturn(40L);
+        Mockito.when(replica.getId()).thenReturn(41L);
+        Mockito.when(replica.getOwnershipState()).thenReturn("VALID");
+        Mockito.when(replica.getMaterializationDigest()).thenReturn("digest");
+        Mockito.when(replica.getTargetVmId()).thenReturn(300L);
+        Mockito.when(replicaDiskDao.listActiveByReplicaId(41L)).thenReturn(Collections.singletonList(disk));
+        Mockito.when(disk.getReplicaId()).thenReturn(41L);
+        Mockito.when(disk.getId()).thenReturn(60L);
+        Mockito.when(disk.getTargetVolumeId()).thenReturn(520L);
+        Mockito.when(disk.getTargetClaimId()).thenReturn(185L);
+        Mockito.when(disk.getFormat()).thenReturn("QCOW2");
+        Mockito.when(volumeDao.findById(520L)).thenReturn(root);
+        Mockito.when(root.getState()).thenReturn(Volume.State.Ready);
+        Mockito.when(root.getPath()).thenReturn("owned-root");
+        Mockito.when(root.getInstanceId()).thenReturn(null);
+        Mockito.when(root.getUuid()).thenReturn("owned-root-uuid");
+        Mockito.when(root.getFormat()).thenReturn(ImageFormat.QCOW2);
+        Mockito.when(root.getVolumeType()).thenReturn(Volume.Type.ROOT);
+        Mockito.when(claimDao.findActiveByResourceKey("VOLUME:520")).thenReturn(claim);
+        Mockito.when(claim.getId()).thenReturn(185L);
+        Mockito.when(claim.getPlanId()).thenReturn(40L);
+        Mockito.when(claim.getReplicaId()).thenReturn(41L);
+        Mockito.when(claim.getReplicaDiskId()).thenReturn(60L);
+        Mockito.when(claim.getResourceUuid()).thenReturn("owned-root-uuid");
+        Mockito.when(claim.getResourceLocatorHash()).thenReturn(DrTargetResourceOwnershipService.sha256("owned-root"));
+
+        Assert.assertTrue(service.canRecoverVm(plan, replica));
+        Mockito.when(root.getInstanceId()).thenReturn(900L);
+        Assert.assertFalse(service.canRecoverVm(plan, replica));
+        Assert.assertSame(root, service.recoverableVolume(plan, replica, disk, 900L));
+        Mockito.when(root.getInstanceId()).thenReturn(null);
+        Mockito.when(root.getPath()).thenReturn("other-root");
+        Assert.assertFalse(service.canRecoverVm(plan, replica));
+
+        Mockito.when(userVmDao.findById(300L)).thenReturn(Mockito.mock(UserVmVO.class));
+        Assert.assertFalse(service.canRecoverVm(plan, replica));
     }
 
     @Test

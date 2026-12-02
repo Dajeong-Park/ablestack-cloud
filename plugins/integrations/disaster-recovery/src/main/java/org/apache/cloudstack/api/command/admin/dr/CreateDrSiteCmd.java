@@ -64,7 +64,7 @@ public class CreateDrSiteCmd extends BaseAsyncCmd {
     @Parameter(name = "credentialref", type = CommandType.STRING, description = "the credential reference")
     private String credentialRef;
 
-    @Parameter(name = "credentialtype", type = CommandType.STRING, description = "the credential type. Supported values: MOLD_API, VCENTER")
+    @Parameter(name = "credentialtype", type = CommandType.STRING, description = "the credential type. Supported values: MOLD_API, VCENTER, PRISM")
     private String credentialType;
 
     @Parameter(name = "moldapiurl", type = CommandType.STRING, description = "the Mold API URL for the DR site")
@@ -84,6 +84,15 @@ public class CreateDrSiteCmd extends BaseAsyncCmd {
 
     @Parameter(name = "vcenterpassword", type = CommandType.STRING, description = "the vCenter password for the DR site")
     private String vCenterPassword;
+
+    @Parameter(name = "prismcentralurl", type = CommandType.STRING, description = "the Prism Central HTTPS URL; endpoint supplies the Element HTTPS URL")
+    private String prismCentralUrl;
+
+    @Parameter(name = "prismusername", type = CommandType.STRING, description = "the Prism username for the DR site")
+    private String prismUsername;
+
+    @Parameter(name = "prismpassword", type = CommandType.STRING, description = "the Prism password for the DR site")
+    private String prismPassword;
 
     @Parameter(name = "tlsverify", type = CommandType.BOOLEAN, description = "true to verify TLS certificates for the DR site endpoint")
     private Boolean tlsVerify;
@@ -160,7 +169,11 @@ public class CreateDrSiteCmd extends BaseAsyncCmd {
         DrSiteCredentialInput input = new DrSiteCredentialInput();
         input.setCredentialType(credentialType);
         input.setTlsVerify(tlsVerify);
-        if (vCenterUrl != null || vCenterUsername != null || vCenterPassword != null) {
+        if (prismCentralUrl != null || prismUsername != null || prismPassword != null) {
+            input.setEndpoint(prismCentralUrl);
+            input.setPrincipal(prismUsername);
+            input.setPassword(prismPassword);
+        } else if (vCenterUrl != null || vCenterUsername != null || vCenterPassword != null) {
             input.setEndpoint(vCenterUrl);
             input.setPrincipal(vCenterUsername);
             input.setPassword(vCenterPassword);

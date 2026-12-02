@@ -42,6 +42,7 @@
 </template>
 
 <script>
+import { hasDrField } from '@/utils/dr/displayValue'
 export default {
   name: 'DrResourceDetailsTab',
   props: {
@@ -56,15 +57,12 @@ export default {
   },
   computed: {
     visibleFields () {
-      return this.fields.filter(field => field && field.visible !== false)
+      return this.fields.filter(hasDrField)
     }
   },
   methods: {
     formatValue (value) {
-      if (value === undefined || value === null || value === '') {
-        return '-'
-      }
-      return value
+      return typeof value === 'boolean' ? this.$t(value ? 'label.yes' : 'label.no') : value
     }
   }
 }

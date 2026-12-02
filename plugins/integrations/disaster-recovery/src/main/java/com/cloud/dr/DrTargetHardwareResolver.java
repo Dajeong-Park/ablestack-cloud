@@ -71,6 +71,26 @@ public class DrTargetHardwareResolver {
         return hardware;
     }
 
+    public void refreshNutanixGuidedBoot(JsonObject mapping, JsonObject verifiedHardware) {
+        if (!StringUtils.equals(firstString(mapping, "schemaVersion"), DrPlanGuidedSpecBuilder.MAPPING_SCHEMA_VERSION)) {
+            return;
+        }
+        JsonObject target = objectAt(mapping, "target");
+        JsonObject hardware = objectAt(target, "hardware");
+        JsonObject empty = new JsonObject();
+        // Guided mappings store user overrides at the top level and derived settings under target.hardware.
+        ApiConstants.BootType bootType = resolveBootType(null, mapping, empty, empty, empty, verifiedHardware,
+                empty, empty, true, false);
+        ApiConstants.BootMode bootMode = resolveBootMode(null, mapping, empty, empty, empty, verifiedHardware,
+                empty, empty, bootType, false);
+        if (bootType != null && bootMode != null) {
+            hardware.addProperty("bootType", bootType.name());
+            hardware.addProperty("bootMode", bootMode.name());
+            target.add("hardware", hardware);
+            mapping.add("target", target);
+        }
+    }
+
     private ApiConstants.BootType resolveBootType(DrPlanGuidedSpec guided, JsonObject mapping, JsonObject target, JsonObject targetHardware,
             JsonObject sourceVm, JsonObject sourceHardware, JsonObject runtimeSourceVm, JsonObject runtimeSourceHardware,
             boolean requireSourceBoot, boolean kvmToKvm) {

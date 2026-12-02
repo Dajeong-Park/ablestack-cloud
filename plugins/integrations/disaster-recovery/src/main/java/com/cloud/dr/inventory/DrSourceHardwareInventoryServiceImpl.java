@@ -72,6 +72,9 @@ public class DrSourceHardwareInventoryServiceImpl extends ManagerBase implements
         if (plan == null) {
             return null;
         }
+        if (StringUtils.equalsIgnoreCase(plan.getDirection(), DrConstants.DIRECTION_NUTANIX_TO_KVM)) {
+            return resolveNutanixSource(plan);
+        }
         if (StringUtils.equalsIgnoreCase(plan.getDirection(), DrConstants.DIRECTION_KVM_TO_KVM)) {
             if (plan.getSourceVmId() != null) {
                 return resolveLocalKvmSource(plan);
@@ -99,6 +102,36 @@ public class DrSourceHardwareInventoryServiceImpl extends ManagerBase implements
         Long workerHostId = drWorkerPlacementService != null
                 ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.VDDK_DATA_PLANE) : null;
         return resolve(site, plan.getSourceExternalRef(), workerHostId);
+    }
+
+    private DrSourceVmHardware resolveNutanixSource(DrPlanVO plan) {
+        String vmRef = plan.getSourceExternalRef();
+        DrSiteVO site = drSiteDao.findById(plan.getSourceSiteId());
+        if (!DrNutanixInventoryClient.supports(site) || site.getRemoved() != null) {
+            return DrSourceVmHardware.unavailable(vmRef, DrConstants.ERROR_SITE_NOT_FOUND,
+                    "Nutanix source site was not found");
+        }
+        try (DrResolvedSiteCredential credential = drSiteCredentialService.resolveCredential(site)) {
+            if (credential == null || !credential.hasSecrets()) {
+                return DrSourceVmHardware.unavailable(vmRef, DrPlanReadinessValidator.REASON_SOURCE_HARDWARE_INVENTORY_REQUIRED,
+                        "Prism source site credential is required");
+            }
+            DrNutanixInventoryClient inventory = new DrNutanixInventoryClient();
+            inventory.checkCluster(site, credential);
+            Map<String, String> values = inventory.hardware(site, credential, vmRef);
+            DrSourceVmHardware hardware = new DrSourceVmHardware();
+            hardware.setSourceVmRef(vmRef);
+            hardware.setFirmware(values.get("firmware"));
+            hardware.setSecureBootEnabled(Boolean.valueOf(values.get("secureBoot")));
+            hardware.setCpuCount(parseInteger(values.get("cpuCount")));
+            hardware.setMemoryMiB(parseLong(values.get("memoryMiB")));
+            hardware.setInventorySource("PRISM_ELEMENT");
+            hardware.seal();
+            return hardware;
+        } catch (RuntimeException e) {
+            return DrSourceVmHardware.unavailable(vmRef, DrPlanReadinessValidator.REASON_SOURCE_HARDWARE_INVENTORY_REQUIRED,
+                    "Prism Element source hardware could not be confirmed");
+        }
     }
 
     private DrSourceVmHardware resolveRemoteMoldSource(DrPlanVO plan) {

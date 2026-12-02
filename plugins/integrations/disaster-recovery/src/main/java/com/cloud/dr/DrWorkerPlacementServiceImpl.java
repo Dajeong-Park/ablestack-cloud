@@ -22,6 +22,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
 
 import javax.inject.Inject;
 
@@ -30,6 +31,8 @@ import org.apache.commons.lang3.StringUtils;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dr.dao.DrResourceLeaseDao;
+import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.dao.DrRunStepDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
@@ -40,6 +43,7 @@ import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.utils.component.ManagerBase;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 /** Selects current workers without consulting Plan-persisted host bindings. */
@@ -51,6 +55,8 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
     @Inject private HostDao hostDao;
     @Inject private HostDetailsDao hostDetailsDao;
     @Inject private DrResourceLeaseDao drResourceLeaseDao;
+    @Inject private DrRunDao drRunDao;
+    @Inject private DrRunStepDao drRunStepDao;
 
     @Override
     public Long resolveWorkerHostId(DrPlanVO plan, DrWorkerRole role) {
@@ -59,6 +65,13 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
 
     @Override
     public Long resolveWorkerHostId(DrPlanVO plan, DrRunVO run, DrWorkerRole role) {
+        if (role == DrWorkerRole.COORDINATOR && plan != null
+                && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            Long acceptedHost = acceptedNutanixCoordinator(plan, run);
+            if (acceptedHost != null) {
+                return eligible(acceptedHost, plan, role) ? acceptedHost : null;
+            }
+        }
         Long leasedHostId = leasedHostId(run);
         if (leasedHostId != null && eligible(leasedHostId, plan, role)) {
             return leasedHostId;
@@ -209,6 +222,41 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
     private String detail(long hostId, String name) {
         com.cloud.host.DetailVO detail = hostDetailsDao != null ? hostDetailsDao.findDetail(hostId, name) : null;
         return detail != null ? StringUtils.trimToNull(detail.getValue()) : null;
+    }
+
+    private Long acceptedNutanixCoordinator(DrPlanVO plan, DrRunVO run) {
+        // The admission lease is released after dispatch. The accept step
+        // remains available for operation polling, cancellation and idle
+        // Plan refresh, including when another host rejoins the cluster.
+        if (run != null && !StringUtils.equalsAnyIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_PAUSE_SYNC,
+                DrConstants.RUN_TYPE_RESUME_SYNC, DrConstants.RUN_TYPE_RELEASE)) {
+            return acceptedAgentHost(run);
+        }
+        Long acceptedHost = acceptedAgentHost(run);
+        if (acceptedHost != null || drRunDao == null) {
+            return acceptedHost;
+        }
+        List<DrRunVO> runs = drRunDao.listByPlanId(plan.getId());
+        return runs == null ? null : runs.stream().filter(DrRunVO::isEngineAccepted)
+                .map(this::acceptedAgentHost).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private Long acceptedAgentHost(DrRunVO run) {
+        if (run == null || !run.isEngineAccepted() || drRunStepDao == null) {
+            return null;
+        }
+        DrRunStepVO step = drRunStepDao.findActiveByRunIdAndStepName(run.getId(), DrConstants.RUN_STEP_AGENT_ACCEPT);
+        if (step == null || !DrConstants.STEP_STATE_SUCCEEDED.equals(step.getState())
+                || StringUtils.isBlank(step.getDetailsJson())) {
+            return null;
+        }
+        try {
+            String hostId = stringValue(JsonParser.parseString(step.getDetailsJson()).getAsJsonObject(),
+                    DrConstants.RUN_DETAIL_AGENT_HOST_ID);
+            return hostId != null ? Long.valueOf(hostId) : null;
+        } catch (IllegalArgumentException | IllegalStateException | JsonParseException ignored) {
+            return null;
+        }
     }
 
     private Long leasedHostId(DrRunVO run) {

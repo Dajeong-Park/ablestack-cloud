@@ -39,6 +39,7 @@ import com.cloud.dr.DrActionAvailability;
 import com.cloud.dr.DrConstants;
 import com.cloud.dr.DrPlanService;
 import com.cloud.dr.DrRunVO;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.dr.DrRunService;
 import com.cloud.dr.response.DrResponseGenerator;
 
@@ -134,17 +135,34 @@ public abstract class AbstractDrPlanActionCmd extends BaseAsyncCmd {
     @Override
     public void execute() throws ServerApiException {
         validateActionIntent();
-        validateActionAllowed();
         try {
-            DrRunVO run = drRunService.startRun(planId, getRunType(), idempotencyKey, CallContext.current().getCallingUserId(), null, buildRequestJson());
+            boolean replay = allowIdempotentReplay() && StringUtils.isNotBlank(idempotencyKey)
+                    && drRunService.findRunByIdempotencyKey(planId, idempotencyKey) != null;
+            if (replay) {
+                drPlanService.getDatabaseActionEvaluation(planId);
+            } else {
+                validateActionAllowed();
+            }
+            String requestJson = replay ? buildReplayRequestJson() : buildRequestJson();
+            DrRunVO run = drRunService.startRun(planId, getRunType(), idempotencyKey, CallContext.current().getCallingUserId(), null, requestJson);
             DrRunResponse response = drResponseGenerator.createRunResponse(run, drRunService.listRunSteps(run.getId()), true);
             response.setResponseName(getCommandName());
             setResponseObject(response);
         } catch (ServerApiException e) {
             throw e;
+        } catch (InvalidParameterValueException e) {
+            throw new ServerApiException(ApiErrorCode.PARAM_ERROR, e.getMessage());
         } catch (RuntimeException e) {
             throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, e.getMessage());
         }
+    }
+
+    protected boolean allowIdempotentReplay() {
+        return false;
+    }
+
+    protected String buildReplayRequestJson() {
+        return buildRequestJson();
     }
 
     protected void validateActionIntent() {

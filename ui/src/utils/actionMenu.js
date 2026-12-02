@@ -65,8 +65,8 @@ export function resolveActionMenuGroup (action) {
   return match ? match[0] : 'GENERAL'
 }
 
-export function groupActionMenuEntries (entries) {
-  return ACTION_MENU_GROUPS
+export function groupActionMenuEntries (entries, groups = ACTION_MENU_GROUPS) {
+  return groups
     .map(group => ({
       ...group,
       entries: entries.filter(entry => entry.group === group.key)

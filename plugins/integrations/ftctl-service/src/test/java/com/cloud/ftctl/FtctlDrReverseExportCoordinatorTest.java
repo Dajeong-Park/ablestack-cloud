@@ -128,6 +128,27 @@ public class FtctlDrReverseExportCoordinatorTest {
         Mockito.verify(hostDao,Mockito.never()).listAllHostsUpByZoneAndHypervisor(Mockito.anyLong(),Mockito.any());
         Assert.assertTrue(saved.hosts.values().stream().allMatch("REVOKED"::equals));
     }
+    @Test
+    public void newStopRefreshesReachableWorkersButReplayUsesItsOwnReceipts() throws Exception {
+        coordinator.executeLocked(command(3, true));
+        coordinator.executeLocked(command(4, false));
+        Mockito.when(hostDao.findById(2L)).thenReturn(null);
+        Mockito.clearInvocations(agentManager);
+
+        coordinator.executeLocked(command(6, false));
+
+        Mockito.verify(agentManager).send(Mockito.eq(1L), Mockito.argThat((FtctlDrActionCommand stop) ->
+                stop.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP
+                        && gson.fromJson(stop.getProfileJson(), JsonObject.class)
+                                .getAsJsonObject("request").get("exportGeneration").getAsLong() == 6L));
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(2L), Mockito.any(FtctlDrActionCommand.class));
+        Mockito.clearInvocations(agentManager);
+
+        coordinator.executeLocked(command(6, false));
+
+        Mockito.verifyNoInteractions(agentManager);
+    }
+
     @Test public void staleRequestRejectedBeforeAgent() {
         coordinator.executeLocked(command(5,true)); Mockito.clearInvocations(agentManager);
         Assert.assertThrows(CloudRuntimeException.class,()->coordinator.executeLocked(command(4,false))); Mockito.verifyNoInteractions(agentManager);

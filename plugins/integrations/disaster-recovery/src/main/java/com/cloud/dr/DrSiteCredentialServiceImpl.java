@@ -24,6 +24,7 @@ import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.dr.dao.DrSiteCredentialDao;
 import com.cloud.dr.dao.DrSiteDao;
+import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -72,7 +73,7 @@ public class DrSiteCredentialServiceImpl extends ManagerBase implements DrSiteCr
         }
 
         String credentialType = inferCredentialType(site, input);
-        validateInput(credentialType, input);
+        validateInput(site, credentialType, input);
 
         DrSiteCredentialVO credential = findConfiguredCredential(site);
         if (credential == null) {
@@ -154,6 +155,9 @@ public class DrSiteCredentialServiceImpl extends ManagerBase implements DrSiteCr
         }
         String siteType = site != null ? StringUtils.upperCase(site.getSiteType()) : "";
         String hypervisorType = site != null ? StringUtils.upperCase(site.getHypervisorType()) : "";
+        if (DrNutanixInventoryClient.supports(site)) {
+            return DrConstants.CREDENTIAL_TYPE_PRISM;
+        }
         if (StringUtils.startsWith(siteType, "MOLD_")) {
             return DrConstants.CREDENTIAL_TYPE_MOLD_API;
         }
@@ -179,9 +183,25 @@ public class DrSiteCredentialServiceImpl extends ManagerBase implements DrSiteCr
         }
     }
 
-    private void validateInput(String credentialType, DrSiteCredentialInput input) {
+    private void validateInput(DrSiteVO site, String credentialType, DrSiteCredentialInput input) {
         if (StringUtils.isBlank(input.getEndpoint())) {
             throw new InvalidParameterValueException("DR site credential endpoint is required");
+        }
+        if (DrNutanixInventoryClient.supports(site) || DrConstants.CREDENTIAL_TYPE_PRISM.equals(credentialType)) {
+            if (!DrNutanixInventoryClient.supports(site) || !DrConstants.CREDENTIAL_TYPE_PRISM.equals(credentialType)
+                    || StringUtils.isAnyBlank(input.getPrincipal(), input.getPassword())) {
+                throw new InvalidParameterValueException("Nutanix AHV site requires Prism credentials");
+            }
+            try {
+                String element = DrNutanixInventoryClient.endpoint(site.getEndpoint());
+                String central = DrNutanixInventoryClient.endpoint(input.getEndpoint());
+                if (element.equalsIgnoreCase(central)) {
+                    throw new IllegalArgumentException("Prism Central and Element must be separate endpoints");
+                }
+            } catch (IllegalArgumentException e) {
+                throw new InvalidParameterValueException("Distinct Prism Central and Element HTTPS endpoints are required");
+            }
+            return;
         }
         if (StringUtils.equals(DrConstants.CREDENTIAL_TYPE_VCENTER, credentialType)) {
             if (StringUtils.isBlank(input.getPrincipal()) || StringUtils.isBlank(input.getPassword())) {

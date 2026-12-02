@@ -48,6 +48,22 @@ public class FtctlDrCycleSnapshot {
     private String nbdTeardownErrorCode;
     private String nbdTeardownErrorMessage;
 
+    public boolean isIncrementalResult() {
+        return "CBT_INCREMENTAL".equalsIgnoreCase(effectiveMode) || "NO_CHANGE".equalsIgnoreCase(effectiveMode);
+    }
+
+    public boolean hasVerifiedNutanixDirectTransfer() {
+        if (!isIncrementalResult() || !Boolean.TRUE.equals(incrementalVerified) || !"NOT_USED".equals(nbdTeardownState)
+                || !Integer.valueOf(0).equals(nbdSourceDeviceCount) || !Integer.valueOf(0).equals(nbdTargetDeviceCount)
+                || !Integer.valueOf(0).equals(nbdQuarantinedDeviceCount) || changedBytes == null
+                || !changedBytes.equals(targetWrittenBytes) || !changedBytes.equals(sourceReadBytes)
+                || !changedBytes.equals(transferPayloadBytes) || changedExtentCount == null) {
+            return false;
+        }
+        return "NO_CHANGE".equalsIgnoreCase(effectiveMode) ? changedBytes == 0L && changedExtentCount == 0L
+                : changedBytes > 0L && changedExtentCount > 0L;
+    }
+
     public String getPlanUuid() { return planUuid; }
     public void setPlanUuid(String value) { planUuid = value; }
     public String getRunUuid() { return runUuid; }

@@ -214,6 +214,12 @@ public class DrRestorePointVO implements InternalIdentity {
         return restorePointType;
     }
 
+    public boolean isReadyImmutablePointForPlan(long expectedPlanId) {
+        return getPlanId() == expectedPlanId && getRemoved() == null && getTargetReadyAt() != null
+                && "READY".equalsIgnoreCase(getState())
+                && "FTCTL_DR_IMMUTABLE_CHECKPOINT".equals(getRestorePointType());
+    }
+
     public String getState() {
         return state;
     }

@@ -17,66 +17,102 @@
   under the License.
 -->
 <template>
-  <a-spin :spinning="loading">
-    <div class="cross-dr-tab-toolbar">
-      <a-button size="small" @click="fetchData">
+  <div class="cross-dr-events">
+    <div class="detail-tab-toolbar">
+      <a-button :loading="loading" @click="fetchData">
         <template #icon><ReloadOutlined /></template>
         {{ $t('label.refresh') }}
       </a-button>
     </div>
-    <a-empty v-if="events.length === 0" :description="$t('message.dr.no.events')" />
-    <div v-else class="cross-dr-event-log">
-      <div v-for="event in events" :key="event.id" class="cross-dr-event-log__item">
-        <div class="cross-dr-event-log__head">
-          <div>
-            <div class="cross-dr-event-log__title">{{ event.message || event.eventtype || '-' }}</div>
-            <div class="cross-dr-event-log__meta">
-              {{ event.created || '-' }} | {{ event.source || '-' }}
-              <span v-if="event.runid"> | {{ $t('label.dr.run') }}: {{ event.runid }}</span>
-            </div>
-          </div>
-          <dr-status-pill :status="event.severity || 'INFO'" />
-        </div>
-        <a-collapse v-if="event.details" ghost class="cross-dr-event-log__details">
-          <a-collapse-panel key="details" :header="$t('label.details')">
-            <pre class="cross-dr-code">{{ event.details }}</pre>
-          </a-collapse-panel>
-        </a-collapse>
-      </div>
-    </div>
-  </a-spin>
+    <a-alert
+      v-if="loadError"
+      class="detail-tab-notice"
+      type="error"
+      show-icon
+      :message="$t(readDenied ? 'message.detail.tab.denied' : loaded ? 'message.list.refresh.stale' : 'error.fetching.data')"
+      :description="$t(loadError)" />
+    <mold-list-table
+      v-if="available && (!loadError || loaded)"
+      detail-tab
+      size="middle"
+      :show-selection="false"
+      :loading="loading && !loaded"
+      :columns="columns"
+      :dataSource="events"
+      :pagination="false"
+      :rowExpandable="record => hasDrValue(record.details)"
+      :scroll="{ x: 760 }"
+      rowKey="id">
+      <template #emptyText><a-empty v-if="loaded" :description="$t('message.dr.no.events')" /></template>
+      <template #bodyCell="{ column, text }">
+        <dr-status-pill v-if="column.key === 'severity' && hasDrValue(text)" :status="text" />
+        <table-overflow-text v-else :text="hasDrValue(text) ? String(text) : $t('label.dr.value.unreported')" />
+      </template>
+      <template #expandedRowRender="{ record }">
+        <pre class="cross-dr-code">{{ record.details }}</pre>
+      </template>
+    </mold-list-table>
+    <detail-tab-pagination
+      v-if="loaded"
+      class="detail-tab-pagination"
+      size="small"
+      :current="page"
+      :pageSize="pageSize"
+      :total="total"
+      :disabled="loading"
+      :showSizeChanger="false"
+      @change="fetchData" />
+  </div>
 </template>
 
 <script>
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
+import MoldListTable from '@/components/view/MoldListTable.vue'
+import TableOverflowText from '@/components/view/TableOverflowText.vue'
 import { listDrEvents } from '@/api/dr'
+import { detailTabContext, detailTabDenied, detailTabError } from '@/utils/detailTabData'
+import { hasDrValue } from '@/utils/dr/displayValue'
+import { listRefreshMixin } from '@/utils/listRefreshMixin'
 
 export default {
   name: 'DrEventsTab',
-  components: {
-    DrStatusPill
-  },
+  components: { DrStatusPill, MoldListTable, TableOverflowText },
+  mixins: [listRefreshMixin(['fetchData'], { scopeKey: vm => vm.eventContext })],
   props: {
-    planId: {
-      type: String,
-      default: ''
-    },
-    runId: {
-      type: String,
-      default: ''
-    }
+    planId: { type: String, default: '' },
+    runId: { type: String, default: '' }
   },
   data () {
-    return {
-      loading: false,
-      events: []
+    return { loading: false, loaded: false, loadError: '', readDenied: false, events: [], page: 1, pageSize: 20, total: 0 }
+  },
+  computed: {
+    available () {
+      return ('listDrEvents' in this.$store.getters.apis) && Boolean(this.planId || this.runId)
+    },
+    eventContext () {
+      return JSON.stringify([detailTabContext(this, ['listDrEvents']), this.planId, this.runId])
+    },
+    columns () {
+      return [
+        ['created', 'label.created', 170],
+        ['severity', 'label.level', 105],
+        ['eventtype', 'label.type', 175],
+        ['message', 'label.description', 285],
+        ['source', 'label.source', 135],
+        ['runid', 'label.dr.run', 220]
+      ].filter(([key]) => this.events.some(event => hasDrValue(event[key])))
+        .map(([key, label, width]) => ({ key, dataIndex: key, title: this.$t(label), width }))
     }
   },
   watch: {
-    planId () {
-      this.fetchData()
-    },
-    runId () {
+    eventContext () {
+      this.events = []
+      this.loaded = false
+      this.loading = false
+      this.loadError = ''
+      this.readDenied = false
+      this.page = 1
+      this.total = 0
       this.fetchData()
     }
   },
@@ -84,83 +120,38 @@ export default {
     this.fetchData()
   },
   methods: {
-    fetchData () {
-      if (!('listDrEvents' in this.$store.getters.apis) || (!this.planId && !this.runId)) {
-        this.events = []
-        return
-      }
-      const params = this.runId ? { runid: this.runId, page: 1, pagesize: 20 } : { planid: this.planId, page: 1, pagesize: 20 }
+    hasDrValue,
+    async fetchData (requestedPage = this.page) {
+      if (!this.available) return
+      const page = Number.isInteger(requestedPage) ? requestedPage : this.page
+      const token = this.listRequestToken('fetchData')
+      const isCurrent = () => this.isListRequestCurrent('fetchData', token)
+      const scope = this.runId ? { runid: this.runId } : { planid: this.planId }
       this.loading = true
-      listDrEvents(params).then(result => {
-        this.events = (result.items || []).slice(0, 20)
-      }).catch(error => {
-        this.events = []
-        this.$notification.error({
-          message: this.$t('label.events'),
-          description: error?.response?.data?.errorresponse?.errortext || error?.message || this.$t('label.error')
-        })
-      }).finally(() => {
-        this.loading = false
-      })
+      this.loadError = ''
+      try {
+        const { items, count } = await listDrEvents({ ...scope, page, pagesize: this.pageSize })
+        if (!isCurrent()) return
+        this.events = items
+        this.total = count
+        this.page = page
+        this.loaded = true
+        this.readDenied = false
+      } catch (error) {
+        if (!isCurrent()) return
+        token.failed = true
+        this.listRefreshFailed = true
+        this.readDenied = detailTabDenied(error)
+        if (this.readDenied) {
+          this.events = []
+          this.total = 0
+          this.loaded = false
+        }
+        this.loadError = detailTabError(error)
+      } finally {
+        if (isCurrent()) this.loading = false
+      }
     }
   }
 }
 </script>
-
-<style lang="less">
-.cross-dr-event-log {
-  display: grid;
-  gap: 10px;
-}
-
-.cross-dr-event-log__item {
-  padding: 12px;
-  border: 1px solid var(--cross-dr-border, #e8e8e8);
-  border-radius: 6px;
-  background: var(--cross-dr-surface, #ffffff);
-}
-
-.cross-dr-event-log__head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.cross-dr-event-log__title {
-  color: var(--cross-dr-text, rgba(0, 0, 0, 0.85));
-  font-weight: 600;
-  line-height: 22px;
-  overflow-wrap: anywhere;
-}
-
-.cross-dr-event-log__meta {
-  color: var(--cross-dr-text-secondary, rgba(0, 0, 0, 0.45));
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.cross-dr-event-log__details {
-  margin-top: 8px;
-}
-
-.cross-dr-code {
-  max-height: 260px;
-  margin: 0;
-  padding: 10px;
-  overflow: auto;
-  border-radius: 6px;
-  background: var(--cross-dr-code-bg, #f6f8fa);
-  color: var(--cross-dr-text, rgba(0, 0, 0, 0.85));
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-body.dark-mode .cross-dr-event-log__item,
-body.dark-mode .cross-dr-code {
-  --cross-dr-border: rgba(255, 255, 255, 0.12);
-  --cross-dr-surface: rgba(255, 255, 255, 0.04);
-  --cross-dr-code-bg: rgba(0, 0, 0, 0.24);
-  --cross-dr-text: rgba(255, 255, 255, 0.86);
-  --cross-dr-text-secondary: rgba(255, 255, 255, 0.58);
-}
-</style>

@@ -24,6 +24,32 @@
   <meta name="viewport" content="width=device-width,initial-scale=1.0">
   <link id="favicon" rel="icon" href="<%= BASE_URL %>assets/ablestack-favicon.png">
   <title id="title"></title>
+  <meta name="mold-ui-version" content="__MOLD_UI_VERSION__">
+  <script>
+    (() => {
+      const version = document.querySelector('meta[name="mold-ui-version"]').content
+      const versionPattern = /^[a-f0-9]{64}$/
+      if (!versionPattern.test(version) || typeof AbortController === 'undefined') return
+
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 3000)
+      window.moldUiReady = fetch('./mold-ui-version.json', { cache: 'no-store', signal: controller.signal })
+        .then(response => response.ok ? response.json() : null)
+        .then(manifest => {
+          const published = manifest && manifest.version
+          if (typeof published !== 'string' || !versionPattern.test(published) || published === version) return true
+
+          const url = new URL(window.location.href)
+          // Avoid reloading in a loop if a proxy or a partial deployment still serves the old document.
+          if (url.searchParams.get('ui-version') === published) return true
+          url.searchParams.set('ui-version', published)
+          window.location.replace(url.href)
+          return false
+        })
+        .catch(() => true)
+        .finally(() => clearTimeout(timeout))
+    })()
+  </script>
   <style>
     .loader {
       border: 16px solid #F3F3F3;
@@ -72,13 +98,4 @@
   <div class="loader"></div>
 </div>
 </body>
-<script type="text/javascript">
-  fetch('./config.json')
-    .then(response => response.json())
-    .then(data => {
-      document.getElementById('favicon').setAttribute('href', data.loginFavicon)
-      document.getElementById('title').innerHTML = data.loginTitle
-    })
-    .catch((err) => {})
-</script>
 </html>

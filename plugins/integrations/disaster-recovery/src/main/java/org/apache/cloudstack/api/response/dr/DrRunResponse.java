@@ -43,6 +43,22 @@ public class DrRunResponse extends BaseResponse {
     @Param(description = "the DR run type")
     private String runType;
 
+    @SerializedName("targetcomputeref")
+    @Param(description = "the effective target service offering UUID for this recovery run")
+    private String targetComputeRef;
+
+    @SerializedName("targetcpunumber")
+    @Param(description = "the effective target CPU count for this recovery run")
+    private Integer targetCpuNumber;
+
+    @SerializedName("targetcpuspeed")
+    @Param(description = "the effective target CPU speed in MHz for this recovery run")
+    private Integer targetCpuSpeed;
+
+    @SerializedName("targetmemory")
+    @Param(description = "the effective target memory in MiB for this recovery run")
+    private Integer targetMemory;
+
     @SerializedName("state")
     @Param(description = "the DR run state")
     private String state;
@@ -400,6 +416,13 @@ public class DrRunResponse extends BaseResponse {
 
     public void setRunType(String runType) {
         this.runType = runType;
+    }
+
+    public void setTargetCompute(String computeRef, int cpuNumber, int cpuSpeed, int memory) {
+        this.targetComputeRef = computeRef;
+        this.targetCpuNumber = cpuNumber;
+        this.targetCpuSpeed = cpuSpeed;
+        this.targetMemory = memory;
     }
 
     public void setState(String state) {
