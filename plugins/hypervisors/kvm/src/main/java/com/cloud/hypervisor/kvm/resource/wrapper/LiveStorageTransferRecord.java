@@ -24,10 +24,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 final class LiveStorageTransferRecord {
     private static final Path DIRECTORY = Path.of("/run/cloudstack-live-storage-migration");
+    private static final Optional<Instant> AGENT_STARTED = ProcessHandle.current().info().startInstant();
 
     private LiveStorageTransferRecord() {
     }
@@ -60,18 +63,27 @@ final class LiveStorageTransferRecord {
         }
     }
 
-    static boolean failed(String vmUuid, String transferId) {
+    static boolean failed(String vmUuid, String transferId, boolean sourceIdle) {
         if (transferId == null) {
             return false;
         }
         try {
             requirePrivateDirectory();
             Path record = path(vmUuid, transferId);
-            return Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS) && Files.size(record) == 6
-                    && "FAILED".equals(Files.readString(record));
+            if (!Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS) || Files.size(record) > 9) {
+                return false;
+            }
+            String state = Files.readString(record);
+            return "FAILED".equals(state) || sourceIdle && abandoned(state,
+                    Files.getLastModifiedTime(record, LinkOption.NOFOLLOW_LINKS).toInstant(), AGENT_STARTED);
         } catch (IOException | RuntimeException ignored) {
             return false;
         }
+    }
+
+    static boolean abandoned(String state, Instant recorded, Optional<Instant> agentStarted) {
+        // The source must also be idle. Management independently verifies both hosts and every disk.
+        return "STARTED".equals(state) && agentStarted.filter(recorded::isBefore).isPresent();
     }
 
     static synchronized void release(String vmUuid, String transferId) throws IOException {

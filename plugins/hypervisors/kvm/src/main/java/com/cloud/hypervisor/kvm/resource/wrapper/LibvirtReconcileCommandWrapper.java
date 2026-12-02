@@ -84,7 +84,8 @@ public final class LibvirtReconcileCommandWrapper extends CommandWrapper<Reconci
                 return new ReconcileMigrateAnswer(reconcileCommand.getVmName(), VirtualMachine.State.Unknown);
             }
             ReconcileMigrateAnswer runtime = inspectMigrationRuntime(reconcileCommand, libvirtComputingResource);
-            runtime.setMigrationFailedOnSource(LiveStorageTransferRecord.failed(reconcileCommand.getVmUuid(), reconcileCommand.getTransferId()));
+            boolean sourceIdle = runtime.getVmState() == VirtualMachine.State.Running && !runtime.getRuntimeDisks().isEmpty();
+            runtime.setMigrationFailedOnSource(LiveStorageTransferRecord.failed(reconcileCommand.getVmUuid(), reconcileCommand.getTransferId(), sourceIdle));
             return runtime;
         }
         String vmName = reconcileCommand.getVmName();

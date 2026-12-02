@@ -18,10 +18,15 @@
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import java.time.Instant;
+import java.util.Optional;
 
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.vm.VirtualMachine.State;
@@ -49,6 +54,15 @@ public class LibvirtReconcileMigrationRuntimeTest {
     private final Connect connection = mock(Connect.class);
     private final Domain domain = mock(Domain.class);
     private final LibvirtReconcileCommandWrapper wrapper = new LibvirtReconcileCommandWrapper();
+
+    @Test
+    public void onlyAnUnfinishedRecordFromBeforeAgentStartupCanBeAbandoned() {
+        Instant startup = Instant.parse("2026-12-02T11:12:00Z");
+        assertTrue(LiveStorageTransferRecord.abandoned("STARTED", startup.minusSeconds(5), Optional.of(startup)));
+        assertFalse(LiveStorageTransferRecord.abandoned("STARTED", startup.plusSeconds(5), Optional.of(startup)));
+        assertFalse(LiveStorageTransferRecord.abandoned("STARTED", startup.minusSeconds(5), Optional.empty()));
+        assertFalse(LiveStorageTransferRecord.abandoned("SUCCEEDED", startup.minusSeconds(5), Optional.of(startup)));
+    }
 
     @Before
     public void setUp() throws LibvirtException {
