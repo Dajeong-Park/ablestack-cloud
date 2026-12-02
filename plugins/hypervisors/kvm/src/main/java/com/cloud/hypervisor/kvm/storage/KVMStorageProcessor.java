@@ -2308,11 +2308,15 @@ public class KVMStorageProcessor implements StorageProcessor {
     }
 
     private VolumeObjectTO createExplicitAllocation(VolumeObjectTO volume, KVMStoragePool pool, KVMPhysicalDisk source, long timeout) {
-        return switch (pool.getType()) {
-            case Filesystem, SharedMountPoint -> Gfs2VolumeAllocation.forFilePool(pool).create(volume, pool, source, timeout);
-            case RBD -> new RbdVolumeAllocation().create(volume, pool, source, timeout);
-            default -> throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD storage required");
-        };
+        switch (pool.getType()) {
+            case Filesystem:
+            case SharedMountPoint:
+                return Gfs2VolumeAllocation.forFilePool(pool).create(volume, pool, source, timeout);
+            case RBD:
+                return new RbdVolumeAllocation().create(volume, pool, source, timeout);
+            default:
+                throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD storage required");
+        }
     }
 
     private Answer copyAllocatedTemplate(CopyCommand command) {

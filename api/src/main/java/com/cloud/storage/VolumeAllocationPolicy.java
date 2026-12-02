@@ -145,12 +145,16 @@ public final class VolumeAllocationPolicy {
         if (poolType == null) {
             return null;
         }
-        return switch (poolType) {
-            case Filesystem -> "LOCAL";
-            case SharedMountPoint -> "GFS2";
-            case RBD -> "RBD";
-            default -> null;
-        };
+        switch (poolType) {
+            case Filesystem:
+                return "LOCAL";
+            case SharedMountPoint:
+                return "GFS2";
+            case RBD:
+                return "RBD";
+            default:
+                return null;
+        }
     }
 
     public static void validateCapability(String backend, String format, String operation, Map<String, String> methods) {

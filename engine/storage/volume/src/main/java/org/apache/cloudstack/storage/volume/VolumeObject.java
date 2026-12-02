@@ -792,8 +792,9 @@ public class VolumeObject implements VolumeInfo {
         }
         String prefix = "ALLOCATION_EVIDENCE_INVALID: ";
         Storage.ImageFormat expectedFormat = Storage.ImageFormat.valueOf(intent.get(com.cloud.storage.VolumeAllocationPolicy.FORMAT).toUpperCase(java.util.Locale.ROOT));
-        String backend = getDataStore() instanceof org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore pool
-                ? com.cloud.storage.VolumeAllocationPolicy.executionBackend(pool.getPoolType()) : null;
+        String backend = getDataStore() instanceof org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore
+                ? com.cloud.storage.VolumeAllocationPolicy.executionBackend(
+                        ((org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStore) getDataStore()).getPoolType()) : null;
         if (backend == null || result == null || result.getFormat() != expectedFormat || result.getSize() == null ||
                 !result.getSize().equals(volume.getSize()) || !volume.getUuid().equals(result.getPath()) ||
                 !(result.getDataStore() instanceof org.apache.cloudstack.storage.to.PrimaryDataStoreTO) ||

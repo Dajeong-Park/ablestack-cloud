@@ -39,10 +39,12 @@ public final class LocalVolumeAllocation extends Gfs2VolumeAllocation {
         if (!List.of("create", "copy").contains(operation)) {
             return Map.of();
         }
-        return switch (format) {
-            case "raw" -> Map.of("off", "qemu-preallocation-off");
-            case "qcow2" -> Map.of("metadata", "qemu-preallocation-metadata");
-            default -> Map.of();
-        };
+        if ("raw".equals(format)) {
+            return Map.of("off", "qemu-preallocation-off");
+        }
+        if ("qcow2".equals(format)) {
+            return Map.of("metadata", "qemu-preallocation-metadata");
+        }
+        return Map.of();
     }
 }

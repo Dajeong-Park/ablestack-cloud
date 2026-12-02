@@ -39,14 +39,22 @@ public final class LibvirtGetVolumeAllocationCapabilitiesCommandWrapper extends
                 return new Answer(command, false, "ALLOCATION_RUNTIME_POOL_UNSUPPORTED");
             }
             String operation = command.getOperation();
-            Map<String, String> methods = switch (pool.getType()) {
-                case Filesystem -> Gfs2VolumeAllocation.forFilePool(pool).capabilities(pool, command.getFormat(), operation);
-                case SharedMountPoint -> "import".equals(operation)
-                        ? new com.cloud.hypervisor.kvm.storage.Gfs2VolumeImportAllocation().importCapabilities(pool, command.getFormat())
-                        : new Gfs2VolumeAllocation().capabilities(pool, command.getFormat(), operation);
-                case RBD -> new RbdVolumeAllocation().capabilities(pool, command.getFormat(), operation);
-                default -> Map.of();
-            };
+            Map<String, String> methods;
+            switch (pool.getType()) {
+                case Filesystem:
+                    methods = Gfs2VolumeAllocation.forFilePool(pool).capabilities(pool, command.getFormat(), operation);
+                    break;
+                case SharedMountPoint:
+                    methods = "import".equals(operation)
+                            ? new com.cloud.hypervisor.kvm.storage.Gfs2VolumeImportAllocation().importCapabilities(pool, command.getFormat())
+                            : new Gfs2VolumeAllocation().capabilities(pool, command.getFormat(), operation);
+                    break;
+                case RBD:
+                    methods = new RbdVolumeAllocation().capabilities(pool, command.getFormat(), operation);
+                    break;
+                default:
+                    methods = Map.of();
+            }
             if (command.getContractVersion() != 1 || methods.isEmpty()) {
                 return new Answer(command, false, "ALLOCATION_CAPABILITY_UNAVAILABLE: qualified Local, GFS2 or RBD create/copy requires a prepared pool and installed tools");
             }
