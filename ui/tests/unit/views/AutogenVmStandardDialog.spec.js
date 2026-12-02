@@ -36,6 +36,28 @@ test('VM and VNF use the existing shared standard dialog without changing unrela
   expect(c.vmStandardDialog).toBe(true); c.$route.meta.name = 'vm'; expect(c.vmStandardDialog).toBe(true)
   c.$route.meta.name = 'guestnetwork'; expect(c.vmStandardDialog).toBe(false)
 })
+test.each([
+  ['cloneVirtualMachine', false, 'xl'],
+  ['scaleVirtualMachine', false, 'lg'],
+  ['createSnapshot', false, 'md'],
+  ['migrateVirtualMachine', false, 'lg'],
+  ['restoreVirtualMachine', false, 'lg'],
+  ['destroyVirtualMachine', false, 'md'],
+  ['destroyVirtualMachine', true, 'lg'],
+  ['expungeVirtualMachine', false, 'md']
+])('component action %s (group %s) uses the responsive %s preset on the VM route', (api, invokedAsGroupAction, size) => {
+  c.$route.meta.name = 'vm'
+  c.currentAction = { api, component: {}, invokedAsGroupAction }
+  expect(Autogen.computed.vmOperationDialogSize.call(c)).toBe(size)
+  c.$route.meta.name = 'volume'
+  expect(Autogen.computed.vmOperationDialogSize.call(c)).toBe('')
+})
+
+test('a self-managed reinstall opens its own dialog', () => {
+  c.currentAction = { api: 'restoreVirtualMachine', component: {}, selfManagedDialog: true }
+  expect(Autogen.computed.vmOperationDialogSize.call(c)).toBe('')
+})
+
 test('common confirmation click and Enter do not duplicate a request while validation is pending', async () => {
   let done; c.formRef.value.validate.mockReturnValue(new Promise(resolve => { done = resolve }))
   c.handleSubmit({ preventDefault: jest.fn() }); c.handleSubmit({ preventDefault: jest.fn() }); expect(c.formRef.value.validate).toHaveBeenCalledTimes(1)

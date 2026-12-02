@@ -23,10 +23,10 @@
     :maskClosable="false"
     :cancelText="$t('label.cancel')"
     @cancel="handleCancel"
-    :width="$route.path === '/buckets' ? 'min(720px, calc(100vw - 32px))' : '50vw'"
-    :class="$route.path === '/buckets' ? 'mold-dialog mold-dialog-standard object-storage-dialog' : undefined"
-    :wrap-class-name="$route.path === '/buckets' ? 'mold-dialog-standard-wrap' : undefined"
-    :style="$route.path === '/buckets' ? undefined : { top: '20px', overflowY: 'auto' }"
+    :width="vmDialog ? 960 : $route.path === '/buckets' ? 'min(720px, calc(100vw - 32px))' : '50vw'"
+    :class="standardDialog ? ['mold-dialog', 'mold-dialog-standard', vmDialog ? 'vm-action-form-dialog' : 'object-storage-dialog'] : undefined"
+    :wrap-class-name="standardDialog ? 'mold-dialog-standard-wrap' : undefined"
+    :style="standardDialog ? undefined : { top: '20px', overflowY: 'auto' }"
     centered
   >
     <template #title>
@@ -58,7 +58,7 @@
         :rowKey="record => ($route.path.includes('/template') || $route.path.includes('/iso')) ? record.zoneid: record.id"
         :pagination="true"
         @change="handleTableChange"
-        :scroll="$route.path === '/buckets' ? { x: 760 } : undefined"
+        :scroll="standardDialog ? { x: 760 } : undefined"
           style="overflow-y: auto">
         <template #bodyCell="{ column, text, record }">
           <template v-if="column.key === 'displayname' && isVmIdentityRoute($route)">{{ vmDisplayName(record) }}</template>
@@ -105,6 +105,7 @@ import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 export default {
   name: 'BulkActionProgress',
   props: {
+    vmDialog: Boolean,
     showGroupActionModal: {
       type: Boolean,
       default: false
@@ -146,6 +147,7 @@ export default {
     }
   },
   computed: {
+    standardDialog () { return this.vmDialog || this.$route.path === '/buckets' },
     statusSignature () {
       return JSON.stringify(this.selectedItems.map(item => [item.id, item.zoneid, item.status, item.jobid]))
     },

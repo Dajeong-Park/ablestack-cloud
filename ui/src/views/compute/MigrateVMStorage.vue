@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <div class="form-layout" v-ctrl-enter="handleKeyboardSubmit">
+  <div class="form-layout vm-action-form" v-ctrl-enter="handleKeyboardSubmit">
     <a-alert type="warning">
       <template #message>
         <span v-html="$t('message.migrate.instance.to.ps')" />
@@ -43,11 +43,13 @@
       <storage-pool-select-view
         ref="storagePoolSelection"
         :resource="resource"
+        :dialog-layout="isUserVm"
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
       v-else-if="migrateMode === 2"
       :resource="resource"
+      :dialog-layout="isUserVm"
       @select="handleVolumeToPoolChange" />
     <vm-clone-placement
       v-else
@@ -64,17 +66,16 @@
       :mappings="migrateMode === 3 ? conversion.mappings : volumeToPoolSelection"
       :unresolved-target="migrateMode === 3 ? 'label.vm.storage.operation.keep' :
         migrateMode === 2 && volumeToPoolSelection.length ? 'label.auto.assign' : 'label.vm.storage.operation.unassigned'" />
-    <a-divider />
-
-    <div class="actions">
+    <mold-dialog-actions :busy="submitting">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
       <a-button type="primary" :loading="submitting" :disabled="!formSubmitAllowed" @click="submitForm">{{ $t('label.ok') }}</a-button>
-    </div>
+    </mold-dialog-actions>
   </div>
 </template>
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 import InstanceVolumesStoragePoolSelectListView from '@/components/view/InstanceVolumesStoragePoolSelectListView'
 import VmOperationVolumes from './VmOperationVolumes.vue'
@@ -85,6 +86,7 @@ import { vmDisplayName } from '@/utils/vmIdentity'
 export default {
   name: 'MigrateVMStorage',
   components: {
+    MoldDialogActions,
     StoragePoolSelectView,
     InstanceVolumesStoragePoolSelectListView,
     VmOperationVolumes,
@@ -251,19 +253,9 @@ export default {
   .radio-style {
     display: block;
     margin-left: 10px;
-    height: 40px;
-    line-height: 40px;
+    align-items: flex-start;
+    padding-block: 8px;
+    white-space: normal;
   }
 
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 20px;
-
-    button {
-      &:not(:last-child) {
-        margin-right: 10px;
-      }
-    }
-  }
 </style>
