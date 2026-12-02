@@ -21,8 +21,14 @@ under the License.
       <template #description><a-button @click="retryLookup">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
     <a-form-item :label="$t('label.clone.placement.host')" class="placement-notice">
-      <a-select :value="hostId" :options="hostOptions" show-search option-filter-prop="label"
-        :disabled="loading" :placeholder="$t('label.clone.placement.host')" @change="selectHost" />
+      <a-select
+:value="hostId"
+:options="hostOptions"
+show-search
+option-filter-prop="label"
+        :disabled="loading"
+:placeholder="$t('label.clone.placement.host')"
+@change="selectHost" />
     </a-form-item>
     <a-table v-if="hostId" size="small" row-key="id" :columns="columns" :data-source="volumes" :pagination="false" :scroll="{ x: 620 }">
       <template #bodyCell="{ column, record }">
@@ -31,14 +37,27 @@ under the License.
           <div class="placement-secondary">{{ record.type }} · {{ $t('label.deviceid') }} {{ record.deviceid ?? '—' }}</div>
         </template>
         <template v-else-if="column.key === 'pool'">
-          <a-select :value="targets[record.id]?.pool?.id" :options="poolOptions" show-search option-filter-prop="label"
-            :aria-label="$t('label.selected.storage') + ' ' + record.type" class="placement-selector"
-            :placeholder="$t('label.selected.storage')" @change="pool => selectPool(record, pool)" />
+          <a-select
+:value="targets[record.id]?.pool?.id"
+:options="poolOptions"
+show-search
+option-filter-prop="label"
+            :aria-label="$t('label.selected.storage') + ' ' + record.type"
+class="placement-selector"
+            :placeholder="$t('label.selected.storage')"
+@change="pool => selectPool(record, pool)" />
         </template>
         <template v-else-if="column.key === 'offering'">
-          <a-select :value="targets[record.id]?.offering?.id" :options="offeringOptions(record)" show-search option-filter-prop="label"
-            :aria-label="$t('label.diskoffering') + ' ' + record.type" class="placement-selector"
-            :disabled="!targets[record.id]?.pool" :placeholder="$t('label.diskoffering')" @change="offering => selectOffering(record, offering)" />
+          <a-select
+:value="targets[record.id]?.offering?.id"
+:options="offeringOptions(record)"
+show-search
+option-filter-prop="label"
+            :aria-label="$t('label.diskoffering') + ' ' + record.type"
+class="placement-selector"
+            :disabled="!targets[record.id]?.pool"
+:placeholder="$t('label.diskoffering')"
+@change="offering => selectOffering(record, offering)" />
           <div v-if="targets[record.id]?.checking" role="status" class="placement-secondary">{{ $t('message.clone.placement.checking') }}</div>
           <div v-else-if="targets[record.id]?.error" role="alert" class="placement-error">
             {{ targets[record.id].error }}
@@ -181,8 +200,13 @@ export default {
       this.targets[volume.id] = { pool, offering, checking: true }
       const current = () => revision === this.revision && this.targets[volume.id]?.pool?.id === pool.id && this.targets[volume.id]?.offering?.id === offeringId
       try {
-        const json = await getAPI('getVolumeAllocationCapabilities', { storageid: pool.id, hostid: hostId,
-          allocationformat: format, allocationpolicy: policy, operation: 'copy' }, { preserveOnFailure: true })
+        const json = await getAPI('getVolumeAllocationCapabilities', {
+          storageid: pool.id,
+          hostid: hostId,
+          allocationformat: format,
+          allocationpolicy: policy,
+          operation: 'copy'
+        }, { preserveOnFailure: true })
         if (!current()) return
         const cap = json.getvolumeallocationcapabilitiesresponse?.volumeallocationcapability
         if (cap?.contractversion !== 1 || cap.storageid !== pool.id || cap.hostid !== hostId || cap.allocationformat !== format ||

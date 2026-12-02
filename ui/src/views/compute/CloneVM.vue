@@ -33,7 +33,9 @@
         <a-descriptions-item :label="$t('label.vm.storage.operation.source')">{{ vmDisplayName(resource) }}</a-descriptions-item>
         <a-descriptions-item :label="$t('label.clonetype')">{{ cloneMethod }}</a-descriptions-item>
       </a-descriptions>
-      <vm-operation-volumes :volumes="sourceVolumes" :mappings="placementEnabled ? placement.mappings : []"
+      <vm-operation-volumes
+:volumes="sourceVolumes"
+:mappings="placementEnabled ? placement.mappings : []"
         :unresolved-target="placementEnabled ? 'label.clone.placement.unselected' : 'label.vm.storage.operation.keep'" />
     </section>
     <section v-if="batchRequest" class="clone-batch-result" :aria-label="$t('label.clone.batch.title')">
@@ -122,8 +124,13 @@
       <a-form-item v-if="placementSupported" :label="$t('label.clone.placement.title')">
         <a-switch v-model:checked="placementEnabled" />
       </a-form-item>
-      <vm-clone-placement v-if="placementEnabled" class="clone-placement" :resource="resource"
-        :volumes="sourceVolumes" :count="Number(form.count || 0)" @change="updatePlacement" />
+      <vm-clone-placement
+v-if="placementEnabled"
+class="clone-placement"
+:resource="resource"
+        :volumes="sourceVolumes"
+:count="Number(form.count || 0)"
+@change="updatePlacement" />
 
       <div :span="24" class="action-button">
         <a-button :loading="loading" @click="closeAction">{{ $t('label.cancel') }}</a-button>
@@ -210,7 +217,7 @@ export default {
       return this.resource.state === 'Stopped' && this.resource.hypervisor === 'KVM' &&
         ['Filesystem', 'SharedMountPoint'].includes(this.resource.pooltype) && this.$store.getters.userInfo?.roletype === 'Admin' &&
         Boolean(this.apiParams?.targethostid) && ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
-          .every(api => api in this.$store.getters.apis)
+        .every(api => api in this.$store.getters.apis)
     },
     cloneBlocked () {
       return this.extraConfigDiskAttached || this.allocationLookupLoading || !!this.allocationLookupError ||
