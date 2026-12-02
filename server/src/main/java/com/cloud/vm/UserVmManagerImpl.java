@@ -237,6 +237,7 @@ import com.cloud.agent.api.GetVolumeStatsAnswer;
 import com.cloud.agent.api.GetVolumeStatsCommand;
 import com.cloud.agent.api.ModifyTargetsCommand;
 import com.cloud.agent.api.PvlanSetupCommand;
+import com.cloud.agent.api.RbdLiveDiskCommand;
 import com.cloud.agent.api.RestoreVMSnapshotAnswer;
 import com.cloud.agent.api.RestoreVMSnapshotCommand;
 import com.cloud.agent.api.StartAnswer;
@@ -9074,17 +9075,20 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         });
         ReconcileMigrateAnswer runtime = null;
         boolean checkedFileDisks = false;
+        Set<String> verifiedRbdEndpoints = new HashSet<>();
         for (VolumeVO volume : volumes) {
             StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
             StoragePool target = targets.getOrDefault(volume.getId(), source);
             boolean moves = source != null && target != null && source.getId() != target.getId();
+            boolean usesRbd = VolumeAllocationLifecycle.usesRbd(source, target);
             String reason = null;
             if (source == null || target == null || cloneStoragePoolHostDao.findByPoolHost(target.getId(), host.getId()) == null ||
                     target.getStatus() != StoragePoolStatus.Up ||
                     !storageManager.checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, target)) {
                 reason = "LIVE_MIGRATION_POOL_UNREACHABLE";
             } else if (moves && !supportsLiveAllocationPlacement(volume, source, target)) {
-                reason = "LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING";
+                reason = usesRbd && volume.getFormat() != ImageFormat.RAW ? "LIVE_MIGRATION_RBD_FORMAT_CONVERSION_REQUIRED" :
+                        usesRbd ? "LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED" : "LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING";
             } else if (moves) {
                 DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
                 List<String> availableTags = _storagePoolDao.searchForStoragePoolTags(target.getId());
@@ -9094,7 +9098,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     reason = "LIVE_MIGRATION_POOL_TAGS";
                 } else if (!storageManager.storagePoolHasEnoughSpace(bytesByPool.get(target.getId()), target)) {
                     reason = "LIVE_MIGRATION_POOL_CAPACITY";
-                } else if (source.getPoolType() == StoragePoolType.Filesystem || source.getPoolType() == StoragePoolType.SharedMountPoint) {
+                } else if (usesRbd && CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(volume.getId()))) {
+                    reason = "LIVE_MIGRATION_RBD_VOLUME_SNAPSHOTS";
+                } else if (usesRbd && !verifyLiveRbdEndpoints(volume, vm.getHostId(), source, host.getId(), target, verifiedRbdEndpoints)) {
+                    reason = "LIVE_MIGRATION_RBD_CAPABILITY_UNAVAILABLE";
+                } else if (usesRbd || source.getPoolType() == StoragePoolType.Filesystem || source.getPoolType() == StoragePoolType.SharedMountPoint) {
                     if (!checkedFileDisks) {
                         Answer answer = _agentMgr.easySend(vm.getHostId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid()));
                         if (answer instanceof ReconcileMigrateAnswer) {
@@ -9102,7 +9110,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                         }
                         checkedFileDisks = true;
                     }
-                    if (!matchesLiveFileDisk(runtime, source, volume)) {
+                    if (!matchesLiveStorageDisk(runtime, source, volume)) {
                         reason = "LIVE_MIGRATION_SOURCE_DISK_UNVERIFIED";
                     }
                 }
@@ -9122,18 +9130,44 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         return response;
     }
 
-    private boolean matchesLiveFileDisk(ReconcileMigrateAnswer runtime, StoragePool source, VolumeVO volume) {
+    private boolean matchesLiveStorageDisk(ReconcileMigrateAnswer runtime, StoragePool source, VolumeVO volume) {
         if (runtime == null || volume.getFormat() == null || StringUtils.isAnyBlank(source.getPath(), volume.getPath())) {
             return false;
         }
-        String sourcePath = java.nio.file.Path.of(source.getPath()).resolve(volume.getPath()).normalize().toString();
+        String sourcePath = VolumeAllocationLifecycle.liveMigrationDiskPath(source, volume.getPath());
         return runtime.findLiveDisk(sourcePath, volume.getFormat().name(), volume.getSize()).isPresent();
+    }
+
+    private boolean verifyLiveRbdEndpoints(VolumeVO volume, long sourceHostId, StoragePool source, long targetHostId,
+            StoragePool target, Set<String> verified) {
+        if (!verifyRbdLiveCapability(sourceHostId, source, verified) || !verifyRbdLiveCapability(targetHostId, target, verified)) {
+            return false;
+        }
+        if (source.getPoolType() == StoragePoolType.RBD) {
+            VolumeObjectTO disk = (VolumeObjectTO) volFactory.getVolume(volume.getId()).getTO();
+            Answer answer = _agentMgr.easySend(sourceHostId, new RbdLiveDiskCommand(RbdLiveDiskCommand.Action.Verify, source.getUuid(), disk));
+            return answer != null && answer.getResult();
+        }
+        return true;
+    }
+
+    private boolean verifyRbdLiveCapability(long hostId, StoragePool pool, Set<String> verified) {
+        String key = hostId + ":" + pool.getId();
+        if (verified.contains(key)) {
+            return true;
+        }
+        Answer answer = _agentMgr.easySend(hostId, new RbdLiveDiskCommand(RbdLiveDiskCommand.Action.Probe, pool.getUuid(), null));
+        return answer != null && answer.getResult() && "RAW_OFF_LIVE_DISK_READY".equals(answer.getDetails()) && verified.add(key);
     }
 
     private boolean supportsLiveAllocationPlacement(VolumeVO volume, StoragePool source, StoragePool target) {
         Map<String, String> details = volumeDetailsDao.listDetailsKeyPairs(volume.getId());
-        return com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()
-                || com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(details, source, target,
+        if (VolumeAllocationLifecycle.usesRbd(source, target)) {
+            return volume.getPassphraseId() == null && volume.getKmsKeyId() == null &&
+                    VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat());
+        }
+        return VolumeAllocationLifecycle.intent(details).isEmpty()
+                || VolumeAllocationLifecycle.supportsLocalLiveMigration(details, source, target,
                     volume.getFormat(), volume.getEncryptFormat());
     }
 

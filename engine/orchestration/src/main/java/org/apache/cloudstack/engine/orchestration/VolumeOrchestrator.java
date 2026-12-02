@@ -151,6 +151,7 @@ import com.cloud.storage.StorageUtil;
 import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.Volume;
 import com.cloud.storage.Volume.Type;
+import com.cloud.storage.VolumeAllocationLifecycle;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeDetailVO;
 import com.cloud.storage.VolumeVO;
@@ -1978,12 +1979,23 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         for (Map.Entry<Volume, StoragePool> placement : volumeToPool.entrySet()) {
             Volume volume = placement.getKey();
             Map<String, String> details = _volDetailDao.listDetailsKeyPairs(volume.getId());
+            StoragePoolVO source = _storagePoolDao.findById(volume.getPoolId());
+            StoragePool target = placement.getValue();
+            if (VolumeAllocationLifecycle.usesRbd(source, target)) {
+                if (source != null && source.getId() == target.getId()) {
+                    continue;
+                }
+                if (vm.getHypervisorType() != HypervisorType.KVM || !VolumeAllocationLifecycle.supportsRbdLiveMigration(
+                        details, source, target, volume.getFormat(), volume.getEncryptFormat())) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED");
+                }
+                continue;
+            }
             if (com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()) {
                 continue;
             }
-            StoragePoolVO source = _storagePoolDao.findById(volume.getPoolId());
             if (vm.getHypervisorType() != HypervisorType.KVM || !com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(
-                    details, source, placement.getValue(), volume.getFormat(), volume.getEncryptFormat())) {
+                    details, source, target, volume.getFormat(), volume.getEncryptFormat())) {
                 com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
             }
         }

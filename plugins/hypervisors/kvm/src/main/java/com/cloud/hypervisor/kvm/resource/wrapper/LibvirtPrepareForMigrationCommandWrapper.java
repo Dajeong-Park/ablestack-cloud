@@ -113,7 +113,7 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
                     }
                 } else {
                     final PrimaryDataStoreTO store = (PrimaryDataStoreTO)data.getDataStore();
-                    if (store.getPoolType() == StoragePoolType.RBD) {
+                    if (store.getPoolType() == StoragePoolType.RBD && !command.movesRbdPath(data.getPath())) {
                         KVMPhysicalDisk physicalDisk = storagePoolMgr.getPhysicalDisk(store.getPoolType(), store.getUuid(), data.getPath());
                         if(store.getProvider() != null && !store.getProvider().isEmpty() && "ABLESTACK".equals(store.getProvider())){
                             final VolumeObjectTO volumeObject = (VolumeObjectTO)data;

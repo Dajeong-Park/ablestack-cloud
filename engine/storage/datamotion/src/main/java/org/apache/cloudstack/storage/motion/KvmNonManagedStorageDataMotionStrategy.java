@@ -47,6 +47,7 @@ import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
+import com.cloud.storage.VolumeAllocationLifecycle;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.VMTemplateStoragePoolVO;
@@ -88,6 +89,11 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
 
         for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
             StoragePoolVO source = _storagePoolDao.findById(placement.getKey().getPoolId());
+            StoragePoolVO target = _storagePoolDao.findById(placement.getValue().getId());
+            if (VolumeAllocationLifecycle.usesRbd(source, target) && source != null && target != null &&
+                    isVerifiedLiveMigrationPool(source.getId()) && isVerifiedLiveMigrationPool(target.getId())) {
+                continue;
+            }
             if (source == null || (!supportStoragePoolType(source.getPoolType())
                     && !(source.getPoolType() == StoragePoolType.SharedMountPoint
                         && isFileMigrationPool(source.getId()) && isFileMigrationPool(placement.getValue().getId())))) {
@@ -163,6 +169,9 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
      */
     @Override
     protected String generateDestPath(Host destHost, StoragePoolVO destStoragePool, VolumeInfo destVolumeInfo) {
+        if (VolumeAllocationLifecycle.isRbdLiveMigrationPool(destStoragePool)) {
+            return VolumeAllocationLifecycle.liveMigrationDiskPath(destStoragePool, destVolumeInfo.getUuid());
+        }
         if (destStoragePool.getPoolType() == StoragePoolType.CLVM || destStoragePool.getPoolType() == StoragePoolType.CLVM_NG) {
             String vgName = destStoragePool.getPath();
             if (StringUtils.isBlank(vgName)) {
@@ -211,6 +220,10 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
      */
     @Override
     protected boolean shouldMigrateVolume(StoragePoolVO sourceStoragePool, Host destHost, StoragePoolVO destStoragePool) {
+        if (VolumeAllocationLifecycle.usesRbd(sourceStoragePool, destStoragePool)) {
+            return sourceStoragePool.getId() != destStoragePool.getId() &&
+                    isVerifiedLiveMigrationPool(sourceStoragePool.getId()) && isVerifiedLiveMigrationPool(destStoragePool.getId());
+        }
         return supportStoragePoolType(sourceStoragePool.getPoolType())
                 || (sourceStoragePool.getPoolType() == StoragePoolType.SharedMountPoint
                     && !sourceStoragePool.isManaged() && isFileMigrationPool(destStoragePool.getId()));

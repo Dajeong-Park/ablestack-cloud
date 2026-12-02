@@ -52,6 +52,49 @@ public final class VolumeAllocationLifecycle {
                 && "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
     }
 
+    public static boolean isRbdLiveMigrationPool(StoragePool pool) {
+        return pool != null && !pool.isManaged() && pool.getPoolType() == Storage.StoragePoolType.RBD &&
+                "ABLESTACK".equals(pool.getStorageProviderName()) && pool.getPath() != null &&
+                pool.getPath().matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}") &&
+                "/dev/rbd".equals(pool.getKrbdPath());
+    }
+
+    public static boolean usesRbd(StoragePool source, StoragePool destination) {
+        return (source != null && source.getPoolType() == Storage.StoragePoolType.RBD) ||
+                (destination != null && destination.getPoolType() == Storage.StoragePoolType.RBD);
+    }
+
+    public static boolean supportsRbdLiveMigration(Map<String, String> details, StoragePool source, StoragePool destination,
+            Storage.ImageFormat actualFormat, String encryption) {
+        if (!usesRbd(source, destination) || !isRbdLiveMigrationEndpoint(source) || !isRbdLiveMigrationEndpoint(destination) ||
+                actualFormat != Storage.ImageFormat.RAW || (encryption != null && !encryption.isBlank()) ||
+                (isRbdLiveMigrationPool(source) && isRbdLiveMigrationPool(destination) &&
+                        source.getPath().equals(destination.getPath()))) {
+            return false;
+        }
+        Map<String, String> requested = intent(details);
+        return "raw".equals(requested.get(VolumeAllocationPolicy.FORMAT)) &&
+                "off".equals(requested.get(VolumeAllocationPolicy.POLICY)) &&
+                VolumeAllocationPolicy.executionBackend(source.getPoolType()).equals(details.get(VolumeAllocationPolicy.BACKEND)) &&
+                "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
+    }
+
+    private static boolean isRbdLiveMigrationEndpoint(StoragePool pool) {
+        return pool != null && !pool.isManaged() && (isRbdLiveMigrationPool(pool) ||
+                (pool.isLocal() && pool.getPoolType() == Storage.StoragePoolType.Filesystem) ||
+                pool.getPoolType() == Storage.StoragePoolType.SharedMountPoint);
+    }
+
+    public static String liveMigrationDiskPath(StoragePool pool, String image) {
+        if (pool.getPoolType() == Storage.StoragePoolType.RBD) {
+            if (!isRbdLiveMigrationPool(pool) || image == null || !image.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")) {
+                throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_PATH_UNSUPPORTED");
+            }
+            return pool.getKrbdPath() + "/" + pool.getPath() + "/" + image;
+        }
+        return java.nio.file.Path.of(pool.getPath()).resolve(image).normalize().toString();
+    }
+
     /** Changing an offering never performs an allocation conversion. */
     public static void requireCompatibleOffering(Map<String, String> sourceDetails, Map<String, String> targetDetails,
             Storage.ProvisioningType sourceLegacy, Storage.ProvisioningType targetLegacy) {
