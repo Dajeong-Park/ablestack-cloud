@@ -8667,7 +8667,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private boolean sameHostDiskSupported(VolumeVO volume, StoragePoolVO target, HostVO host, Set<String> verified) {
         StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
         if (!canAccessCloneCopyPool(source, host, false) || !canAccessCloneCopyPool(target, host, false)
-                || source.isLocal() == target.isLocal() || volume.getState() != Volume.State.Ready
+                || source.getId() == target.getId() || Objects.equals(source.getPath(), target.getPath())
+                || (source.isLocal() && target.isLocal()) || volume.getState() != Volume.State.Ready
                 || volume.getFormat() != ImageFormat.QCOW2 || volume.getSize() == null || volume.getSize() <= 0
                 || StringUtils.isBlank(volume.getPath()) || volume.getPassphraseId() != null || volume.getKmsKeyId() != null
                 || CollectionUtils.isNotEmpty(_snapshotDao.listByVolumeId(volume.getId()))
@@ -8679,17 +8680,20 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (offering == null || offering.getEncrypt() || offering.getShareable() || offering.getKvdoEnable()) {
             return false;
         }
-        StoragePoolVO shared = source.isLocal() ? target : source;
-        if (!verified.contains(shared.getUuid())) {
-            Answer answer = _agentMgr.easySend(host.getId(), new GetVolumeAllocationCapabilitiesCommand(shared.getUuid(), "qcow2", "create"));
-            if (!(answer instanceof GetVolumeAllocationCapabilitiesAnswer) || !answer.getResult()
-                    || !"GFS2".equals(((GetVolumeAllocationCapabilitiesAnswer) answer).getBackend())
-                    || !shared.getUuid().equals(((GetVolumeAllocationCapabilitiesAnswer) answer).getPoolUuid())) {
-                return false;
-            }
-            verified.add(shared.getUuid());
+        return verifySameHostFileEndpoint(source, host, verified) && verifySameHostFileEndpoint(target, host, verified);
+    }
+
+    private boolean verifySameHostFileEndpoint(StoragePoolVO pool, HostVO host, Set<String> verified) {
+        if (pool.isLocal() || verified.contains(pool.getUuid())) {
+            return true;
         }
-        return true;
+        Answer response = _agentMgr.easySend(host.getId(), new GetVolumeAllocationCapabilitiesCommand(pool.getUuid(), "qcow2", "create"));
+        if (!(response instanceof GetVolumeAllocationCapabilitiesAnswer) || !response.getResult()) {
+            return false;
+        }
+        var capability = (GetVolumeAllocationCapabilitiesAnswer) response;
+        return "GFS2".equals(capability.getBackend()) && pool.getUuid().equals(capability.getPoolUuid())
+                && verified.add(pool.getUuid());
     }
 
     @Override
