@@ -53,3 +53,24 @@ number:
 For building builtin x86_64 template run:
 
     bash build.sh builtin
+
+## SystemVM storage runtime baseline
+
+Before Packer starts, `shar_cloud_scripts.sh` checks the managed runtime files
+against `runtime-baseline-profile.json` and includes a signed manifest, signature,
+and public key in the staged image. The generated metadata is also included in
+`cloud-scripts.tar`. A stale baseline fails before the image build starts.
+
+By default a temporary Ed25519 key signs this image's baseline; its private key
+is deleted and is never included in the image or source checkout. This binds the
+baseline to the image, not to an external release signer. Existing trusted keys
+are preserved. To sign with a release key held outside the image staging tree:
+
+```bash
+export SYSTEMVM_RUNTIME_SIGNING_KEY=/secure/systemvm-runtime-signing.pem
+export SYSTEMVM_RUNTIME_KEY_ID=my-release-key
+bash build.sh systemvmtemplate 4.22.0.0 x86_64 123
+```
+
+The final image validator still verifies the signature, runtime file hashes,
+and native Ganesha ACL profile before creating the `.qcow2.bz2` artifact.
