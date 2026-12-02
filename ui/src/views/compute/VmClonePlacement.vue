@@ -16,12 +16,12 @@ under the License.
 -->
 <template>
   <a-spin :spinning="loading">
-    <a-alert type="info" show-icon :message="$t(conversionOnly ? 'message.vm.storage.conversion.stopped' : 'message.clone.placement.full')" />
+    <a-alert type="info" show-icon :message="$t(conversionNotice)" />
     <a-alert v-if="showRbdScope" type="info" show-icon class="placement-notice" :message="$t('message.clone.placement.rbd.scope')" />
     <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="placement-notice">
       <template #description><a-button @click="retryLookup">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
-    <a-form-item :label="$t(conversionOnly ? 'label.vm.storage.conversion.worker' : 'label.clone.placement.host')" class="placement-notice">
+    <a-form-item v-if="!fixedHostId" :label="$t(conversionOnly ? 'label.vm.storage.conversion.worker' : 'label.clone.placement.host')" class="placement-notice">
       <a-select
 :value="hostId"
 :options="hostOptions"
@@ -83,7 +83,8 @@ export default {
     resource: { type: Object, required: true },
     volumes: { type: Array, required: true },
     count: { type: Number, required: true },
-    conversionOnly: { type: Boolean, default: false }
+    conversionOnly: { type: Boolean, default: false },
+    fixedHostId: { type: String, default: null }
   },
   emits: ['change'],
   data () {
@@ -98,6 +99,10 @@ export default {
       ]
     },
     hostOptions () { return this.hosts.map(host => ({ value: host.id, label: host.name })) },
+    conversionNotice () {
+      if (!this.conversionOnly) return 'message.clone.placement.full'
+      return this.fixedHostId ? 'message.vm.storage.conversion.live' : 'message.vm.storage.conversion.stopped'
+    },
     showRbdScope () {
       return this.pools.some(pool => pool.type === 'RBD') || Object.values(this.sourcePools).includes('RBD')
     },
@@ -139,7 +144,10 @@ export default {
     }
   },
   watch: { selection: { handler (selection) { this.$emit('change', selection) }, immediate: true } },
-  created () { this.fetchChoices() },
+  async created () {
+    await this.fetchChoices()
+    if (this.fixedHostId && !this.lookupError) await this.selectHost(this.fixedHostId)
+  },
   beforeUnmount () { this.revision++ },
   methods: {
     async fetchChoices () {
@@ -152,7 +160,7 @@ export default {
         const [hosts, offerings, sourcePools] = await Promise.all([
           readAllocationList(getAPI, 'listHosts', 'host', { ...scope, type: 'Routing', state: 'Up' }, current),
           readAllocationList(getAPI, 'listDiskOfferings', 'diskoffering', { ...scope, listall: true }, current),
-          this.resource.state === 'Stopped'
+          (this.resource.state === 'Stopped' || this.conversionOnly)
             ? readAllocationList(getAPI, 'listStoragePools', 'storagepool', scope, current)
             : []
         ])
@@ -188,9 +196,13 @@ export default {
         if (current()) this.loading = false
       }
     },
-    retryLookup () {
-      if (this.hostId) this.selectHost(this.hostId)
-      else this.fetchChoices()
+    async retryLookup () {
+      if (this.hostId) {
+        await this.selectHost(this.hostId)
+        return
+      }
+      await this.fetchChoices()
+      if (this.fixedHostId && !this.lookupError) await this.selectHost(this.fixedHostId)
     },
     sourcePoolType (volume) { return this.sourcePools[volume.storageid] || this.resource.pooltype },
     convertsFormat (volume, offering) {

@@ -116,11 +116,18 @@ public class MigrateVirtualMachineWithVolumeCmd extends BaseAsyncCmd {
     }
 
     public Map<String, String> getConversionOfferings() {
+        return parseConversionOfferings(migrateVolumeTo);
+    }
+
+    static Map<String, String> parseConversionOfferings(Map<?, ?> mappings) {
         Map<String, String> result = new HashMap<>();
-        if (migrateVolumeTo == null) {
+        if (mappings == null) {
             return result;
         }
-        for (Object row : migrateVolumeTo.values()) {
+        for (Object row : mappings.values()) {
+            if (!(row instanceof Map)) {
+                throw new InvalidParameterValueException("Invalid disk placement row");
+            }
             Map<?, ?> mapping = (Map<?, ?>)row;
             if (!mapping.containsKey("convertformat") && !mapping.containsKey("diskofferingid")) {
                 continue;
@@ -202,11 +209,10 @@ public class MigrateVirtualMachineWithVolumeCmd extends BaseAsyncCmd {
             VirtualMachine migratedVm = null;
             Map<String, String> conversionOfferings = getConversionOfferings();
             if (getHostId() != null || Boolean.TRUE.equals(autoSelect)) {
-                if (!conversionOfferings.isEmpty()) {
-                    throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_FORMAT_CONVERSION_REQUIRED");
-                }
                 Host destinationHost = getDestinationHost();
-                migratedVm = _userVmService.migrateVirtualMachineWithVolume(getVirtualMachineId(), destinationHost, getVolumeToPool());
+                migratedVm = conversionOfferings.isEmpty()
+                        ? _userVmService.migrateVirtualMachineWithVolume(getVirtualMachineId(), destinationHost, getVolumeToPool())
+                        : _userVmService.migrateVirtualMachineConvertingStorage(getVirtualMachineId(), destinationHost, getVolumeToPool(), conversionOfferings);
             } else if (MapUtils.isNotEmpty(migrateVolumeTo)) {
                 migratedVm = conversionOfferings.isEmpty() ? _userVmService.vmStorageMigration(getVirtualMachineId(), getVolumeToPool()) :
                         _userVmService.convertVmStorage(getVirtualMachineId(), getVolumeToPool(), conversionOfferings);

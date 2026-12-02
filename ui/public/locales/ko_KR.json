@@ -11464,6 +11464,8 @@
   "label.vm.storage.conversion.mode": "디스크 형식 변환",
   "label.vm.storage.conversion.worker": "스토리지 확인 호스트",
   "message.vm.storage.conversion.stopped": "변환할 디스크마다 대상 풀과 디스크 오퍼링을 선택하세요. 선택하지 않은 디스크는 현재 풀을 사용합니다.",
+  "message.vm.storage.conversion.live": "라이브 이동 중 변환할 디스크마다 대상 풀과 디스크 오퍼링을 선택하세요.",
+  "message.live.migration.reason.LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID": "선택한 형식 변환을 확인할 수 없습니다. 디스크 오퍼링, 스토리지 풀, 가상머신 보호 상태를 확인하세요.",
   "message.clone.placement.rbd.scope": "RBD 배치는 RAW off를 지원하며, QCOW2 metadata와 RBD RAW off 사이의 형식 변환은 대상 오퍼링을 선택해 요청할 수 있습니다.",
   "message.clone.placement.lookup": "대상 호스트, 스토리지 풀 또는 디스크 오퍼링을 불러오지 못했습니다.",
   "message.clone.placement.no.hosts": "이 Zone에서 사용 가능한 KVM 호스트가 없습니다.",

@@ -3990,20 +3990,25 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Override
     public void migrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool)
             throws ResourceUnavailableException, ConcurrentOperationException {
+        migrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool, Collections.emptyMap());
+    }
 
+    @Override
+    public void migrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool,
+            final Map<Long, Long> conversionOfferings) throws ResourceUnavailableException, ConcurrentOperationException {
         final AsyncJobExecutionContext jobContext = AsyncJobExecutionContext.getCurrentExecutionContext();
         if (jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             VmWorkJobVO placeHolder = createPlaceHolderWork(vm.getId());
             try {
-                orchestrateMigrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool);
+                orchestrateMigrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool, conversionOfferings);
             } finally {
                 if (placeHolder != null) {
                     _workJobDao.expunge(placeHolder.getId());
                 }
             }
         } else {
-            final Outcome<VirtualMachine> outcome = migrateVmWithStorageThroughJobQueue(vmUuid, srcHostId, destHostId, volumeToPool);
+            final Outcome<VirtualMachine> outcome = migrateVmWithStorageThroughJobQueue(vmUuid, srcHostId, destHostId, volumeToPool, conversionOfferings);
 
             retrieveVmFromJobOutcome(outcome, vmUuid, "migrateVmWithStorage");
 
@@ -4015,16 +4020,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException,
-    ConcurrentOperationException {
+    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId,
+            final Map<Long, Long> volumeToPool, final Map<Long, Long> conversionOfferings)
+            throws ResourceUnavailableException, ConcurrentOperationException {
         try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
                 org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(vmUuid)) {
-            orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(vmUuid, srcHostId, destHostId, volumeToPool);
+            orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(vmUuid, srcHostId, destHostId, volumeToPool, conversionOfferings);
         }
     }
 
-    private void orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException,
-    ConcurrentOperationException {
+    private void orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(final String vmUuid, final long srcHostId, final long destHostId,
+            final Map<Long, Long> volumeToPool, final Map<Long, Long> conversionOfferings)
+            throws ResourceUnavailableException, ConcurrentOperationException {
 
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
         if (vm != null && isLiveStorageMigrationPending(vm.getId())) {
@@ -4076,6 +4083,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         volumeMgr.prepareForMigration(profile, destination);
         final HypervisorGuru hvGuru = _hvGuruMgr.getGuru(vm.getHypervisorType());
         final VirtualMachineTO to = hvGuru.implement(profile);
+        to.setStorageConversionOfferings(conversionOfferings);
 
         ItWorkVO work = new ItWorkVO(UUID.randomUUID().toString(), _nodeId, State.Migrating, vm.getType(), vm.getId());
         work.setStep(Step.Prepare);
@@ -6532,8 +6540,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     public Outcome<VirtualMachine> migrateVmWithStorageThroughJobQueue(
-            final String vmUuid, final long srcHostId, final long destHostId,
-            final Map<Long, Long> volumeToPool) {
+            final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) {
+        return migrateVmWithStorageThroughJobQueue(vmUuid, srcHostId, destHostId, volumeToPool, Collections.emptyMap());
+    }
+
+    private Outcome<VirtualMachine> migrateVmWithStorageThroughJobQueue(
+            final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool,
+            final Map<Long, Long> conversionOfferings) {
         String commandName = VmWorkMigrateWithStorage.class.getName();
         Pair<VmWorkJobVO, Long> pendingWorkJob = retrievePendingWorkJob(vmUuid, commandName);
 
@@ -6545,8 +6558,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             workJob = newVmWorkJobAndInfo.first();
             VmWorkMigrateWithStorage workInfo = new VmWorkMigrateWithStorage(newVmWorkJobAndInfo.second(), srcHostId, destHostId, volumeToPool);
-
+            workInfo.setConversionOfferings(conversionOfferings);
             setCmdInfoAndSubmitAsyncJob(workJob, workInfo, vmId);
+        } else if (!conversionOfferings.isEmpty()) {
+            throw new InvalidParameterValueException("An existing VM storage migration is already pending");
         }
         AsyncJobExecutionContext.getCurrentExecutionContext().joinJob(workJob.getId());
 
@@ -6803,7 +6818,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         orchestrateMigrateWithStorage(vm.getUuid(),
                 work.getSrcHostId(),
                 work.getDestHostId(),
-                work.getVolumeToPool());
+                work.getVolumeToPool(),
+                work.getConversionOfferings());
         return new Pair<>(JobInfo.Status.SUCCEEDED, null);
     }
 

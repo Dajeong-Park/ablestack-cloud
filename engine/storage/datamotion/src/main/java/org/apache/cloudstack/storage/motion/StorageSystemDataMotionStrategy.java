@@ -2065,7 +2065,8 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             VMInstanceVO vmInstance = _vmDao.findById(vmTO.getId());
             vmTO.setState(vmInstance.getState());
             Map<String, RuntimeDisk> sourceDisks = verifyLiveSourceDisks(volumeDataStoreMap, vmInstance, srcHost, destHost);
-            Map<Long, Map<String, String>> explicitAllocations = getLiveMigrationAllocations(volumeDataStoreMap, sourceDisks);
+            Map<Long, Long> conversionOfferings = vmTO.getStorageConversionOfferings();
+            Map<Long, Map<String, String>> explicitAllocations = getLiveMigrationAllocations(volumeDataStoreMap, sourceDisks, conversionOfferings);
             List<MigrateDiskInfo> migrateDiskInfoList = new ArrayList<MigrateDiskInfo>();
 
             Map<String, MigrateCommand.MigrateDiskInfo> migrateStorage = new HashMap<>();
@@ -2103,8 +2104,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 migrateNonSharedInc = migrateNonSharedInc || MigrationOptions.Type.LinkedClone.equals(migrationType);
 
                 Map<String, String> allocation = explicitAllocations.get(srcVolumeInfo.getId());
-                Long targetOffering = null;
-                if (allocation != null && VolumeAllocationLifecycle.usesRbd(sourceStoragePool, destStoragePool) &&
+                Long targetOffering = conversionOfferings.get(srcVolumeInfo.getId());
+                boolean convertsFormat = targetOffering != null;
+                if (!convertsFormat && allocation != null && VolumeAllocationLifecycle.usesRbd(sourceStoragePool, destStoragePool) &&
                         sourceStoragePool.isLocal() != destStoragePool.isLocal()) {
                     targetOffering = getSuitableDiskOfferingForVolumeOnPool(srcVolume, destStoragePool, allocation);
                     if (targetOffering == null) {
@@ -2112,6 +2114,13 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                     }
                 }
                 VolumeVO destVolume = duplicateVolumeOnAnotherStorage(srcVolume, destStoragePool, targetOffering);
+                if (convertsFormat) {
+                    destVolume.setFormat(ImageFormat.valueOf(allocation.get(VolumeAllocationPolicy.FORMAT).toUpperCase(java.util.Locale.ROOT)));
+                    destVolume.setProvisioningType(_diskOfferingDao.findById(targetOffering).getProvisioningType());
+                    if (!_volumeDao.update(destVolume.getId(), destVolume)) {
+                        throw new CloudRuntimeException("LIVE_MIGRATION_RBD_FORMAT_TARGET_CHANGED");
+                    }
+                }
                 VolumeInfo destVolumeInfo = _volumeDataFactory.getVolume(destVolume.getId(), destDataStore);
 
                 // move the volume from Allocated to Creating
@@ -2178,8 +2187,13 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                             connectHostToVolume(destHost, destVolumeInfo.getPoolId(), volumeIdentifier));
                 } else {
                     String backingPath = MigrationOptions.Type.LinkedClone.equals(migrationType) ? generateBackingPath(destStoragePool, destVolumeInfo) : null;
-                    migrateDiskInfo = configureMigrateDiskInfo(srcVolumeInfo, destPath, backingPath);
-                    migrateDiskInfo = updateMigrateDiskInfoForBlockDevice(migrateDiskInfo, destStoragePool);
+                    if (convertsFormat && destVolumeInfo.getFormat() == ImageFormat.QCOW2) {
+                        migrateDiskInfo = new MigrateDiskInfo(srcVolumeInfo.getPath(), MigrateDiskInfo.DiskType.FILE,
+                                MigrateDiskInfo.DriverType.QCOW2, MigrateDiskInfo.Source.FILE, destPath);
+                    } else {
+                        migrateDiskInfo = configureMigrateDiskInfo(srcVolumeInfo, destPath, backingPath);
+                        migrateDiskInfo = updateMigrateDiskInfoForBlockDevice(migrateDiskInfo, destStoragePool);
+                    }
                     migrateDiskInfo.setSourceDiskOnStorageFileSystem(isStoragePoolTypeOfFile(sourceStoragePool));
                     migrateDiskInfoList.add(migrateDiskInfo);
                 }
@@ -2455,7 +2469,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
     }
 
     private Map<Long, Map<String, String>> getLiveMigrationAllocations(Map<VolumeInfo, DataStore> placements,
-            Map<String, RuntimeDisk> sourceDisks) {
+            Map<String, RuntimeDisk> sourceDisks, Map<Long, Long> conversionOfferings) {
         Map<Long, Map<String, String>> allocations = new HashMap<>();
         for (Map.Entry<VolumeInfo, DataStore> placement : placements.entrySet()) {
             VolumeInfo volume = placement.getKey();
@@ -2463,6 +2477,24 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             StoragePoolVO targetPool = _storagePoolDao.findById(placement.getValue().getId());
             Map<String, String> details = volumeDetailsDao.listDetailsKeyPairs(volume.getId());
             Map<String, String> intent = VolumeAllocationLifecycle.intent(details);
+            Long conversionOffering = conversionOfferings.get(volume.getId());
+            if (conversionOffering != null) {
+                DiskOfferingVO offering = _diskOfferingDao.findById(conversionOffering);
+                if (offering == null || offering.getRemoved() != null || offering.getState() != com.cloud.offering.DiskOffering.State.Active ||
+                        offering.getEncrypt() || offering.getShareable() || offering.getKvdoEnable() || targetPool == null ||
+                        sourceDisks.isEmpty() || offering.isUseLocalStorage() != targetPool.isLocal() ||
+                        (offering.getDiskSize() != 0 && offering.getDiskSize() != volume.getSize()) ||
+                        ((VolumeObjectTO)volume.getTO()).getKvdoEnable()) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+                }
+                Map<String, String> target = VolumeAllocationLifecycle.intent(diskOfferingDetailsDao.listDetailsKeyPairs(conversionOffering));
+                if (!VolumeAllocationLifecycle.supportsRbdFormatConversion(details, target, sourcePool, targetPool,
+                        volume.getFormat(), volume.getEncryptFormat())) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+                }
+                allocations.put(volume.getId(), target);
+                continue;
+            }
             if (VolumeAllocationLifecycle.usesRbd(sourcePool, targetPool)) {
                 if (sourceDisks.isEmpty() || !VolumeAllocationLifecycle.supportsRbdLiveMigration(details, sourcePool, targetPool,
                         volume.getFormat(), volume.getEncryptFormat()) || ((VolumeObjectTO) volume.getTO()).getKvdoEnable()) {
@@ -2480,6 +2512,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 throw new CloudRuntimeException("LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING");
             }
             allocations.put(volume.getId(), intent);
+        }
+        if (!allocations.keySet().containsAll(conversionOfferings.keySet())) {
+            throw new CloudRuntimeException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
         }
         return allocations;
     }
@@ -2781,7 +2816,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 StoragePoolVO srcPoolVO = _storagePoolDao.findById(srcVolumeInfo.getPoolId());
                 StoragePoolVO destPoolVO = _storagePoolDao.findById(destVolumeInfo.getPoolId());
                 if (srcPoolVO != null && destPoolVO != null && isVerifiedLiveMigrationPool(srcPoolVO.getId()) && isVerifiedLiveMigrationPool(destPoolVO.getId())) {
-                    volumeVO.setFormat(srcVolumeInfo.getFormat());
+                    volumeVO.setFormat(destVolumeInfo.getFormat());
                 } else {
                     volumeVO.setFormat(destPoolVO != null && destPoolVO.getPoolType() == StoragePoolType.CLVM
                             ? ImageFormat.RAW : ImageFormat.QCOW2);

@@ -79,6 +79,11 @@ public final class VolumeAllocationLifecycle {
                 "verified".equals(VolumeAllocationPolicy.describe(details, null, actualFormat.name()).get("evidence"));
     }
 
+    public static Map<String, String> rbdFormatConversionTarget(StoragePool target) {
+        return isRbdLiveMigrationPool(target) ? VolumeAllocationPolicy.request("off", "raw", null)
+                : VolumeAllocationPolicy.request("metadata", "qcow2", null);
+    }
+
     /** Only the verified QCOW2 metadata and Glue Block RAW off contracts can explicitly convert. */
     public static boolean supportsRbdFormatConversion(Map<String, String> sourceDetails, Map<String, String> targetIntent,
             StoragePool source, StoragePool target, Storage.ImageFormat actualFormat, String encryption) {

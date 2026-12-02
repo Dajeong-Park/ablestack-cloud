@@ -2646,7 +2646,7 @@ public class VolumeServiceImpl implements VolumeService {
 
     @Override
     public AsyncCallFuture<CommandResult> migrateVolumes(Map<VolumeInfo, DataStore> volumeMap, VirtualMachineTO vmTo, Host srcHost, Host destHost) {
-        requireAllocationMigration(volumeMap, srcHost, destHost);
+        requireAllocationMigration(volumeMap, srcHost, destHost, vmTo == null ? java.util.Collections.emptyMap() : vmTo.getStorageConversionOfferings());
         AsyncCallFuture<CommandResult> future = new AsyncCallFuture<>();
         CommandResult res = new CommandResult();
         try {
@@ -2825,7 +2825,8 @@ public class VolumeServiceImpl implements VolumeService {
         }
     }
 
-    private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap, Host sourceHost, Host destinationHost) {
+    private void requireAllocationMigration(Map<VolumeInfo, DataStore> volumeMap, Host sourceHost, Host destinationHost,
+            Map<Long, Long> conversions) {
         for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
             VolumeInfo volume = placement.getKey();
             Map<String, String> details = _volumeDetailsDao.listDetailsKeyPairs(volume.getId());
@@ -2834,8 +2835,11 @@ public class VolumeServiceImpl implements VolumeService {
             boolean kvm = sourceHost != null && destinationHost != null &&
                     sourceHost.getHypervisorType() == HypervisorType.KVM && destinationHost.getHypervisorType() == HypervisorType.KVM;
             if (VolumeAllocationLifecycle.usesRbd(source, target)) {
-                if (!kvm || !VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target,
-                        volume.getFormat(), volume.getEncryptFormat())) {
+                boolean supported = conversions.containsKey(volume.getId()) ?
+                        VolumeAllocationLifecycle.supportsRbdFormatConversion(details, VolumeAllocationLifecycle.rbdFormatConversionTarget(target),
+                                source, target, volume.getFormat(), volume.getEncryptFormat()) :
+                        VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat());
+                if (!kvm || !supported) {
                     throw new CloudRuntimeException("LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED");
                 }
                 continue;

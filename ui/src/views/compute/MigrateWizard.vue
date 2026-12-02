@@ -120,6 +120,9 @@
       <a-radio class="radio-style" :value="2">
         {{ $t('label.migrate.instance.specific.storages') }}
       </a-radio>
+      <a-radio v-if="conversionAvailable" class="radio-style" :value="3">
+        {{ $t('label.vm.storage.conversion.mode') }}
+      </a-radio>
     </a-radio-group>
 
     <div v-if="migrateWithStorage && migrateMode === 1" :key="selectedHost.id">
@@ -131,13 +134,22 @@
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
-      v-if="migrateWithStorage && migrateMode !== 1"
+      v-if="migrateWithStorage && migrateMode === 2"
       :key="selectedHost.id"
       class="top-spaced"
       :resource="resource"
       :hostId="useLivePlan ? selectedHost.id : null"
       :clusterId="selectedHost.id ? selectedHost.clusterid : null"
       @select="handleVolumeToPoolChange" />
+    <vm-clone-placement
+      v-if="migrateWithStorage && migrateMode === 3 && conversionAvailable"
+      :key="selectedHost.id"
+      :fixed-host-id="selectedHost.id"
+      conversion-only
+      :resource="resource"
+      :volumes="volumes"
+      :count="1"
+      @change="handleConversionChange" />
 
     <a-alert
       v-if="isUserVm && selectedHost.requiresStorageMotion && !migrateWithStorage"
@@ -174,6 +186,7 @@ import TooltipLabel from '@/components/widgets/TooltipLabel'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 import InstanceVolumesStoragePoolSelectListView from '@/components/view/InstanceVolumesStoragePoolSelectListView'
 import VmOperationVolumes from './VmOperationVolumes.vue'
+import VmClonePlacement from './VmClonePlacement.vue'
 import { readAllocationList } from '@/utils/volumeAllocation'
 
 import { vmDisplayName } from '@/utils/vmIdentity'
@@ -184,7 +197,8 @@ export default {
     TooltipLabel,
     StoragePoolSelectView,
     InstanceVolumesStoragePoolSelectListView,
-    VmOperationVolumes
+    VmOperationVolumes,
+    VmClonePlacement
   },
   props: {
     resource: {
@@ -280,6 +294,10 @@ export default {
       return this.isUserVm && this.resource.hypervisor === 'KVM' && this.selectedHost.id && this.selectedHost.id !== -1 &&
         Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
     },
+    conversionAvailable () {
+      return this.useLivePlan && ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
+        .every(api => api in this.$store.getters.apis)
+    },
     livePlanParams () {
       if (!this.useLivePlan || this.volumesLoading || this.lookupError) return null
       return {
@@ -291,6 +309,7 @@ export default {
     reviewMappings () {
       if (this.useLivePlan && this.migrationPlan) {
         return (this.migrationPlan.volume || []).map(row => ({
+          ...this.volumeToPoolSelection?.find(mapping => mapping.volume === row.id && mapping.pool === row.targetpoolid),
           volume: row.id,
           pool: row.targetpoolid,
           poolName: row.targetpool,
@@ -390,6 +409,9 @@ export default {
     handleVolumeToPoolChange (volumeToPool) {
       this.volumeToPoolSelection = volumeToPool
     },
+    handleConversionChange (conversion) {
+      this.volumeToPoolSelection = conversion.params ? conversion.mappings : []
+    },
     async fetchVolumes () {
       const request = ++this.volumeRequest
       const current = () => request === this.volumeRequest
@@ -417,6 +439,10 @@ export default {
       mappings.forEach((mapping, index) => {
         params['migrateto[' + index + '].volume'] = mapping.volume
         params['migrateto[' + index + '].pool'] = mapping.pool
+        if (mapping.convertsFormat) {
+          params['migrateto[' + index + '].convertformat'] = true
+          params['migrateto[' + index + '].diskofferingid'] = mapping.targetOffering.id
+        }
       })
       return params
     },

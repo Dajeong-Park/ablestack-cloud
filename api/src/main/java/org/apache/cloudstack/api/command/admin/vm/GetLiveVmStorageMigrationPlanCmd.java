@@ -55,13 +55,17 @@ public class GetLiveVmStorageMigrationPlanCmd extends BaseCmd implements AdminCm
         Map<String, String> mappings = new HashMap<>();
         if (migrateTo != null) {
             for (Map<String, String> entry : migrateTo.values()) {
-                if (entry == null || entry.size() != 2 || entry.get("volume") == null || entry.get("pool") == null ||
+                if (entry == null || !java.util.Set.of("volume", "pool", "convertformat", "diskofferingid").containsAll(entry.keySet()) ||
+                        entry.get("volume") == null || entry.get("pool") == null ||
                         mappings.putIfAbsent(entry.get("volume"), entry.get("pool")) != null) {
                     throw new InvalidParameterValueException("Each migrateTo row must contain one unique volume and its destination pool");
                 }
             }
         }
-        LiveVmStorageMigrationPlanResponse response = _userVmService.getLiveVmStorageMigrationPlan(vmId, hostId, mappings);
+        Map<String, String> conversions = MigrateVirtualMachineWithVolumeCmd.parseConversionOfferings(migrateTo);
+        LiveVmStorageMigrationPlanResponse response = conversions.isEmpty()
+                ? _userVmService.getLiveVmStorageMigrationPlan(vmId, hostId, mappings)
+                : _userVmService.getLiveVmStorageMigrationPlan(vmId, hostId, mappings, conversions);
         response.setObjectName("livemigrationplan");
         response.setResponseName(getCommandName());
         setResponseObject(response);

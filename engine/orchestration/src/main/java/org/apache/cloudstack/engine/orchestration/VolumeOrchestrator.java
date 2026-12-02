@@ -1975,7 +1975,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
     }
 
-    private void requireAllocationMigration(VirtualMachine vm, Map<Volume, StoragePool> volumeToPool) {
+    private void requireAllocationMigration(VirtualMachine vm, Map<Volume, StoragePool> volumeToPool, Map<Long, Long> conversions) {
         for (Map.Entry<Volume, StoragePool> placement : volumeToPool.entrySet()) {
             Volume volume = placement.getKey();
             Map<String, String> details = _volDetailDao.listDetailsKeyPairs(volume.getId());
@@ -1985,8 +1985,11 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                 if (source != null && source.getId() == target.getId()) {
                     continue;
                 }
-                if (vm.getHypervisorType() != HypervisorType.KVM || !VolumeAllocationLifecycle.supportsRbdLiveMigration(
-                        details, source, target, volume.getFormat(), volume.getEncryptFormat())) {
+                boolean supported = conversions.containsKey(volume.getId()) ?
+                        VolumeAllocationLifecycle.supportsRbdFormatConversion(details, VolumeAllocationLifecycle.rbdFormatConversionTarget(target),
+                                source, target, volume.getFormat(), volume.getEncryptFormat()) :
+                        VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat());
+                if (vm.getHypervisorType() != HypervisorType.KVM || !supported) {
                     throw new CloudRuntimeException("LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED");
                 }
                 continue;
@@ -2007,7 +2010,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         // Check if the storage pool is of the right type.
         // Create a VolumeInfo to DataStore map too.
 
-        requireAllocationMigration(vm, volumeToPool);
+        requireAllocationMigration(vm, volumeToPool, vmTo == null ? java.util.Collections.emptyMap() : vmTo.getStorageConversionOfferings());
 
         Map<VolumeInfo, DataStore> volumeMap = new HashMap<VolumeInfo, DataStore>();
         for (Map.Entry<Volume, StoragePool> entry : volumeToPool.entrySet()) {

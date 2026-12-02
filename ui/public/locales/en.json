@@ -11456,6 +11456,8 @@
   "label.vm.storage.conversion.mode": "Convert disk format",
   "label.vm.storage.conversion.worker": "Host for storage checks",
   "message.vm.storage.conversion.stopped": "Select a destination pool and disk offering for each disk to convert. Other disks stay on their current pools.",
+  "message.vm.storage.conversion.live": "Select the destination pool and disk offering for each disk to convert during live migration.",
+  "message.live.migration.reason.LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID": "The selected format conversion could not be verified. Check the disk offering, storage pool and VM protection state.",
   "message.clone.placement.rbd.scope": "RBD placement supports RAW off and explicit conversion between QCOW2 metadata and RBD RAW off.",
   "message.clone.placement.lookup": "Could not load destination hosts, pools or disk offerings.",
   "message.clone.placement.no.hosts": "No available KVM hosts in this zone.",

@@ -181,6 +181,14 @@ public interface VirtualMachineManager extends Manager {
 
     void migrateWithStorage(String vmUuid, long srcId, long destId, Map<Long, Long> volumeToPool) throws ResourceUnavailableException, ConcurrentOperationException;
 
+    default void migrateWithStorage(String vmUuid, long srcId, long destId, Map<Long, Long> volumeToPool,
+            Map<Long, Long> conversionOfferings) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (!conversionOfferings.isEmpty()) {
+            throw new UnsupportedOperationException("Live storage format conversion is unavailable");
+        }
+        migrateWithStorage(vmUuid, srcId, destId, volumeToPool);
+    }
+
     Map<Volume, StoragePool> planLiveStorageMigration(VirtualMachine vm, Host destinationHost, Map<Long, Long> volumeToPool);
 
     void reboot(String vmUuid, Map<VirtualMachineProfile.Param, Object> params) throws InsufficientCapacityException, ResourceUnavailableException;

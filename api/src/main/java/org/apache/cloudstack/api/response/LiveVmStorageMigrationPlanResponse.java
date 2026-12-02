@@ -53,6 +53,10 @@ public class LiveVmStorageMigrationPlanResponse extends BaseResponse {
         this.reason = reason;
     }
 
+    public boolean isSupported() {
+        return supported;
+    }
+
     public void addDisk(Disk disk) {
         disks.add(disk);
     }

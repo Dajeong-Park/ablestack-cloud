@@ -9217,6 +9217,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     @Override
     public LiveVmStorageMigrationPlanResponse getLiveVmStorageMigrationPlan(long vmId, long hostId, Map<String, String> targets) {
+        return getLiveVmStorageMigrationPlan(vmId, hostId, targets, Collections.emptyMap());
+    }
+
+    @Override
+    public LiveVmStorageMigrationPlanResponse getLiveVmStorageMigrationPlan(long vmId, long hostId, Map<String, String> targets,
+            Map<String, String> conversionOfferings) {
         Account caller = CallContext.current().getCallingAccount();
         if (!_accountMgr.isRootAdmin(caller.getId())) {
             throw new PermissionDeniedException("Only root administrators can inspect VM migration placement");
@@ -9260,9 +9266,15 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 response.setResult(storageRequired, "LIVE_MIGRATION_STORAGE_UNRESOLVED");
                 return response;
             }
+            if (!conversionOfferings.isEmpty() && (!targets.keySet().containsAll(conversionOfferings.keySet()) ||
+                    !volumes.stream().map(VolumeVO::getUuid).collect(Collectors.toSet()).containsAll(conversionOfferings.keySet()) ||
+                    CollectionUtils.isNotEmpty(backupDao.listByVmId(null, vmId)))) {
+                response.setResult(storageRequired, "LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+                return response;
+            }
             boolean storageMotion = storageRequired || placement.entrySet().stream()
                     .anyMatch(entry -> !Objects.equals(entry.getKey().getPoolId(), entry.getValue().getId()));
-            return buildLiveVmStorageMigrationPlan(response, vm, host, volumes, placement, storageMotion);
+            return buildLiveVmStorageMigrationPlan(response, vm, host, volumes, placement, storageMotion, conversionOfferings);
         } catch (PermissionDeniedException e) {
             throw e;
         } catch (CloudRuntimeException e) {
@@ -9272,7 +9284,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private LiveVmStorageMigrationPlanResponse buildLiveVmStorageMigrationPlan(LiveVmStorageMigrationPlanResponse response,
-            VMInstanceVO vm, HostVO host, List<VolumeVO> volumes, Map<Volume, StoragePool> placement, boolean storageMotion) {
+            VMInstanceVO vm, HostVO host, List<VolumeVO> volumes, Map<Volume, StoragePool> placement, boolean storageMotion,
+            Map<String, String> conversionOfferings) {
         Map<Long, StoragePool> targets = new HashMap<>();
         Map<Long, Long> bytesByPool = new HashMap<>();
         Map<VolumeInfo, DataStore> dataMotion = new HashMap<>();
@@ -9291,16 +9304,20 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             StoragePool target = targets.getOrDefault(volume.getId(), source);
             boolean moves = source != null && target != null && source.getId() != target.getId();
             boolean usesRbd = VolumeAllocationLifecycle.usesRbd(source, target);
+            String conversionOffering = conversionOfferings.get(volume.getUuid());
             String reason = null;
             if (source == null || target == null || cloneStoragePoolHostDao.findByPoolHost(target.getId(), host.getId()) == null ||
                     target.getStatus() != StoragePoolStatus.Up ||
                     !storageManager.checkIfHostAndStoragePoolHasCommonStorageAccessGroups(host, target)) {
                 reason = "LIVE_MIGRATION_POOL_UNREACHABLE";
-            } else if (moves && !supportsLiveAllocationPlacement(volume, source, target)) {
+            } else if (conversionOffering != null && !moves) {
+                reason = "LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID";
+            } else if (moves && conversionOffering == null && !supportsLiveAllocationPlacement(volume, source, target)) {
                 reason = usesRbd && volume.getFormat() != ImageFormat.RAW ? "LIVE_MIGRATION_RBD_FORMAT_CONVERSION_REQUIRED" :
                         usesRbd ? "LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED" : "LIVE_MIGRATION_EXPLICIT_ALLOCATION_PENDING";
             } else if (moves) {
-                DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
+                DiskOfferingVO offering = conversionOffering == null ? _diskOfferingDao.findById(volume.getDiskOfferingId()) :
+                        requireLiveConversionOffering(vm, host, volume, source, target, conversionOffering);
                 List<String> availableTags = _storagePoolDao.searchForStoragePoolTags(target.getId());
                 String[] requiredTags = offering == null ? null : offering.getTagsArray();
                 if (offering == null || (requiredTags != null && requiredTags.length > 0 &&
@@ -9338,6 +9355,23 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         response.setResult(storageMotion, reason);
         return response;
+    }
+
+    private DiskOfferingVO requireLiveConversionOffering(VMInstanceVO vm, HostVO host, VolumeVO volume,
+            StoragePool source, StoragePool target, String offeringUuid) {
+        DiskOfferingVO offering = _diskOfferingDao.findByUuid(offeringUuid);
+        if (volume.getState() != Volume.State.Ready || offering == null || offering.getRemoved() != null ||
+                offering.getState() != DiskOffering.State.Active || offering.isUseLocalStorage() != target.isLocal() ||
+                offering.getEncrypt() || offering.getShareable() || offering.getKvdoEnable() ||
+                (offering.getDiskSize() != 0 && offering.getDiskSize() != volume.getSize())) {
+            throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+        }
+        _accountMgr.checkAccess(_accountDao.findById(vm.getAccountId()), offering, _entityMgr.findById(DataCenter.class, vm.getDataCenterId()));
+        Map<String, String> intent = VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(offering.getId()));
+        requireRbdConversionSource(vm.getId(), volume, source, target, volumeDetailsDao.listDetailsKeyPairs(volume.getId()), intent);
+        allocationService.validateCreateForOffering(intent, offering.getProvisioningType(), vm.getDataCenterId(), target.getId(),
+                offering.getTagsArray(), target.isLocal(), host.getId());
+        return offering;
     }
 
     private boolean matchesLiveStorageDisk(ReconcileMigrateAnswer runtime, StoragePool source, VolumeVO volume) {
@@ -9385,6 +9419,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "migrating VM", async = true)
     public VirtualMachine migrateVirtualMachineWithVolume(Long vmId, Host destinationHost, Map<String, String> volumeToPool) throws ResourceUnavailableException,
     ConcurrentOperationException, ManagementServerException, VirtualMachineMigrationException {
+        return migrateVirtualMachineConvertingStorage(vmId, destinationHost, volumeToPool, Collections.emptyMap());
+    }
+
+    @Override
+    @ActionEvent(eventType = EventTypes.EVENT_VM_MIGRATE, eventDescription = "migrating VM", async = true)
+    public VirtualMachine migrateVirtualMachineConvertingStorage(Long vmId, Host destinationHost, Map<String, String> volumeToPool,
+            Map<String, String> conversionOfferings) throws ResourceUnavailableException, ConcurrentOperationException,
+            ManagementServerException, VirtualMachineMigrationException {
         checkFastCloneOperationAllowed(vmId, "migrate");
         // Access check - only root administrator can migrate VM.
         Account caller = CallContext.current().getCallingAccount();
@@ -9455,7 +9497,28 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         checkHostsDedication(vm, srcHost.getId(), destinationHost.getId());
 
-        _itMgr.migrateWithStorage(vm.getUuid(), srcHost.getId(), destinationHost.getId(), volToPoolObjectMap);
+        if (conversionOfferings.isEmpty()) {
+            _itMgr.migrateWithStorage(vm.getUuid(), srcHost.getId(), destinationHost.getId(), volToPoolObjectMap);
+        } else {
+            if (!getLiveVmStorageMigrationPlan(vmId, destinationHost.getId(), volumeToPool, conversionOfferings).isSupported()) {
+                throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+            }
+            Map<Long, Long> selected = new HashMap<>();
+            for (VolumeVO volume : volumes) {
+                String offering = conversionOfferings.get(volume.getUuid());
+                if (offering != null) {
+                    DiskOfferingVO target = _diskOfferingDao.findByUuid(offering);
+                    if (target == null) {
+                        throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+                    }
+                    selected.put(volume.getId(), target.getId());
+                }
+            }
+            if (selected.size() != conversionOfferings.size()) {
+                throw new InvalidParameterValueException("LIVE_MIGRATION_RBD_FORMAT_SELECTION_INVALID");
+            }
+            _itMgr.migrateWithStorage(vm.getUuid(), srcHost.getId(), destinationHost.getId(), volToPoolObjectMap, selected);
+        }
         return findMigratedVm(vm.getId(), vm.getType());
     }
 
