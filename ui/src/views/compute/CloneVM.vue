@@ -125,9 +125,15 @@
       <a-form-item v-if="placementSupported" :label="$t('label.clone.placement.title')">
         <a-switch v-model:checked="placementEnabled" />
       </a-form-item>
-      <a-alert v-if="placementEnabled && resource.state === 'Running'" type="info" show-icon
+      <a-alert
+        v-if="placementEnabled && resource.state === 'Running'"
+        type="info"
+        show-icon
         :message="$t('message.clone.running.capture')" />
-      <a-alert v-else-if="showRunningPlacementUnavailable" type="info" show-icon
+      <a-alert
+        v-else-if="showRunningPlacementUnavailable"
+        type="info"
+        show-icon
         :message="$t('message.clone.running.stop')" />
       <vm-clone-placement
 v-if="placementEnabled"
