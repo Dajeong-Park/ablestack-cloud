@@ -77,7 +77,7 @@ export default {
     allocationLabel,
     mappingFor (volume) { return this.mappings.find(item => item.volume === volume.id) },
     destination (volume) {
-      const mapping = this.mappingFor(volume)
+      const mapping = this.mappings.find(item => item.volume === volume.id)
       const pool = this.pool || (mapping && { id: mapping.pool, name: mapping.poolName })
       if (!pool?.id || pool.id === -1) return this.$t(this.unresolvedTarget)
       if (pool.id === volume.storageid) return this.$t('label.vm.storage.operation.keep')
