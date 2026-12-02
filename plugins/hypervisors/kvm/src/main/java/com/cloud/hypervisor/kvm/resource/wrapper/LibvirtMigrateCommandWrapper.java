@@ -263,6 +263,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     migrateStorage, migrateNonSharedInc,
                     command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
             migrateThread = executor.submit(worker);
+            LibvirtVmMigrationControlWrapper.attach(command, migrateThread);
             executor.shutdown();
             long sleeptime = 0;
             final int migrateDowntime = libvirtComputingResource.getMigrateDowntime();
@@ -382,6 +383,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 result = "Exception during migrate: " + e.getMessage();
             }
         } finally {
+            LibvirtVmMigrationControlWrapper.detach(command);
             if (cancelHook != null) {
                 libvirtComputingResource.removeDisconnectHook(cancelHook);
             }

@@ -489,6 +489,7 @@ import com.google.gson.reflect.TypeToken;
 
 public class UserVmManagerImpl extends ManagerBase implements UserVmManager, VirtualMachineGuru, Configurable, VmWorkJobHandler {
     @Inject private VmCloneBatchManager cloneBatches;
+    @Inject private org.apache.cloudstack.framework.jobs.VmStorageOperations storageOperations;
     @Inject private com.cloud.storage.VolumeAllocationService allocationService;
     @Inject private org.apache.cloudstack.storage.volume.VolumeImportUnmanageService volumeImportAllocationService;
 
@@ -12076,6 +12077,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             String action=cloneBatches.retryAction(cmd,index);
             if("CREATE".equals(action)){create.add(index);continue;}
             if(!List.of("START","RESUME").contains(action))throw new InvalidParameterValueException("Target is not safe to retry: "+index);
+            enterCloneTransfer(last != null);
             cmd.setBatchItemIndex(index);cmd.setName(cloneBatches.data(cmd).items.get(index-1).name);
             try {
                 UserVmVO target=cloneBatches.target(cmd,index);
@@ -12265,6 +12267,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         UserVm last = null;
         try {
             for (int index : cmd.getCloneIndices()) {
+                enterCloneTransfer(last != null);
                 cmd.setBatchItemIndex(index);
                 cmd.setName(batchName + (cmd.getCount() > 1 ? "-" + index : ""));
                 List<VolumeVO> disks = new ArrayList<>();
@@ -12318,6 +12321,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     }
                     throw new CloudRuntimeException("Full cross-pool clone failed for " + cmd.getName() + ": " + getCloneFailureMessage(failure), failure);
                 }
+                prepareNextCloneTarget(cmd, index, last != null);
             }
             return Optional.ofNullable(last);
         } finally {
@@ -12505,6 +12509,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             return copyStoppedCloneToPools(cmd, curVm, curVmAccount, orgName);
         }
         if (isSharedMountPointQcow2CloneCandidate(curVm.getId()) || isStoppedAllocatedGfsClone(curVm)) {
+            enterCloneTransfer(false);
             return cloneVirtualMachineUsingSharedMountPointFastClone(cmd, curVm, curVmAccount, zoneId, orgName);
         }
         if (cmd.getCount() == null || cmd.getCount() < 1) {
@@ -12515,6 +12520,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         boolean cloningStarted = false;
         UserVm lastCloneVm = null;
         try {
+            enterCloneTransfer(false);
             vmSnapshot = _vmSnapshotMgr.allocVMSnapshot(curVm.getId(), null, null, false);
             if (vmSnapshot == null) {
                 throw new CloudRuntimeException("Failed to allocate VM snapshot for cloning VM " + curVm.getId());
@@ -12534,6 +12540,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             int count = cmd.getCount();
             List<Integer> cloneIndices = cmd.getCloneIndices();
             for (int index : cloneIndices) {
+                enterCloneTransfer(lastCloneVm != null);
                 cmd.setBatchItemIndex(index);
                 cmd.setName(orgName + (count > 1 ? "-" + index : ""));
                 cloningStarted = true;
@@ -12551,6 +12558,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     lastCloneVm = startCreatedClone(curVm, lastCloneVm);
                 }
                 if (cloneBatches != null) { cloneBatches.success(cmd, lastCloneVm); }
+                prepareNextCloneTarget(cmd, index, lastCloneVm != null);
             }
             return Optional.ofNullable(lastCloneVm);
         } catch (ResourceAllocationException | ResourceUnavailableException | InsufficientCapacityException | RuntimeException e) {
@@ -12573,6 +12581,22 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     && vmSnapshotDetailsDao.findDetail(vmSnapshot.getId(), CLONE_SNAPSHOT_ATTEMPTS) == null) {
                 vmSnapshotDetailsDao.addDetail(vmSnapshot.getId(), CLONE_SNAPSHOT_CLEANUP, "pending", false);
             }
+        }
+    }
+
+    private void enterCloneTransfer(boolean completedTargets) {
+        if (storageOperations != null) {
+            storageOperations.checkpoint(com.cloud.vm.VmStorageOperationVO.Phase.TRANSFERRING,
+                    com.cloud.vm.VmStorageOperationVO.Kind.CLONE, null, completedTargets);
+        }
+    }
+
+    private void prepareNextCloneTarget(CloneVMCmd cmd, int index, boolean completedTargets) {
+        List<Integer> indices = cmd.getCloneIndices();
+        if (storageOperations != null && index != indices.get(indices.size() - 1)) {
+            cmd.setBatchItemIndex(0);
+            storageOperations.checkpoint(com.cloud.vm.VmStorageOperationVO.Phase.PREPARING,
+                    com.cloud.vm.VmStorageOperationVO.Kind.CLONE, null, completedTargets);
         }
     }
 

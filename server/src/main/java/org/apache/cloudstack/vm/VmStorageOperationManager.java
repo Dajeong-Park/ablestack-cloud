@@ -19,13 +19,24 @@ package org.apache.cloudstack.vm;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
+import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.Answer;
+import com.cloud.domain.dao.DomainDao;
+import com.cloud.user.dao.AccountDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
+import com.cloud.vm.VmDetailConstants;
+import org.apache.cloudstack.command.LiveStorageMigrationJournal;
+import org.apache.cloudstack.command.VmMigrationControlAnswer;
+import org.apache.cloudstack.command.VmMigrationControlCommand;
 import com.cloud.alert.AlertVO;
 import com.cloud.alert.dao.AlertDao;
 import com.cloud.event.EventVO;
@@ -75,6 +86,14 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
     private AccountManager accounts;
     @Inject
     private ResponseGenerator responses;
+    @Inject
+    private AccountDao accountDao;
+    @Inject
+    private DomainDao domains;
+    @Inject
+    private AgentManager agent;
+    @Inject
+    private VMInstanceDetailsDao vmDetails;
 
     @Override
     public List<Class<?>> getCommands() {
@@ -96,17 +115,18 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         }
         List<Long> eventIds = command.getEventIds().stream().distinct().map(events::findByUuid)
                 .filter(Objects::nonNull).filter(EventVO::isDisplay)
-                .map(event -> event.getStartId() == 0 ? event.getId() : event.getStartId()).toList();
+                .map(event -> event.getStartId() == 0 ? event.getId() : event.getStartId()).collect(Collectors.toList());
         operations.listByEvents(eventIds).forEach(row -> addCandidate(results, row, false));
         if (admin) {
             List<Long> alertIds = command.getAlertIds().stream().distinct().map(alerts::findByUuid)
-                    .filter(Objects::nonNull).map(AlertVO::getId).toList();
+                    .filter(Objects::nonNull).map(AlertVO::getId).collect(Collectors.toList());
             operations.listByAlerts(alertIds).forEach(row -> addCandidate(results, row, false));
         }
         List<VmStorageOperationResponse> visible = new ArrayList<>();
         results.values().stream().sorted(Comparator.comparing(VmStorageOperationVO::getUpdated).reversed()).forEach(operation -> {
             VMInstanceVO vm = vms.findByIdIncludingRemoved(operation.getVmId());
-            if ((permitted.isEmpty() || permitted.contains(operation.getAccountId())) && canRead(caller, operation, vm)) {
+            if ((permitted.isEmpty() || permitted.contains(operation.getAccountId())) && canRead(caller, operation, vm)
+                    && matchesScope(vm, scope)) {
                 VmStorageOperationResponse response = response(caller, operation, vm);
                 if (response != null) {
                     visible.add(response);
@@ -116,6 +136,19 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         ListResponse<VmStorageOperationResponse> response = new ListResponse<>();
         response.setResponses(visible);
         return response;
+    }
+
+    private boolean matchesScope(VMInstanceVO vm, Ternary<Long, Boolean, ListProjectResourcesCriteria> scope) {
+        if (scope.first() != null && (Boolean.TRUE.equals(scope.second())
+                ? !domains.isChildDomain(scope.first(), vm.getDomainId()) : scope.first().longValue() != vm.getDomainId())) {
+            return false;
+        }
+        if (scope.third() != ListProjectResourcesCriteria.SkipProjectResources
+                && scope.third() != ListProjectResourcesCriteria.ListProjectResourcesOnly) {
+            return true;
+        }
+        Account owner = accountDao.findByIdIncludingRemoved(vm.getAccountId());
+        return owner != null && (scope.third() == ListProjectResourcesCriteria.ListProjectResourcesOnly) == (owner.getType() == Account.Type.PROJECT);
     }
 
     private void addCandidate(Map<String, VmStorageOperationVO> results, VmStorageOperationVO operation, boolean activeOnly) {
@@ -137,7 +170,11 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         if (operation == null || !canRead(caller, operation, vm) || !canOperate(caller, operation, vm)) {
             throw new PermissionDeniedException("The VM storage operation is unavailable to this account");
         }
-        if (!tracker.requestPreparationCancellation(operationUuid)) {
+        if (!tracker.requestPreparationCancellation(operationUuid)
+                && !(operation.getKind() == Kind.LIVE_STORAGE_MIGRATION && tracker.requestTransferCancellation(operationUuid, () -> {
+                    VmMigrationControlAnswer result = observeTransfer(operation, vm, true);
+                    return result != null && result.getResult();
+                }))) {
             throw new ServerApiException(ApiErrorCode.RESOURCE_IN_USE_ERROR, "VM_STORAGE_OPERATION_CANNOT_CANCEL");
         }
         return response(caller, operations.findByUuid(operationUuid), vm);
@@ -183,9 +220,24 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
             return Phase.SUCCEEDED;
         }
         if (job != null && job.getStatus() == JobInfo.Status.FAILED) {
+            if (operation.getKind() == Kind.LIVE_STORAGE_MIGRATION) {
+                var detail = vmDetails.findDetail(operation.getVmId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+                if (detail != null && LiveStorageMigrationJournal.decode(detail.getValue()).filter(journal -> operation.getUuid().equals(journal.getOperationId())).isPresent()) {
+                    return Phase.RECOVERING;
+                }
+            }
             return Phase.FAILED;
         }
         return recorded;
+    }
+
+    private VmMigrationControlAnswer observeTransfer(VmStorageOperationVO operation, VMInstanceVO vm, boolean cancel) {
+        if (operation.getSourceHostId() == null || operation.getKind() != Kind.LIVE_STORAGE_MIGRATION && operation.getKind() != Kind.HOST_MIGRATION) {
+            return null;
+        }
+        Answer reply = agent.easySend(operation.getSourceHostId(),
+                new VmMigrationControlCommand(operation.getUuid(), vm.getInstanceName(), vm.getUuid(), cancel));
+        return reply instanceof VmMigrationControlAnswer ? (VmMigrationControlAnswer) reply : null;
     }
 
     private VmStorageOperationResponse response(Account caller, VmStorageOperationVO operation, VMInstanceVO vm) {
@@ -195,7 +247,9 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         }
         Phase phase = phase(operation);
         boolean allowed = canOperate(caller, operation, vm);
-        boolean cancelable = allowed && tracker.acceptsPreparationCancellation(phase);
+        VmMigrationControlAnswer transfer = phase == Phase.TRANSFERRING ? observeTransfer(operation, vm, false) : null;
+        boolean measured = transfer != null && transfer.getResult();
+        boolean cancelable = allowed && (tracker.acceptsPreparationCancellation(phase) || measured && transfer.isCancelable());
         String cancelReason = null;
         if (!allowed) {
             cancelReason = "PERMISSION";
@@ -204,7 +258,7 @@ public class VmStorageOperationManager implements VmStorageOperationService, Plu
         }
         AlertVO alert = operation.getAlertId() == null || !accounts.isRootAdmin(caller.getId()) ? null : alerts.findById(operation.getAlertId());
         return new VmStorageOperationResponse(operation.getUuid(), vm.getUuid(), operation.getKind().name(), phase.name(),
-                operation.getUpdated(), phase.isTerminal() ? null : operation.getProgressPercent(),
+                measured ? new Date() : operation.getUpdated(), measured ? transfer.getProgressPercent() : null,
                 operation.getReason(), cancelable, cancelReason, alert == null ? null : alert.getUuid(),
                 responses.createEventResponse(event), operation.getBatchUuid());
     }

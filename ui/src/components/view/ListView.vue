@@ -697,6 +697,7 @@
           <template-availability v-else-if="['template', 'iso'].includes($route.meta?.name)" :kind="$route.meta.name" :record="record" compact single-line />
           <status v-else-if="$route.path.startsWith('/host')" :text="getHostState(record)" displayText />
           <status v-else :text="text ? text : ''" :displayLabel="column.stateLabel ? column.stateLabel(record) : ''" displayText />
+          <a-tag v-if="record.vmStorageOperation">{{ storageOperationLabel(record.vmStorageOperation, $t) }}</a-tag>
           <clone-flatten-control :record="record" @refresh="$emit('refresh')" />
         </span>
       </template>
@@ -1469,6 +1470,7 @@ import { accountDetailLocation } from '@/utils/accountSearch'
 import { roleDetailLocation } from '@/utils/roleSearch'
 import { aclDisplayLabel, aclListDetailLocation, isAclListRoute } from '@/utils/vpcAclAccess'
 import { eventDetailLocation, eventTypeLabel, isEventDetailRoute, isEventTimelineRoute } from '@/utils/eventTimeline'
+import { storageOperationLabel } from '@/utils/vmStorageOperations'
 import S2sGatewayValue from '@/components/view/S2sGatewayValue'
 import { networkTypeLabel } from '@/utils/networkLifecycle'
 import { kmsDetailLocation } from '@/utils/kmsNavigation'
@@ -1957,6 +1959,7 @@ export default {
     }
   },
   methods: {
+    storageOperationLabel,
     allocationLabel,
     diskOfferingStorageLabel,
     gpuInventoryMode,

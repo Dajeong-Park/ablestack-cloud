@@ -16,6 +16,7 @@
 // under the License.
 
 <template>
+  <VmStorageOperationDetails v-if="$route.meta.name === 'event' && dataResource.id" :event-id="dataResource.id" />
   <a-alert type="error" v-if="['vm', 'systemvm', 'router', 'ilbvm'].includes($route.meta.name) && 'hostcontrolstate' in resource && resource.hostcontrolstate !== 'Enabled'">
     <template #message>
       <div class="title">
@@ -585,6 +586,7 @@ import Ipv4SubnetResourceLink from '@/components/widgets/Ipv4SubnetResourceLink'
 import AclScopeValue from '@/components/view/AclScopeValue'
 import { aclDisplayLabel } from '@/utils/vpcAclAccess'
 import { eventTypeLabel } from '@/utils/eventTimeline'
+import VmStorageOperationDetails from '@/components/view/VmStorageOperationDetails'
 import S2sGatewayValue from '@/components/view/S2sGatewayValue'
 import { kmsRoute, hsmOwnerScope, kmsProtocolOptions } from '@/utils/kmsSearch'
 import { networkTypeLabel } from '@/utils/networkLifecycle'
@@ -625,6 +627,7 @@ import VnfAccessNotice from '@/components/compute/VnfAccessNotice'
 export default {
   name: 'DetailsTab',
   components: {
+    VmStorageOperationDetails,
     RuntimeCatalogValue,
     Ipv4SubnetResourceLink,
     VpnUserValue,

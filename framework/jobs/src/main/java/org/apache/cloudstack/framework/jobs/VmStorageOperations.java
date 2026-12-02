@@ -21,13 +21,19 @@ import java.util.function.Function;
 
 import javax.inject.Inject;
 
+import com.cloud.alert.AlertVO;
+import com.cloud.alert.dao.AlertDao;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VmStorageOperationVO;
 import com.cloud.vm.VmStorageOperationVO.Kind;
 import com.cloud.vm.VmStorageOperationVO.Phase;
 import com.cloud.vm.dao.VmStorageOperationDao;
+import com.cloud.vm.dao.VMInstanceDao;
 
+import org.apache.cloudstack.alert.AlertService.AlertType;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVMCmd;
 import org.apache.cloudstack.api.command.admin.vm.MigrateVirtualMachineWithVolumeCmd;
 import org.apache.cloudstack.api.command.user.vm.CloneVMCmd;
@@ -44,6 +50,10 @@ public class VmStorageOperations {
     private VmStorageOperationDao operations;
     @Inject
     private AsyncJobDao jobs;
+    @Inject
+    private AlertDao alerts;
+    @Inject
+    private VMInstanceDao vms;
 
     public static boolean tracks(AsyncJob job) {
         String command = job.getCmd();
@@ -56,7 +66,7 @@ public class VmStorageOperations {
     }
 
     public String currentOperation() {
-        AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrentExecutionContext();
+        AsyncJobExecutionContext context = AsyncJobExecutionContext.getCurrent();
         if (context == null) {
             return null;
         }
@@ -95,7 +105,9 @@ public class VmStorageOperations {
             if (kind != null) {
                 operation.setKind(kind);
             }
-            operation.setSourceHostId(sourceHost);
+            if (sourceHost != null) {
+                operation.setSourceHostId(sourceHost);
+            }
             save(operation, next, null);
             return true;
         });
@@ -122,11 +134,57 @@ public class VmStorageOperations {
         });
     }
 
+    public void checkpoint(Phase phase, Kind kind, Long sourceHost) {
+        checkpoint(phase, kind, sourceHost, false);
+    }
+
+    public void checkpoint(Phase phase, Kind kind, Long sourceHost, boolean completedTargets) {
+        String uuid = currentOperation();
+        if (!enterPhase(uuid, phase, kind, sourceHost)) {
+            complete(uuid, completedTargets ? Phase.PARTIAL : Phase.CANCELLED, "CANCELLED_AT_CHECKPOINT");
+            throw new OperationCancelledException();
+        }
+    }
+
+    public boolean cancellationRequested(String uuid) {
+        VmStorageOperationVO operation = uuid == null ? null : operations.findByUuid(uuid);
+        return operation != null && (operation.getPhase() == Phase.CANCEL_REQUESTED
+                || "CANCEL_RECOVERY_PENDING".equals(operation.getReason()));
+    }
+
+    public void confirmedRollback(String uuid) {
+        complete(uuid, cancellationRequested(uuid) ? Phase.CANCELLED : Phase.FAILED, "SOURCE_RETAINED");
+    }
+
+    public boolean requestTransferCancellation(String uuid, java.util.function.BooleanSupplier abort) {
+        return withOperation(uuid, false, operation -> {
+            AsyncJobVO job = jobs.findByUuidIncludingRemoved(uuid);
+            if (job == null || job.getStatus() != JobInfo.Status.IN_PROGRESS) {
+                return false;
+            }
+            if (operation.getPhase() == Phase.CANCEL_REQUESTED) {
+                return true;
+            }
+            if (operation.getPhase() != Phase.TRANSFERRING || !abort.getAsBoolean()) {
+                return false;
+            }
+            save(operation, Phase.CANCEL_REQUESTED, null);
+            return true;
+        });
+    }
+
     public void complete(String uuid, Phase phase, String reason) {
         try {
             withOperation(uuid, false, operation -> {
-                if (!operation.getPhase().isTerminal()) {
-                    save(operation, phase, reason);
+                if (!operation.getPhase().isTerminal()
+                        && !(operation.getPhase() == Phase.RECOVERING && "JOB_FAILED".equals(reason))) {
+                    Transaction.execute((TransactionCallback<Void>) status -> {
+                        recordAlert(operation, phase);
+                        String confirmedReason = phase == Phase.RECOVERING && (operation.getPhase() == Phase.CANCEL_REQUESTED
+                                || "CANCEL_RECOVERY_PENDING".equals(operation.getReason())) ? "CANCEL_RECOVERY_PENDING" : reason;
+                        save(operation, phase, confirmedReason);
+                        return null;
+                    });
                 }
                 return true;
             });
@@ -135,12 +193,30 @@ public class VmStorageOperations {
         }
     }
 
-    public void setRelatedAlert(String uuid, long alertId) {
-        withOperation(uuid, false, operation -> {
-            operation.setAlertId(alertId);
-            update(operation);
-            return true;
-        });
+    private void recordAlert(VmStorageOperationVO operation, Phase phase) {
+        if ((phase != Phase.RECOVERING && phase != Phase.FAILED) || operation.getAlertId() != null) {
+            return;
+        }
+        var vm = vms.findByIdIncludingRemoved(operation.getVmId());
+        if (vm == null) {
+            return;
+        }
+        AlertType type = operation.getKind() == Kind.CLONE ? AlertType.ALERT_TYPE_STORAGE_MISC : AlertType.ALERT_TYPE_USERVM_MIGRATE;
+        AlertVO alert = new AlertVO();
+        alert.setType(type.getType());
+        alert.setName(type.getName());
+        alert.setDataCenterId(vm.getDataCenterId());
+        alert.setPodId(vm.getPodIdToDeployIn());
+        alert.setSubject((phase == Phase.RECOVERING ? "VM operation recovery pending: " : "VM operation failed: ") + operation.getUuid());
+        alert.setCreatedDate(new Date());
+        alert.setLastSent(alert.getCreatedDate());
+        operation.setAlertId(alerts.persist(alert).getId());
+    }
+
+    public static final class OperationCancelledException extends CloudRuntimeException {
+        public OperationCancelledException() {
+            super("VM_STORAGE_OPERATION_CANCELLED");
+        }
     }
 
     private void save(VmStorageOperationVO operation, Phase phase, String reason) {

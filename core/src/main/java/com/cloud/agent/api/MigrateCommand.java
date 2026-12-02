@@ -46,6 +46,7 @@ public class MigrateCommand extends Command {
     private boolean clvmCrossPoolMigration;
     private boolean deferSourceStorageCleanup;
     private String storageTransferId;
+    private String operationId;
     private Map<String, String> gpuAddressMapping;
 
     Map<String, Boolean> vlanToPersistenceMap = new HashMap<>();
@@ -87,6 +88,14 @@ public class MigrateCommand extends Command {
 
     public void setMigrateStorage(Map<String, MigrateDiskInfo> migrateStorage) {
         this.migrateStorage = migrateStorage;
+    }
+
+    public String getOperationId() {
+        return operationId;
+    }
+
+    public void setOperationId(String operationId) {
+        this.operationId = operationId;
     }
 
     public Map<String, MigrateDiskInfo> getMigrateStorage() {

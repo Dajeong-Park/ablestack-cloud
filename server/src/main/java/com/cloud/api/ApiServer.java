@@ -1041,14 +1041,17 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         Long vmId;
         Kind kind;
         String batchUuid = null;
-        if (command instanceof CloneVMCmd clone) {
+        if (command instanceof CloneVMCmd) {
+            CloneVMCmd clone = (CloneVMCmd) command;
             vmId = clone.getId();
             kind = Kind.CLONE;
             batchUuid = clone.getBatchId();
-        } else if (command instanceof MigrateVirtualMachineWithVolumeCmd migration) {
+        } else if (command instanceof MigrateVirtualMachineWithVolumeCmd) {
+            MigrateVirtualMachineWithVolumeCmd migration = (MigrateVirtualMachineWithVolumeCmd) command;
             vmId = migration.getVirtualMachineId();
             kind = migration.getHostId() == null ? Kind.OFFLINE_STORAGE_MIGRATION : Kind.LIVE_STORAGE_MIGRATION;
-        } else if (command instanceof MigrateVMCmd migration) {
+        } else if (command instanceof MigrateVMCmd) {
+            MigrateVMCmd migration = (MigrateVMCmd) command;
             vmId = migration.getVirtualMachineId();
             kind = migration.getStoragePoolId() == null ? Kind.HOST_MIGRATION : Kind.OFFLINE_STORAGE_MIGRATION;
         } else {

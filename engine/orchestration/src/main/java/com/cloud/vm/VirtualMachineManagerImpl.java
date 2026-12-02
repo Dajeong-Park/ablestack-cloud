@@ -90,6 +90,7 @@ import org.apache.cloudstack.framework.extensions.vo.ExtensionDetailsVO;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.framework.jobs.Outcome;
 import org.apache.cloudstack.framework.jobs.dao.VmWorkJobDao;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
@@ -433,6 +434,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private VmWorkJobDao _workJobDao;
     @Inject
     private AsyncJobManager _jobMgr;
+    @Inject
+    private VmStorageOperations storageOperations;
     @Inject
     private StorageManager storageMgr;
     @Inject
@@ -2991,6 +2994,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private void orchestrateStorageMigrationWithoutSharedFSDeletionGuard(final String vmUuid, final Map<Long, Long> volumeToPool) {
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
 
+        if (storageOperations != null) {
+            storageOperations.checkpoint(VmStorageOperationVO.Phase.TRANSFERRING, VmStorageOperationVO.Kind.OFFLINE_STORAGE_MIGRATION, vm.getLastHostId());
+        }
         Map<Volume, StoragePool> volumeToPoolMap = prepareVmStorageMigration(vm, volumeToPool);
 
         try {
@@ -3275,6 +3281,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private void orchestrateMigrate(final String vmUuid, final long srcHostId, final DeployDestination dest) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (storageOperations != null) {
+            storageOperations.checkpoint(VmStorageOperationVO.Phase.TRANSFERRING, VmStorageOperationVO.Kind.HOST_MIGRATION, srcHostId);
+        }
         try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
                 org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(vmUuid)) {
             orchestrateMigrateWithoutSharedFSDeletionGuard(vmUuid, srcHostId, dest);
@@ -3662,6 +3671,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final boolean isWindows = _guestOsCategoryDao.findById(_guestOsDao.findById(vmInstance.getGuestOSId()).getCategoryId()).getName().equalsIgnoreCase("Windows");
         final MigrateCommand migrateCommand = new MigrateCommand(vmInstance.getInstanceName(), destIp, isWindows, virtualMachineTO,
                 getExecuteInSequence(vmInstance.getHypervisorType()));
+        if (storageOperations != null && HypervisorType.KVM == vmInstance.getHypervisorType()) {
+            migrateCommand.setOperationId(storageOperations.currentOperation());
+        }
 
         Map<String, Boolean> vlanToPersistenceMap = getVlanToPersistenceMapForVM(vmInstance.getId());
         if (MapUtils.isNotEmpty(vlanToPersistenceMap)) {
@@ -4018,6 +4030,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (vm != null && isLiveStorageMigrationPending(vm.getId())) {
             throw new ConcurrentOperationException("Live storage migration requires confirmation on both hosts");
         }
+        if (storageOperations != null) {
+            storageOperations.checkpoint(VmStorageOperationVO.Phase.TRANSFERRING, VmStorageOperationVO.Kind.LIVE_STORAGE_MIGRATION, srcHostId);
+        }
         if (vm != null && vm.getHypervisorType() == HypervisorType.KVM) {
             ServiceOffering offering = _offeringDao.findById(vm.getId(), vm.getServiceOfferingId());
             if (offering != null && offering.getVgpuProfileId() != null) {
@@ -4128,6 +4143,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             migrated = true;
         } finally {
             if (!migrated && isLiveStorageMigrationPending(vm.getId())) {
+                if (storageOperations != null) {
+                    storageOperations.complete(storageOperations.currentOperation(), VmStorageOperationVO.Phase.RECOVERING, "LIVE_MIGRATION_RECOVERY_REQUIRED");
+                }
                 logger.warn("Retaining both hosts and disks until the live storage migration of {} is reconciled", vm);
             } else if (!migrated) {
                 logger.info("Migration was unsuccessful.  Cleaning up: {}", vm);
@@ -4277,6 +4295,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 }
             }
             _networkMgr.setHypervisorHostname(destinationProfile, deployDestination, switched);
+            if (storageOperations != null) {
+                if (switched) {
+                    storageOperations.complete(journal.getOperationId(), VmStorageOperationVO.Phase.SUCCEEDED, "DESTINATION_VERIFIED");
+                } else {
+                    storageOperations.confirmedRollback(journal.getOperationId());
+                }
+            }
             clearLiveStorageMigrationJournal(vm);
             _workDao.updateStep(work, Step.Done);
             logger.info("Recovered the live storage migration of {} on {}", vm, switched ? destination : source);

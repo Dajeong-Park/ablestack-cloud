@@ -35,6 +35,7 @@ public final class LiveStorageMigrationJournal {
     private final long sourceHostId;
     private final long destinationHostId;
     private final String transferId;
+    private String operationId;
     private final Map<String, RuntimeDisk> originalDisks;
     private final Map<String, MigrateDiskInfo> destinationDisks;
     private final Map<Long, Long> volumeIds;
@@ -60,6 +61,14 @@ public final class LiveStorageMigrationJournal {
 
     public String getTransferId() {
         return transferId;
+    }
+
+    public String getOperationId() {
+        return operationId;
+    }
+
+    public void setOperationId(String operationId) {
+        this.operationId = operationId;
     }
 
     public Map<Long, Long> getVolumeIds() {

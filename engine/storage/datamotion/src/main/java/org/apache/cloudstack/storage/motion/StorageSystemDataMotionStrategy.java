@@ -43,6 +43,7 @@ import com.cloud.resource.ResourceManager;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.backup.InternalBackupService;
 import org.apache.cloudstack.command.LiveStorageMigrationJournal;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer;
 import org.apache.cloudstack.command.ReconcileMigrateAnswer.RuntimeDisk;
 import org.apache.cloudstack.command.ReconcileMigrateCommand;
@@ -164,6 +165,7 @@ import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.VmStorageOperationVO.Phase;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.google.common.base.Preconditions;
@@ -212,6 +214,8 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
 
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Inject
+    private VmStorageOperations storageOperations;
     @Inject
     private VolumeService _volumeService;
     @Inject
@@ -2041,6 +2045,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
      */
     @Override
     public void copyAsync(Map<VolumeInfo, DataStore> volumeDataStoreMap, VirtualMachineTO vmTO, Host srcHost, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback) {
+        String operationId = storageOperations == null ? null : storageOperations.currentOperation();
         String errMsg = null;
         boolean success = false;
         boolean destinationMayBeRunning = false;
@@ -2209,6 +2214,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
             boolean isWindows = _guestOsCategoryDao.findById(_guestOsDao.findById(vm.getGuestOSId()).getCategoryId()).getName().equalsIgnoreCase("Windows");
 
             MigrateCommand migrateCommand = new MigrateCommand(vmTO.getName(), destHost.getPrivateIpAddress(), isWindows, vmTO, true);
+            migrateCommand.setOperationId(operationId);
             migrateCommand.setWait(StorageManager.KvmStorageOnlineMigrationWait.value());
             migrateCommand.setMigrateStorage(migrateStorage);
             migrateCommand.setMigrateDiskInfoList(migrateDiskInfoList);
@@ -2236,6 +2242,7 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 Map<Long, Long> volumeIds = new HashMap<>();
                 srcVolumeInfoToDestVolumeInfo.forEach((source, target) -> volumeIds.put(source.getId(), target.getId()));
                 journal = new LiveStorageMigrationJournal(srcHost.getId(), destHost.getId(), sourceDisks, migrateStorage, volumeIds);
+                journal.setOperationId(operationId);
                 vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL, journal.encode(), false);
                 migrateCommand.deferSourceStorageCleanup(journal.getTransferId());
                 destinationMayBeRunning = true;
@@ -2263,6 +2270,9 @@ public class StorageSystemDataMotionStrategy implements DataMotionStrategy {
                 }
             }
             if (journal != null) {
+                if (operationId != null) {
+                    storageOperations.enterPhase(operationId, Phase.VERIFYING, null, null);
+                }
                 ReconcileMigrateAnswer destination = inspectMigrationRuntime(vm, destHost);
                 ReconcileMigrateAnswer source = inspectMigrationRuntime(vm, srcHost, journal.getTransferId());
                 success = journal.confirmsDestination(source, destination);
