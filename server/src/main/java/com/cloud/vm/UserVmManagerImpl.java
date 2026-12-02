@@ -232,8 +232,6 @@ import com.cloud.agent.api.GetVmDiskStatsCommand;
 import com.cloud.agent.api.GetVmIpAddressCommand;
 import com.cloud.agent.api.GetVmNetworkStatsAnswer;
 import com.cloud.agent.api.GetVmNetworkStatsCommand;
-import com.cloud.agent.api.GetVolumeAllocationCapabilitiesAnswer;
-import com.cloud.agent.api.GetVolumeAllocationCapabilitiesCommand;
 import com.cloud.agent.api.GetVolumeStatsAnswer;
 import com.cloud.agent.api.GetVolumeStatsCommand;
 import com.cloud.agent.api.ModifyTargetsCommand;
@@ -12244,6 +12242,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new InvalidParameterValueException("CLONE_PLACEMENT_INCOMPLETE: identify exactly one destination per attached ROOT and DATA disk");
         }
         Map<Long, Long> capacityByPool = new HashMap<>();
+        Set<String> verifiedRbdEndpoints = new HashSet<>();
         List<CloneStorageDisk> plan = new ArrayList<>();
         for (VolumeVO source : sources) {
             CloneVMCmd.DiskTarget target = targets.get(source.getUuid());
@@ -12270,7 +12269,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     (!sourceIntent.isEmpty() && !sourceIntent.equals(intent))) {
                 throw new InvalidParameterValueException("CLONE_TARGET_ALLOCATION_MISMATCH: select an explicit offering with the source format and allocation policy");
             }
-            requireRbdClonePair(source, sourcePool, sourceHost, sourceIntent, pool, targetHost, intent);
+            requireRbdClonePair(source, sourcePool, sourceHost, sourceIntent, pool, targetHost, intent, verifiedRbdEndpoints);
             long requestedBytes = Math.multiplyExact(source.getSize(), cmd.getCloneIndices().size());
             long totalBytes = capacityByPool.merge(pool.getId(), requestedBytes, Math::addExact);
             if (totalBytes > pool.getCapacityBytes() - pool.getUsedBytes()) {
@@ -12340,7 +12339,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private void requireRbdClonePair(VolumeVO source, StoragePool sourcePool, HostVO sourceHost, Map<String, String> sourceIntent,
-            StoragePool targetPool, HostVO targetHost, Map<String, String> targetIntent) {
+            StoragePool targetPool, HostVO targetHost, Map<String, String> targetIntent, Set<String> verifiedRbdEndpoints) {
         boolean sourceRbd = sourcePool.getPoolType() == StoragePoolType.RBD;
         if (!sourceRbd && targetPool.getPoolType() != StoragePoolType.RBD) {
             return;
@@ -12353,26 +12352,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 !"off".equals(targetIntent.get(VolumeAllocationPolicy.POLICY)) || source.getEncryptFormat() != null) {
             throw new InvalidParameterValueException("CLONE_RBD_ALLOCATION_UNSUPPORTED: the RBD copy requires unencrypted RAW with allocation off");
         }
-        requireRawCopyCapability(sourcePool, sourceHost);
-        if (sourcePool.getId() != targetPool.getId() || sourceHost.getId() != targetHost.getId()) {
-            requireRawCopyCapability(targetPool, targetHost);
+        if (!verifyRbdLiveCapability(sourceHost.getId(), sourcePool, verifiedRbdEndpoints) ||
+                !verifyRbdLiveCapability(targetHost.getId(), targetPool, verifiedRbdEndpoints)) {
+            throw new InvalidParameterValueException("CLONE_RBD_COPY_CAPABILITY_UNVERIFIED: verify both hosts and their access to the selected pools");
         }
-    }
-
-    private void requireRawCopyCapability(StoragePool pool, Host host) {
-        Answer answer = _agentMgr.easySend(host.getId(), new GetVolumeAllocationCapabilitiesCommand(pool.getUuid(), "raw", "copy"));
-        String failure = "CLONE_RBD_COPY_CAPABILITY_UNVERIFIED: verify both hosts and their access to the selected pools";
-        if (!(answer instanceof GetVolumeAllocationCapabilitiesAnswer) || !answer.getResult()) {
-            throw new InvalidParameterValueException(failure);
-        }
-        GetVolumeAllocationCapabilitiesAnswer capability = (GetVolumeAllocationCapabilitiesAnswer) answer;
-        if (capability.getContractVersion() != 1 || !pool.getUuid().equals(capability.getPoolUuid()) ||
-                !"raw".equals(capability.getFormat()) || !"copy".equals(capability.getOperation()) ||
-                !Objects.equals(VolumeAllocationPolicy.executionBackend(pool.getPoolType()), capability.getBackend()) ||
-                capability.getMethods() == null || !capability.getMethods().containsKey("off")) {
-            throw new InvalidParameterValueException(failure);
-        }
-        VolumeAllocationPolicy.validateCapability(capability.getBackend(), capability.getFormat(), capability.getOperation(), capability.getMethods());
     }
 
     private DataStore requireCloneStagingStore(long zoneId) {
@@ -12520,6 +12503,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             return;
         }
         DataStore stagingStore = requireCloneStagingStore(vm.getDataCenterId());
+        Set<String> verifiedRbdEndpoints = new HashSet<>();
         for (VolumeCloneSpec spec : work.getVolumeCloneSpecs()) {
             VolumeVO source = sources.get(spec.getSourceVolumeId());
             VolumeVO target = _volsDao.findById(spec.getCloneVolumeId());
@@ -12538,7 +12522,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             if (sourcePool.getPoolType() == StoragePoolType.RBD || targetPool.getPoolType() == StoragePoolType.RBD) {
                 requireRbdClonePair(source, sourcePool, sourceHost,
                         VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(source.getId())), targetPool, targetHost,
-                        VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(target.getId())));
+                        VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(target.getId())), verifiedRbdEndpoints);
             }
             copyCloneDiskThroughImageStore(sourceHost, targetHost, source, spec.getSourceVolumePath(), target, stagingStore);
         }
