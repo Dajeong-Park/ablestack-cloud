@@ -32,7 +32,7 @@ final class LiveStorageTransferRecord {
     private LiveStorageTransferRecord() {
     }
 
-    static Path begin(String vmUuid, String transferId) throws IOException {
+    static synchronized Path begin(String vmUuid, String transferId) throws IOException {
         Path record = path(vmUuid, transferId);
         try {
             Files.createDirectory(DIRECTORY, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
@@ -45,8 +45,11 @@ final class LiveStorageTransferRecord {
         return record;
     }
 
-    static void finish(Path record, boolean succeeded) throws IOException {
+    static synchronized void finish(Path record, boolean succeeded) throws IOException {
         requirePrivateDirectory();
+        if (!Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
         Path draft = Files.createTempFile(DIRECTORY, "transfer-", ".tmp",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
         try {
@@ -71,14 +74,14 @@ final class LiveStorageTransferRecord {
         }
     }
 
-    static void release(String vmUuid, String transferId) throws IOException {
+    static synchronized void release(String vmUuid, String transferId) throws IOException {
         if (transferId == null || !Files.exists(DIRECTORY, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
         requirePrivateDirectory();
         Path record = path(vmUuid, transferId);
         if (Files.isRegularFile(record, LinkOption.NOFOLLOW_LINKS) && Files.size(record) <= 9
-                && java.util.Set.of("FAILED", "SUCCEEDED").contains(Files.readString(record))) {
+                && java.util.Set.of("STARTED", "FAILED", "SUCCEEDED").contains(Files.readString(record))) {
             Files.deleteIfExists(record);
         }
     }
