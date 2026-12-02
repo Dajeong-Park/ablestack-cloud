@@ -392,8 +392,6 @@ import com.cloud.storage.GuestOSCategoryVO;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.LaunchPermissionVO;
 import com.cloud.storage.ScopeType;
-import com.cloud.storage.VolumeAllocationLifecycle;
-import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotVO;
 import com.cloud.storage.Storage;
@@ -406,6 +404,8 @@ import com.cloud.storage.StoragePoolStatus;
 import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeAllocationLifecycle;
+import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeDetailVO;
 import com.cloud.storage.VolumeVO;
@@ -12231,7 +12231,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             _accountMgr.checkAccess(owner, offering, zone);
             Map<String, String> intent = VolumeAllocationLifecycle.intent(allocationDetailsDao.listDetailsKeyPairs(offering.getId()));
             Map<String, String> sourceIntent = VolumeAllocationLifecycle.intent(volumeDetailsDao.listDetailsKeyPairs(source.getId()));
-            if (!source.getFormat().toString().equalsIgnoreCase(intent.get(com.cloud.storage.VolumeAllocationPolicy.FORMAT)) ||
+            if (!source.getFormat().toString().equalsIgnoreCase(intent.get(VolumeAllocationPolicy.FORMAT)) ||
                     (!sourceIntent.isEmpty() && !sourceIntent.equals(intent))) {
                 throw new InvalidParameterValueException("CLONE_TARGET_ALLOCATION_MISMATCH: select an explicit offering with the source format and allocation policy");
             }
@@ -12304,12 +12304,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
     private void requireRawCopyCapability(StoragePool pool, Host host) {
         Answer answer = _agentMgr.easySend(host.getId(), new GetVolumeAllocationCapabilitiesCommand(pool.getUuid(), "raw", "copy"));
-        if (!(answer instanceof GetVolumeAllocationCapabilitiesAnswer capability) || !capability.getResult() ||
-                capability.getContractVersion() != 1 || !pool.getUuid().equals(capability.getPoolUuid()) ||
+        String failure = "CLONE_RBD_COPY_CAPABILITY_UNVERIFIED: verify both hosts and their access to the selected pools";
+        if (!(answer instanceof GetVolumeAllocationCapabilitiesAnswer) || !answer.getResult()) {
+            throw new InvalidParameterValueException(failure);
+        }
+        GetVolumeAllocationCapabilitiesAnswer capability = (GetVolumeAllocationCapabilitiesAnswer) answer;
+        if (capability.getContractVersion() != 1 || !pool.getUuid().equals(capability.getPoolUuid()) ||
                 !"raw".equals(capability.getFormat()) || !"copy".equals(capability.getOperation()) ||
                 !Objects.equals(VolumeAllocationPolicy.executionBackend(pool.getPoolType()), capability.getBackend()) ||
                 capability.getMethods() == null || !capability.getMethods().containsKey("off")) {
-            throw new InvalidParameterValueException("CLONE_RBD_COPY_CAPABILITY_UNVERIFIED: verify both hosts and their access to the selected pools");
+            throw new InvalidParameterValueException(failure);
         }
         VolumeAllocationPolicy.validateCapability(capability.getBackend(), capability.getFormat(), capability.getOperation(), capability.getMethods());
     }
