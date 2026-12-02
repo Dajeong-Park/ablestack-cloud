@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.framework.jobs.impl;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.UUID;
 
@@ -94,7 +95,9 @@ public class AsyncJobVO implements AsyncJob, JobInfo {
     @Column(name = "job_result_code")
     private int resultCode;
 
-    @Column(name = "job_result", length = 65535)
+    public static final int MAX_RESULT_BYTES = 16_777_215;
+
+    @Column(name = "job_result", length = MAX_RESULT_BYTES)
     private String result;
 
     @Column(name = "instance_type", length = 64)
@@ -400,6 +403,12 @@ public class AsyncJobVO implements AsyncJob, JobInfo {
 
     public void updateCmdInfoWithEncryptionIfNeeded(String cmdInfo) {
         this.setCmdInfo(AsyncJobDataHelper.encryptInfoIfNeeded(cmd, cmdInfo));
+    }
+
+    boolean isResultTooLarge() {
+        // UTF-8 uses at most three bytes per UTF-16 code unit.
+        return result != null && result.length() > MAX_RESULT_BYTES / 3
+                && result.getBytes(StandardCharsets.UTF_8).length > MAX_RESULT_BYTES;
     }
 
     public void updateResultWithEncryptionIfNeeded(final String result) {

@@ -531,6 +531,11 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
 
             try (Connection conn = TransactionLegacy.getStandaloneConnection()) {
                 EuropaSchemaUpgrade.initialize(conn);
+                if (dbVersion.compareTo(CloudStackVersion.parse("4.21.0.0")) >= 0) {
+                    String script = EuropaSchemaUpgrade.loadDiploSchemaScript();
+                    runEuropaPhase(conn, EuropaSchemaUpgrade.diploSchemaPhase(conn, script),
+                            () -> EuropaSchemaUpgrade.migrateDiploSchema(conn, script));
+                }
                 if (dbVersion.compareTo(currentVersion) < 0) {
                     EuropaSchemaUpgrade.begin(conn, EuropaSchemaUpgrade.LEGACY_HOOKS);
                     for (String release : new String[]{"Bronto", "Cerato", "Diplo", "Europa"}) {
@@ -608,6 +613,7 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 // A separate checkpoint also repairs databases whose old upgrade/S6 markers are already Complete.
                 runEuropaPhase(conn, com.cloud.upgrade.dao.SharedNetworkSubnetSchemaUpgrade.PHASE,
                         () -> com.cloud.upgrade.dao.SharedNetworkSubnetSchemaUpgrade.migrate(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.ASYNC_JOB_RESULT, () -> EuropaSchemaUpgrade.migrateAsyncJobResult(conn));
                 // Completed phase markers do not guarantee views match the running binary.
                 try {
                     EuropaVolumeViewReconciler.reconcile(conn);

@@ -27,4 +27,5 @@ public interface DrReplicaDiskDao extends GenericDao<DrReplicaDiskVO, Long> {
     DrReplicaDiskVO findActiveByReplicaIdAndSourceVolumeId(long replicaId, long sourceVolumeId);
 
     List<DrReplicaDiskVO> listByTargetVolumeId(long targetVolumeId);
+    List<DrReplicaDiskVO> listActiveBySourceVolumeId(long sourceVolumeId);
 }

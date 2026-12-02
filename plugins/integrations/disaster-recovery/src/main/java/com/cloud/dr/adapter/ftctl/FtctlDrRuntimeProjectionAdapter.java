@@ -99,7 +99,6 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.UserVmDao;
 import com.google.gson.Gson;
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -112,6 +111,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private static final int CYCLE_EVIDENCE_MAX_RETRIES = 3;
     private static final Gson GSON = new Gson();
     private static final int RUNTIME_CREATION_GRACE_SECONDS = 120;
+    private static final int CLOUD_TEST_CLEANUP_PREPARATION_GRACE_SECONDS = 600;
+    private static final String ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT = "DR_TEST_CLOUD_CLEANUP_TIMEOUT";
     private static final int WORKER_START_GRACE_SECONDS = 60;
     private static final int STEP_ORDER_RUNTIME_PROJECTION = 30;
     private static final int STEP_ORDER_SOURCE_ISOLATION = 35;
@@ -198,9 +199,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         copyTerminalProperty(agentAnswer, runtime, "step", "step");
         copyTerminalProperty(agentAnswer, runtime, "planUuid", "plan_uuid");
         copyTerminalProperty(agentAnswer, runtime, "runUuid", "run_uuid");
-        if (!isReleasedRuntime(null, runtime)) {
+        if (!isReleasedRuntime(null, runtime)
+                || !plan.getUuid().equals(stringValue(runtime, "plan_uuid"))
+                || !run.getUuid().equals(stringValue(runtime, "run_uuid"))) {
             return DrAdapterResult.failure(DrConstants.ERROR_PROJECTION_UNAVAILABLE,
-                    "FTCTL_DR release answer does not contain RELEASED / release-completed terminal evidence",
+                    "FTCTL_DR release answer does not contain terminal evidence for the current Plan and Run",
                     detailsJson);
         }
         if (!runtime.has("active_side")) {
@@ -212,7 +215,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (!runtime.has("scheduler_state")) {
             runtime.addProperty("scheduler_state", "STOPPED");
         }
-        cleanupReleasedProjection(plan, null, runtime);
+        cleanupReleasedProjection(plan, run, null, runtime);
         return DrAdapterResult.success("FTCTL_DR release terminal projection committed", GSON.toJson(runtime));
     }
 
@@ -307,6 +310,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     @Override
     public DrAdapterResult refreshPlanProjection(DrPlanVO plan) {
         DrRunVO projectionRun = resolveRefreshProjectionRun(plan);
+        if (projectionRun == null && DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
+                && DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())
+                && drRemoteAgentClient != null && drRemoteAgentClient.isRemoteKvmSource(plan)) {
+            DrRunVO release = drRunDao.findLatestByPlanId(plan.getId());
+            if (release != null && DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType())
+                    && DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState()) && release.getCompleted() != null) {
+                DrPlanRuntimeVO current = drPlanRuntimeDao.findByPlanId(plan.getId());
+                if (current != null && release.getUuid().equals(
+                        stringValue(parseObject(current.getStatusJson()), "source_volume_release_run_uuid"))) {
+                    return DrAdapterResult.success("Remote source volumes are already released", current.getStatusJson());
+                }
+                DrAdapterResult retry = projectTerminalActionResult(plan, release, release.getLastStatusJson());
+                if (retry.isSuccess()) {
+                    return retry;
+                }
+            }
+        }
         if (isInitialRuntimePending(plan, projectionRun)) {
             JsonObject details = buildDetails(plan, null, null);
             details.addProperty("runtimeState", "INITIAL_SYNC_PENDING");
@@ -349,6 +369,33 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     "Ignored FTCTL_DR authority status for a different plan", GSON.toJson(authorityDetails));
             return DrAdapterResult.success("Ignored stale FTCTL_DR authority status", GSON.toJson(authorityDetails));
         }
+        // A completed release supersedes an earlier committed cutover.
+        if (authorityStatus.getResult() && isReleasedRuntime(authorityStatus, authorityRuntime)) {
+            DrRunVO release = projectionRun != null ? projectionRun : drRunDao.findLatestByPlanId(plan.getId());
+            if (!matchesReleaseRun(plan, release, authorityStatus, authorityRuntime)) {
+                authorityDetails.addProperty("projectionIgnored", true);
+                authorityDetails.addProperty("reason", "STALE_RELEASE_EVIDENCE_IGNORED");
+                return DrAdapterResult.success("Ignored release evidence for a different Plan or Run", GSON.toJson(authorityDetails));
+            }
+            if (release != null) {
+                // Synchronous release still owns the Cloud cleanup while dispatching.
+                if (release.getCompleted() == null && DrConstants.RUN_STATE_DISPATCHING.equals(release.getState())) {
+                    return DrAdapterResult.success("Cloud release resource disposition is still pending", GSON.toJson(authorityDetails));
+                }
+                if (release.getCompleted() != null && !DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState())) {
+                    return DrAdapterResult.failure(DrConstants.ERROR_RELEASE_TARGET_NOT_DELETABLE,
+                            "Cloud release resource disposition requires another attempt", GSON.toJson(authorityDetails));
+                }
+                if (release.getCompleted() == null) {
+                    applyReleasedResourceDisposition(plan, release);
+                }
+            }
+            cleanupReleasedProjection(plan, release, authorityStatus, authorityRuntime);
+            reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
+            authorityDetails.addProperty("releaseTerminalCommitted", true);
+            return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
+                    GSON.toJson(authorityDetails));
+        }
         DrCutoverSessionVO reconciledTargetAuthority = reconcileAcknowledgedTargetAuthority(
                 plan, authorityStatus, authorityRuntime);
         if (projectionRun == null && isRemoteKvmToKvmPlan(plan)
@@ -378,27 +425,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return DrAdapterResult.success("Canceled failover preparation was compensated before status projection",
                     GSON.toJson(authorityDetails));
         }
-        if (isReleasedRuntime(authorityStatus, authorityRuntime)) {
-            cleanupReleasedProjection(plan, authorityStatus, authorityRuntime);
-            reconcileAcceptedRunFromStatus(plan, authorityStatus, authorityRuntime);
-            authorityDetails.addProperty("releaseTerminalCommitted", true);
-            return DrAdapterResult.success("FTCTL_DR release terminal projection committed",
-                    GSON.toJson(authorityDetails));
-        }
         reconcileCheckpointPublication(plan, projectionRun, authorityRuntime, hostId);
         FtctlDrCycleSnapshot latestCompletedCycle = latestCompletedCycle(authorityStatus);
-        if (!isCoherentCycleSnapshot(plan, authorityStatus, latestCompletedCycle)) {
+        boolean authorityCycleCoherent = isCoherentCycleSnapshot(plan, authorityStatus, latestCompletedCycle);
+        DrRunVO protectionProducerRun = null;
+        if (authorityCycleCoherent) {
+            protectionProducerRun = resolveProtectionProducerRun(plan, authorityStatus, authorityRuntime);
+            if (!isTargetRecoveryRun(projectionRun) || DrFailoverExecutionPolicy.isDisaster(projectionRun)) {
+                projectProtectionAuthority(plan, protectionProducerRun, authorityStatus, authorityRuntime);
+                upsertRestorePointFromStatus(plan, protectionProducerRun, authorityStatus, authorityRuntime);
+                reconcileDurableTargetMaterialization(plan, protectionProducerRun, authorityStatus, authorityRuntime);
+            }
+        } else {
             markProjectionIntegrityFailure(plan, latestCompletedCycle, "DR_STATUS_CYCLE_SNAPSHOT_INCOHERENT");
-            return DrAdapterResult.retryable("DR_STATUS_CYCLE_SNAPSHOT_INCOHERENT",
-                    "FTCTL_DR completed cycle snapshot was not coherent; last-good projection was retained",
-                    GSON.toJson(authorityDetails), STATUS_REFRESH_WAIT_SECONDS);
-        }
-        DrRunVO protectionProducerRun = resolveProtectionProducerRun(plan, authorityStatus, authorityRuntime);
-        if (!isTargetRecoveryRun(projectionRun) || DrFailoverExecutionPolicy.isDisaster(projectionRun)) {
-        projectProtectionAuthority(plan, protectionProducerRun, authorityStatus, authorityRuntime);
-        upsertRestorePointFromStatus(plan, protectionProducerRun, authorityStatus, authorityRuntime);
-        reconcileDurableTargetMaterialization(plan, protectionProducerRun,
-                authorityStatus, authorityRuntime);
+            if (projectionRun == null || !StringUtils.equalsAnyIgnoreCase(projectionRun.getRunType(),
+                    DrConstants.RUN_TYPE_FAILOVER, DrConstants.RUN_TYPE_FAILBACK)) {
+                return incoherentAuthorityCycle(authorityDetails);
+            }
         }
 
         FtctlDrStatusAnswer status = authorityStatus;
@@ -439,7 +482,13 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 return DrAdapterResult.success("FTCTL_DR operation runtime is pending creation",
                         GSON.toJson(details));
             }
+            boolean cloudCleanupPreparing = isPreparingCloudTestCleanup(projectionRun);
             failRunFromProjection(plan, projectionRun, status, runtimeStatus);
+            if (cloudCleanupPreparing) {
+                return DrAdapterResult.failure(ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT,
+                        "Cloud did not finish removing the test VM and volumes before dispatch",
+                        GSON.toJson(details));
+            }
             return DrAdapterResult.failure(DrConstants.ERROR_RUNTIME_NOT_CREATED,
                     "FTCTL_DR operation runtime was not created within the allowed grace period",
                     GSON.toJson(details));
@@ -476,9 +525,33 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                     projectionFailureMessage(status.getErrorCode(), status, runtime), GSON.toJson(details));
         }
 
+        if (!authorityCycleCoherent) {
+            // Preserve the rejected cycle's last-good projection. The scoped
+            // transition still has its own identity and durability checks.
+            if (!StringUtils.equals(projectionRun.getUuid(), status.getRunUuid())) {
+                return incoherentAuthorityCycle(authorityDetails);
+            }
+            if (StringUtils.equalsIgnoreCase(projectionRun.getRunType(), DrConstants.RUN_TYPE_FAILBACK)) {
+                drFailbackLifecycleService.reconcile(plan, projectionRun, runtimeStatus);
+                reconcileAcceptedRunFromStatus(plan, status, runtimeStatus);
+            } else if (isCutoverReadyRuntime(plan, status, runtimeStatus)) {
+                updatePlanFromStatus(plan, projectionRun, null, status);
+            } else {
+                return incoherentAuthorityCycle(authorityDetails);
+            }
+            return DrAdapterResult.success("FTCTL_DR transition reconciled from scoped operation status",
+                    GSON.toJson(details));
+        }
+
         projectLiveTransferOverlay(plan, projectionRun, status);
         updatePlanFromStatus(plan, projectionRun, protectionProducerRun, status);
         return DrAdapterResult.success("FTCTL_DR runtime projection refreshed", GSON.toJson(details));
+    }
+
+    private DrAdapterResult incoherentAuthorityCycle(JsonObject details) {
+        return DrAdapterResult.retryable("DR_STATUS_CYCLE_SNAPSHOT_INCOHERENT",
+                "FTCTL_DR completed cycle snapshot was not coherent; last-good projection was retained",
+                GSON.toJson(details), STATUS_REFRESH_WAIT_SECONDS);
     }
 
     private Long resolveCoordinatorHostId(DrPlanVO plan) {
@@ -727,6 +800,38 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             errorCode = null;
             errorMessage = null;
         }
+        String engineProtectionState = StringUtils.defaultIfBlank(status.getProtectionState(),
+                stringValue(runtime, "protection_state"));
+        boolean sourceRecoveryWaiting = (Boolean.TRUE.equals(booleanValue(runtime, "retryable"))
+                && StringUtils.equalsIgnoreCase(errorCode, "DR_SOURCE_SITE_UNAVAILABLE"))
+                || StringUtils.equalsIgnoreCase(schedulerHealth, "WAITING_SOURCE")
+                || StringUtils.equalsIgnoreCase(cycleState, "WAITING_SOURCE");
+        String controlState = StringUtils.defaultIfBlank(status.getControlState(), stringValue(runtime, "control_state"));
+        boolean pauseRequested = StringUtils.equalsIgnoreCase(controlState, "PAUSED")
+                || StringUtils.isBlank(controlState) && StringUtils.equalsIgnoreCase(schedulerDesiredState, "PAUSED");
+        boolean reportedFailure = StringUtils.equalsAnyIgnoreCase(engineProtectionState, "ERROR", "FAILED")
+                || StringUtils.equalsAnyIgnoreCase(cycleState, "ERROR", "FAILED")
+                || pauseRequested && StringUtils.isNotBlank(errorCode);
+        boolean expectedPause = !committedTargetAuthority && pauseRequested && !reportedFailure
+                && !sourceRecoveryWaiting && !nbdQuarantined
+                && (StringUtils.equalsIgnoreCase(engineProtectionState, "PAUSED")
+                    || StringUtils.equalsIgnoreCase(schedulerState, "PAUSED"))
+                && !StringUtils.equalsAnyIgnoreCase(stringValue(runtime, "transition_state"), "PREPARING", "QUIESCED", "EXECUTING")
+                && StringUtils.equalsAnyIgnoreCase(schedulerRecoveryState,
+                    DrConstants.SCHEDULER_RECOVERY_NONE, DrConstants.SCHEDULER_RECOVERY_SUPPRESSED,
+                    DrConstants.SCHEDULER_RECOVERY_SUCCEEDED)
+                && (StringUtils.isBlank(schedulerHealth)
+                    || StringUtils.equalsAnyIgnoreCase(schedulerHealth, "PAUSED", "HEALTHY", "DEAD", "STOPPED"));
+        if (expectedPause) {
+            // The process lease is live telemetry. An acknowledged pause may legitimately have no worker.
+            schedulerState = "PAUSED";
+            schedulerHealth = "PAUSED";
+            sourceAt = firstDate(sourceAt, authority.getLastSourceCheckpointAt(), plan.getLastSourceCheckpointAt());
+            durableAt = firstDate(durableAt, authority.getLastTargetDurableAt(), plan.getLastTargetDurableAt());
+        }
+        boolean runtimeFailed = !committedTargetAuthority && !sourceRecoveryWaiting
+                && (reportedFailure || StringUtils.equalsAnyIgnoreCase(schedulerHealth,
+                    "DEAD", "OWNER_MISMATCH", "DUPLICATE_WORKER"));
         Integer committedRpoSeconds = committedTargetRpoSeconds(plan, committedTargetSession, sourceAt);
         long rpoAge = committedTargetAuthority && committedRpoSeconds != null
                 ? Math.max(0L, committedRpoSeconds)
@@ -734,17 +839,6 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         long rpoLimit = plan.getRpoSeconds() != null ? Math.max(1, plan.getRpoSeconds()) : 300L;
         String evaluatedFreshnessState = classifyRpoFreshness(committedTargetAuthority, durableAt, rpoAge, rpoLimit);
         boolean overdue = StringUtils.equals(evaluatedFreshnessState, "OVERDUE");
-        String engineProtectionState = StringUtils.defaultIfBlank(status.getProtectionState(),
-                stringValue(runtime, "protection_state"));
-        boolean sourceRecoveryWaiting = (Boolean.TRUE.equals(booleanValue(runtime, "retryable"))
-                && StringUtils.equalsIgnoreCase(errorCode, "DR_SOURCE_SITE_UNAVAILABLE"))
-                || StringUtils.equalsIgnoreCase(schedulerHealth, "WAITING_SOURCE")
-                || StringUtils.equalsIgnoreCase(cycleState, "WAITING_SOURCE");
-        boolean runtimeFailed = !committedTargetAuthority
-                && !sourceRecoveryWaiting
-                && (StringUtils.equalsAnyIgnoreCase(engineProtectionState, "ERROR", "FAILED")
-                || StringUtils.equalsAnyIgnoreCase(cycleState, "ERROR", "FAILED")
-                || StringUtils.equalsAnyIgnoreCase(schedulerHealth, "DEAD", "OWNER_MISMATCH", "DUPLICATE_WORKER"));
         boolean reseeding = isFullSeedMode(cycleMode)
                 && !StringUtils.equalsAnyIgnoreCase(cycleState, "COMPLETED", "READY");
         long heartbeatAge = workerHeartbeatAt != null
@@ -1411,8 +1505,13 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 schedulerSessionUuid, schedulerLeaseEpoch, cycleToken)) {
             return sequenceCycle;
         }
+        return allocateProjectionCycle(plan, status, engineRunUuid, engineSequence, cycleToken, sequenceCycle == null);
+    }
+
+    private DrSyncCycleVO allocateProjectionCycle(DrPlanVO plan, FtctlDrStatusAnswer status, String engineRunUuid,
+            long engineSequence, String cycleToken, boolean requestedSequenceAvailable) {
         DrSyncCycleVO latest = drSyncCycleDao.findLatestByPlanId(plan.getId());
-        if (sequenceCycle == null && (latest == null || latest.getSequence() < engineSequence)) {
+        if (requestedSequenceAvailable && (latest == null || latest.getSequence() < engineSequence)) {
             return newProjectionCycle(plan.getId(), engineRunUuid, engineSequence, cycleToken);
         }
         long canonicalSequence = engineSequence;
@@ -1420,7 +1519,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             canonicalSequence = latest.getSequence() + 1L;
         }
         Long authoritySequence = status.getAuthoritySequence() != null ? status.getAuthoritySequence()
-                : longValue(runtime, "authority_sequence");
+                : longValue(parseObject(status.getStatusJson()), "authority_sequence");
         if (authoritySequence != null) {
             canonicalSequence = Math.max(canonicalSequence, authoritySequence);
         }
@@ -1661,8 +1760,15 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return;
         }
         if (isReleasedRuntime(status, runtime)) {
+            if (!matchesReleaseRun(plan, projectionRun, status, runtime)) {
+                return;
+            }
+            if (projectionRun != null && DrConstants.RUN_TYPE_RELEASE.equals(projectionRun.getRunType())
+                    && DrConstants.RUN_STATE_DISPATCHING.equals(projectionRun.getState())) {
+                return;
+            }
             applyReleasedResourceDisposition(plan, projectionRun);
-            cleanupReleasedProjection(plan, status, runtime);
+            cleanupReleasedProjection(plan, projectionRun, status, runtime);
             reconcileAcceptedRunFromStatus(plan, status, runtime);
             return;
         }
@@ -1709,7 +1815,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             }
             try {
                 stopPlanOwnedTargetExportForPromotion(plan, projectionRun, cutoverSession);
-                DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId());
+                DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId(), projectionRun.getId());
                 if (!commitCloudOwnedCutover(plan, projectionRun, cutoverSession, status, runtime, powerOnResult)) {
                     return;
                 }
@@ -1977,36 +2083,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private boolean requiresPlannedFileRuntimeQuiesce(DrPlanVO plan, JsonObject runtime) {
-        return isSharedMountPointFilePlan(plan)
-                && StringUtils.equalsIgnoreCase(stringValue(runtime, "failover_mode"), "planned");
-    }
-
-    private boolean isSharedMountPointFilePlan(DrPlanVO plan) {
-        if (!isRemoteKvmToKvmPlan(plan)) {
-            return false;
-        }
-        JsonObject mapping = parseObject(plan.getMappingJson());
-        JsonObject target = objectValue(mapping, "target");
-        if (StringUtils.equalsIgnoreCase(stringValue(target, "storagePoolType"), "SharedMountPoint")
-                || StringUtils.equalsIgnoreCase(stringValue(target, "poolType"), "SharedMountPoint")) {
-            return true;
-        }
-        JsonElement disksElement = mapping.get("disks");
-        if (disksElement == null || !disksElement.isJsonArray()) {
-            return false;
-        }
-        JsonArray disks = disksElement.getAsJsonArray();
-        for (JsonElement element : disks) {
-            if (element == null || !element.isJsonObject()) {
-                continue;
-            }
-            JsonObject diskTarget = objectValue(element.getAsJsonObject(), "target");
-            if (StringUtils.equalsIgnoreCase(stringValue(diskTarget, "storagePoolType"), "SharedMountPoint")
-                    || StringUtils.equalsIgnoreCase(stringValue(diskTarget, "poolType"), "SharedMountPoint")) {
-                return true;
-            }
-        }
-        return false;
+        return isRemoteKvmToKvmPlan(plan)
+                && DrFailoverExecutionPolicy.usesFileSource(plan)
+                && StringUtils.equalsIgnoreCase(stringValue(runtime, "failover_mode"),
+                        DrFailoverExecutionPolicy.MODE_PLANNED);
     }
 
     private boolean isRemoteKvmToKvmPlan(DrPlanVO plan) {
@@ -2655,10 +2735,24 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String runtimeState = StringUtils.upperCase(StringUtils.defaultIfBlank(statusState, stringValue(runtime, "state")), Locale.ROOT);
         String step = StringUtils.defaultIfBlank(statusStep, stringValue(runtime, "step"));
         return StringUtils.equals(runtimeState, "RELEASED")
-                || StringUtils.equalsIgnoreCase(step, "release-completed");
+                && StringUtils.equalsIgnoreCase(step, "release-completed");
     }
 
-    private void cleanupReleasedProjection(DrPlanVO plan, FtctlDrStatusAnswer status, JsonObject runtime) {
+    private boolean matchesReleaseRun(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status, JsonObject runtime) {
+        if (run == null || run.getPlanId() != plan.getId() || !DrConstants.RUN_TYPE_RELEASE.equals(run.getRunType())
+                || !StringUtils.equals(plan.getUuid(), status.getPlanUuid())) {
+            return false;
+        }
+        String owner = StringUtils.firstNonBlank(stringValue(runtime, "release_run_uuid"),
+                stringValue(runtime, "run_uuid"), status.getRunUuid());
+        if (StringUtils.isNotBlank(owner)) {
+            return run.getUuid().equals(owner);
+        }
+        // A previously completed legacy release may have no owner in a Plan-only reply.
+        return run.getCompleted() != null && DrConstants.RUN_STATE_SUCCEEDED.equals(run.getState());
+    }
+
+    private void cleanupReleasedProjection(DrPlanVO plan, DrRunVO projectionRun, FtctlDrStatusAnswer status, JsonObject runtime) {
         if (plan == null) {
             return;
         }
@@ -2667,6 +2761,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (StringUtils.isNotBlank(statusJson)) {
             releasedRuntime = normalizeReleasedRuntime(plan, parseObject(statusJson));
         }
+        synchronizeRemoteSourceVolumeRelease(plan, projectionRun, releasedRuntime);
         String runtimeJson = compactRuntimeStatusJson(GSON.toJson(releasedRuntime));
         JsonObject terminalRuntime = releasedRuntime;
         Transaction.execute(new TransactionCallback<Void>() {
@@ -2676,6 +2771,32 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 return null;
             }
         });
+    }
+
+    private void synchronizeRemoteSourceVolumeRelease(DrPlanVO plan, DrRunVO projectionRun, JsonObject releasedRuntime) {
+        if (drRemoteAgentClient == null || !drRemoteAgentClient.isRemoteKvmSource(plan)) {
+            return;
+        }
+        DrRunVO release = projectionRun;
+        if (release == null) {
+            release = drRunDao.findLatestByPlanId(plan.getId());
+        }
+        if (release == null || release.getPlanId() != plan.getId()
+                || !DrConstants.RUN_TYPE_RELEASE.equals(release.getRunType())
+                || release.getCompleted() != null && !DrConstants.RUN_STATE_SUCCEEDED.equals(release.getState())) {
+            return;
+        }
+        String evidenceRun = stringValue(releasedRuntime, "run_uuid");
+        if (StringUtils.isNotBlank(evidenceRun) && !release.getUuid().equals(evidenceRun)) {
+            throw new CloudRuntimeException("DR_SOURCE_VOLUME_RELEASE_PENDING: release evidence belongs to a different run");
+        }
+        DrPlanRuntimeVO previous = drPlanRuntimeDao.findByPlanId(plan.getId());
+        String previousAck = previous == null ? null
+                : stringValue(parseObject(previous.getStatusJson()), "source_volume_release_run_uuid");
+        if (!release.getUuid().equals(previousAck)) {
+            drRemoteAgentClient.releaseSourceVolumes(plan, release.getUuid());
+        }
+        releasedRuntime.addProperty("source_volume_release_run_uuid", release.getUuid());
     }
 
     private void applyReleasedResourceDisposition(DrPlanVO plan, DrRunVO run) {
@@ -2698,7 +2819,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private JsonObject normalizeReleasedRuntime(DrPlanVO plan, JsonObject runtime) {
         JsonObject released = runtime != null ? runtime.deepCopy() : new JsonObject();
         String activeSide = StringUtils.upperCase(
-                StringUtils.defaultIfBlank(stringValue(released, "active_side"), plan.getActiveSide()),
+                StringUtils.defaultIfBlank(plan.getActiveSide(), stringValue(released, "active_side")),
                 Locale.ROOT);
         if (!StringUtils.equalsAny(activeSide,
                 DrConstants.AUTHORITY_SIDE_SOURCE, DrConstants.AUTHORITY_SIDE_TARGET)) {
@@ -3323,7 +3444,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     void bindAcceptedCycleFromLateTerminalCheckpoint(DrPlanVO plan, DrRunVO run,
             FtctlDrStatusAnswer status, JsonObject runtime) {
         if (plan == null || run == null || status == null || runtime == null
-                || run.getAcceptedCycleSequence() != null || !isFullReseedRun(run)) {
+                || !isFullReseedRun(run)) {
             return;
         }
         String controlRequestRunUuid = StringUtils.defaultIfBlank(status.getControlRequestRunUuid(),
@@ -3351,28 +3472,68 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String artifactMarker = run.getUuid() + "-cycle-" + sequence + "-";
         String manifestPath = stringValue(runtime, "manifest_path");
         String checkpointPath = stringValue(runtime, "checkpoint_path");
-        if (!StringUtils.contains(manifestPath, artifactMarker)
-                || !StringUtils.contains(checkpointPath, artifactMarker)) {
+        boolean legacyArtifactsMatch = StringUtils.contains(manifestPath, artifactMarker)
+                && StringUtils.contains(checkpointPath, artifactMarker);
+        String expectedToken = plan.getUuid() + ":" + sequence;
+        DrRestorePointVO immutablePoint = legacyArtifactsMatch ? null
+                : findCommittedReseedPoint(plan, run, sequence, expectedToken);
+        if (!legacyArtifactsMatch && immutablePoint == null) {
             return;
         }
-        String expectedToken = plan.getUuid() + ":" + sequence;
-        DrSyncCycleVO cycle = resolveCycleForProjection(plan, status,
-                schemaSafeRuntimeRunUuid(controlRequestRunUuid), sequence, expectedToken);
+        if (immutablePoint != null && drPlanDao.acquireInLockTable(plan.getId(), 10) == null) {
+            return;
+        }
+        try {
+            bindLateTerminalCycle(plan, run, status, runtime, sequence, expectedToken, immutablePoint);
+        } finally {
+            if (immutablePoint != null) {
+                drPlanDao.releaseFromLockTable(plan.getId());
+            }
+        }
+    }
+
+    private void bindLateTerminalCycle(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status, JsonObject runtime,
+            long sequence, String expectedToken, DrRestorePointVO immutablePoint) {
+        boolean cycleAlreadyBound = run.getAcceptedCycleSequence() != null;
+        if (cycleAlreadyBound && (immutablePoint == null
+                || (StringUtils.equals(expectedToken, run.getAcceptedCycleToken())
+                        && isAcceptedRunOwnedDurableFullSeedCycle(run, resolveAcceptedCycle(run))))) {
+            return;
+        }
+        String engineRunUuid = schemaSafeRuntimeRunUuid(run.getUuid());
+        DrSyncCycleVO cycle = immutablePoint != null
+                ? drSyncCycleDao.findByPlanCycleToken(plan.getId(), expectedToken) : null;
+        if (cycle == null || !Objects.equals(cycle.getRunId(), run.getId())) {
+            cycle = resolveCycleForProjection(plan, status, engineRunUuid, sequence, expectedToken);
+        }
+        boolean schedulerScopeCollision = immutablePoint != null && cycle.getRunId() != null
+                && cycle.getRunId() != run.getId();
+        if (schedulerScopeCollision) {
+            // The old cycle belongs to another operation even though its scheduler token
+            // was reused. Keep the terminal recovery record out of that scheduler scope.
+            DrSyncCycleVO sequenceCycle = drSyncCycleDao.findByPlanSequence(plan.getId(), sequence);
+            cycle = sequenceCycle == null ? newProjectionCycle(plan.getId(), engineRunUuid, sequence, expectedToken)
+                    : allocateProjectionCycle(plan, status, engineRunUuid, sequence, expectedToken, false);
+        }
         if (cycle.getCompleted() == null) {
-            Date sourceAt = firstDate(parseDate(status.getLatestCompletedSourceCheckpointAt()),
-                    parseDate(stringValue(runtime, "latest_completed_source_checkpoint_at")),
-                    plan.getLastSourceCheckpointAt(), run.getStarted());
-            Date durableAt = firstDate(parseDate(status.getLatestCompletedTargetDurableAt()),
-                    parseDate(stringValue(runtime, "latest_completed_target_durable_at")),
-                    plan.getLastTargetDurableAt());
+            Date sourceAt = immutablePoint != null ? immutablePoint.getSourceCreated()
+                    : firstDate(parseDate(status.getLatestCompletedSourceCheckpointAt()),
+                            parseDate(stringValue(runtime, "latest_completed_source_checkpoint_at")),
+                            plan.getLastSourceCheckpointAt(), run.getStarted());
+            Date durableAt = immutablePoint != null ? immutablePoint.getTargetReadyAt()
+                    : firstDate(parseDate(status.getLatestCompletedTargetDurableAt()),
+                            parseDate(stringValue(runtime, "latest_completed_target_durable_at")),
+                            plan.getLastTargetDurableAt());
             if (durableAt == null || run.getStarted() != null && durableAt.before(run.getStarted())) {
                 return;
             }
             cycle.setRunId(run.getId());
-            cycle.setSchedulerSessionUuid(StringUtils.defaultIfBlank(status.getSchedulerSessionUuid(),
-                    stringValue(runtime, "scheduler_session_uuid")));
-            cycle.setSchedulerLeaseEpoch(status.getSchedulerLeaseEpoch() != null ? status.getSchedulerLeaseEpoch()
-                    : longValue(runtime, "scheduler_lease_epoch"));
+            if (!schedulerScopeCollision) {
+                cycle.setSchedulerSessionUuid(StringUtils.defaultIfBlank(status.getSchedulerSessionUuid(),
+                        stringValue(runtime, "scheduler_session_uuid")));
+                cycle.setSchedulerLeaseEpoch(status.getSchedulerLeaseEpoch() != null ? status.getSchedulerLeaseEpoch()
+                        : longValue(runtime, "scheduler_lease_epoch"));
+            }
             cycle.setAuthoritySequence(status.getAuthoritySequence() != null ? status.getAuthoritySequence()
                     : longValue(runtime, "authority_sequence"));
             cycle.setCycleToken(expectedToken);
@@ -3382,7 +3543,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             cycle.setCommitState("LOCAL_DURABLE");
             cycle.setBaselineGeneration(sequence);
             cycle.setBaselineState("LOCAL_DURABLE");
-            cycle.setReseedReason("LEGACY_SEQUENCE_COLLISION_RECOVERY");
+            cycle.setReseedReason(immutablePoint != null
+                    ? "IMMUTABLE_CHECKPOINT_RECOVERY" : "LEGACY_SEQUENCE_COLLISION_RECOVERY");
             cycle.setAutomaticReseed(false);
             cycle.setModeDecisionCode("FULL_RESEED_CONTROL_TERMINAL");
             cycle.setIncrementalVerified(false);
@@ -3407,6 +3569,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         run.setAcceptedCycleToken(cycle.getCycleToken());
         run.markUpdated();
         drRunDao.update(run.getId(), run);
+    }
+
+    private DrRestorePointVO findCommittedReseedPoint(DrPlanVO plan, DrRunVO run, long sequence, String token) {
+        String checkpointRef = "ftctl:" + plan.getUuid() + ":" + run.getUuid() + ":" + sequence;
+        DrRestorePointVO point = drRestorePointDao.findByPlanIdAndCheckpointRefHash(plan.getId(), sha256(checkpointRef));
+        if (point == null || point.getRemoved() != null || !Objects.equals(point.getRunId(), run.getId())
+                || !Objects.equals(point.getCheckpointSequence(), sequence)
+                || !StringUtils.equals(point.getSourceSnapshotRef(), checkpointRef)
+                || !StringUtils.equals(point.getRestorePointType(), "FTCTL_DR_IMMUTABLE_CHECKPOINT")
+                || !StringUtils.equals(point.getState(), "READY")
+                || !StringUtils.equals(point.getCycleToken(), token)
+                || !isFullSeedMode(point.getRequestedMode()) || !isFullSeedMode(point.getEffectiveMode())
+                || point.getTargetReadyAt() == null
+                || (run.getStarted() != null && point.getTargetReadyAt().before(run.getStarted()))) {
+            return null;
+        }
+        return point;
     }
 
     private boolean deferForRuntimeReconciliation(DrPlanVO plan, DrRunVO run,
@@ -3861,13 +4040,16 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private void failRunFromProjection(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status, JsonObject runtime) {
         String errorCode = StringUtils.defaultIfBlank(status.getErrorCode(),
                 StringUtils.defaultIfBlank(stringValue(runtime, "error_code"), DrConstants.ERROR_ENGINE_ACTION_FAILED));
-        if (StringUtils.equalsIgnoreCase(errorCode, "not_found")) {
-            errorCode = DrConstants.ERROR_RUNTIME_NOT_CREATED;
+        if (isNotFoundStatus(status, runtime)) {
+            errorCode = isPreparingCloudTestCleanup(run)
+                    ? ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT : DrConstants.ERROR_RUNTIME_NOT_CREATED;
         } else if (StringUtils.equalsIgnoreCase(errorCode, DrConstants.ERROR_ENGINE_ACTION_FAILED)
                 && StringUtils.equalsIgnoreCase(stringValue(runtime, "worker_state"), "FAILED")) {
             errorCode = DrConstants.ERROR_ENGINE_WORKER_FAILED;
         }
-        String message = projectionFailureMessage(errorCode, status, runtime);
+        String message = StringUtils.equals(errorCode, ERROR_CLOUD_TEST_CLEANUP_PREPARATION_TIMEOUT)
+                ? "Cloud did not finish removing the test VM and volumes before dispatch"
+                : projectionFailureMessage(errorCode, status, runtime);
         String compactStatusJson = compactRuntimeStatusJson(status.getStatusJson());
         recordRunProjectionStep(run, DrConstants.STEP_STATE_FAILED, 100, compactStatusJson, errorCode, message);
         run.setState(DrConstants.RUN_STATE_FAILED);
@@ -3945,7 +4127,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         drCutoverSessionDao.update(session.getId(), session);
 
         try {
-            drTargetMaterializationService.ensureTargetPoweredOff(plan.getId());
+            drTargetMaterializationService.ensureTargetPoweredOff(plan.getId(), run.getId());
         } catch (RuntimeException e) {
             session.setState("ABORT_FAILED");
             session.setCleanupRequired(true);
@@ -4251,7 +4433,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return;
         }
         try {
-            DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId());
+            DrTargetPowerOnResult powerOnResult = drTargetMaterializationService.ensureTargetPoweredOn(plan.getId(), run.getId());
             if (powerOnResult == null || !powerOnResult.isReady()) {
                 return;
             }
@@ -4626,11 +4808,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (run == null || run.getCompleted() != null) {
             return false;
         }
+        // The Cloud target VM is stopped and removed before artifact cleanup is dispatched.
+        // Its preparation deadline is distinct from the host runtime creation deadline.
+        if (isPreparingCloudTestCleanup(run)) {
+            Date start = run.getStarted() != null ? run.getStarted() : run.getCreated();
+            return start != null && System.currentTimeMillis() - start.getTime() < CLOUD_TEST_CLEANUP_PREPARATION_GRACE_SECONDS * 1000L;
+        }
         if (isWithinRuntimeCreationGrace(run)) {
             markRunProjectionPending(plan, run, status);
             return true;
         }
         return false;
+    }
+
+    private boolean isPreparingCloudTestCleanup(DrRunVO run) {
+        return StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP)
+                && StringUtils.equalsIgnoreCase(run.getState(), DrConstants.RUN_STATE_PREPARING)
+                && run.getDispatchStarted() == null;
     }
 
     private boolean isNotFoundStatus(FtctlDrStatusAnswer status, JsonObject runtime) {
@@ -5091,6 +5285,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         copyJsonProperty(runtime, compact, "reverse_origin_checkpoint_ref");
         copyJsonProperty(runtime, compact, "plan_uuid");
         copyJsonProperty(runtime, compact, "run_uuid");
+        copyJsonProperty(runtime, compact, "source_volume_release_run_uuid");
         copyJsonProperty(runtime, compact, "action");
         copyJsonProperty(runtime, compact, "state");
         copyJsonProperty(runtime, compact, "step");
@@ -5268,6 +5463,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         copyJsonProperty(source, compact, "vmConfigSignal");
         copyJsonProperty(source, compact, "created");
         copyJsonProperty(source, compact, "cleanupRequired");
+        copyJsonProperty(source, compact, "cleanupRetryable");
+        copyJsonProperty(source, compact, "cleanupErrorCode");
+        copyJsonProperty(source, compact, "cleanupMessage");
+        copyJsonProperty(source, compact, "lastSnapshotRef");
+        copyJsonProperty(source, compact, "cleanedAtEpochMs");
         copyJsonProperty(source, compact, "error_code");
         copyJsonProperty(source, compact, "message");
         copyJsonProperty(source, compact, "vmRef");

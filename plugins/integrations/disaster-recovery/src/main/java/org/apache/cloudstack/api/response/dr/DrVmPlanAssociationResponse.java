@@ -25,6 +25,10 @@ import com.cloud.serializer.Param;
 import com.google.gson.annotations.SerializedName;
 
 public class DrVmPlanAssociationResponse extends BaseResponse {
+    @SerializedName("localplan") @Param(description = "the plan can be opened on this controller") private boolean localPlan;
+    @SerializedName("recoverypointid") @Param(description = "the latest durable recovery point ID") private String recoveryPointId;
+    @SerializedName("checkpointsequence") @Param(description = "the latest durable recovery point sequence") private Long checkpointSequence;
+    @SerializedName("recoverypointreadyat") @Param(description = "when the latest recovery point became durable") private Date recoveryPointReadyAt;
     @SerializedName("planid") @Param(description = "the DR plan ID") private String planId;
     @SerializedName("planname") @Param(description = "the DR plan name") private String planName;
     @SerializedName("relationshiprole") @Param(description = "the stable VM relationship role") private String relationshipRole;
@@ -65,6 +69,13 @@ public class DrVmPlanAssociationResponse extends BaseResponse {
     public String getTargetVmId() { return targetVmId; }
     public String getTargetVmName() { return targetVmName; }
     public String getProjectionState() { return projectionState; }
+    public boolean isLocalPlan() { return localPlan; }
+    public String getProtectionState() { return protectionState; }
+    public Long getCheckpointSequence() { return checkpointSequence; }
+    public void setLocalPlan(boolean value) { localPlan = value; }
+    public void setRecoveryPointId(String value) { recoveryPointId = value; }
+    public void setCheckpointSequence(Long value) { checkpointSequence = value; }
+    public void setRecoveryPointReadyAt(Date value) { recoveryPointReadyAt = value; }
     public void setPlanId(String value) { planId = value; }
     public void setPlanName(String value) { planName = value; }
     public void setRelationshipRole(String value) { relationshipRole = value; }

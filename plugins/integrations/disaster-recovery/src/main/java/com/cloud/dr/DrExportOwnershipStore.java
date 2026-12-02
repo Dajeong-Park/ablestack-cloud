@@ -29,6 +29,7 @@ import java.sql.Statement;
 import java.util.HashSet;
 import java.util.Set;
 import com.cloud.utils.db.TransactionLegacy;
+import com.google.gson.JsonObject;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 /** Monotonic fencing epochs and historical revocation obligations, not placement bindings. */
@@ -94,6 +95,37 @@ public class DrExportOwnershipStore {
             ps.setLong(1,runId); ps.setLong(2,generation);
             if (ps.executeUpdate()!=1) { throw new SQLException("Export recovery generation changed"); }
         } catch (SQLException e) { throw new CloudRuntimeException("DR cleanup export drain persistence failed", e); }
+    }
+
+    public JsonObject loadBackings(long planId, String direction) {
+        JsonObject receipts = new JsonObject();
+        try (PreparedStatement ps = TransactionLegacy.currentTxn().prepareAutoCloseStatement(
+                "SELECT device, fingerprint FROM dr_export_backing_receipt WHERE plan_id=? AND direction=?")) {
+            ps.setLong(1, planId);
+            ps.setString(2, direction);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    receipts.addProperty(rs.getString(1), rs.getString(2));
+                }
+            }
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("DR export backing read failed", e);
+        }
+        return receipts;
+    }
+
+    public void recordBacking(long planId, String direction, String device, String fingerprint) {
+        try (PreparedStatement ps = TransactionLegacy.currentTxn().prepareAutoCloseStatement(
+                "INSERT INTO dr_export_backing_receipt (plan_id,direction,device,fingerprint) VALUES (?,?,?,?) "
+                        + "ON DUPLICATE KEY UPDATE fingerprint=fingerprint")) {
+            ps.setLong(1, planId);
+            ps.setString(2, direction);
+            ps.setString(3, device);
+            ps.setString(4, fingerprint);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("DR export backing persistence failed", e);
+        }
     }
 
     public Set<Long> rememberHosts(long planId, Set<Long> hosts) {

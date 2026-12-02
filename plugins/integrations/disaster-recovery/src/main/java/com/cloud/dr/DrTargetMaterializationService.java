@@ -27,6 +27,6 @@ public interface DrTargetMaterializationService {
     boolean isTestTargetActive(long runId);
     boolean isTestTargetCleaned(long planId);
     void completeTestCleanup(long planId);
-    DrTargetPowerOnResult ensureTargetPoweredOn(long planId);
-    void ensureTargetPoweredOff(long planId);
+    DrTargetPowerOnResult ensureTargetPoweredOn(long planId, long runId);
+    void ensureTargetPoweredOff(long planId, long runId);
 }

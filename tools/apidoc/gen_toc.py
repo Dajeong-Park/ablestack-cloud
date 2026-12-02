@@ -347,7 +347,7 @@ known_categories = {
     'CustomActions' : 'Extension',
     'AblestackVmImport': 'Import VM Task',
     'ImportVmTask': 'Import VM Task',
-    'ImportWorkspace': 'Import VM Task',
+    'ImportWorkspaceTask': 'Import VM Task',
     'MigrationSourceCredential': 'Import VM Task',
     'createVhbaDevice.xml': 'Storage',
     'listVhbaDevices.xml': 'Storage',

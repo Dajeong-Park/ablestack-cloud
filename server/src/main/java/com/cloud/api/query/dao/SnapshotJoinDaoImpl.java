@@ -17,6 +17,7 @@
 
 package com.cloud.api.query.dao;
 
+import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -26,6 +27,7 @@ import java.util.Map;
 
 import javax.inject.Inject;
 
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.ApiResponseHelper;
 import com.cloud.api.query.vo.SnapshotJoinVO;
@@ -167,6 +169,15 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
         ApiResponseHelper.populateOwner(snapshotResponse, snapshot);
         if (snapshot.getVolumeId() != null) {
             snapshotResponse.setVolumeId(snapshot.getVolumeUuid());
+            Map<String, String> restrictions = DrVolumeOperationGuard.restrictions(snapshot.getVolumeId());
+            if (!restrictions.isEmpty()) {
+                Map<String, String> revertRestriction = new LinkedHashMap<>();
+                revertRestriction.put("revert", restrictions.get("revert"));
+                if (restrictions.containsKey("plan")) {
+                    revertRestriction.put("plan", restrictions.get("plan"));
+                }
+                snapshotResponse.setDrVolumeOperationRestrictions(revertRestriction);
+            }
             snapshotResponse.setVolumeName(snapshot.getVolumeName());
             snapshotResponse.setVolumeType(snapshot.getVolumeType().name());
             snapshotResponse.setVolumeState(snapshot.getVolumeState().name());

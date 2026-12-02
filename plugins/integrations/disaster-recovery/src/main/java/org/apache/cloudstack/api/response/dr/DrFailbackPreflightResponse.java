@@ -29,6 +29,8 @@ import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.DrSiteVO;
 import com.cloud.dr.DrSourceIsolationPreflightResult;
 import com.cloud.serializer.Param;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.google.gson.annotations.SerializedName;
 
 public class DrFailbackPreflightResponse extends BaseResponse {
@@ -46,6 +48,10 @@ public class DrFailbackPreflightResponse extends BaseResponse {
     private String activeSiteType;
     @SerializedName("activesitehealth") @Param(description = "active target site health")
     private String activeSiteHealth;
+    @SerializedName("activesitelastchecked") @Param(description = "time of the site's last connectivity check")
+    private Date activeSiteLastChecked;
+    @SerializedName("activesitehealthreason") @Param(description = "reason code from the site's last connectivity check")
+    private String activeSiteHealthReason;
     @SerializedName("activecredentialstate") @Param(description = "active site credential state")
     private String activeCredentialState;
     @SerializedName("destinationsiteid") @Param(description = "registered source site ID")
@@ -56,6 +62,10 @@ public class DrFailbackPreflightResponse extends BaseResponse {
     private String destinationSiteType;
     @SerializedName("destinationsitehealth") @Param(description = "registered source site health")
     private String destinationSiteHealth;
+    @SerializedName("destinationsitelastchecked") @Param(description = "time of the site's last connectivity check")
+    private Date destinationSiteLastChecked;
+    @SerializedName("destinationsitehealthreason") @Param(description = "reason code from the site's last connectivity check")
+    private String destinationSiteHealthReason;
     @SerializedName("destinationcredentialstate") @Param(description = "destination site credential state")
     private String destinationCredentialState;
     @SerializedName("checkpointid") @Param(description = "latest durable checkpoint ID")
@@ -204,6 +214,20 @@ public class DrFailbackPreflightResponse extends BaseResponse {
         }
     }
 
+    private String siteHealthReason(DrSiteVO site) {
+        if (site.getCapabilitiesJson() == null) {
+            return null;
+        }
+        try {
+            JsonObject health = JsonParser.parseString(site.getCapabilitiesJson()).getAsJsonObject()
+                    .getAsJsonObject("healthCheck");
+            return health != null && health.has("reasonCode") && health.get("reasonCode").isJsonPrimitive()
+                    ? health.get("reasonCode").getAsString() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     private void copyActiveSite(DrSiteVO site) {
         if (site == null) {
             return;
@@ -212,6 +236,8 @@ public class DrFailbackPreflightResponse extends BaseResponse {
         activeSiteName = site.getName();
         activeSiteType = site.getSiteType();
         activeSiteHealth = site.getHealthState();
+        activeSiteLastChecked = site.getLastChecked();
+        activeSiteHealthReason = siteHealthReason(site);
     }
 
     private void copyDestinationSite(DrSiteVO site) {
@@ -222,5 +248,7 @@ public class DrFailbackPreflightResponse extends BaseResponse {
         destinationSiteName = site.getName();
         destinationSiteType = site.getSiteType();
         destinationSiteHealth = site.getHealthState();
+        destinationSiteLastChecked = site.getLastChecked();
+        destinationSiteHealthReason = siteHealthReason(site);
     }
 }

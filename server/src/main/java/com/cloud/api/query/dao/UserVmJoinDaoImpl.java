@@ -58,6 +58,7 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.ApiResponseHelper;
 import com.cloud.api.query.vo.UserVmJoinVO;
@@ -248,6 +249,9 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
             Account caller) {
         UserVmResponse userVmResponse = new UserVmResponse();
         userVmResponse.setVolumeMutationBlockedReason(backupVolumeGuard.reason(userVm.getId()));
+        if (_vmInstanceDetailsDao.findDetail(userVm.getId(), "dr.plan.id") != null) {
+            userVmResponse.setDrVmOperationRestrictions(DrVmOperationGuard.restrictions(userVm.getId()));
+        }
 
         if (userVm.getHypervisorType() != null) {
             userVmResponse.setHypervisor(userVm.getHypervisorType().getHypervisorDisplayName());
@@ -599,6 +603,7 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
 
             // Remove deny listed settings if user is not admin
             if (caller.getType() != Account.Type.ADMIN) {
+                resourceDetails.keySet().removeIf(key -> key.startsWith("dr."));
                 List<String> userVmSettingsToHide = new ArrayList<>();
                 String[] parts = QueryService.UserVMDeniedDetails.value().split(",");
                 if (parts.length > 0) {

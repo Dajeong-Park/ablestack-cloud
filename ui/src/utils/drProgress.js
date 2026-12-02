@@ -17,6 +17,43 @@
 
 const TERMINAL_STATES = ['SUCCEEDED', 'FAILED', 'CANCELED']
 const TRANSFER_RUN_TYPES = ['SYNC', 'RECOVER_SYNC', 'FAILBACK']
+const CLOUD_TEST_SESSION_STATES = ['CLOUD_VOLUMES_IMPORTING', 'CLOUD_VM_CREATING', 'CLOUD_VM_STARTING', 'CLOUD_VM_VALIDATING']
+const CLOUD_OPERATION_STEPS = new Set([
+  'BOOT-VALIDATION', 'TARGET-MATERIALIZATION', 'TARGET-MATERIALIZING', 'TEST-FAILOVER-ACTIVE',
+  'CLOUD-PROMOTION', 'CLOUD-LIFECYCLE-GATE', 'ENGINE-STATE-RECONCILIATION',
+  'SOURCE-ISOLATION', 'SOURCE-ISOLATION-WAIT', 'TARGET-POWER-ON',
+  'RUNTIME-TERMINAL-RECONCILIATION', 'PROTECTION-RESUMING'
+])
+
+const normalizeStep = step => step.toUpperCase().replace(/_/g, '-')
+
+export const drOperationStep = (run = {}) => {
+  const cloud = String(run.currentstep || '').trim()
+  const engine = String(run.runtimestep || '').trim()
+  const state = String(run.state || '').toUpperCase()
+  const testSession = String(run.testsessionstate || '').toUpperCase()
+  const normalizedCloudStep = normalizeStep(cloud)
+  if (TERMINAL_STATES.includes(state) || CLOUD_OPERATION_STEPS.has(normalizedCloudStep) ||
+      normalizedCloudStep.startsWith('REMOTE-SOURCE-PROTECTION-RESUME') || CLOUD_TEST_SESSION_STATES.includes(testSession)) {
+    return cloud || engine
+  }
+  return engine || cloud
+}
+
+export const drOperationStepText = (run, translate) => {
+  const step = drOperationStep(run)
+  if (normalizeStep(step).includes('REMOTE-SOURCE-PROTECTION-RESUME')) {
+    return translate('label.dr.failback.protection.resume.verifying')
+  }
+  return step
+}
+
+export const drOperationErrorCode = (run = {}) => {
+  const state = String(run.state || '').toUpperCase()
+  if (state === 'FAILED') return run.errorcode || run.runtimeerrorcode || ''
+  if (TERMINAL_STATES.includes(state)) return run.errorcode || ''
+  return run.runtimeerrorcode || run.errorcode || ''
+}
 
 const clampPercent = value => Math.max(0, Math.min(100, Math.round(value)))
 

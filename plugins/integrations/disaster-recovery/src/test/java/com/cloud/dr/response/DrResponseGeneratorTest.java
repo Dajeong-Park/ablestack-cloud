@@ -222,6 +222,56 @@ public class DrResponseGeneratorTest {
     }
 
     @Test
+    public void planAndRunPreferTypedVmwareCleanupCauseOverLegacySourceError() {
+        String runtime = "{\"state\":\"READY\",\"source_snapshot\":{"
+                + "\"cleanupRequired\":true,\"cleanupRetryable\":true,\"lifecycleState\":\"CLEANUP_FAILED\","
+                + "\"error_code\":\"DR_VMWARE_VDDK_CONNECT_INVALID\","
+                + "\"cleanupErrorCode\":\"DR_VMWARE_SNAPSHOT_OWNERSHIP_CONFLICT\","
+                + "\"cleanupMessage\":\"External VMware snapshot descendant\","
+                + "\"lastSnapshotRef\":\"snapshot-42\"}}";
+        DrPlanVO plan = new DrPlanVO("vmware-protection", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        plan.setState(DrConstants.PLAN_STATE_READY);
+        DrPlanRuntimeVO authority = readyRuntime(plan.getId());
+        authority.setStatusJson(runtime);
+        Mockito.when(drProtectionAuthorityService.getAuthority(plan.getId()))
+                .thenReturn(new DrProtectionAuthoritySnapshot(authority, true));
+
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_SYNC);
+        run.setState(DrConstants.RUN_STATE_RUNNING);
+        run.setLastStatusJson(runtime);
+        JsonObject planJson = GSON.toJsonTree(generator.createPlanResponse(plan, Collections.emptyMap())).getAsJsonObject();
+        JsonObject runJson = GSON.toJsonTree(generator.createRunResponse(run, Collections.emptyList(), true)).getAsJsonObject();
+
+        for (JsonObject result : new JsonObject[]{planJson, runJson}) {
+            Assert.assertTrue(result.get("runtimesourcesnapshotcleanuprequired").getAsBoolean());
+            Assert.assertTrue(result.get("runtimesourcesnapshotcleanupretryable").getAsBoolean());
+            Assert.assertEquals("DR_VMWARE_SNAPSHOT_OWNERSHIP_CONFLICT",
+                    result.get("runtimesourcesnapshoterrorcode").getAsString());
+            Assert.assertEquals("External VMware snapshot descendant",
+                    result.get("runtimesourcesnapshotmessage").getAsString());
+            Assert.assertEquals("snapshot-42", result.get("runtimesourcesnapshotlastref").getAsString());
+        }
+    }
+
+    @Test
+    public void snapshotCleanupUsesTypedSchedulerStateWhenTheSidecarIsMissing() {
+        DrRunVO run = new DrRunVO(42L, DrConstants.RUN_TYPE_SYNC);
+        run.setState(DrConstants.RUN_STATE_RUNNING);
+        run.setLastStatusJson("{\"cycle_state\":\"WAITING_CLEANUP\",\"retryable\":true,"
+                + "\"error_code\":\"DR_SOURCE_SITE_UNAVAILABLE\",\"error_message\":\"vCenter unavailable\"}");
+        JsonObject response = GSON.toJsonTree(generator.createRunResponse(run, Collections.emptyList(), true)).getAsJsonObject();
+
+        Assert.assertEquals("DR_SOURCE_SITE_UNAVAILABLE", response.get("runtimesourcesnapshoterrorcode").getAsString());
+        Assert.assertTrue(response.get("runtimesourcesnapshotcleanuprequired").getAsBoolean());
+        Assert.assertTrue(response.get("runtimesourcesnapshotcleanupretryable").getAsBoolean());
+
+        run.setLastStatusJson("{\"cycle_state\":\"WAITING_SOURCE\",\"retryable\":true,"
+                + "\"error_code\":\"DR_SOURCE_SITE_UNAVAILABLE\"}");
+        response = GSON.toJsonTree(generator.createRunResponse(run, Collections.emptyList(), true)).getAsJsonObject();
+        Assert.assertFalse(response.has("runtimesourcesnapshoterrorcode"));
+    }
+
+    @Test
     public void liveTransferRaisesWholeOperationProgressAbovePhaseLocalValue() {
         DrRunVO run = new DrRunVO(42L, DrConstants.RUN_TYPE_SYNC);
         run.setState(DrConstants.RUN_STATE_RUNNING);

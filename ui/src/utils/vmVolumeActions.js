@@ -16,6 +16,7 @@
 // under the License.
 
 import { reactive } from 'vue'
+import { drVolumeOperationReason } from '@/utils/dr/volumeOperationPolicy'
 export const volumeOperations = reactive({})
 export function clearVolumeOperations () { Object.keys(volumeOperations).forEach(key => delete volumeOperations[key]) }
 export function volumeSnapshotReason (snapshots) {
@@ -29,6 +30,8 @@ export function volumeBackupReason (vm) {
 }
 
 export function volumeActionReason (api, volume, vm) {
+  const drReason = drVolumeOperationReason(volume, api)
+  if (drReason) return drReason
   if (['createVolume', 'attachVolume', 'detachVolume'].includes(api) && volumeBackupReason(vm)) return volumeBackupReason(vm)
   if (!vm || !['Running', 'Stopped'].includes(vm.state) || vm.hypervisor === 'External') return 'message.vmvolume.unavailable'
   const flatten = String(volume?.clonefastflattenstatus || volume?.details?.['clone.fast.flatten.status'] || '').toLowerCase()

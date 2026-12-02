@@ -39,4 +39,5 @@ public interface DrPlanDao extends GenericDao<DrPlanVO, Long> {
             Long targetSiteId, String direction, String engineType, Long offset, Long limit);
 
     long countActiveBySiteId(long siteId);
+    List<DrPlanVO> listActiveBySourceExternalRef(String sourceExternalRef);
 }

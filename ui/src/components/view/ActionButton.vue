@@ -106,6 +106,8 @@ import { postAPI } from '@/api'
 import ResourceActionMenu from '@/components/view/ResourceActionMenu'
 import { isDangerAction, resolveActionMenuGroup } from '@/utils/actionMenu'
 
+import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
+import { drVolumeOperationReason } from '@/utils/dr/volumeOperationPolicy'
 import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 import { vmWallUrl } from '@/utils/vnfVmActions'
 import { vnfNoticeScope } from '@/utils/vnfAccess'
@@ -274,6 +276,7 @@ export default {
           danger: isDangerAction(action),
           disabled: this.isActionDisabled(action),
           tooltip: this.getActionTooltip(action),
+          showDisabledReason: !!this.drOperationTooltip(action),
           badge: action.showBadge && this.actionBadge[action.api] ? this.actionBadge[action.api].badgeNum : 0,
           action
         })
@@ -443,8 +446,21 @@ export default {
     },
     isActionDisabled (action) {
       if ((this.dataView || action.groupAction) && this.resourceActionReady?.() === false) return true
-      if (this.vmDeleteTooltip(action)) return true
+      if (this.drOperationTooltip(action) || this.vmDeleteTooltip(action)) return true
       return 'disabled' in action ? action.disabled(this.actionResource(action), this.$store.getters, this.selectedItems) : false
+    },
+    drOperationTooltip (action) {
+      const rows = action.groupAction && this.selectedItems?.length > 1 ? this.selectedItems : [this.actionResource(action)]
+      return rows.map(row => {
+        const volumeReason = drVolumeOperationReason(row, action.api)
+        if (volumeReason) {
+          const plan = row.drvolumeoperationrestrictions.plan
+          const text = this.$t(volumeReason)
+          return plan ? text + ' ' + this.$t('message.dr.volume.operation.plan', { plan }) : text
+        }
+        const vmReason = drVmOperationReason(row, action.api)
+        return vmReason ? this.$t(vmReason) : ''
+      }).filter(Boolean).join(' · ')
     },
     vmDeleteTooltip (action) {
       if (!isVmDeletion(action)) return ''
@@ -457,7 +473,7 @@ export default {
     },
     getActionTooltip (action) {
       if (isVmDeletion(action) && this.resourceActionReady?.() === false) return this.$t('message.vm.delete.read.failed')
-      const reason = this.vmDeleteTooltip(action)
+      const reason = this.drOperationTooltip(action) || this.vmDeleteTooltip(action)
       if (reason) return reason
       if (!('tooltip' in action)) {
         return ''

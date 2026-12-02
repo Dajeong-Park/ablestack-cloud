@@ -18,16 +18,22 @@
 -->
 <template>
   <a-spin :spinning="loading">
-    <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
+    <a-alert v-if="loadError" type="warning" show-icon class="cross-dr-detail-warning" :message="loadError">
+      <template #description>
+        <span v-if="listLastUpdated">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(new Date(listLastUpdated).toISOString()) }) }}</span>
+      </template>
+    </a-alert>
     <div class="cross-dr-tab-toolbar">
-      <a-button size="small" @click="fetchData">
+      <a-button size="small" :loading="loading || !!listRefreshing" @click="fetchData">
         <template #icon><ReloadOutlined /></template>
-        {{ $t('label.refresh') }}
+        {{ $t(loadError ? 'label.retry' : 'label.refresh') }}
       </a-button>
     </div>
     <a-table
+      v-if="!loadError || listLastUpdated"
       size="small"
       :columns="columns"
+      :scroll="{ x: 'max-content' }"
       :dataSource="runs"
       :rowKey="record => record.id"
       :pagination="{ pageSize: 10 }"
@@ -39,12 +45,18 @@
         <template v-if="column.key === 'state'">
           <dr-status-pill :status="text" />
         </template>
+        <template v-else-if="column.key === 'currentstep'">
+          {{ stepText(record) || '-' }}
+        </template>
+        <template v-else-if="column.key === 'errorcode'">
+          {{ errorCode(record) || '-' }}
+        </template>
         <template v-else-if="column.key === 'progresspercent'">
           <span v-if="progressValue(record) !== null">{{ progressValue(record) }}%</span>
           <span v-else>-</span>
         </template>
         <template v-else-if="column.key === 'id'">
-          <router-link :to="{ path: '/drplan/' + planId, query: { tab: 'history', history: 'operations', runid: record.id } }">{{ text }}</router-link>
+          <router-link :to="{ path: '/drplan/' + planId, query: { ...$route.query, tab: 'history', history: 'operations', runid: record.id } }">{{ text }}</router-link>
         </template>
       </template>
     </a-table>
@@ -56,10 +68,15 @@ import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrRunProgress from '@/components/dr/DrRunProgress.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import { listDrRuns } from '@/api/dr'
-import { drOperationProgress } from '@/utils/drProgress'
+import { drOperationErrorCode, drOperationProgress, drOperationStepText } from '@/utils/drProgress'
+import { isActiveDrRun } from '@/utils/dr/planState'
 
 export default {
-  mixins: [listRefreshMixin(['fetchData'], { interval: 5000, active: vm => !!vm.planId })],
+  mixins: [listRefreshMixin(['fetchData'], {
+    interval: 5000,
+    active: vm => !!vm.planId && (vm.listRefreshFailed || vm.runs.some(isActiveDrRun)),
+    scopeKey: vm => [vm.planId, vm.refreshKey, vm.$store.getters.userInfo?.id]
+  })],
   name: 'DrRunsTab',
   components: {
     DrRunProgress,
@@ -69,16 +86,17 @@ export default {
     planId: {
       type: String,
       required: true
+    },
+    refreshKey: {
+      type: Number,
+      default: 0
     }
   },
   data () {
     return {
       loading: false,
       runs: [],
-      pollTimer: null,
-      pollDisposed: false,
-      pollInFlight: false,
-      pollIntervalMs: 5000,
+      loadError: '',
       columns: [
         { key: 'id', title: this.$t('label.id'), dataIndex: 'id' },
         { key: 'runtype', title: this.$t('label.dr.run.type'), dataIndex: 'runtype' },
@@ -93,6 +111,12 @@ export default {
   },
   watch: {
     planId () {
+      this.runs = []
+      this.loadError = ''
+      this.listLastUpdated = null
+      this.fetchData()
+    },
+    refreshKey () {
       this.fetchData()
     }
   },
@@ -100,34 +124,33 @@ export default {
     this.fetchData()
   },
   methods: {
+    stepText (run) {
+      return drOperationStepText(run, this.$t)
+    },
+    errorCode: drOperationErrorCode,
     fetchData () {
       if (!this.planId || !('listDrRuns' in this.$store.getters.apis)) {
         this.runs = []
         return Promise.resolve()
       }
       const request = this.listRequestToken('fetchData')
-      this.loading = !request.loaded
+      this.loading = !request.loaded && this.runs.length === 0
       return listDrRuns({ planid: this.planId }).then(result => {
         if (!this.isListRequestCurrent('fetchData', request)) return
+        this.loadError = ''
         this.runs = result.items || []
       }).catch(error => {
         if (!this.isListRequestCurrent('fetchData', request)) return
         request.failed = true
         this.listRefreshFailed = true
-        if (!request.loaded) this.$notifyError(error)
+        this.loadError = error?.response?.data?.errorresponse?.errortext || error?.message || this.$t('message.error')
       }).finally(() => {
         if (this.isListRequestCurrent('fetchData', request)) this.loading = false
       })
     },
-    isActiveRun (run) {
-      return ['QUEUED', 'DISPATCHING', 'ACCEPTED', 'RUNNING', 'CANCEL_REQUESTED'].includes(String(run?.state || '').toUpperCase())
-    },
     progressValue (run) {
       const progress = drOperationProgress(run)
       return progress > 0 ? progress : null
-    },
-    hasActiveRun () {
-      return this.runs.some(run => this.isActiveRun(run))
     }
   }
 }

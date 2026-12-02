@@ -22,6 +22,7 @@ import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.BaseCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.response.dr.DrCheckpointManagementResponse;
+import org.apache.cloudstack.context.CallContext;
 import com.cloud.dr.DrCheckpointCleanupService;
 import com.cloud.user.Account;
 
@@ -35,15 +36,29 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
     private Integer keepCount;
     @Parameter(name = "keepdays", type = CommandType.INTEGER, description = "Retain sets within this many days")
     private Integer keepDays;
-    @Parameter(name = "selection", type = CommandType.STRING, description = "Explicit JSON array of checkpointRef and manifestSha256")
+    @Parameter(name = "selection", type = CommandType.STRING, length = 8192, description = "Explicit JSON array of checkpointRef and manifestSha256")
     private String selection;
-    @Parameter(name = "reason", type = CommandType.STRING, description = "Cleanup reason")
+    @Parameter(name = "reason", type = CommandType.STRING, length = 1024, description = "Cleanup reason")
     private String reason;
-    @Parameter(name = "savepolicy", type = CommandType.BOOLEAN, description = "Persist manual retention selection policy, without automatic deletion")
+    @Parameter(name = "savepolicy", type = CommandType.BOOLEAN, description = "Persist the plan checkpoint retention policy")
     private Boolean savePolicy;
+    @Parameter(name = "automaticcleanup", type = CommandType.BOOLEAN, description = "Explicitly enable or disable scheduled cleanup for this plan")
+    private Boolean automaticCleanup;
+    @Parameter(name = "automaticintervalminutes", type = CommandType.INTEGER, description = "Minimum minutes between automatic cleanup attempts, 1–10080")
+    private Integer automaticIntervalMinutes;
+    @Parameter(name = "automaticmaxsets", type = CommandType.INTEGER, description = "Maximum sets selected per automatic attempt, 1–10")
+    private Integer automaticMaxSets;
+    @Parameter(name = "recorduuid", type = CommandType.STRING, description = "Independent unregistered Plan record UUID")
+    private String recordUuid;
+    @Parameter(name = "recordaction", type = CommandType.STRING, description = "Inspect, retire, cleanup or manually confirm detached resources")
+    private String recordAction;
     @Override public void execute() {
-        String details = (planUuid == null ? service.records()
-                : service.manage(planUuid, keepCount, keepDays, selection, reason, Boolean.TRUE.equals(savePolicy))).toString();
+        String details = (recordUuid != null
+                ? service.reconcileUnregistered(recordUuid, recordAction == null ? "inspect" : recordAction,
+                        selection, reason, CallContext.current().getCallingUserId())
+                : planUuid == null ? service.records()
+                : service.manage(planUuid, keepCount, keepDays, selection, reason, Boolean.TRUE.equals(savePolicy),
+                        automaticCleanup, automaticIntervalMinutes, automaticMaxSets, CallContext.current().getCallingUserId())).toString();
         DrCheckpointManagementResponse response = new DrCheckpointManagementResponse(details);
         response.setResponseName(getCommandName());
         setResponseObject(response);

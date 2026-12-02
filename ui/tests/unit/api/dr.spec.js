@@ -16,7 +16,7 @@
 // under the License.
 
 import { getAPI, postAPI } from '@/api'
-import { createDrPlan, normalizeAcceptedDrRun, startDrAction, waitForDrMutation } from '@/api/dr'
+import { createDrPlan, discoverDrPlanInventory, normalizeAcceptedDrRun, startDrAction, waitForDrMutation } from '@/api/dr'
 
 jest.mock('@/api', () => ({
   getAPI: jest.fn(),
@@ -192,5 +192,33 @@ describe('DR action acceptance contract', () => {
       operation: 'CREATE',
       initialrunid: 'run-uuid-1'
     })
+  })
+})
+
+describe('DR plan inventory results', () => {
+  const criteria = { sourcesiteid: 'source', targetsiteid: 'target' }
+
+  beforeEach(() => {
+    jest.resetAllMocks()
+  })
+
+  test.each([undefined, {}, { drplaninventory: {} }])('rejects success without a result (%p)', async jobresult => {
+    postAPI.mockResolvedValue({ discoverdrplaninventoryresponse: { jobid: 'job-1' } })
+    getAPI.mockResolvedValue({ queryasyncjobresultresponse: { jobstatus: 1, jobresult } })
+
+    await expect(discoverDrPlanInventory(criteria)).rejects.toMatchObject({ code: 'DR_PLAN_INVENTORY_RESULT_MISSING' })
+  })
+
+  test('accepts a complete response with zero matching workloads', async () => {
+    const inventory = { ...criteria, direction: 'KVM_TO_KVM', sourceworkloads: [] }
+    postAPI.mockResolvedValue({ discoverdrplaninventoryresponse: { jobid: 'job-2' } })
+    getAPI.mockResolvedValue({
+      queryasyncjobresultresponse: {
+        jobstatus: 1,
+        jobresult: { drplaninventory: inventory }
+      }
+    })
+
+    await expect(discoverDrPlanInventory(criteria)).resolves.toEqual(inventory)
   })
 })

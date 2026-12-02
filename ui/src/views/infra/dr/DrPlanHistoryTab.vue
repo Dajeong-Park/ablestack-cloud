@@ -18,35 +18,46 @@
 -->
 <template>
   <div class="cross-dr-history">
-    <a-radio-group v-model:value="mode" button-style="solid" size="small" class="cross-dr-history__mode">
+    <a-radio-group :value="mode" @update:value="changeMode" button-style="solid" size="small" class="cross-dr-history__mode">
       <a-radio-button value="checkpoints">{{ $t('label.dr.sync.history') }}</a-radio-button>
+      <a-radio-button v-if="hasRestorePoints" value="restorepoints">{{ $t('label.dr.restore.points') }}</a-radio-button>
       <a-radio-button value="operations">{{ $t('label.dr.operation.history') }}</a-radio-button>
     </a-radio-group>
-    <dr-sync-checkpoints-tab v-if="mode === 'checkpoints'" :planId="planId" />
-    <dr-runs-tab v-else :planId="planId" />
+    <dr-sync-checkpoints-tab v-if="mode === 'checkpoints'" :planId="planId" :refreshKey="refreshKey" />
+    <dr-restore-points-tab v-else-if="mode === 'restorepoints'" :planId="planId" :refreshKey="refreshKey" />
+    <dr-runs-tab v-else :planId="planId" :refreshKey="refreshKey" />
   </div>
 </template>
 
 <script>
+import DrRestorePointsTab from '@/views/infra/dr/DrRestorePointsTab.vue'
 import DrRunsTab from '@/views/infra/dr/DrRunsTab.vue'
 import DrSyncCheckpointsTab from '@/views/infra/dr/DrSyncCheckpointsTab.vue'
 
 export default {
   name: 'DrPlanHistoryTab',
-  components: { DrRunsTab, DrSyncCheckpointsTab },
+  components: { DrRestorePointsTab, DrRunsTab, DrSyncCheckpointsTab },
   props: {
-    planId: { type: String, required: true }
+    planId: { type: String, required: true },
+    refreshKey: { type: Number, default: 0 }
   },
-  data () {
-    return {
-      mode: this.$route.query.history === 'operations' ? 'operations' : 'checkpoints'
+  computed: {
+    hasRestorePoints () {
+      return 'listDrRestorePoints' in this.$store.getters.apis
+    },
+    mode () {
+      const mode = this.$route.query.history
+      if (mode === 'operations' || (!mode && this.$route.query.tab === 'runs')) return 'operations'
+      if ((mode === 'restorepoints' || (!mode && this.$route.query.tab === 'restorepoints')) && this.hasRestorePoints) return 'restorepoints'
+      return 'checkpoints'
     }
   },
-  watch: {
-    mode (value) {
+  methods: {
+    changeMode (value) {
+      if (this.mode === value) return
       this.$router.replace({
         path: this.$route.path,
-        query: Object.assign({}, this.$route.query, { history: value })
+        query: { ...this.$route.query, tab: 'history', history: value }
       }).catch(() => {})
     }
   }
@@ -61,5 +72,7 @@ export default {
 
 .cross-dr-history__mode {
   justify-self: start;
+  display: flex;
+  flex-wrap: wrap;
 }
 </style>

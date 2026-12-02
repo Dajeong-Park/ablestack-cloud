@@ -16,6 +16,7 @@
 // under the License.
 
 import { shallowMount, flushPromises } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
 import tabs, { isFtMachineCompatible } from '@/utils/vmProtectionTabs'
 import { getAPI } from '@/api'
 import { getDrVmProtectionView } from '@/api/dr'
@@ -33,7 +34,7 @@ function mount (resource = { id: 'a', details: machine('q35') }, tab = 'details'
     data: () => ({ currentTab: tab }),
     methods: { resolveCurrentTabFromRoute () { return this.currentTab } },
     template: '<div><span v-if="showFtTab">FT</span><span v-if="showDrTab">DR</span><p>{{ visibleCurrentTab }}</p></div>'
-  }, { props: { resource }, global: { mocks: { $route: { path: '/vm/' + resource.id, query: { tab } }, $router: { replace: jest.fn() }, $store: { getters: { apis } } } } })
+  }, { props: { resource }, global: { mocks: { $route: { path: '/vm/' + resource.id, query: { tab } }, $router: { replace: jest.fn() }, $store: { getters: reactive({ apis }) } } } })
 }
 beforeEach(() => {
   jest.clearAllMocks()
@@ -52,11 +53,11 @@ test('machine normalization matches server, and q35 prefix is not accepted', () 
   expect(isFtMachineCompatible(machine(' PC-i440FX-9.2 '))).toBe(true)
   expect(isFtMachineCompatible(machine('pc-q35-9.2'))).toBe(false)
 })
-test('compatible machine can display FT independently of an empty DR relation', async () => {
+test('compatible FT and confirmed empty DR tabs are independently accessible', async () => {
   const w = mount({ id: 'a', details: machine('pc-i440fx-9.2') }, 'ftctl')
   await flushPromises()
   expect(w.vm.showFtTab).toBe(true)
-  expect(w.vm.showDrTab).toBe(false)
+  expect(w.vm.showDrTab).toBe(true)
   expect(getAPI).not.toHaveBeenCalled()
   w.unmount()
 })
@@ -91,15 +92,16 @@ test('lookup failure is not an empty relationship and preserves a confirmed same
   expect(w.vm.$router.replace).not.toHaveBeenCalled()
   w.unmount()
 })
-test('initial failure preserves URL, retry to confirmed empty normalizes it', async () => {
+test('initial failure and retry to confirmed empty preserve the DR URL', async () => {
   getDrVmProtectionView.mockRejectedValue(new Error('offline'))
   const w = mount(undefined, 'drplans'); await flushPromises()
-  expect(w.vm.showDrTab).toBe(false)
+  expect(w.vm.showDrTab).toBe(true)
   expect(w.vm.protectionLookupFailed).toBe(true)
   expect(w.vm.$router.replace).not.toHaveBeenCalled()
   getDrVmProtectionView.mockResolvedValue(empty('a'))
   await w.vm.refreshProtectionTabs()
-  expect(w.vm.currentTab).toBe('details')
+  expect(w.vm.currentTab).toBe('drplans')
+  expect(w.vm.drView.configured).toBe(false)
   w.unmount()
 })
 test('VM switch discards stale relationship and stale machine responses', async () => {
@@ -110,7 +112,7 @@ test('VM switch discards stale relationship and stale machine responses', async 
   dr.resolve(related('a')); await flushPromises()
   expect(w.vm.protectionVmId).toBe('b')
   expect(w.vm.showFtTab).toBe(false)
-  expect(w.vm.showDrTab).toBe(false)
+  expect(w.vm.showDrTab).toBe(true)
   expect(w.vm.drView.virtualmachineid).toBe('b')
   w.unmount()
 })
@@ -120,6 +122,21 @@ test('permission denial issues no requests and normalizes direct access', async 
   expect(getAPI).not.toHaveBeenCalled()
   expect(getDrVmProtectionView).not.toHaveBeenCalled()
   expect(w.vm.currentTab).toBe('details')
+  w.unmount()
+})
+test('project changes discard a confirmed relation even when the VM ID stays the same', async () => {
+  getDrVmProtectionView.mockResolvedValueOnce(related('a'))
+  const w = mount(undefined, 'drplans')
+  await flushPromises()
+  expect(w.vm.drView.configured).toBe(true)
+  const next = deferred()
+  getDrVmProtectionView.mockReturnValueOnce(next.promise)
+  w.vm.$store.getters.project = { id: 'other-project' }
+  await nextTick()
+  expect(w.vm.drView).toBe(null)
+  next.resolve(empty('a'))
+  await flushPromises()
+  expect(w.vm.drView.configured).toBe(false)
   w.unmount()
 })
 test('wrong VM and malformed responses are errors, not authoritative absence', async () => {
@@ -146,7 +163,7 @@ test('unmounted and superseded requests cannot apply their results', async () =>
   const old = deferred(); getDrVmProtectionView.mockReturnValueOnce(old.promise)
   const w = mount(); await w.vm.refreshProtectionTabs()
   old.resolve(related('a')); await flushPromises()
-  expect(w.vm.showDrTab).toBe(false)
+  expect(w.vm.showDrTab).toBe(true)
   const pending = deferred(); getDrVmProtectionView.mockReturnValueOnce(pending.promise)
   const refresh = w.vm.refreshProtectionTabs(); w.unmount()
   pending.resolve(related('a')); await refresh

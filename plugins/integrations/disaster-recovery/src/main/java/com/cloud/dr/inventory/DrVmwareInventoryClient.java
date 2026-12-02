@@ -433,11 +433,19 @@ public class DrVmwareInventoryClient {
             String capacity = positiveLongString(firstNonBlank(firstString(detail, "capacity", "capacityBytes", "capacity_bytes", "sizeBytes", "size_bytes"),
                     firstString(object, "capacity", "capacityBytes", "capacity_bytes", "sizeBytes", "size_bytes")));
             String diskType = firstNonBlank(firstString(detail, "type"), firstString(object, "type"));
-            String controllerBus = firstNonBlank(firstString(detail, "bus", "controller_bus", "controllerBus", "controllerBusNumber"),
+            String controllerKind = StringUtils.defaultIfBlank(StringUtils.lowerCase(diskType, Locale.ROOT), "scsi");
+            JsonObject address = objectAt(detail, controllerKind);
+            if (address == null) {
+                address = objectAt(object, controllerKind);
+            }
+            String addressBus = "ide".equals(controllerKind) ? ideAddressIndex(address, "primary") : firstString(address, "bus");
+            String addressUnit = "ide".equals(controllerKind) ? ideAddressIndex(address, "master") : firstString(address, "unit");
+            String controllerBus = firstNonBlank(addressBus,
+                    firstString(detail, "bus", "controller_bus", "controllerBus", "controllerBusNumber"),
                     firstString(object, "bus", "controller_bus", "controllerBus", "controllerBusNumber"));
-            String unitNumber = firstNonBlank(firstString(detail, "unit", "unit_number", "unitNumber"),
+            String unitNumber = firstNonBlank(addressUnit, firstString(detail, "unit", "unit_number", "unitNumber"),
                     firstString(object, "unit", "unit_number", "unitNumber"));
-            String cbtDiskId = inferVmwareCbtDiskId(controllerBus, unitNumber);
+            String cbtDiskId = inferVmwareCbtDiskId(controllerKind, controllerBus, unitNumber);
             DrInventoryOption option = new DrInventoryOption();
             option.setType("SOURCE_DISK");
             option.setId(StringUtils.defaultIfBlank(diskRef, String.valueOf(index)));
@@ -552,13 +560,21 @@ public class DrVmwareInventoryClient {
         }
     }
 
-    private String inferVmwareCbtDiskId(String controllerBus, String unitNumber) {
-        Long bus = positiveOrZeroLong(controllerBus);
-        Long unit = positiveOrZeroLong(unitNumber);
-        if (bus == null || unit == null) {
+    private String ideAddressIndex(JsonObject address, String field) {
+        String value = firstString(address, field);
+        if (!StringUtils.equalsAnyIgnoreCase(value, "true", "false")) {
             return null;
         }
-        return "scsi" + bus + ":" + unit;
+        return Boolean.parseBoolean(value) ? "0" : "1";
+    }
+
+    private String inferVmwareCbtDiskId(String controllerKind, String controllerBus, String unitNumber) {
+        Long bus = positiveOrZeroLong(controllerBus);
+        Long unit = positiveOrZeroLong(unitNumber);
+        if (bus == null || unit == null || !StringUtils.equalsAny(controllerKind, "ide", "sata", "scsi")) {
+            return null;
+        }
+        return controllerKind + bus + ":" + unit;
     }
 
     private Long positiveOrZeroLong(String value) {
