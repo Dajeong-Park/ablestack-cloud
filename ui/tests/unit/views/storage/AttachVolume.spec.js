@@ -126,8 +126,8 @@ test('an explicit host-local volume disables a known different VM host and reche
     if (args.id) return body([{ ...localVm, hostid: 'other-host' }])
     return body(args.state === 'Running' ? [localVm, otherVm] : [])
   })
-  const w = mount({ ...resource, storagetype: 'local', storageid: 'pool',
-    allocation: { contractversion: '1', requestedformat: 'raw', requestedpolicy: 'off' } })
+  const w = mount({ ...resource, storagetype: 'Local (DATADISK)', storageid: 'pool',
+    allocation: { contractversion: '1', requestedformat: 'raw', requestedpolicy: 'off', appliedbackend: 'LOCAL' } })
   await flushPromises()
   expect(w.vm.localOwner.hostName).toBe('owner')
   w.vm.form.virtualmachineid = otherVm.id

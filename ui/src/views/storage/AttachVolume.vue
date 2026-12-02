@@ -122,7 +122,8 @@ export default {
       return JSON.stringify([this.resource.id, this.resource.storageid, this.localIntent?.format, this.vmQuery, this.$store.getters.userInfo?.id, this.$store.getters.project?.id])
     },
     localIntent () {
-      return this.resource.storagetype === 'local' && this.resource.storageid &&
+      const local = this.resource.allocation?.appliedbackend === 'LOCAL' || this.resource.storagetype === 'local'
+      return local && this.resource.storageid &&
         this.$store.getters.apis?.getVolumeAllocationCapabilities ? allocationIntent(this.resource) : null
     },
     canSubmit () {
