@@ -111,17 +111,45 @@ public class AblestackNetBackupClient {
         public final String backupId;
         public final String client;
         public final Map<Integer, Instant> copies;
+        public final Map<Integer, String> copyScopes;
+        public final Map<Integer, Instant> copyDates;
+        public final boolean slpComplete;
 
         public ImageRetention(String backupId, String client, Map<Integer, Instant> copies) {
+            this(backupId, client, copies, copies.keySet().stream().collect(java.util.stream.Collectors.toMap(
+                    number -> number, number -> "copy:" + number)));
+        }
+
+        public ImageRetention(String backupId, String client, Map<Integer, Instant> copies, Map<Integer, String> copyScopes) {
+            this(backupId, client, copies, copyScopes, true);
+        }
+
+        public ImageRetention(String backupId, String client, Map<Integer, Instant> copies, Map<Integer, String> copyScopes, boolean slpComplete) {
+            this(backupId, client, copies, copyScopes, Collections.emptyMap(), slpComplete);
+        }
+
+        public ImageRetention(String backupId, String client, Map<Integer, Instant> copies, Map<Integer, String> copyScopes,
+                Map<Integer, Instant> copyDates, boolean slpComplete) {
             this.backupId = backupId;
             this.client = client;
             this.copies = Collections.unmodifiableMap(new LinkedHashMap<>(copies));
+            if (!copies.keySet().equals(copyScopes.keySet()) || copyScopes.values().stream().anyMatch(StringUtils::isBlank)) {
+                throw new IllegalArgumentException("NetBackup copy storage inventory is incomplete");
+            }
+            this.copyScopes = Collections.unmodifiableMap(new LinkedHashMap<>(copyScopes));
+            this.copyDates = Collections.unmodifiableMap(new LinkedHashMap<>(copyDates));
+            this.slpComplete = slpComplete;
         }
     }
 
     /** A received 4xx rejection proves that an update was not accepted; IO failures do not. */
     public static final class RetentionUpdateRejected extends CloudRuntimeException {
         public RetentionUpdateRejected(String message) { super(message); }
+    }
+
+    /** A deferred SLP operation has not accepted a retention write and may be checked again later. */
+    public static final class RetentionUpdateDeferred extends CloudRuntimeException {
+        public RetentionUpdateDeferred(String message) { super(message); }
     }
 
     /** Read every copy, binding the exact catalog ID to its saved source policy and Client. */
@@ -131,15 +159,63 @@ public class AblestackNetBackupClient {
         if (image == null) { throw new CloudRuntimeException("NetBackup retention image is missing: " + id); }
         validateUserBackupImage(image, id, sharedPolicy == null ? volumePolicyName(artifact, metadata) : sharedPolicy, artifact.sourceHost);
         JSONObject attributes = image.getJSONObject("data").getJSONObject("attributes");
+        String slp = attributes.optString("slpName");
+        boolean slpComplete = StringUtils.isBlank(slp) || "*NULL*".equals(slp) || attributes.optInt("slpCompleted", -1) == 3;
         Map<Integer, Instant> copies = imageCopyExpirations(id, attributes);
-        if (copies.values().stream().anyMatch(expiration -> !expiration.isAfter(Instant.now()))) {
+        Instant now = Instant.now();
+        // A surviving offsite copy can still restore an image after its primary copy expires.
+        copies.entrySet().removeIf(entry -> !entry.getValue().isAfter(now));
+        if (copies.isEmpty()) {
             throw new CloudRuntimeException("NetBackup image copies or their future expiration cannot be verified: " + id);
         }
-        return new ImageRetention(id, attributes.getString("clientName"), copies);
+        Map<Integer, Instant> copyDates = new LinkedHashMap<>();
+        JSONArray fragments = attributes.optJSONArray("fragments");
+        if (fragments != null) {
+            for (Object value : fragments) {
+                JSONObject fragment = (JSONObject) value;
+                int number = fragment.getInt("copyNumber");
+                String copied = fragment.optString("copyDate");
+                if (copies.containsKey(number) && StringUtils.isNotBlank(copied)) {
+                    Instant date = Instant.parse(copied);
+                    if (date.isAfter(Instant.EPOCH)) { copyDates.merge(number, date, (first, next) -> first.isBefore(next) ? first : next); }
+                }
+            }
+        }
+        return new ImageRetention(id, attributes.getString("clientName"), copies, imageCopyScopes(id, attributes, copies), copyDates, slpComplete);
+    }
+
+    private Map<Integer, String> imageCopyScopes(String id, JSONObject attributes, Map<Integer, Instant> copies) {
+        Map<Integer, String> scopes = new LinkedHashMap<>();
+        String slp = attributes.optString("slpName");
+        String lineage = StringUtils.isNotBlank(slp) && !"*NULL*".equals(slp)
+                ? "slp:" + slp + ":" + attributes.optInt("slpVersion", -1) : "policy:" + attributes.getString("policyName");
+        JSONArray fragments = attributes.optJSONArray("fragments");
+        if (fragments != null) {
+            for (Object value : fragments) {
+                JSONObject fragment = (JSONObject) value;
+                int copy = fragment.getInt("copyNumber");
+                if (!copies.containsKey(copy)) { continue; }
+                String[] media = fragment.optString("mediaDesc").split(";", -1);
+                // AdvancedDisk/OpenStorage copies are bound to the storage server and disk pool, not an individual disk volume.
+                String destination = media.length >= 4 && StringUtils.isNoneBlank(media[1], media[2], media[3])
+                        ? new JSONArray().put(media[1]).put(media[2].toLowerCase(java.util.Locale.ROOT)).put(media[3]).toString() : lineage;
+                String scope = new JSONArray().put(copy).put(destination).toString();
+                String previous = scopes.putIfAbsent(copy, scope);
+                if (previous != null && !previous.equals(scope)) {
+                    throw new CloudRuntimeException("NetBackup copy storage is inconsistent: " + id + ", copy " + copy);
+                }
+            }
+        }
+        copies.keySet().forEach(copy -> scopes.putIfAbsent(copy, new JSONArray().put(copy).put(lineage).toString()));
+        return scopes;
     }
 
     /** An expired image may remain in the catalog until cleanup, but cannot anchor a new incremental. */
     public boolean backupImageHasFutureRetention(String backupId) {
+        return backupImageHasFutureRetention(backupId, Collections.emptySet());
+    }
+
+    public boolean backupImageHasFutureRetention(String backupId, Set<Integer> expectedCopies) {
         String id = filterValue(backupId);
         JSONObject image = retentionCatalogImage(id);
         if (image == null) { return false; }
@@ -148,7 +224,7 @@ public class AblestackNetBackupClient {
         }
         Map<Integer, Instant> copies = imageCopyExpirations(id, image.getJSONObject("data").getJSONObject("attributes"));
         Instant now = Instant.now();
-        return copies.values().stream().allMatch(expiration -> expiration.isAfter(now));
+        return copies.keySet().containsAll(expectedCopies) && copies.values().stream().allMatch(expiration -> expiration.isAfter(now));
     }
 
     private Map<Integer, Instant> imageCopyExpirations(String id, JSONObject attributes) {
@@ -224,6 +300,8 @@ public class AblestackNetBackupClient {
         final ImageRetention current;
         try {
             current = imageRetention(artifact, metadata, sharedPolicy);
+        } catch (RetentionUpdateDeferred e) {
+            throw e;
         } catch (RuntimeException e) {
             throw new RetentionUpdateRejected("NetBackup retention preflight failed before submitting an update: " + e.getMessage());
         }
@@ -236,6 +314,9 @@ public class AblestackNetBackupClient {
             if (!expiration.equals(expected)) {
                 throw new RetentionUpdateRejected("NetBackup retention changed outside the recorded Mold update: " + current.backupId);
             }
+        }
+        if (!current.slpComplete) {
+            throw new RetentionUpdateDeferred("NETBACKUP_SLP_PENDING: Waiting for SLP completion before changing retention: " + current.backupId);
         }
         JSONObject payload = new JSONObject().put("data", new JSONObject().put("type", "byBackupId").put("attributes",
                 new JSONObject().put("backupId", current.backupId).put("client", current.client).put("copyNumber", copy)
@@ -252,13 +333,18 @@ public class AblestackNetBackupClient {
             try {
                 HttpResponse response = httpClient.execute(request);
                 int status = response.getStatusLine().getStatusCode();
-                EntityUtils.consume(response.getEntity());
+                String responseBody = response.getEntity() == null ? "" : EntityUtils.toString(response.getEntity(), "UTF-8");
                 if (status == 204) { return new ExpireImageResult(true, null); }
                 if (status == 202) {
                     org.apache.http.Header ticket = response.getFirstHeader("X-NetBackup-MPA-Ticket");
                     return new ExpireImageResult(false, ticket == null ? "MPA_TICKET_UNAVAILABLE" : ticket.getValue());
                 }
                 if (version == 12 && (status == 406 || status == 415)) { continue; }
+                // SLP can become busy after the preflight. NetBackup reports its definite rejection as HTTP 500.
+                if (status == 500 && isSlpRetentionRejection(responseBody)) {
+                    throw new RetentionUpdateDeferred("NETBACKUP_SLP_PENDING: NetBackup rejected retention while SLP processing is incomplete: "
+                            + current.backupId + ", copy " + copy);
+                }
                 String message = "NetBackup retention extension rejected for " + current.backupId + ", copy " + copy + ": HTTP " + status;
                 if (status >= 400 && status < 500 && status != 408) { throw new RetentionUpdateRejected(message); }
                 throw new CloudRuntimeException(message);
@@ -267,6 +353,15 @@ public class AblestackNetBackupClient {
             } finally { request.releaseConnection(); }
         }
         throw new RetentionUpdateRejected("NetBackup retention API does not support v12 or v13");
+    }
+
+    private static boolean isSlpRetentionRejection(String body) {
+        try {
+            JSONObject error = new JSONObject(body);
+            // Match the native reason, never treat every server error or a lost response as a rejected write.
+            return error.optInt("errorCode", -1) == 1573 || error.optInt("netBackupExitCode", -1) == 1573
+                    || error.optString("errorMessage").contains("SLP processing is not yet complete");
+        } catch (org.json.JSONException e) { return false; }
     }
 
     public static final class ExpireImageResult {

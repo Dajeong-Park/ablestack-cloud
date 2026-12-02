@@ -355,9 +355,29 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
     private boolean isBackupChainAvailable(final VirtualMachine vm, final Backup parent) {
         final AblestackNetBackupClient client = getClient(vm.getDataCenterId());
         final Set<String> checked = new HashSet<>();
+        final Map<String, Backup> owners = new HashMap<>();
+        owners.put(parent.getUuid(), parent);
         for (ThirdPartyBackupManifest.Artifact artifact : ThirdPartyBackupManifest.fromJson(
                 getBackupDetail(parent, ThirdPartyBackupManifest.DETAIL_KEY)).getRequiredArtifacts()) {
-            if (checked.add(artifact.externalId) && !client.backupImageHasFutureRetention(artifact.externalId)) {
+            if (!checked.add(artifact.externalId)) { continue; }
+            Backup owner = owners.computeIfAbsent(artifact.backupUuid, backupDao::findByUuid);
+            Set<Integer> expectedCopies = new HashSet<>();
+            if (owner != null) {
+                loadBackupDetailsIfNeeded(owner);
+                String json = owner.getDetail(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY);
+                if (StringUtils.isNotBlank(json)) {
+                    NetBackupChainRetention.State receipt = new Gson().fromJson(json, NetBackupChainRetention.State.class);
+                    if (receipt == null || !owner.getUuid().equals(receipt.backupUuid) || receipt.copies == null) {
+                        throw new CloudRuntimeException("NetBackup parent retention receipt is invalid");
+                    }
+                    String prefix = artifact.externalId + ":";
+                    receipt.copies.keySet().stream().filter(key -> key.startsWith(prefix))
+                            .forEach(key -> expectedCopies.add(Integer.parseInt(key.substring(prefix.length()))));
+                }
+            }
+            boolean available = expectedCopies.isEmpty() ? client.backupImageHasFutureRetention(artifact.externalId)
+                    : client.backupImageHasFutureRetention(artifact.externalId, expectedCopies);
+            if (!available) {
                 LOG.warn("NetBackup parent [{}] has a missing or expired image [{}]; starting an independent Full backup for VM [{}]",
                         parent.getUuid(), artifact.externalId, vm.getInstanceName());
                 return false;

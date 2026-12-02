@@ -420,6 +420,21 @@ public class AblestackNetBackupBackupModeTest {
         assertFull(start(false), ".qcow2");
     }
 
+    @Test public void aPurgedPrimaryCopyStartsFullEvenWhenItsOffsiteImageIsStillInTheCatalog() {
+        enabled();
+        BackupVO previous = parent();
+        previous.getDetails().put(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY, new JSONObject()
+                .put("backupUuid", previous.getUuid()).put("version", 2).put("copies", new JSONObject()
+                        .put("volume-id:1", new JSONObject()).put("volume-id:2", new JSONObject())).toString());
+        when(backups.listByVmIdAndOffering(1L, 10L, 2L)).thenReturn(List.of(previous));
+        netbackup.stubFor(get(urlEqualTo("/netbackup/catalog/images/volume-id"))
+                .willReturn(aResponse().withStatus(200).withBody(new JSONObject().put("data", new JSONObject()
+                        .put("id", "volume-id").put("attributes", new JSONObject().put("backupStatus", 0)
+                                .put("numCopies", 1).put("primaryCopy", 2)
+                                .put("expiration", java.time.Instant.now().plusSeconds(7200).toString()))).toString())));
+        assertFull(start(false), ".qcow2");
+    }
+
     @Test public void unavailableRetentionCatalogDoesNotSelectFullOrRegisterAnIncremental() {
         enabled();
         BackupVO previous = parent();
