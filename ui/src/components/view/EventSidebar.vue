@@ -80,6 +80,7 @@
         v-if="activeTab === 'events'"
         :columns="eventColumns"
         :dataSource="events"
+        :custom-row="operationRow"
         rowKey="id"
         :bordered="false"
         :pagination="false"
@@ -87,7 +88,7 @@
         size="small"
         class="bottom-activity-panel__table">
         <template #bodyCell="{ column, record }">
-          <a-button v-if="column.key === 'operation' && record.vmStorageOperation" type="link" size="small" @click="selectOperation(record)">
+          <a-button v-if="column.key === 'operation' && record.vmStorageOperation" type="link" size="small" :aria-expanded="selectedRowId === record.id" @click.stop="selectOperation(record)">
             {{ storageOperationLabel(record.vmStorageOperation, $t) }}
           </a-button>
         </template>
@@ -97,6 +98,7 @@
         v-else
         :columns="alertColumns"
         :dataSource="alerts"
+        :custom-row="operationRow"
         rowKey="id"
         :bordered="false"
         :pagination="false"
@@ -104,7 +106,7 @@
         size="small"
         class="bottom-activity-panel__table">
         <template #bodyCell="{ column, record }">
-          <a-button v-if="column.key === 'operation' && record.vmStorageOperation" type="link" size="small" @click="selectOperation(record)">
+          <a-button v-if="column.key === 'operation' && record.vmStorageOperation" type="link" size="small" :aria-expanded="selectedRowId === record.id" @click.stop="selectOperation(record)">
             {{ storageOperationLabel(record.vmStorageOperation, $t) }}
           </a-button>
         </template>
@@ -256,6 +258,9 @@ export default {
   },
   methods: {
     storageOperationLabel,
+    operationRow (row) {
+      return row.vmStorageOperation ? { onClick: () => this.selectOperation(row), class: 'bottom-activity-panel__operation-row' } : {}
+    },
     async selectOperation (row) {
       this.selectedRowId = this.selectedRowId === row.id ? '' : row.id
       await this.$nextTick()
@@ -340,7 +345,7 @@ export default {
         if (!this.isListRequestCurrent('fetchAlerts', request)) return
         if (projectId !== this.eventScope) return
         const byAlert = new Map(operations.map(operation => [operation.alertid, operation]))
-        this.alerts = rows.map(row => ({ ...row, vmStorageOperation: byAlert.get(row.id) }))
+        this.alerts = rows.map(row => byAlert.has(row.id) ? { ...row, vmStorageOperation: byAlert.get(row.id) } : row)
       } catch (error) {
         if (!this.isListRequestCurrent('fetchAlerts', request)) return
         request.failed = true
@@ -526,6 +531,8 @@ export default {
     height: 100%;
 
     .ant-table { font-size: 12px; }
+
+    :deep(.bottom-activity-panel__operation-row) { cursor: pointer; }
 
     .ant-table-thead > tr > th,
     .ant-table-tbody > tr > td {

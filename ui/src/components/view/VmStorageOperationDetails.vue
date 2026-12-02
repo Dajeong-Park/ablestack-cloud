@@ -95,6 +95,7 @@ export default {
       record: null,
       batch: null,
       batchVersion: 0,
+      batchTimer: null,
       timer: null,
       requestVersion: 0,
       confirming: false,
@@ -135,8 +136,14 @@ export default {
       handler () { this.refreshBatch() }
     }
   },
+  mounted () {
+    this.batchTimer = setInterval(() => {
+      if (!this.isTerminal && this.displayOperation?.batchid) this.refreshBatch()
+    }, 5000)
+  },
   beforeUnmount () {
     clearInterval(this.timer)
+    clearInterval(this.batchTimer)
     this.requestVersion++
     this.batchVersion++
   },

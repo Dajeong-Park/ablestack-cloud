@@ -4239,6 +4239,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         vmId, journal != null, work.getResourceId(), vm == null ? null : vm.getHostId(), vm == null ? null : vm.getLastHostId());
                 return;
             }
+            if (storageOperations != null) {
+                storageOperations.complete(journal.getOperationId(), VmStorageOperationVO.Phase.RECOVERING, "LIVE_MIGRATION_RECOVERY_REQUIRED");
+            }
             HostVO source = _hostDao.findById(journal.getSourceHostId());
             HostVO destination = _hostDao.findById(journal.getDestinationHostId());
             if (source == null || destination == null || source.getStatus() != Status.Up || destination.getStatus() != Status.Up) {

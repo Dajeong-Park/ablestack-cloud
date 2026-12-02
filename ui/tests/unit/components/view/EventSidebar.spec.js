@@ -26,10 +26,10 @@ jest.mock('@/api', () => ({
   getAPI: jest.fn()
 }))
 
-const factory = (props = {}) => {
+const factory = (props = {}, operationApi = false) => {
   const store = createStore({
     getters: {
-      apis: () => ({ listEvents: {}, listAlerts: {} }),
+      apis: () => ({ listEvents: {}, listAlerts: {}, ...(operationApi ? { listVmStorageOperations: {} } : {}) }),
       userInfo: () => ({ roletype: 'User' })
     }
   })
@@ -123,5 +123,25 @@ describe('Components > View > EventSidebar.vue', () => {
 
     expect(wrapper.vm.filterRecentEvents(events, 60000).map(event => event.id))
       .toEqual(['recent'])
+  })
+
+  it('keeps active operation events beyond the recent window and deduplicates recent rows', async () => {
+    const recent = { id: 'recent', created: new Date().toISOString() }
+    const old = { id: 'old', created: new Date(Date.now() - 600000).toISOString() }
+    const completed = { ...old, id: 'completed' }
+    getAPI.mockImplementation(command => Promise.resolve(command === 'listEvents'
+      ? { listeventsresponse: { event: [recent, old, completed] } }
+      : { listvmstorageoperationsresponse: { vmstorageoperation: [
+          { id: 'r', phase: 'TRANSFERRING', event: recent },
+          { id: 'o', phase: 'RECOVERING', event: old },
+          { id: 'c', phase: 'SUCCEEDED', event: completed }
+        ] } }))
+    const wrapper = factory({}, true)
+    await wrapper.vm.fetchEvents()
+    expect(wrapper.vm.events.map(event => [event.id, event.vmStorageOperation?.id])).toEqual([['recent', 'r'], ['old', 'o']])
+    wrapper.vm.selectedRowId = 'old'
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findComponent({ name: 'VmStorageOperationDetails' }).props('operation').id).toBe('o')
+    wrapper.unmount()
   })
 })
