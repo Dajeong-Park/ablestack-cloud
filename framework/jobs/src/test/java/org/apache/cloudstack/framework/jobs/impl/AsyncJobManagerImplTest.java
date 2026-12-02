@@ -146,6 +146,7 @@ public class AsyncJobManagerImplTest {
         VolumeVO original = Mockito.mock(VolumeVO.class);
         when(volFactory.getVolume(1942L)).thenReturn(volume);
         when(volume.getId()).thenReturn(1942L);
+        when(volume.getInstanceId()).thenReturn(null);
         when(volume.getState()).thenReturn(Volume.State.Migrating);
         when(volumeDao.findById(1942L)).thenReturn(stagingRecord);
         when(stagingRecord.getLastId()).thenReturn(1941L);
