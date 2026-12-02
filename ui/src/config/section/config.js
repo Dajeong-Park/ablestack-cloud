@@ -309,8 +309,8 @@ export default {
       title: 'label.gpu.card.types',
       icon: 'laptop-outlined',
       permission: ['listGpuCards'],
-      columns: ['name', 'deviceid', 'devicename', 'vendorid', 'vendorname'],
-      details: ['name', 'deviceid', 'devicename', 'vendorid', 'vendorname'],
+      columns: ['name', 'devicename', 'vendorname', { field: 'deviceid', customTitle: 'vm.gpu.pci.id' }],
+      details: ['name', 'devicename', 'vendorname', { field: 'deviceid', customTitle: 'vm.gpu.pci.id' }],
       related: [{
         name: 'gpudevices',
         title: 'label.gpu.device',
@@ -324,7 +324,13 @@ export default {
         name: 'details',
         component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
       }, {
+        name: 'gpu.devices',
+        permission: ['listGpuDevices'],
+        component: shallowRef(defineAsyncComponent(() => import('@/components/view/GpuCardDevicesTab.vue')))
+      }, {
         name: 'vgpu',
+        label: () => 'vgpu.profile',
+        permission: ['listVgpuProfiles'],
         component: shallowRef(defineAsyncComponent(() => import('@/components/view/VgpuProfilesTab.vue')))
       }],
       actions: [
@@ -362,7 +368,7 @@ export default {
       icon: 'laptop-outlined',
       permission: ['listVgpuProfiles'],
       hidden: true,
-      columns: ['name', 'gpucardname', 'description', 'videoram', 'maxheads', 'resolution', 'maxvgpuperphysicalgpu'],
+      columns: ['name', 'gpucardname', 'videoram', 'maxheads', 'resolution', 'maxvgpuperphysicalgpu'],
       details: ['gpucardname', 'name', 'description', 'videoram', 'maxheads', 'maxresolutionx', 'maxresolutiony', 'maxvgpuperphysicalgpu'],
       actions: [
         {

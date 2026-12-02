@@ -83,8 +83,8 @@ export default {
       icon: 'BoxPlotOutlined',
       hidden: true,
       permission: ['listGpuDevices'],
-      columns: ['busaddress', 'gpucardname', 'vgpuprofilename', 'hostname', 'virtualmachinename'],
-      details: ['id', 'busaddress', 'gpucardname', 'vgpuprofilename', 'hostname', 'virtualmachinename'],
+      columns: ['busaddress', 'gpudevicetype', 'gpucardname', 'vgpuprofilename', 'hostname', 'virtualmachinename', 'state', 'vmstate'],
+      details: ['busaddress', 'gpudevicetype', 'gpucardname', 'vgpuprofilename', 'hostname', 'virtualmachinename', 'state', 'vmstate', 'id'],
       searchFilters: ['gpucardid', 'vgpuprofileid'],
       actions: [
         {

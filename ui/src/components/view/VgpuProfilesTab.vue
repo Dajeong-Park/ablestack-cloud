@@ -16,122 +16,82 @@
 // under the License.
 
 <template>
-  <div>
-    <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
-    <a-button
-      type="primary"
-      @click="createVgpuProfile"
-    >
-      {{ $t('label.add.vgpu.profile') }}
-    </a-button>
-    <list-view
-      :tabLoading="tabLoading"
-      :columns="columns"
-      :items="items"
-      :columnKeys="columnKeys"
-      :selectedColumns="selectedColumnKeys"
-      ref="listview"
-      @update-selected-columns="updateSelectedColumns"
-      @refresh="this.fetchData"
-    >
-      <template #actionButtons="{ record }">
-        <a-space>
-          <!-- Edit Action -->
-          <a-tooltip :title="$t('label.edit')">
-            <a-button
-              type="primary"
-              size="small"
-              shape="circle"
-              @click="editVgpuProfile(record)"
-            >
-              <template #icon><edit-outlined /></template>
-            </a-button>
-          </a-tooltip>
-
-          <!-- Delete Action -->
-          <a-popconfirm
-            :title="$t('message.confirm.delete.vgpu.profile')"
-            @confirm="deleteVgpuProfile(record)"
-            okText="Yes"
-            cancelText="No"
-          >
-            <a-tooltip :title="$t('label.delete')">
-              <a-button
-                type="primary"
-                danger
-                size="small"
-                shape="circle"
-              >
-                <template #icon><delete-outlined /></template>
-              </a-button>
-            </a-tooltip>
-          </a-popconfirm>
-        </a-space>
+  <section class="gpu-profile-tab">
+    <resource-table-toolbar :loading="tabLoading || loading" @refresh="fetchData">
+      <template v-if="allowed('createVgpuProfile')" #actions>
+        <a-button type="primary" @click="createVgpuProfile">{{ $t('label.add.vgpu.profile') }}</a-button>
       </template>
-    </list-view>
-
-    <!-- Create/Update VGPU Profile Modal -->
-    <a-modal
-      :visible="showModal"
+    </resource-table-toolbar>
+    <p v-if="listRefreshFailed" role="status">{{ $t('message.list.refresh.stale') }}</p>
+    <detail-tab-table
+      :columns="columns"
+:data-source="items"
+row-key="id"
+size="small"
+      :loading="tabLoading || loading"
+:pagination="{ pageSize: 10, hideOnSinglePage: true }"
+:scroll="{ x: 670 }">
+      <template #bodyCell="{ column, record }">
+        <template v-if="column.key === 'name'">
+          <router-link :to="'/vgpuprofile/' + record.id">{{ record.name }}</router-link>
+        </template>
+        <template v-else-if="column.key === 'videoram'">{{ vram(record.videoram) }}</template>
+        <template v-else-if="column.key === 'resolution'">
+          {{ record.maxresolutionx && record.maxresolutiony ? record.maxresolutionx + ' × ' + record.maxresolutiony : '—' }}
+        </template>
+        <template v-else-if="column.key === 'availability'">{{ $t('label.vm.gpu.profile.check.host') }}</template>
+        <template v-else-if="column.key === 'vgpuActions'">
+          <a-dropdown :trigger="['click']">
+            <a-button size="small" :aria-label="$t('label.actions')"><down-outlined /></a-button>
+            <template #overlay>
+              <a-menu>
+                <a-menu-item v-if="allowed('updateVgpuProfile')" @click="editVgpuProfile(record)">{{ $t('label.edit') }}</a-menu-item>
+                <a-menu-item v-if="allowed('deleteVgpuProfile')" danger @click="deleteTarget = record">{{ $t('label.delete') }}</a-menu-item>
+              </a-menu>
+            </template>
+          </a-dropdown>
+        </template>
+      </template>
+    </detail-tab-table>
+    <mold-dialog v-if="deleteTarget" size="sm" focus-guard form-actions :visible="true" :title="$t('label.delete')" @cancel="deleteTarget = null">
+      <p>{{ $t('message.confirm.delete.vgpu.profile') }}</p>
+      <strong>{{ deleteTarget.name }}</strong>
+      <mold-dialog-actions>
+        <a-button @click="deleteTarget = null">{{ $t('label.cancel') }}</a-button>
+        <a-button type="primary" danger @click="confirmDelete">{{ $t('label.delete') }}</a-button>
+      </mold-dialog-actions>
+    </mold-dialog>
+    <mold-dialog
+size="sm"
+focus-guard
+form-actions
+:visible="showModal"
       :title="isEditing ? $t('label.update.vgpu.profile') : $t('label.add.vgpu.profile')"
-      :closable="true"
-      :maskClosable="false"
-      :footer="null"
-      @cancel="closeModal"
-      centered
-      width="450px"
-    >
-      <a-spin
-        :spinning="actionLoading"
-        v-ctrl-enter="handleSubmit"
-      >
-        <a-form
-          ref="vgpuForm"
-          :model="form"
-          :rules="rules"
-          layout="vertical"
-          @finish="handleSubmit"
-        >
+@cancel="closeModal">
+      <a-spin :spinning="actionLoading" v-ctrl-enter="handleSubmit">
+        <a-form ref="vgpuForm" :model="form" :rules="rules" layout="vertical" @finish="handleSubmit">
           <a-form-item
-            v-for="field in formFields"
-            :key="field.key"
-            :name="field.key"
-            :ref="field.key"
-            :label="field.label"
-          >
-            <!-- Input field -->
-            <a-input
-              v-if="field.type === 'input'"
-              v-model:value="form[field.key]"
-              :placeholder="field.placeholder"
-              :v-focus="field.key === 'name'"
-            />
-
-            <!-- Number input field -->
+v-for="field in formFields"
+:key="field.key"
+:name="field.key"
+:ref="field.key"
+            :label="field.key === 'videoram' ? $t('label.vm.gpu.vram.mib') : field.label">
+            <a-input v-if="field.type === 'input'" v-model:value="form[field.key]" :placeholder="field.placeholder" />
             <a-input-number
-              v-else-if="field.type === 'number'"
-              style="width: 100%"
-              v-model:value="form[field.key]"
+v-else-if="field.type === 'number'"
+v-model:value="form[field.key]"
+style="width: 100%"
               :min="field.min"
-              :placeholder="field.placeholder"
-            />
+:placeholder="field.placeholder" />
           </a-form-item>
-
-          <div
-            :span="24"
-            class="action-button"
-          >
-            <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
-            <a-button
-              type="primary"
-              ref="submit"
-              @click="handleSubmit"
-            >{{ $t('label.ok') }}</a-button>
-          </div>
         </a-form>
       </a-spin>
-    </a-modal>
-  </div>
+      <mold-dialog-actions :busy="actionLoading">
+        <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
+        <a-button type="primary" ref="submit" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
+      </mold-dialog-actions>
+    </mold-dialog>
+  </section>
 </template>
 
 <script>
@@ -140,17 +100,16 @@ import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import { reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { genericCompare } from '@/utils/sort.js'
-import ListView from '@/components/view/ListView'
-import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
+import MoldDialog from '@/components/view/MoldDialog'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
+import ResourceTableToolbar from '@/components/view/ResourceTableToolbar'
+import { profileVram } from '@/utils/gpuPresentation'
+import { DownOutlined } from '@ant-design/icons-vue'
 
 export default {
   mixins: [listRefreshMixin(['fetchVgpuProfiles'])],
   name: 'VgpuProfilesTab',
-  components: {
-    ListView,
-    EditOutlined,
-    DeleteOutlined
-  },
+  components: { MoldDialog, MoldDialogActions, ResourceTableToolbar, DownOutlined },
   props: {
     resource: {
       type: Object,
@@ -165,9 +124,8 @@ export default {
     return {
       tabLoading: false,
       columnKeys: ['name', 'videoram', 'maxheads', 'resolution', 'maxvgpuperphysicalgpu'],
-      selectedColumnKeys: [],
+      deleteTarget: null,
       columns: [],
-      cols: [],
       items: [],
       showModal: false,
       isEditing: false,
@@ -187,11 +145,25 @@ export default {
   },
   created () {
     this.fetchApiParams()
-    this.selectedColumnKeys = this.columnKeys
     this.updateColumns()
     this.fetchData()
   },
+  watch: {
+    'resource.id' () {
+      this.items = []
+      this.deleteTarget = null
+      this.closeModal()
+      this.fetchData()
+    }
+  },
   methods: {
+    allowed (api) { return this.isAdmin && !!this.$store.getters.apis?.[api] },
+    vram: profileVram,
+    confirmDelete () {
+      const target = this.deleteTarget
+      this.deleteTarget = null
+      this.deleteVgpuProfile(target)
+    },
     fetchApiParams () {
       this.createApiParams = this.$getApiParams('createVgpuProfile') || {}
       this.updateApiParams = this.$getApiParams('updateVgpuProfile') || {}
@@ -363,55 +335,42 @@ export default {
     fetchData () {
       this.fetchVgpuProfiles()
     },
-    updateSelectedColumns (key) {
-      if (this.selectedColumnKeys.includes(key)) {
-        this.selectedColumnKeys = this.selectedColumnKeys.filter(x => x !== key)
-      } else {
-        this.selectedColumnKeys.push(key)
-      }
-      this.updateColumns()
-    },
     updateColumns () {
-      this.columns = []
-      for (var columnKey of this.columnKeys) {
-        if (!this.selectedColumnKeys.includes(columnKey)) continue
-        this.columns.push({
-          key: columnKey,
-          title: columnKey === 'name' ? this.$t('label.vgpu.profile') : this.$t('label.' + String(columnKey).toLowerCase()),
-          dataIndex: columnKey,
-          sorter: (a, b) => { return genericCompare(a[columnKey] || '', b[columnKey] || '') }
-        })
-      }
-
-      // Add actions column for admin users
-      if (this.isAdmin) {
-        this.columns.push({
-          key: 'vgpuActions',
-          title: this.$t('label.actions'),
-          width: 120,
-          fixed: 'right'
-        })
-      }
-
-      if (this.columns.length > 0) {
-        this.columns[this.columns.length - 1].customFilterDropdown = true
+      const labels = { name: 'label.vgpu.profile', maxvgpuperphysicalgpu: 'label.vm.gpu.profile.limit' }
+      this.columns = this.columnKeys.map(key => ({
+        key,
+        title: this.$t(labels[key] || 'label.' + key),
+        dataIndex: key,
+        sorter: (a, b) => genericCompare(a[key] ?? '', b[key] ?? '')
+      }))
+      this.columns.push({ key: 'availability', title: this.$t('label.vm.gpu.profile.availability') })
+      if (this.allowed('updateVgpuProfile') || this.allowed('deleteVgpuProfile')) {
+        this.columns.push({ key: 'vgpuActions', title: this.$t('label.actions'), width: 85 })
       }
     },
     fetchVgpuProfiles () {
       const listRequest = this.listRequestToken('fetchVgpuProfiles')
+      this.tabLoading = true
       return getAPI('listVgpuProfiles', {
         gpucardid: this.resource.id
       }).then(res => {
         if (!this.isListRequestCurrent('fetchVgpuProfiles', listRequest)) return
 
         this.items = res?.listvgpuprofilesresponse?.vgpuprofile || []
+        this.listRefreshFailed = false
       }).catch(error => {
         if (!this.isListRequestCurrent('fetchVgpuProfiles', listRequest)) return
         listRequest.failed = true
         this.listRefreshFailed = true
         if (!listRequest.loaded) this.$notifyError(error)
+      }).finally(() => {
+        if (this.isListRequestCurrent('fetchVgpuProfiles', listRequest)) this.tabLoading = false
       })
     }
   }
 }
 </script>
+
+<style scoped>
+.gpu-profile-tab { display: grid; gap: 10px; min-width: 0; }
+</style>

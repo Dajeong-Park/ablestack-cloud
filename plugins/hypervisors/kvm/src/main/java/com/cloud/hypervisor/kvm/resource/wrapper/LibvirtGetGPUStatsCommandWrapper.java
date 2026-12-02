@@ -32,6 +32,10 @@ public final class LibvirtGetGPUStatsCommandWrapper extends CommandWrapper<GetGP
 
     @Override
     public Answer execute(final GetGPUStatsCommand command, final LibvirtComputingResource libvirtComputingResource) {
-        return new GetGPUStatsAnswer(command, libvirtComputingResource.getGpuDevices());
+        try {
+            return new GetGPUStatsAnswer(command, libvirtComputingResource.discoverGpuDevices());
+        } catch (IllegalStateException error) {
+            return new GetGPUStatsAnswer(command, false, error.getMessage());
+        }
     }
 }

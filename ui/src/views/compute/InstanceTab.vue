@@ -105,14 +105,8 @@
       >
         <VmDevicesTab :resource="vm" :active="currentTab === 'hostdevices'" />
       </a-tab-pane>
-      <a-tab-pane :tab="$t('label.gpu')" key="gpu" v-if="dataResource.gpucardname">
-        <GPUTab
-          apiName="listGpuDevices"
-          :resource="dataResource"
-          :params="{virtualmachineid: dataResource.id}"
-          resourceType="VirtualMachine"
-          :columns="['gpucardname', 'vgpuprofilename', 'state'].concat($store.getters.userInfo.roletype === 'Admin' ? ['id', 'hostname'] : [])"
-          :routerlinks="(record) => { return { displayname: '/gpudevice/' + record.id } }"/>
+      <a-tab-pane :tab="$t('label.gpu')" key="gpu" v-if="showGpuTab">
+        <VmGpuTab :resource="vm" :active="visibleCurrentTab === 'gpu'" />
       </a-tab-pane>
       <a-tab-pane :tab="$t('label.vm.snapshots')" key="vmsnapshots" v-if="'listVMSnapshot' in $store.getters.apis">
         <VmSnapshotsTab :resource="vm" />
@@ -191,7 +185,7 @@ import VmIsoTab from '@/views/compute/VmIsoTab.vue'
 import VmVolumesTab from '@/views/compute/VmVolumesTab.vue'
 import SecurityGroupSelection from '@views/compute/wizard/SecurityGroupSelection'
 import DrPlanVmTab from '@/views/compute/dr/DrPlanVmTab.vue'
-import GPUTab from '@/components/view/GPUTab.vue'
+import VmGpuTab from '@/views/compute/VmGpuTab.vue'
 import FtctlTab from '@/views/compute/FtctlTab.vue'
 import VmBackupsTab from '@/views/compute/VmBackupsTab.vue'
 import VmSnapshotsTab from '@/views/compute/VmSnapshotsTab.vue'
@@ -212,7 +206,7 @@ export default {
     NicsTab,
     GuestNetworkTab,
     DrPlanVmTab,
-    GPUTab,
+    VmGpuTab,
     FtctlTab,
     VmSnapshotsTab,
     VmProcessesTab,
@@ -241,6 +235,8 @@ export default {
   data () {
     return {
       vm: {},
+      detectedGpuVm: null,
+      gpuDiscoveryRequest: 0,
       totalStorage: 0,
       listRefreshDisposed: false,
       currentTab: this.resolveCurrentTabFromRoute(),
@@ -263,6 +259,7 @@ export default {
     this.vm = this.dataResource
     this.fetchData()
     this.fetchSecurityGroupSupport()
+    this.detectVmGpu()
     window.addEventListener('popstate', this.setCurrentTab)
   },
   watch: {
@@ -297,6 +294,7 @@ export default {
         }
       }
     },
+    'vm.id' () { this.detectVmGpu() },
     vmSecurityGroupScope () {
       this.showUpdateSecurityGroupsModal = false
       this.securityGroupOptionsReady = false
@@ -309,12 +307,17 @@ export default {
   },
   beforeUnmount () {
     this.listRefreshDisposed = true
+    this.gpuDiscoveryRequest++
     window.removeEventListener('popstate', this.setCurrentTab)
   },
   mounted () {
     this.setCurrentTab()
   },
   computed: {
+    showGpuTab () {
+      return !!this.$store.getters.apis?.listGpuDevices && (
+        Boolean(this.vm.gpucardname || this.vm.vgpuprofilename || this.vm.gpucount > 0) || this.detectedGpuVm === this.vm.id)
+    },
     vmSecurityGroupOwner () {
       if (this.vm.projectid) return { projectid: this.vm.projectid }
       if (!this.vm.account || !this.vm.domainid) return {}
@@ -347,6 +350,18 @@ export default {
     }
   },
   methods: {
+    async detectVmGpu () {
+      const id = this.vm.id
+      const request = ++this.gpuDiscoveryRequest
+      this.detectedGpuVm = null
+      if (!id || this.showGpuTab || !this.$store.getters.apis?.listGpuDevices) return
+      try {
+        const response = await getAPI('listGpuDevices', { virtualmachineid: id, page: 1, pagesize: 1 }, { preserveOnFailure: true })
+        if (request === this.gpuDiscoveryRequest && response.listgpudevicesresponse?.gpudevice?.length) {
+          this.detectedGpuVm = id
+        }
+      } catch { /* Keep GPU visibility based on the VM configuration if the probe fails. */ }
+    },
     // 디바이스 이름을 포맷팅하여 괄호 안의 내용을 줄바꿈으로 표시
     formatDeviceName (deviceName) {
       if (!deviceName) return ''

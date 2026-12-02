@@ -2691,20 +2691,27 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public List<VgpuTypesInfo> getGpuDevices() {
+        try {
+            return discoverGpuDevices();
+        } catch (IllegalStateException error) {
+            LOGGER.warn("Could not read GPU devices during startup: {}", error.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    public List<VgpuTypesInfo> discoverGpuDevices() {
         LOGGER.debug("Executing GPU discovery script at: {}", gpuDiscoveryPath);
         final Script command = new Script(gpuDiscoveryPath, Duration.standardSeconds(30), LOGGER);
 
         OutputInterpreter.AllLinesParser parser = new OutputInterpreter.AllLinesParser();
         String result = command.execute(parser);
-        if (result == null) {
-            LOGGER.debug("GPU discovery command executed successfully");
-            result = parser.getLines();
+        if (result != null) {
+            LOGGER.warn("GPU discovery script failed: {}", result);
+            throw new IllegalStateException("GPU discovery script did not complete (exit " + command.getExitValue() + ")");
         }
-
-        if (result == null || result.trim().isEmpty()) {
-            LOGGER.error("GPU discovery failed: command returned null or empty result. Script path: {}, Exit code: {}",
-                    gpuDiscoveryPath, command.getExitValue());
-            return Collections.emptyList();
+        result = parser.getLines();
+        if (result == null || result.isBlank()) {
+            throw new IllegalStateException("GPU discovery returned empty output");
         }
 
         LOGGER.debug("GPU discovery result: {}", result);
@@ -2780,8 +2787,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 }
             }
 
-        } catch (Exception e) {
-            LOGGER.error("Failed to parse GPU discovery result: {}", e.getMessage(), e);
+        } catch (RuntimeException error) {
+            throw new IllegalStateException("GPU discovery returned an incomplete or invalid snapshot", error);
         }
         return gpuDevices;
     }

@@ -390,6 +390,13 @@
 
 set -euo pipefail
 
+for executable in lspci virsh xmlstarlet; do
+	if ! command -v "$executable" >/dev/null 2>&1; then
+		printf 'GPU discovery requires %s\n' "$executable" >&2
+		exit 1
+	fi
+done
+
 # === Utility Functions ===
 
 # Escape a string for JSON
@@ -694,12 +701,12 @@ get_pci_root() {
 declare -A pci_to_vm mdev_to_vm
 
 # Gather all VM names (including inactive)
-mapfile -t VMS < <(virsh list --all --name | grep -v '^$')
+vm_inventory=$(virsh list --all --name)
+mapfile -t VMS <<< "$vm_inventory"
 for VM in "${VMS[@]}"; do
-	# Skip if dumpxml fails
-	if ! xml=$(virsh dumpxml "$VM" 2>/dev/null); then
-		continue
-	fi
+	[[ -n "$VM" ]] || continue
+	xml=$(virsh dumpxml "$VM")
+	printf '%s' "$xml" | xmlstarlet val --well-formed - >/dev/null
 
 	# -- PCI hostdevs: use xmlstarlet to extract the full domain:bus:slot.func
 	# for all PCI host devices. libvirt's <address> element may omit the domain
@@ -823,7 +830,8 @@ parse_nvidia_vgpu_profiles
 # (short "bb:ss.f" form) and includes the domain prefix only for devices on
 # non-zero PCI segments (multi-IIO servers, some ARM systems). The helpers
 # below (parse_pci_address, normalize_pci_address) accept both formats.
-mapfile -t LINES < <(lspci -nnm)
+pci_inventory=$(LC_ALL=C lspci -nnm)
+mapfile -t LINES <<< "$pci_inventory"
 
 echo '{ "gpus": ['
 
@@ -839,6 +847,11 @@ for LINE in "${LINES[@]}"; do
 		continue
 	fi
 
+	# Only process PCI classes - 3D controller, Processing accelerators, Display controller
+	if [[ ! "$PCI_CLASS" =~ (3D\ controller|Processing\ accelerators|Display\ controller|VGA\ compatible\ controller) ]]; then
+		continue
+	fi
+
 	# sysfs paths always require the full domain-qualified form. PCI_ADDR may
 	# be short ("00:02.0") for domain 0 or full ("0001:65:00.0") otherwise, so
 	# we derive a separate SYSFS_ADDR just for filesystem lookups.
@@ -849,8 +862,8 @@ for LINE in "${LINES[@]}"; do
 		continue
 	fi
 
-	# Only process PCI classes - 3D controller, Processing accelerators, Display controller
-	if [[ ! "$PCI_CLASS" =~ (3D\ controller|Processing\ accelerators|Display\ controller) ]]; then
+	if [[ -r "/sys/bus/pci/devices/$SYSFS_ADDR/boot_vga" ]] &&
+		[[ $(<"/sys/bus/pci/devices/$SYSFS_ADDR/boot_vga") == 1 ]]; then
 		continue
 	fi
 
@@ -934,6 +947,10 @@ for LINE in "${LINES[@]}"; do
 			if [[ "$VENDOR_ID" == "10de" ]]; then
 				# For NVIDIA GPUs, check current vGPU type
 				current_vgpu_type=$(get_current_vgpu_type "$VF_PATH")
+				if [[ -f "$VF_PATH/nvidia/current_vgpu_type" && "$current_vgpu_type" == "0" ]]; then
+					# An unconfigured vendor VF is a slot for creating a profile.
+					continue
+				fi
 				if [[ "$current_vgpu_type" != "0" ]]; then
 					# nvidia_vgpu_profiles is keyed by the canonical full
 					# "dddd:bb:ss.f" form, so widen PCI_ADDR (which may be
@@ -986,7 +1003,7 @@ for LINE in "${LINES[@]}"; do
 	# === full_passthrough block ===
 	# If vgpu_instances and vf_instances are empty, we can assume full passthrough
 	FP_ENABLED=0
-	if [[ ${#vlist[@]} -eq 0 && ${#flist[@]} -eq 0 ]]; then
+	if [[ $NUMVFS == 0 && ${#vlist[@]} -eq 0 && ${#flist[@]} -eq 0 ]]; then
 		FP_ENABLED=1
 	fi
 
