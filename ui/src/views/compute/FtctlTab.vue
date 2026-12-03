@@ -1216,18 +1216,22 @@ export default {
         ['required', 'failed', 'manual-required'].includes(state.fencing) &&
         state.primaryVm === 'stopped'
     },
+    isFailedOverTransport (transport) {
+      return transport === 'failed_over' ||
+        (transport === 'colo_failover' && this.normalizeState(this.protection.mode) === 'ft')
+    },
     isManualFenceReleaseReady () {
       const state = this.ftctlActionState
       return state.activeSide === 'secondary' &&
         state.protection === 'failed_over' &&
-        state.transport === 'failed_over' &&
+        this.isFailedOverTransport(state.transport) &&
         ['manual-fenced', 'fenced'].includes(state.fencing)
     },
     isFailbackStartReady () {
       const state = this.ftctlActionState
       return state.activeSide === 'secondary' &&
         state.protection === 'failed_over' &&
-        state.transport === 'failed_over' &&
+        this.isFailedOverTransport(state.transport) &&
         this.isFenceClearState(state.fencing) &&
         this.isAdminActiveState()
     },
@@ -1603,7 +1607,7 @@ export default {
       const fencing = String(this.protection.fencingstate || '').toLowerCase()
       return this.isCloudManagedProvisioningBackend() &&
         protection === 'failed_over' &&
-        transport === 'failed_over' &&
+        this.isFailedOverTransport(transport) &&
         activeSide === 'secondary' &&
         ['manual-fenced', 'fenced', 'source-fenced'].includes(fencing)
     },

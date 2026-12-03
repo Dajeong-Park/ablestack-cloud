@@ -524,6 +524,31 @@ describe('Views > compute > FtctlTab.vue', () => {
     wrapper.unmount()
   })
 
+  it('allows FT fence release and failback after X-COLO promotes the secondary', async () => {
+    const protection = {
+      enabled: 'true',
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      protectionstate: 'failed_over',
+      transportstate: 'colo_failover',
+      activeside: 'secondary',
+      adminstate: 'active',
+      fencingstate: 'manual-fenced'
+    }
+    getAPI.mockResolvedValue({ getftctlprotectionresponse: { ftctlprotection: protection } })
+    const wrapper = createWrapper({ getFtctlProtection: true, clearFtctlFence: true, failbackFtctlProtection: true })
+
+    await flushPromises()
+    expect(wrapper.vm.isActionDisabled('clearFtctlFence')).toBe(false)
+    expect(wrapper.vm.isActionDisabled('failbackFtctlProtection')).toBe(true)
+
+    wrapper.vm.protection = { ...protection, fencingstate: 'clear' }
+    expect(wrapper.vm.isActionDisabled('failbackFtctlProtection')).toBe(false)
+    wrapper.vm.protection = { ...protection, mode: 'dr', fencingstate: 'clear' }
+    expect(wrapper.vm.isActionDisabled('failbackFtctlProtection')).toBe(true)
+    wrapper.unmount()
+  })
+
   it('submits remote Mold fence confirmation when a refresh race starts after the modal opens', async () => {
     getAPI.mockImplementation((command) => {
       switch (command) {

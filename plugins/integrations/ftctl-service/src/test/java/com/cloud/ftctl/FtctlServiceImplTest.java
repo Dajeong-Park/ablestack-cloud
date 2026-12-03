@@ -997,6 +997,35 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testCloudManagedFtFailbackUsesXcoloAction() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        setField(protection, "id", 804L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("failed_over");
+        protection.setTransportState("colo_failover");
+        protection.setActiveSide("secondary");
+        protection.setFencingState("clear");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class))).thenAnswer(invocation -> {
+            Command command = invocation.getArgument(1);
+            if (command instanceof FtctlActionCommand) {
+                FtctlActionCommand action = (FtctlActionCommand) command;
+                Assert.assertEquals(FtctlActionCommand.Action.FAILBACK, action.getAction());
+                return new FtctlActionAnswer(action, true, "OK", action.getAction(), "ok", 0, "xcolo-failback");
+            }
+            return null;
+        });
+
+        FtctlActionResponse response = ftctlService.failbackFtctlProtection(101L, true, null,
+                null, null, null, null, null, null);
+        Assert.assertEquals("FAILBACK", getFieldValue(response, "action"));
+
+        response = ftctlService.executeFtctlAction(101L, FtctlActionCommand.Action.FAILBACK, true);
+        Assert.assertEquals("FAILBACK", getFieldValue(response, "action"));
+    }
+
+    @Test
     public void testDrRemoteMoldFailbackStoresTransientContextDuringReverseSync() throws Exception {
         vmDetails.put("101:ftctl.dr.peer.site.type", "remote-mold");
         vmDetails.put("101:ftctl.dr.remote.mold.api.url", "http://remote.example/client/api");

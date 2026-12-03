@@ -2005,7 +2005,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         validatePrimaryProtectionTarget(userVm);
         if (action == FtctlActionCommand.Action.FAILBACK) {
             FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(userVm.getId());
-            if (isCloudManagedProvisioning(protection)) {
+            if (isCloudManagedProvisioning(protection) && isCloudManagedFailbackMode(protection)) {
                 return executeCloudManagedFailback(userVm, protection, null);
             }
         }
@@ -2020,7 +2020,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         UserVmVO userVm = validateVirtualMachineExists(virtualMachineId);
         validatePrimaryProtectionTarget(userVm);
         FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(userVm.getId());
-        if (isCloudManagedProvisioning(protection)) {
+        if (isCloudManagedProvisioning(protection) && isCloudManagedFailbackMode(protection)) {
             FailbackTargetContext targetContext = buildFailbackTargetContext(userVm, protection, failbackTargetMoldType,
                     remoteMoldApiUrl, remoteMoldApiKey, remoteMoldSecretKey, targetMoldApiUrl, targetMoldApiKey, targetMoldSecretKey);
             return executeCloudManagedFailback(userVm, protection, targetContext);
