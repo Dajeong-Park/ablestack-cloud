@@ -24,6 +24,11 @@ public interface VolumeAllocationService extends PluggableService {
     VolumeAllocationCapabilityResponse getCapabilities(GetVolumeAllocationCapabilitiesCmd cmd);
     void validateCreate(java.util.Map<String, String> intent, Storage.ProvisioningType legacy,
             long zoneId, Long poolId, String[] tags);
+    default void validateCreateForOffering(java.util.Map<String, String> intent, Storage.ProvisioningType legacy,
+            long zoneId, Long poolId, String[] tags, boolean useLocal, Long requiredHostId) {
+        validateCreate(intent, legacy, zoneId, poolId, tags);
+    }
+
     void validateClone(java.util.Map<String, String> intent, Storage.ProvisioningType legacy,
             long zoneId, long poolId, boolean linked);
 }

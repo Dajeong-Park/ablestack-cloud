@@ -68,7 +68,14 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.engine.orchestration.service.VolumeOrchestrationService;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreDriver;
+import org.apache.cloudstack.command.LiveStorageMigrationJournal;
+import org.apache.cloudstack.command.SameHostStorageMigrationJournal;
+import org.apache.cloudstack.command.ReconcileMigrateAnswer;
+import org.apache.cloudstack.command.ReconcileMigrateCommand;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataMotionStrategy;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStore;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.StorageStrategyFactory;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
 import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
 import org.apache.cloudstack.engine.subsystem.api.storage.PrimaryDataStoreDriver;
@@ -84,6 +91,7 @@ import org.apache.cloudstack.framework.extensions.vo.ExtensionDetailsVO;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.framework.jobs.Outcome;
 import org.apache.cloudstack.framework.jobs.dao.VmWorkJobDao;
 import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
@@ -428,6 +436,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Inject
     private AsyncJobManager _jobMgr;
     @Inject
+    private VmStorageOperations storageOperations;
+    @Inject
     private StorageManager storageMgr;
     @Inject
     private NetworkDetailsDao networkDetailsDao;
@@ -474,6 +484,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     @Inject
     private VolumeDataFactory volumeDataFactory;
+
+    @Inject
+    private StorageStrategyFactory liveStorageStrategies;
     @Inject
     ExtensionsManager extensionsManager;
     @Inject
@@ -1397,6 +1410,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     public void orchestrateStartWithoutSharedFSDeletionGuard(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params, final DeploymentPlan planToDeploy, final DeploymentPlanner planner)
             throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
         VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
+        if (isLiveStorageMigrationPending(vm.getId())) {
+            throw new ConcurrentOperationException("Live storage migration requires confirmation on both hosts");
+        }
         try (var sourceLease = thirdPartyBackupVolumeService.guardVmStart(vm.getId())) {
             checkFastCloneSourcePowerOperation(vm);
             String token = _userVmMgr.prepareSharedMountPointClonePower(vm.getId(), "start");
@@ -2542,6 +2558,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
     private void orchestrateStop(final String vmUuid, final boolean cleanUpEvenIfUnableToStop) throws AgentUnavailableException, OperationTimedoutException, ConcurrentOperationException {
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
+        if (isLiveStorageMigrationPending(vm.getId())) {
+            throw new ConcurrentOperationException("Live storage migration requires confirmation on both hosts");
+        }
         checkFastCloneSourcePowerOperation(vm);
         String token = _userVmMgr.prepareSharedMountPointClonePower(vm.getId(), "stop");
         boolean succeeded = false;
@@ -2976,6 +2995,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     private void orchestrateStorageMigrationWithoutSharedFSDeletionGuard(final String vmUuid, final Map<Long, Long> volumeToPool) {
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
 
+        if (storageOperations != null) {
+            storageOperations.checkpoint(VmStorageOperationVO.Phase.TRANSFERRING, VmStorageOperationVO.Kind.OFFLINE_STORAGE_MIGRATION, vm.getLastHostId());
+        }
         Map<Volume, StoragePool> volumeToPoolMap = prepareVmStorageMigration(vm, volumeToPool);
 
         try {
@@ -3260,6 +3282,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private void orchestrateMigrate(final String vmUuid, final long srcHostId, final DeployDestination dest) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (storageOperations != null) {
+            storageOperations.checkpoint(VmStorageOperationVO.Phase.TRANSFERRING, VmStorageOperationVO.Kind.HOST_MIGRATION, srcHostId);
+        }
         try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
                 org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(vmUuid)) {
             orchestrateMigrateWithoutSharedFSDeletionGuard(vmUuid, srcHostId, dest);
@@ -3647,6 +3672,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final boolean isWindows = _guestOsCategoryDao.findById(_guestOsDao.findById(vmInstance.getGuestOSId()).getCategoryId()).getName().equalsIgnoreCase("Windows");
         final MigrateCommand migrateCommand = new MigrateCommand(vmInstance.getInstanceName(), destIp, isWindows, virtualMachineTO,
                 getExecuteInSequence(vmInstance.getHypervisorType()));
+        if (storageOperations != null && HypervisorType.KVM == vmInstance.getHypervisorType()) {
+            migrateCommand.setOperationId(storageOperations.currentOperation());
+        }
 
         Map<String, Boolean> vlanToPersistenceMap = getVlanToPersistenceMapForVM(vmInstance.getId());
         if (MapUtils.isNotEmpty(vlanToPersistenceMap)) {
@@ -3714,6 +3742,21 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         return createMappingVolumeAndStoragePool(profile,
                 new DataCenterDeployment(targetHost.getDataCenterId(), targetHost.getPodId(), targetHost.getClusterId(), targetHost.getId(), null, null),
                 userDefinedMapOfVolumesAndStoragePools);
+    }
+
+    @Override
+    public Map<Volume, StoragePool> planLiveStorageMigration(VirtualMachine vm, Host destinationHost, Map<Long, Long> volumeToPool) {
+        VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm, null, _offeringDao.findById(vm.getId(), vm.getServiceOfferingId()), null, null);
+        profile.setHost(destinationHost);
+        return planLiveStorageMigration(profile, destinationHost, volumeToPool);
+    }
+
+    private Map<Volume, StoragePool> planLiveStorageMigration(VirtualMachineProfile profile, Host destinationHost, Map<Long, Long> volumeToPool) {
+        Map<Volume, StoragePool> mapping = createMappingVolumeAndStoragePool(profile, destinationHost, volumeToPool);
+        if (mapping != null) {
+            removeUnchangedSharedPoolsForMigration(profile, mapping);
+        }
+        return mapping;
     }
 
     private Map<Volume, StoragePool> createMappingVolumeAndStoragePool(final VirtualMachineProfile profile, final DataCenterDeployment plan, final Map<Long, Long> userDefinedMapOfVolumesAndStoragePools) {
@@ -3823,7 +3866,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
      * Some context: VMware migration workflow requires all volumes to be mapped (even if volume stays on its current pool);
      *  however, this is not necessary/desirable for the KVM flow.
      */
-    protected boolean shouldMapVolume(VirtualMachineProfile profile, StoragePoolVO currentPool) {
+    protected boolean shouldMapVolume(VirtualMachineProfile profile, StoragePool currentPool) {
         boolean isManaged = currentPool.isManaged();
         boolean isNotKvm = HypervisorType.KVM != profile.getHypervisorType();
         boolean isClvm = ClvmPoolManager.isClvmPoolType(currentPool.getPoolType());
@@ -3948,20 +3991,25 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Override
     public void migrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool)
             throws ResourceUnavailableException, ConcurrentOperationException {
+        migrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool, Collections.emptyMap());
+    }
 
+    @Override
+    public void migrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool,
+            final Map<Long, Long> conversionOfferings) throws ResourceUnavailableException, ConcurrentOperationException {
         final AsyncJobExecutionContext jobContext = AsyncJobExecutionContext.getCurrentExecutionContext();
         if (jobContext.isJobDispatchedBy(VmWorkConstants.VM_WORK_JOB_DISPATCHER)) {
             final VirtualMachine vm = _vmDao.findByUuid(vmUuid);
             VmWorkJobVO placeHolder = createPlaceHolderWork(vm.getId());
             try {
-                orchestrateMigrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool);
+                orchestrateMigrateWithStorage(vmUuid, srcHostId, destHostId, volumeToPool, conversionOfferings);
             } finally {
                 if (placeHolder != null) {
                     _workJobDao.expunge(placeHolder.getId());
                 }
             }
         } else {
-            final Outcome<VirtualMachine> outcome = migrateVmWithStorageThroughJobQueue(vmUuid, srcHostId, destHostId, volumeToPool);
+            final Outcome<VirtualMachine> outcome = migrateVmWithStorageThroughJobQueue(vmUuid, srcHostId, destHostId, volumeToPool, conversionOfferings);
 
             retrieveVmFromJobOutcome(outcome, vmUuid, "migrateVmWithStorage");
 
@@ -3973,18 +4021,26 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException,
-    ConcurrentOperationException {
+    private void orchestrateMigrateWithStorage(final String vmUuid, final long srcHostId, final long destHostId,
+            final Map<Long, Long> volumeToPool, final Map<Long, Long> conversionOfferings)
+            throws ResourceUnavailableException, ConcurrentOperationException {
         try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
                 org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(vmUuid)) {
-            orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(vmUuid, srcHostId, destHostId, volumeToPool);
+            orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(vmUuid, srcHostId, destHostId, volumeToPool, conversionOfferings);
         }
     }
 
-    private void orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) throws ResourceUnavailableException,
-    ConcurrentOperationException {
+    private void orchestrateMigrateWithStorageWithoutSharedFSDeletionGuard(final String vmUuid, final long srcHostId, final long destHostId,
+            final Map<Long, Long> volumeToPool, final Map<Long, Long> conversionOfferings)
+            throws ResourceUnavailableException, ConcurrentOperationException {
 
         final VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
+        if (vm != null && isLiveStorageMigrationPending(vm.getId())) {
+            throw new ConcurrentOperationException("Live storage migration requires confirmation on both hosts");
+        }
+        if (storageOperations != null) {
+            storageOperations.checkpoint(VmStorageOperationVO.Phase.TRANSFERRING, VmStorageOperationVO.Kind.LIVE_STORAGE_MIGRATION, srcHostId);
+        }
         if (vm != null && vm.getHypervisorType() == HypervisorType.KVM) {
             ServiceOffering offering = _offeringDao.findById(vm.getId(), vm.getServiceOfferingId());
             if (offering != null && offering.getVgpuProfileId() != null) {
@@ -4010,7 +4066,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         final VirtualMachineProfile profile = new VirtualMachineProfileImpl(vm, null, _offeringDao.findById(vm.getId(), vm.getServiceOfferingId()), null, null);
         profile.setHost(destHost);
 
-        final Map<Volume, StoragePool> volumeToPoolMap = createMappingVolumeAndStoragePool(profile, destHost, volumeToPool);
+        final Map<Volume, StoragePool> volumeToPoolMap = planLiveStorageMigration(profile, destHost, volumeToPool);
 
         if (volumeToPoolMap == null || volumeToPoolMap.isEmpty()) {
             throw new InvalidParameterValueException("Migration of the vm " + vm + "from host " + srcHost + " to destination host " + destHost +
@@ -4028,6 +4084,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         volumeMgr.prepareForMigration(profile, destination);
         final HypervisorGuru hvGuru = _hvGuruMgr.getGuru(vm.getHypervisorType());
         final VirtualMachineTO to = hvGuru.implement(profile);
+        to.setStorageConversionOfferings(conversionOfferings);
 
         ItWorkVO work = new ItWorkVO(UUID.randomUUID().toString(), _nodeId, State.Migrating, vm.getType(), vm.getId());
         work.setStep(Step.Prepare);
@@ -4079,7 +4136,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             moveVmOutofMigratingStateOnSuccess(vm, destHost.getId(), work);
 
             try {
-                if (!checkVmOnHost(vm, destHostId)) {
+                if (!isLiveStorageMigrationPending(vm.getId()) && !checkVmOnHost(vm, destHostId)) {
                     logger.error("Vm not found on destination host. Unable to complete migration for {}", vm);
                     try {
                         _agentMgr.send(srcHostId, new Commands(cleanup(vm.getInstanceName())), null);
@@ -4094,7 +4151,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
             migrated = true;
         } finally {
-            if (!migrated) {
+            if (!migrated && isLiveStorageMigrationPending(vm.getId())) {
+                if (storageOperations != null) {
+                    storageOperations.complete(storageOperations.currentOperation(), VmStorageOperationVO.Phase.RECOVERING, "LIVE_MIGRATION_RECOVERY_REQUIRED");
+                }
+                logger.warn("Retaining both hosts and disks until the live storage migration of {} is reconciled", vm);
+            } else if (!migrated) {
                 logger.info("Migration was unsuccessful.  Cleaning up: {}", vm);
                 _networkMgr.rollbackNicForMigration(vmSrc, profile);
                 volumeMgr.release(vm.getId(), destHostId);
@@ -4119,9 +4181,207 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 endSnapshotChainForVolumes(volumeToPoolMap, vm.getHypervisorType());
             }
 
-            work.setStep(Step.Done);
-            _workDao.update(work.getId(), work);
+            if (migrated && isLiveStorageMigrationPending(vm.getId())) {
+                clearLiveStorageMigrationJournal(vm);
+            }
+            if (!isLiveStorageMigrationPending(vm.getId())) {
+                work.setStep(Step.Done);
+                _workDao.update(work.getId(), work);
+            }
         }
+    }
+
+    private boolean isLiveStorageMigrationPending(long vmId) {
+        return vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null;
+    }
+
+    private void clearLiveStorageMigrationJournal(VMInstanceVO vm) {
+        VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+        if (detail == null) {
+            return;
+        }
+        vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+        LiveStorageMigrationJournal.decode(detail.getValue()).filter(journal -> journal.getTransferId() != null)
+                .ifPresent(journal -> _agentMgr.easySend(journal.getSourceHostId(),
+                        new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid(), journal.getTransferId(), true)));
+    }
+
+    private void recoverVerifiedLiveStorageMigration(VMInstanceVO reportedVm) {
+        long vmId = reportedVm.getId();
+        final GlobalLock recoveryLock = GlobalLock.getInternLock("vmmgr.live.storage.recovery." + vmId);
+        try {
+            if (!recoveryLock.lock(1)) {
+                logger.debug("Another worker is reconciling live storage migration for VM {}", vmId);
+                return;
+            }
+            try {
+                if (CollectionUtils.isEmpty(_workJobDao.listPendingWorkJobs(VirtualMachine.Type.Instance, vmId))) {
+                    reconcileLiveStorageMigration(reportedVm);
+                } else {
+                    logger.debug("Live storage migration recovery is waiting for existing VM work for {}", vmId);
+                }
+            } finally {
+                recoveryLock.unlock();
+            }
+        } finally {
+            recoveryLock.releaseRef();
+        }
+    }
+
+    private void reconcileLiveStorageMigration(VMInstanceVO reportedVm) {
+        long vmId = reportedVm.getId();
+        try (org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard guard =
+                org.apache.cloudstack.storage.sharedfs.SharedFSDeletionPowerGuard.enter(reportedVm.getUuid())) {
+            VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+            if (detail != null && SameHostStorageMigrationJournal.decode(detail.getValue()).isPresent()) {
+                _userVmService.reconcileSameHostStorageMigration(vmId);
+                return;
+            }
+            ItWorkVO work = _workDao.findByOutstandingWork(vmId, State.Migrating);
+            if (detail == null || work == null) {
+                logger.debug("Missing live storage migration detail or outstanding transition for VM {}", vmId);
+                return;
+            }
+            LiveStorageMigrationJournal journal = LiveStorageMigrationJournal.decode(detail.getValue()).orElse(null);
+            VMInstanceVO vm = _vmDao.findById(vmId);
+            if (journal == null || vm == null || (vm.getState() != State.Migrating && vm.getState() != State.Running)
+                    || work.getResourceId() != journal.getDestinationHostId()
+                    || !Objects.equals(vm.getLastHostId(), journal.getSourceHostId())
+                    || (vm.getState() == State.Migrating && !Objects.equals(vm.getHostId(), journal.getDestinationHostId()))) {
+                logger.debug("Live storage migration journal does not match the VM transition for VM {} (journal decoded: {}, work host: {}, current host: {}, last host: {})",
+                        vmId, journal != null, work.getResourceId(), vm == null ? null : vm.getHostId(), vm == null ? null : vm.getLastHostId());
+                return;
+            }
+            if (storageOperations != null) {
+                storageOperations.complete(journal.getOperationId(), VmStorageOperationVO.Phase.RECOVERING, "LIVE_MIGRATION_RECOVERY_REQUIRED");
+            }
+            HostVO source = _hostDao.findById(journal.getSourceHostId());
+            HostVO destination = _hostDao.findById(journal.getDestinationHostId());
+            if (source == null || destination == null || source.getStatus() != Status.Up || destination.getStatus() != Status.Up) {
+                logger.debug("Live storage migration of VM {} awaits both hosts (source: {}, destination: {})", vmId,
+                        source == null ? null : source.getStatus(), destination == null ? null : destination.getStatus());
+                return;
+            }
+            ReconcileMigrateCommand probe = new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid());
+            Answer targetAnswer = _agentMgr.easySend(destination.getId(), probe);
+            Answer sourceAnswer = _agentMgr.easySend(source.getId(), new ReconcileMigrateCommand(vm.getInstanceName(), vm.getUuid(), journal.getTransferId()));
+            if (!(sourceAnswer instanceof ReconcileMigrateAnswer) || !(targetAnswer instanceof ReconcileMigrateAnswer)) {
+                logger.debug("Live storage migration of VM {} awaits runtime replies (source: {}, destination: {})", vmId,
+                        sourceAnswer == null ? null : sourceAnswer.getClass().getSimpleName(),
+                        targetAnswer == null ? null : targetAnswer.getClass().getSimpleName());
+                return;
+            }
+            ReconcileMigrateAnswer sourceProof = (ReconcileMigrateAnswer)sourceAnswer;
+            ReconcileMigrateAnswer targetProof = (ReconcileMigrateAnswer)targetAnswer;
+            boolean switched = journal.confirmsDestination(sourceProof, targetProof);
+            boolean sourceRetained = journal.confirmsSource(sourceProof, targetProof);
+            if (vm.getState() == State.Running && !Objects.equals(vm.getHostId(), switched ? destination.getId() : source.getId())) {
+                return;
+            }
+            if (!switched && !sourceRetained) {
+                logger.debug("Live storage migration of VM {} awaits conclusive source and destination observations", vmId);
+                return;
+            }
+            if (!recoverLiveStorageVolumePlacement(vm, journal, source, destination, switched)) {
+                logger.debug("Live storage migration of VM {} awaits confirmed placement of all operation volumes", vmId);
+                return;
+            }
+            VirtualMachineProfile sourceProfile = new VirtualMachineProfileImpl(vm);
+            sourceProfile.setHost(source);
+            VirtualMachineProfile destinationProfile = new VirtualMachineProfileImpl(vm);
+            destinationProfile.setHost(destination);
+            for (NicProfile nic : _networkMgr.getNicProfiles(vm)) {
+                sourceProfile.addNic(nic);
+                destinationProfile.addNic(nic);
+            }
+            DeployDestination deployDestination = new DeployDestination(_dcDao.findById(vm.getDataCenterId()),
+                    _podDao.findById(destination.getPodId()), _clusterDao.findById(destination.getClusterId()), destination);
+            if (switched) {
+                if (vm.getState() == State.Migrating) {
+                    moveVmOutofMigratingStateOnSuccess(vm, destination.getId(), work);
+                }
+                _networkMgr.commitNicForMigration(sourceProfile, destinationProfile);
+                volumeMgr.release(vmId, source.getId());
+            } else {
+                _networkMgr.rollbackNicForMigration(sourceProfile, destinationProfile);
+                volumeMgr.release(vmId, destination.getId());
+                vm.setPodIdToDeployIn(source.getPodId());
+                if (vm.getState() == State.Migrating && !stateTransitTo(vm, Event.OperationFailed, source.getId())) {
+                    return;
+                }
+            }
+            _networkMgr.setHypervisorHostname(destinationProfile, deployDestination, switched);
+            if (storageOperations != null) {
+                if (switched) {
+                    storageOperations.complete(journal.getOperationId(), VmStorageOperationVO.Phase.SUCCEEDED, "DESTINATION_VERIFIED");
+                } else {
+                    storageOperations.confirmedRollback(journal.getOperationId());
+                }
+            }
+            clearLiveStorageMigrationJournal(vm);
+            _workDao.updateStep(work, Step.Done);
+            logger.info("Recovered the live storage migration of {} on {}", vm, switched ? destination : source);
+        } catch (Exception e) {
+            logger.warn("Keeping the live storage migration record for VM {} until recovery can be confirmed", vmId, e);
+        }
+    }
+
+    private boolean recoverLiveStorageVolumePlacement(VMInstanceVO vm, LiveStorageMigrationJournal journal,
+            Host sourceHost, Host destinationHost, boolean switched) {
+        Map<VolumeInfo, VolumeInfo> staged = new HashMap<>();
+        Map<VolumeInfo, DataStore> placement = new HashMap<>();
+        for (Map.Entry<Long, Long> move : journal.getVolumeIds().entrySet()) {
+            VolumeVO original = _volsDao.findByIdIncludingRemoved(move.getKey());
+            VolumeVO target = _volsDao.findByIdIncludingRemoved(move.getValue());
+            if (original == null || target == null || target.getLastId() != move.getKey() || target.getPoolId() == null) {
+                return false;
+            }
+            StoragePoolVO pool = _storagePoolDao.findById(target.getPoolId());
+            String expected = journal.getExpectedDestination(original.getPath()).orElse(null);
+            if (pool == null || expected == null || StringUtils.isAnyBlank(pool.getPath(), target.getPath())
+                    || !expected.equals(com.cloud.storage.VolumeAllocationLifecycle.liveMigrationDiskPath(pool, target.getPath()))) {
+                return false;
+            }
+            if (switched && target.getState() == Volume.State.Ready && Objects.equals(target.getInstanceId(), vm.getId())
+                    && original.getInstanceId() == null && target.getRemoved() == null) {
+                continue;
+            }
+            if (!switched && original.getState() == Volume.State.Ready && Objects.equals(original.getInstanceId(), vm.getId())
+                    && target.getInstanceId() == null && target.getRemoved() != null) {
+                continue;
+            }
+            if (!Objects.equals(original.getInstanceId(), vm.getId()) || target.getInstanceId() != null
+                    || original.getRemoved() != null || target.getRemoved() != null
+                    || !isRecoverableLiveStorageVolumeState(original.getState()) || !isRecoverableLiveStorageVolumeState(target.getState())) {
+                return false;
+            }
+            DataStore targetStore = dataStoreMgr.getPrimaryDataStore(pool.getId());
+            VolumeInfo sourceVolume = volumeDataFactory.getVolume(original.getId());
+            VolumeInfo targetVolume = volumeDataFactory.getVolume(target.getId(), targetStore);
+            if (sourceVolume == null || targetVolume == null) {
+                return false;
+            }
+            staged.put(sourceVolume, targetVolume);
+            placement.put(sourceVolume, targetStore);
+        }
+        if (staged.isEmpty()) {
+            return true;
+        }
+        DataMotionStrategy strategy = liveStorageStrategies.getDataMotionStrategy(placement, sourceHost, destinationHost);
+        return strategy != null && strategy.finalizeRecoveredLiveStorageMigration(staged, sourceHost, destinationHost, switched);
+    }
+
+    private boolean isRecoverableLiveStorageVolumeState(Volume.State state) {
+        return state == Volume.State.Migrating || state == Volume.State.Ready;
+    }
+
+    protected void removeUnchangedSharedPoolsForMigration(VirtualMachineProfile profile, Map<Volume, StoragePool> volumeToPoolMap) {
+        // Do not let a retained shared disk determine the data-motion strategy for disks being copied.
+        volumeToPoolMap.entrySet().removeIf(entry -> {
+            StoragePool pool = entry.getValue();
+            return Objects.equals(entry.getKey().getPoolId(), pool.getId()) && pool.isShared() &&
+                    !shouldMapVolume(profile, pool);
+        });
     }
 
     protected void endSnapshotChainForVolumes(Map<Volume, StoragePool> volumeToPoolMap, HypervisorType hypervisorType) {
@@ -4216,6 +4476,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                                     work.setStep(Step.Done);
                                     _workDao.update(work.getId(), work);
                                 } else if (work.getType() == State.Migrating) {
+                                    if (isLiveStorageMigrationPending(vm.getId())) {
+                                        continue;
+                                    }
                                     _haMgr.scheduleMigration(vm);
                                     work.setStep(Step.Done);
                                     _workDao.update(work.getId(), work);
@@ -4380,6 +4643,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 _workDao.cleanup(VmOpCleanupWait.value());
                 final Date cutDate = new Date(DateUtil.currentGMTTime().getTime() - VmOpCleanupInterval.value() * 1000);
                 _workJobDao.expungeCompletedWorkJobs(cutDate);
+                List<VMInstanceDetailVO> journals = vmInstanceDetailsDao.findDetails(VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL);
+                logger.debug("Found {} live storage migration records awaiting reconciliation", journals.size());
+                for (VMInstanceDetailVO pending : journals) {
+                    VMInstanceVO vm = _vmDao.findById(pending.getResourceId());
+                    if (vm != null) {
+                        recoverVerifiedLiveStorageMigration(vm);
+                    }
+                }
             } catch (final Exception e) {
                 logger.error("VM Operations failed due to ", e);
             }
@@ -5846,6 +6117,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private void handlePowerOnReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
+        if (isLiveStorageMigrationPending(vm.getId())) {
+            recoverVerifiedLiveStorageMigration(vm);
+            return;
+        }
         Host host = _hostDao.findById(vm.getHostId());
         Host poweredHost = _hostDao.findById(vm.getPowerHostId());
 
@@ -5919,6 +6194,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private void handlePowerOffReportWithNoPendingJobsOnVM(final VMInstanceVO vm) {
+        if (isLiveStorageMigrationPending(vm.getId())) {
+            recoverVerifiedLiveStorageMigration(vm);
+            return;
+        }
         switch (vm.getState()) {
         case Starting:
         case Stopping:
@@ -6266,8 +6545,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     public Outcome<VirtualMachine> migrateVmWithStorageThroughJobQueue(
-            final String vmUuid, final long srcHostId, final long destHostId,
-            final Map<Long, Long> volumeToPool) {
+            final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool) {
+        return migrateVmWithStorageThroughJobQueue(vmUuid, srcHostId, destHostId, volumeToPool, Collections.emptyMap());
+    }
+
+    private Outcome<VirtualMachine> migrateVmWithStorageThroughJobQueue(
+            final String vmUuid, final long srcHostId, final long destHostId, final Map<Long, Long> volumeToPool,
+            final Map<Long, Long> conversionOfferings) {
         String commandName = VmWorkMigrateWithStorage.class.getName();
         Pair<VmWorkJobVO, Long> pendingWorkJob = retrievePendingWorkJob(vmUuid, commandName);
 
@@ -6279,8 +6563,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
             workJob = newVmWorkJobAndInfo.first();
             VmWorkMigrateWithStorage workInfo = new VmWorkMigrateWithStorage(newVmWorkJobAndInfo.second(), srcHostId, destHostId, volumeToPool);
-
+            workInfo.setConversionOfferings(conversionOfferings);
             setCmdInfoAndSubmitAsyncJob(workJob, workInfo, vmId);
+        } else if (!conversionOfferings.isEmpty()) {
+            throw new InvalidParameterValueException("An existing VM storage migration is already pending");
         }
         AsyncJobExecutionContext.getCurrentExecutionContext().joinJob(workJob.getId());
 
@@ -6537,7 +6823,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         orchestrateMigrateWithStorage(vm.getUuid(),
                 work.getSrcHostId(),
                 work.getDestHostId(),
-                work.getVolumeToPool());
+                work.getVolumeToPool(),
+                work.getConversionOfferings());
         return new Pair<>(JobInfo.Status.SUCCEEDED, null);
     }
 

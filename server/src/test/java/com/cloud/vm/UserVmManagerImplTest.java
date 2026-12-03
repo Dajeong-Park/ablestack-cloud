@@ -576,6 +576,56 @@ public class UserVmManagerImplTest {
     }
 
     @Test
+    public void liveMigrationPlanRejectsTheCurrentHostWithAnExplicitReason() {
+        long hostId = 7L;
+        com.cloud.vm.dao.VMInstanceDao instances = mock(com.cloud.vm.dao.VMInstanceDao.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", instances);
+        when(accountManager.isRootAdmin(callerAccount.getId())).thenReturn(true);
+        when(instances.findById(vmId)).thenReturn(vmInstanceMock);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.User);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(vmInstanceMock.getDataCenterId()).thenReturn(zoneId);
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vmInstanceMock.getHostId()).thenReturn(hostId);
+
+        HostVO host = mock(HostVO.class);
+        when(hostDao.findById(hostId)).thenReturn(host);
+        when(host.getDataCenterId()).thenReturn(zoneId);
+        when(host.getStatus()).thenReturn(com.cloud.host.Status.Up);
+        when(host.getResourceState()).thenReturn(com.cloud.resource.ResourceState.Enabled);
+        when(host.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+
+        var plan = userVmManagerImpl.getLiveVmStorageMigrationPlan(vmId, hostId, Map.of());
+
+        Assert.assertFalse(plan.isSupported());
+        Assert.assertEquals("LIVE_MIGRATION_SAME_HOST_UNSUPPORTED", ReflectionTestUtils.getField(plan, "reason"));
+    }
+
+
+    @Test
+    public void stoppedVmMigrationValidatesMappedVolumesAndPoolsBeforePreparingStorage() {
+        com.cloud.vm.dao.VMInstanceDao instances = mock(com.cloud.vm.dao.VMInstanceDao.class);
+        ReflectionTestUtils.setField(userVmManagerImpl, "_vmInstanceDao", instances);
+        when(accountManager.isRootAdmin(callerAccount.getId())).thenReturn(true);
+        when(instances.findById(vmId)).thenReturn(vmInstanceMock);
+        when(vmInstanceMock.getId()).thenReturn(vmId);
+        when(vmInstanceMock.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vmInstanceMock.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.User);
+
+        InvalidParameterValueException invalidVolume = assertThrows(InvalidParameterValueException.class, () ->
+                userVmManagerImpl.vmStorageMigration(vmId, Map.of("missing-volume", "pool")));
+        Assert.assertEquals("The selected volume must belong to the VM being migrated", invalidVolume.getMessage());
+
+        VolumeVO volume = mock(VolumeVO.class);
+        when(volumeDaoMock.findByUuid("volume")).thenReturn(volume);
+        when(volume.getInstanceId()).thenReturn(vmId);
+        InvalidParameterValueException invalidPool = assertThrows(InvalidParameterValueException.class, () ->
+                userVmManagerImpl.vmStorageMigration(vmId, Map.of("volume", "missing-pool")));
+        Assert.assertEquals("The selected destination storage pool does not exist", invalidPool.getMessage());
+    }
+
+    @Test
     public void validateGuestOsIdForUpdateVirtualMachineCommandTestOsTypeNull() {
         Mockito.when(updateVmCommand.getOsTypeId()).thenReturn(null);
         userVmManagerImpl.validateGuestOsIdForUpdateVirtualMachineCommand(updateVmCommand);

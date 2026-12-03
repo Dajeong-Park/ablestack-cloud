@@ -22,8 +22,9 @@ export function newOfferingAllocation (apiParams = {}) {
     ? { allocationmode: 'explicit', allocationformat: 'raw', allocationpolicy: 'off' }
     : { allocationmode: 'legacy', provisioningtype: 'thin' }
 }
-export function offeringAllocationPolicies (format) {
-  return format === 'raw' ? ['off', 'falloc', 'full'] : format === 'qcow2' ? ['metadata', 'falloc', 'full'] : []
+export function offeringAllocationPolicies (format, local = false) {
+  const policies = format === 'raw' ? ['off'] : format === 'qcow2' ? ['metadata'] : []
+  return local || !policies.length ? policies : [...policies, 'falloc', 'full']
 }
 export function allocationIntent (resource) {
   const a = resource?.allocation
@@ -43,18 +44,28 @@ export function allocationParams (values, linked = false) {
   }
   return { provisioningtype: values.provisioningtype || 'thin' }
 }
+export function diskOfferingStorageLabel (type) {
+  if (type === 'local') return 'label.offering.storage.local'
+  if (type === 'shared') return 'label.offering.storage.shared'
+  return 'label.unknown'
+}
+
 export function allocationLabel (resource, t) {
   const i = allocationIntent(resource)
   return i ? t('label.allocation.policy.' + i.policy) + ' · ' + i.format.toUpperCase()
     : t('label.allocation.legacy') + ': ' + (resource?.provisioningtype || t('label.allocation.unknown'))
 }
-export function allocationDetailFields (resource, t, bytes, { volume = false, inheritance = false } = {}) {
+export function allocationDetailFields (resource, t, bytes, { volume = false, inheritance = false, definitionOnly = false } = {}) {
+  const requested = { label: 'label.allocation.requested', value: allocationLabel(resource, t) }
+  if (definitionOnly) {
+    return { 'allocation.requested': { ...requested, help: t('message.allocation.offering.conditions') } }
+  }
   const a = resource?.allocation || {}
   const verified = a.evidence === 'verified'
   const unknown = t('label.allocation.unknown')
   const policy = value => value && value !== 'unknown' ? t('label.allocation.policy.' + value) : unknown
   const fields = [
-    ['requested', allocationLabel(resource, t), !volume ? t('message.allocation.offering.conditions') + (inheritance ? ' ' + t('message.allocation.inheritance') : '') : undefined],
+    ['requested', requested.value, !volume ? t('message.allocation.offering.conditions') + (inheritance ? ' ' + t('message.allocation.inheritance') : '') : undefined],
     ['fixed', verified ? policy(a.fixedpolicy) : unknown],
     ['applied', verified ? policy(a.effectivepolicy) : unknown],
     ['method', verified ? a.appliedmethod : unknown],
@@ -66,6 +77,18 @@ export function allocationDetailFields (resource, t, bytes, { volume = false, in
   ]
   return Object.fromEntries(fields.map(([key, value, help]) => ['allocation.' + key, { label: 'label.allocation.' + key, value, help }]))
 }
+export function rbdFormatTarget (volume, sourceType, targetType) {
+  const intent = allocationIntent(volume)
+  if (volume?.allocation?.evidence !== 'verified' || !intent || intent.format !== volume.allocation.actualformat) return null
+  const isFile = type => ['Filesystem', 'SharedMountPoint'].includes(type)
+  if (isFile(sourceType) && targetType === 'RBD' && intent.format === 'qcow2' && intent.policy === 'metadata') {
+    return { format: 'raw', policy: 'off' }
+  }
+  if (sourceType === 'RBD' && isFile(targetType) && intent.format === 'raw' && intent.policy === 'off') {
+    return { format: 'qcow2', policy: 'metadata' }
+  }
+  return null
+}
 export function allocationOfferingReason (volume, offering) {
   if (!offering) return 'message.allocation.select'
   const a = allocationIntent(volume); const b = allocationIntent(offering)
@@ -75,6 +98,9 @@ export function allocationOfferingReason (volume, offering) {
 export function poolAcceptsIntent (pool, resource) {
   const i = allocationIntent(resource)
   if (!i) return pool.type !== 'RBD' || !resource?.provisioningtype || resource.provisioningtype === 'thin'
+  if (resource.storagetype === 'local') {
+    return pool.type === 'Filesystem' && pool.scope === 'HOST' && offeringAllocationPolicies(i.format, true).includes(i.policy)
+  }
   if (pool.type === 'RBD') return i.format === 'raw' && ['off', 'full'].includes(i.policy)
   return pool.type === 'SharedMountPoint'
 }
@@ -94,6 +120,29 @@ export async function readAllocationList (api, command, key, params = {}, curren
   return all
 }
 export async function readAllocationCapability (api, pool, format, operation = 'create', current = () => true) {
+  if (pool.type === 'Filesystem' && pool.scope === 'HOST') {
+    const response = await api('getVolumeAllocationCapabilities',
+      { storageid: pool.id, allocationformat: format, operation }, { preserveOnFailure: true })
+    if (!current()) return null
+    const capability = response.getvolumeallocationcapabilitiesresponse?.volumeallocationcapability
+    if (capability?.contractversion !== 1 || capability.storageid !== pool.id || capability.allocationformat !== format ||
+        capability.operation !== operation || !capability.hostid || capability.backend !== 'LOCAL' || capability.supported !== true) {
+      const reasons = {
+        LOCAL_STORAGE_DISABLED: 'message.volume.storage.local.disabled',
+        LOCAL_STORAGE_OWNER_MISMATCH: 'message.volume.storage.local.owner.mismatch'
+      }
+      const reason = reasons[capability?.reason]
+      throw new Error(reason || 'message.allocation.capability.failed')
+    }
+    const policy = offeringAllocationPolicies(format, true)[0]
+    const method = capability.agentpolicies?.[policy]
+    if (method !== 'qemu-preallocation-' + policy) throw new Error('message.allocation.capability.failed')
+    const owner = await api('listHosts', { id: capability.hostid, type: 'Routing' }, { preserveOnFailure: true })
+    if (!current()) return null
+    const host = owner.listhostsresponse?.host?.find(item => item.id === capability.hostid)
+    if (host?.state !== 'Up' || host.hypervisor !== 'KVM') throw new Error('message.allocation.capability.failed')
+    return { policies: { [policy]: method }, backend: 'LOCAL', hostId: host.id, hostName: host.name }
+  }
   const hosts = await readAllocationList(api, 'listHosts', 'host',
     { zoneid: pool.zoneid, ...(pool.clusterid ? { clusterid: pool.clusterid } : {}), type: 'Routing', state: 'Up' }, current)
   if (!hosts || !current()) return null

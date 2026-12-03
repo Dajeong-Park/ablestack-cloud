@@ -738,6 +738,10 @@ public class KVMStorageProcessor implements StorageProcessor {
         KVMStoragePool secondaryStoragePool = null;
 
         try {
+            if (cmd.isCloneStaging() && (!List.of(StoragePoolType.Filesystem, StoragePoolType.SharedMountPoint, StoragePoolType.RBD).contains(primaryStore.getPoolType()) ||
+                    destVolumePath == null || !destVolumePath.matches("clone-staging/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"))) {
+                throw new CloudRuntimeException("CLONE_STAGING_UNSUPPORTED: a qualified primary pool and a dedicated clone directory are required");
+            }
             final String volumeName = UUID.randomUUID().toString();
 
             final String destVolumeName = volumeName + "." + ImageFormat.QCOW2.getFileExtension();
@@ -748,7 +752,7 @@ public class KVMStorageProcessor implements StorageProcessor {
             secondaryStoragePool.createFolder(destVolumePath);
             storagePoolMgr.deleteStoragePool(secondaryStoragePool.getType(), secondaryStoragePool.getUuid());
             secondaryStoragePool = storagePoolMgr.getStoragePoolByURI(secondaryStorageUrl + File.separator + destVolumePath);
-            if (!srcVol.getAllocation().isEmpty()) {
+            if (cmd.isCloneStaging() || !srcVol.getAllocation().isEmpty()) {
                 com.cloud.storage.VolumeAllocationLifecycle.intent(srcVol.getAllocation());
                 if (srcVol.requiresEncryption() || destVol.requiresEncryption() || !destVol.getAllocation().isEmpty()) {
                     throw new CloudRuntimeException("VOLUME_EXPORT_UNSUPPORTED: independent unencrypted Image artifact required");
@@ -761,9 +765,10 @@ public class KVMStorageProcessor implements StorageProcessor {
                 try {
                     if (primaryStore.getPoolType() == StoragePoolType.RBD) {
                         exported = new RbdVolumeAllocation(Gfs2AllocationCommandRunner::run)
-                                .exportVolume(srcVol, primaryPool, directory, cmd.getWaitInMillSeconds());
-                    } else if (primaryStore.getPoolType() == StoragePoolType.SharedMountPoint) {
-                        java.nio.file.Path root = java.nio.file.Path.of(primaryPool.getLocalPath()).toRealPath();
+                                .exportVolume(srcVol, primaryPool, directory, cmd.getWaitInMillSeconds(), cmd.isCloneStaging());
+                    } else if (primaryStore.getPoolType() == StoragePoolType.SharedMountPoint || cmd.isCloneStaging()) {
+                        java.nio.file.Path root = cmd.isCloneStaging() ? Gfs2VolumeAllocation.forFilePool(primaryPool).root(primaryPool) :
+                                java.nio.file.Path.of(primaryPool.getLocalPath()).toRealPath();
                         java.nio.file.Path input = java.nio.file.Path.of(volume.getPath()).toRealPath();
                         if (!input.startsWith(root) || !java.nio.file.Files.isRegularFile(input)) {
                             throw new CloudRuntimeException("VOLUME_EXPORT_SOURCE_IDENTITY_INVALID");
@@ -2297,15 +2302,25 @@ public class KVMStorageProcessor implements StorageProcessor {
                 return null;
             }
             KVMStoragePool pool = storagePoolMgr.getStoragePool(store.getPoolType(), store.getUuid());
-            return new CreateObjectAnswer(pool.getType() == StoragePoolType.SharedMountPoint ?
-                    new Gfs2VolumeAllocation().create(volume, pool, null, (long) command.getWait() * 1000) :
-                    new RbdVolumeAllocation().create(volume, pool, null, (long) command.getWait() * 1000));
+            return new CreateObjectAnswer(createExplicitAllocation(volume, pool, null, (long) command.getWait() * 1000));
         } catch (Exception failure) {
             return new CreateObjectAnswer(failure.getMessage());
         } finally {
             if (!volume.getAllocation().isEmpty()) {
                 volume.clearPassphrase();
             }
+        }
+    }
+
+    private VolumeObjectTO createExplicitAllocation(VolumeObjectTO volume, KVMStoragePool pool, KVMPhysicalDisk source, long timeout) {
+        switch (pool.getType()) {
+            case Filesystem:
+            case SharedMountPoint:
+                return Gfs2VolumeAllocation.forFilePool(pool).create(volume, pool, source, timeout);
+            case RBD:
+                return new RbdVolumeAllocation().create(volume, pool, source, timeout);
+            default:
+                throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD storage required");
         }
     }
 
@@ -2320,8 +2335,8 @@ public class KVMStorageProcessor implements StorageProcessor {
                 }
                 return null;
             }
-            if (store.getPoolType() != StoragePoolType.RBD && store.getPoolType() != StoragePoolType.SharedMountPoint) {
-                throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified GFS2/RBD materialized copy only");
+            if (com.cloud.storage.VolumeAllocationPolicy.executionBackend(store.getPoolType()) == null) {
+                throw new CloudRuntimeException("ALLOCATION_BACKEND_UNSUPPORTED: qualified Local, GFS2 or RBD materialized copy required");
             }
             KVMStoragePool pool = storagePoolMgr.getStoragePool(store.getPoolType(), store.getUuid());
             DataTO source = command.getSrcTO();
@@ -2354,9 +2369,7 @@ public class KVMStorageProcessor implements StorageProcessor {
             }
             volume.setPath(volume.getUuid());
             resource.createOrUpdateLogFileForCommand(command, Command.State.PROCESSING_IN_BACKEND);
-            VolumeObjectTO result = pool.getType() == StoragePoolType.SharedMountPoint ?
-                    new Gfs2VolumeAllocation().create(volume, pool, disk, command.getWaitInMillSeconds()) :
-                    new RbdVolumeAllocation().create(volume, pool, disk, command.getWaitInMillSeconds());
+            VolumeObjectTO result = createExplicitAllocation(volume, pool, disk, command.getWaitInMillSeconds());
             resource.createOrUpdateLogFileForCommand(command, Command.State.COMPLETED);
             return new CopyCmdAnswer(result);
         } catch (Exception failure) {

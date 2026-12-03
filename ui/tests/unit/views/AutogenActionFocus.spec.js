@@ -21,7 +21,14 @@ jest.mock('@/api', () => ({ getAPI: jest.fn(), postAPI: jest.fn(), callAPI: jest
 afterEach(() => { document.body.innerHTML = '' })
 
 function view () {
-  return { currentAction: {}, showAction: false, actionTrigger: null, $nextTick: callback => Promise.resolve().then(callback) }
+  return {
+    currentAction: {},
+    showAction: false,
+    actionTrigger: null,
+    $route: { path: '/vm/vm', meta: { name: 'vm' } },
+    $refs: {},
+    $nextTick: callback => Promise.resolve().then(callback)
+  }
 }
 
 test('keyboard trigger regains focus after its action modal is unmounted', async () => {

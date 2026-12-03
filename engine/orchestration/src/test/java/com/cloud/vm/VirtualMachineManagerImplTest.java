@@ -657,6 +657,32 @@ public class VirtualMachineManagerImplTest {
     }
 
     @Test
+    public void liveStorageMigrationKeepsSharedKvmVolumesOutOfTheCopyMap() {
+        StoragePool sharedPool = Mockito.mock(StoragePool.class);
+        when(sharedPool.getId()).thenReturn(14L);
+        when(sharedPool.isShared()).thenReturn(true);
+        when(sharedPool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        Volume retained = Mockito.mock(Volume.class);
+        when(retained.getPoolId()).thenReturn(14L);
+        Volume moved = Mockito.mock(Volume.class);
+        when(moved.getPoolId()).thenReturn(27L);
+        Map<Volume, StoragePool> migration = new HashMap<>();
+        migration.put(retained, sharedPool);
+        migration.put(moved, sharedPool);
+        when(virtualMachineProfileMock.getHypervisorType()).thenReturn(HypervisorType.KVM);
+
+        virtualMachineManagerImpl.removeUnchangedSharedPoolsForMigration(virtualMachineProfileMock, migration);
+
+        assertFalse(migration.containsKey(retained));
+        assertEquals(sharedPool, migration.get(moved));
+
+        when(virtualMachineProfileMock.getHypervisorType()).thenReturn(HypervisorType.VMware);
+        migration.put(retained, sharedPool);
+        virtualMachineManagerImpl.removeUnchangedSharedPoolsForMigration(virtualMachineProfileMock, migration);
+        assertEquals(sharedPool, migration.get(retained));
+    }
+
+    @Test
     public void findVolumesThatWereNotMappedByTheUserTest() {
         Map<Volume, StoragePool> volumeToStoragePoolObjectMap = Mockito.spy(new HashMap<>());
         volumeToStoragePoolObjectMap.put(volumeVoMock, storagePoolVoMock);

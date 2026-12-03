@@ -19,11 +19,14 @@
 
 package com.cloud.agent.api;
 
+import java.util.Set;
+
 import com.cloud.agent.api.to.VirtualMachineTO;
 
 public class PrepareForMigrationCommand extends Command {
     private VirtualMachineTO vm;
     private boolean rollback;
+    private Set<String> movedRbdPaths;
 
     protected PrepareForMigrationCommand() {
     }
@@ -42,6 +45,14 @@ public class PrepareForMigrationCommand extends Command {
 
     public boolean isRollback() {
         return rollback;
+    }
+
+    public void setMovedRbdPaths(Set<String> movedRbdPaths) {
+        this.movedRbdPaths = movedRbdPaths;
+    }
+
+    public boolean movesRbdPath(String path) {
+        return movedRbdPaths != null && movedRbdPaths.contains(path);
     }
 
     @Override

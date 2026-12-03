@@ -113,7 +113,7 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
                     }
                 } else {
                     final PrimaryDataStoreTO store = (PrimaryDataStoreTO)data.getDataStore();
-                    if (store.getPoolType() == StoragePoolType.RBD) {
+                    if (store.getPoolType() == StoragePoolType.RBD && !command.movesRbdPath(data.getPath())) {
                         KVMPhysicalDisk physicalDisk = storagePoolMgr.getPhysicalDisk(store.getPoolType(), store.getUuid(), data.getPath());
                         if(store.getProvider() != null && !store.getProvider().isEmpty() && "ABLESTACK".equals(store.getProvider())){
                             final VolumeObjectTO volumeObject = (VolumeObjectTO)data;
@@ -174,7 +174,11 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
             return new PrepareForMigrationAnswer(command, e.toString());
         } finally {
             if (!skipDisconnect) {
-                storagePoolMgr.disconnectPhysicalDisksViaVmSpec(vm);
+                try {
+                    storagePoolMgr.disconnectPhysicalDisksViaVmSpec(vm);
+                } catch (RuntimeException e) {
+                    logger.warn("Could not disconnect disks while cleaning up failed migration preparation for VM {}", vm.getName(), e);
+                }
             }
         }
     }

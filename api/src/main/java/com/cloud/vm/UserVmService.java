@@ -76,6 +76,8 @@ import com.cloud.utils.Pair;
 import com.cloud.utils.exception.ExecutionException;
 
 public interface UserVmService {
+    org.apache.cloudstack.api.response.LiveVmStorageMigrationPlanResponse getLiveVmStorageMigrationPlan(
+            long vmId, long hostId, Map<String, String> targets);
 
 
     /**
@@ -508,9 +510,30 @@ public interface UserVmService {
     UserVm moveVmToUser(AssignVMCmd moveUserVMCmd) throws ResourceAllocationException, ConcurrentOperationException, ResourceUnavailableException,
         InsufficientCapacityException;
 
+    org.apache.cloudstack.api.response.LiveVmStorageMigrationPlanResponse getSameHostVmStorageMigrationPlan(long vmId, long hostId, Map<String, String> mappings);
+
+    UserVm migrateVmStorageOnSameHost(long vmId, long hostId, Map<String, String> mappings);
+
+    void reconcileSameHostStorageMigration(long vmId);
+
     VirtualMachine vmStorageMigration(Long vmId, StoragePool destPool);
 
     VirtualMachine vmStorageMigration(Long vmId, Map<String, String> volumeToPool);
+
+    default org.apache.cloudstack.api.response.LiveVmStorageMigrationPlanResponse getLiveVmStorageMigrationPlan(long vmId,
+            long hostId, Map<String, String> targets, Map<String, String> conversionOfferings) {
+        throw new UnsupportedOperationException("Live storage format conversion is unavailable");
+    }
+
+    default VirtualMachine migrateVirtualMachineConvertingStorage(Long vmId, Host destinationHost, Map<String, String> volumeToPool,
+            Map<String, String> conversionOfferings) throws ResourceUnavailableException, ConcurrentOperationException,
+            ManagementServerException, VirtualMachineMigrationException {
+        throw new UnsupportedOperationException("Live storage format conversion is unavailable");
+    }
+
+    default VirtualMachine convertVmStorage(Long vmId, Map<String, String> volumeToPool, Map<String, String> conversionOfferings) {
+        throw new UnsupportedOperationException("VM storage format conversion is unavailable");
+    }
 
     UserVm restoreVM(RestoreVMCmd cmd) throws InsufficientCapacityException, ResourceUnavailableException, ResourceAllocationException;
 

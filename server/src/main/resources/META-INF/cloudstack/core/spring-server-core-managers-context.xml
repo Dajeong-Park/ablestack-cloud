@@ -146,6 +146,7 @@
     <bean id="alertManagerImpl" class="com.cloud.alert.AlertManagerImpl" />
 
     <bean id="vmCloneBatchManager" class="com.cloud.vm.VmCloneBatchManager" />
+    <bean id="vmStorageOperationManager" class="org.apache.cloudstack.vm.VmStorageOperationManager" />
     <bean id="importWorkspaceHistory" class="org.apache.cloudstack.vm.ImportWorkspaceHistory" />
     <bean id="importWorkspaceOperations" class="org.apache.cloudstack.vm.ImportWorkspaceOperations" />
     <bean id="migrationSourceProfiles" class="org.apache.cloudstack.vm.MigrationSourceProfiles" />

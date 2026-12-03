@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <div class="form-layout" v-ctrl-enter="handleSubmit">
+  <div class="form-layout vm-action-form" v-ctrl-enter="handleSubmit">
     <a-spin :spinning="loading">
       <a-form
         :ref="formRef"
@@ -67,10 +67,10 @@
           </template>
           <a-switch v-model:checked="form.asyncbackup"/>
         </a-form-item>
-        <div :span="24" class="action-button">
+        <mold-dialog-actions>
           <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
           <a-button :loading="loading" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-        </div>
+        </mold-dialog-actions>
       </a-form>
     </a-spin>
   </div>
@@ -79,6 +79,7 @@
 <script>
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { mixinForm } from '@/utils/mixin'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 
@@ -86,6 +87,7 @@ export default {
   name: 'CreateSnapshotWizard',
   mixins: [mixinForm],
   components: {
+    MoldDialogActions,
     TooltipLabel
   },
   props: {

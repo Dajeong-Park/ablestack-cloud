@@ -243,6 +243,7 @@ import com.cloud.hypervisor.kvm.storage.KVMPhysicalDisk;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePool;
 import com.cloud.hypervisor.kvm.storage.KVMStoragePoolManager;
 import com.cloud.hypervisor.kvm.storage.KVMStorageProcessor;
+import com.cloud.hypervisor.kvm.storage.RbdVolumeAllocation;
 import com.cloud.network.Networks.BroadcastDomainType;
 import com.cloud.network.Networks.IsolationType;
 import com.cloud.network.Networks.RouterPrivateIpStrategy;
@@ -7351,6 +7352,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public String mapRbdDevice(final KVMPhysicalDisk disk, boolean kvdoEnable){
+        if (!kvdoEnable) {
+            try {
+                return new RbdVolumeAllocation().mapKrbdDisk(disk);
+            } catch (IOException | RuntimeException e) {
+                logger.warn("Unable to verify the KRBD mapping for image {} on pool {}", disk.getName(), disk.getPool().getUuid());
+                return null;
+            }
+        }
 
         final KVMStoragePool pool = disk.getPool();
         //Check if rbd image is already mapped
@@ -7375,6 +7384,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     }
 
     public String unmapRbdDevice(final KVMPhysicalDisk disk, boolean kvdoEnable){
+        if (!kvdoEnable) {
+            try {
+                new RbdVolumeAllocation().unmapKrbdDisk(disk);
+                return null;
+            } catch (IOException | RuntimeException e) {
+                logger.warn("Unable to release the KRBD mapping for image {} on pool {}", disk.getName(), disk.getPool().getUuid());
+                return disk.getPath();
+            }
+        }
         final KVMStoragePool pool = disk.getPool();
         //Check if rbd image is already mapped
         final String[] splitPoolImage = disk.getPath().split("/");

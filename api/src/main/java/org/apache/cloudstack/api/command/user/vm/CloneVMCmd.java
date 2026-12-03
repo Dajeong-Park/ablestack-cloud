@@ -39,12 +39,17 @@ import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ServerApiException;
 import org.apache.cloudstack.api.command.user.UserCmd;
 import org.apache.cloudstack.api.response.DomainResponse;
+import org.apache.cloudstack.api.response.HostResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
 import org.apache.cloudstack.api.response.ZoneResponse;
 import org.apache.cloudstack.context.CallContext;
 
-import java.util.Optional;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.UUID;
 
 @APICommand(name = "cloneVirtualMachine", responseObject = UserVmResponse.class, description = "clone a virtual machine",
         responseView = ResponseObject.ResponseView.Restricted, requestHasSensitiveInfo = false, responseHasSensitiveInfo = true, entityType = {VirtualMachine.class}, since="4.19.0")
@@ -92,6 +97,15 @@ public class CloneVMCmd extends BaseAsyncCreateCmd implements UserCmd {
     private String batchId;
     @Parameter(name="retryindices",type=CommandType.LIST,collectionType=CommandType.INTEGER,description="Only failed 1-based target indices; requires batchid and a new customjobid")
     private List<Integer> retryIndices;
+
+    @Parameter(name = "targethostid", type = CommandType.UUID, entityType = HostResponse.class,
+            description = "Destination host for the explicit storage placement of a stopped KVM VM")
+    private Long targetHostId;
+
+    @Parameter(name = "cloneto", type = CommandType.MAP,
+            description = "Each source disk must have a target. Use cloneto[i].volume=<uuid>, cloneto[i].pool=<uuid> and optional cloneto[i].diskofferingid=<uuid>. Set cloneto[i].convertformat=true with an explicit offering to request a supported format conversion.")
+    private Map<Integer, Map<String, String>> cloneTo;
+
     private transient List<Integer> cloneIndices;
     private transient int batchItemIndex;
     public String getBatchId() { return batchId == null ? getInjectedJobId() : batchId; }
@@ -100,6 +114,63 @@ public class CloneVMCmd extends BaseAsyncCreateCmd implements UserCmd {
     public void setCloneIndices(List<Integer> value) { cloneIndices=value; }
     public int getBatchItemIndex() { return batchItemIndex; }
     public void setBatchItemIndex(int value) { batchItemIndex=value; }
+
+    public static final class DiskTarget {
+        private final String poolUuid;
+        private final String offeringUuid;
+        private final boolean convertFormat;
+
+        private DiskTarget(String poolUuid, String offeringUuid, boolean convertFormat) {
+            this.poolUuid = poolUuid;
+            this.offeringUuid = offeringUuid;
+            this.convertFormat = convertFormat;
+        }
+
+        public String getPoolUuid() { return poolUuid; }
+        public String getOfferingUuid() { return offeringUuid; }
+        public boolean isConvertFormat() { return convertFormat; }
+    }
+
+    public Long getTargetHostId() {
+        return targetHostId;
+    }
+
+    public Map<String, DiskTarget> getDiskTargets() {
+        if (cloneTo == null || cloneTo.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, DiskTarget> result = new TreeMap<>();
+        for (Map<String, String> entry : cloneTo.values()) {
+            if (entry == null || !List.of("volume", "pool", "diskofferingid", "convertformat").containsAll(entry.keySet())) {
+                throw new InvalidParameterValueException("Each cloneto entry must specify a volume, pool and optional diskofferingid and convertformat");
+            }
+            String volume = clonePlacementUuid(entry.get("volume"), "volume");
+            String pool = clonePlacementUuid(entry.get("pool"), "pool");
+            String offering = entry.containsKey("diskofferingid") ? clonePlacementUuid(entry.get("diskofferingid"), "diskofferingid") : null;
+            String conversion = entry.get("convertformat");
+            boolean convertFormat = "true".equalsIgnoreCase(conversion);
+            if ((entry.containsKey("convertformat") && !convertFormat && !"false".equalsIgnoreCase(conversion)) ||
+                    (convertFormat && offering == null)) {
+                throw new InvalidParameterValueException("A format conversion requires convertformat=true and explicit diskofferingid");
+            }
+            if (result.putIfAbsent(volume, new DiskTarget(pool, offering, convertFormat)) != null) {
+                throw new InvalidParameterValueException("Each source volume can be specified only once in cloneto");
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    private static String clonePlacementUuid(String value, String field) {
+        try {
+            String uuid = UUID.fromString(value).toString();
+            if (uuid.equalsIgnoreCase(value)) {
+                return uuid;
+            }
+        } catch (IllegalArgumentException | NullPointerException ignored) {
+            // Use the same API error for both missing and malformed placement fields.
+        }
+        throw new InvalidParameterValueException("Invalid cloneto " + field + " UUID");
+    }
 
     public String getAccountName() {
         return accountName;

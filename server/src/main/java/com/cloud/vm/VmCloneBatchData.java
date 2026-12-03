@@ -65,5 +65,6 @@ class VmCloneBatchData {
     static class Disk {
         String uuid, type, attempt;
         long sourceId;
+        Long targetPool;
     }
 }

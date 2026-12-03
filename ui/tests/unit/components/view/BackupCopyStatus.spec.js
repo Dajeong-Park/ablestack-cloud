@@ -73,6 +73,24 @@ test('an elapsed copy proof is not described as verified recovery', () => {
   w.unmount()
 })
 
+test('canceled SLP and verified recovery from an additional copy remain independent', () => {
+  const future = new Date(Date.now() + 3600000).toISOString()
+  const w = mount({
+    offsiteconfigured: true,
+    primarystate: 'UNAVAILABLE',
+    offsitestate: 'CANCELED',
+    restoreavailable: true,
+    verifieduntil: future,
+    copy: [{ imageid: 'host_123', number: 3, role: 'ADDITIONAL', owned: true, available: true, state: 'COMPLETED', expiration: future }]
+  })
+  expect(w.vm.recoveryAvailable).toBe(true)
+  expect(w.text()).toContain('CANCELED')
+  expect(w.text()).toContain(ko['label.backup.copy.additional'])
+  expect(w.text()).toContain('Copy 3')
+  expect(w.text()).toContain(ko['message.backup.copy.recovery.verified'])
+  w.unmount()
+})
+
 test('unset SLP dates do not render as January 1970', () => {
   const w = mount({ copy: [{ imageid: 'host_123', number: 1, role: 'PRIMARY', state: 'COMPLETED', plannedexpiration: '1970-01-01T00:00:00.000Z', lastretryat: '1970-01-01T00:00:00.000Z', expiration: '2030-01-01T00:00:00Z' }] })
   expect(w.text()).not.toContain('1970')

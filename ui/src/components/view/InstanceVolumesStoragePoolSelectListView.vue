@@ -20,7 +20,8 @@
     <a-table
       class="top-spaced"
       size="small"
-      style="max-height: 250px; overflow-y: auto"
+      :style="dialogLayout ? undefined : { maxHeight: '250px', overflowY: 'auto' }"
+      :scroll="dialogLayout ? { x: 650 } : undefined"
       :loading="volumesLoading"
       :columns="volumeColumns"
       :dataSource="volumes"
@@ -33,7 +34,7 @@
           </span>
         </template>
         <template v-if="column.key === 'selectedstorage'">
-          <span>{{ record.selectedstoragename || '' }}</span>
+          <span>{{ record.selectedstoragename || $t('label.vm.storage.operation.unassigned') }}</span>
         </template>
         <template v-if="column.key === 'select'">
           <div style="display: flex; justify-content: flex-end;"><a-button @click="openVolumeStoragePoolSelector(record)">{{ record.selectedstorageid ? $t('label.change') : $t('label.select') }}</a-button></div>
@@ -41,40 +42,54 @@
       </template>
     </a-table>
 
-    <a-modal
+    <component
+      :is="dialogLayout ? 'MoldDialog' : 'a-modal'"
+      :class="{ 'vm-action-form-dialog': dialogLayout }"
+      :size="dialogLayout ? 'lg' : undefined"
+      :form-actions="dialogLayout"
+      :focus-guard="dialogLayout"
       :visible="!(!selectedVolumeForStoragePoolSelection.id)"
       :title="$t('label.select.ps')"
       :closable="true"
       :maskClosable="false"
-      :footer="null"
+      :footer="dialogLayout ? undefined : null"
       :cancelText="$t('label.cancel')"
       @cancel="closeVolumeStoragePoolSelector()"
       centered
       width="auto">
       <volume-storage-pool-select-form
         :resource="selectedVolumeForStoragePoolSelection"
+        :dialog-layout="dialogLayout"
         :clusterId="storagePoolsClusterId"
+        :hostId="hostId"
         :autoAssignAllowed="storagePoolsClusterId != null"
         :isOpen="!(!selectedVolumeForStoragePoolSelection.id)"
         @close-action="closeVolumeStoragePoolSelector()"
         @select="handleVolumeStoragePoolSelection" />
-    </a-modal>
+    </component>
   </div>
 </template>
 
 <script>
 import { getAPI } from '@/api'
+import MoldDialog from '@/components/view/MoldDialog'
 import VolumeStoragePoolSelectForm from '@/components/view/VolumeStoragePoolSelectForm'
 
 export default {
   name: 'InstanceVolumesStoragePoolSelectListView',
   components: {
+    MoldDialog,
     VolumeStoragePoolSelectForm
   },
   props: {
+    dialogLayout: Boolean,
     resource: {
       type: Object,
       required: true
+    },
+    hostId: {
+      type: String,
+      default: null
     },
     clusterId: {
       type: String,
@@ -118,28 +133,6 @@ export default {
       selectedVolumeForStoragePoolSelection: {},
       selectedClusterId: null,
       volumesWithClusterStoragePool: []
-    }
-  },
-  beforeCreate () {
-    this.apiParams = {}
-    if (this.$route.meta.name === 'vm') {
-      this.apiConfig = this.$store.getters.apis.migrateVirtualMachineWithVolume || {}
-      this.apiConfig.params.forEach(param => {
-        this.apiParams[param.name] = param
-      })
-      this.apiConfig = this.$store.getters.apis.migrateVirtualMachine || {}
-      this.apiConfig.params.forEach(param => {
-        if (!(param.name in this.apiParams)) {
-          this.apiParams[param.name] = param
-        }
-      })
-    } else {
-      this.apiConfig = this.$store.getters.apis.migrateSystemVm || {}
-      this.apiConfig.params.forEach(param => {
-        if (!(param.name in this.apiParams)) {
-          this.apiParams[param.name] = param
-        }
-      })
     }
   },
   created () {
@@ -229,7 +222,7 @@ export default {
       this.volumesWithClusterStoragePool = []
       for (const volume of this.volumes) {
         if (volume.selectedstorageid && volume.selectedstorageid !== -1) {
-          this.volumeToPoolSelection.push({ volume: volume.id, pool: volume.selectedstorageid })
+          this.volumeToPoolSelection.push({ volume: volume.id, pool: volume.selectedstorageid, poolName: volume.selectedstoragename })
         }
         if (!this.clusterId && volume.selectedstorageclusterid) {
           clusterId = volume.selectedstorageclusterid

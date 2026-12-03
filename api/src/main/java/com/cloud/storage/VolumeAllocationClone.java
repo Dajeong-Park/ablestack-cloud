@@ -70,7 +70,7 @@ public final class VolumeAllocationClone {
             Map<String, String> verified = VolumeAllocationPolicy.evidence(intent, backend, operation,
                     result.get(VolumeAllocationPolicy.METHOD), observed, at, source);
             if (!java.util.List.of("copy", "clone").contains(operation) || !verified.equals(result) ||
-                    !("GFS2".equals(backend) ? "stat-st-blocks-times-512" : "rbd-du-exact-image-used-size").equals(source) ||
+                    !("RBD".equals(backend) ? "rbd-du-exact-image-used-size" : "stat-st-blocks-times-512").equals(source) ||
                     (java.util.List.of("full", "falloc").contains(intent.get(VolumeAllocationPolicy.POLICY)) && observed < size)) {
                 throw new IllegalArgumentException("incomplete clone allocation evidence");
             }

@@ -201,16 +201,22 @@ public class VmCloneBatchManager implements PluggableService {
     }
 
     static String fingerprint(CloneVMCmd cmd) {
-        return DigestUtils.sha256Hex(
-                cmd.getId()
-                        + "/"
-                        + cmd.getName()
-                        + "/"
-                        + count(cmd)
-                        + "/"
-                        + cmd.getStartVm()
-                        + "/"
-                        + type(cmd));
+        StringBuilder inputs = new StringBuilder().append(cmd.getId())
+                .append('/').append(cmd.getName())
+                .append('/').append(count(cmd))
+                .append('/').append(cmd.getStartVm())
+                .append('/').append(type(cmd));
+        Map<String, CloneVMCmd.DiskTarget> targets = cmd.getDiskTargets();
+        if (cmd.getTargetHostId() != null || !targets.isEmpty()) {
+            inputs.append("/placement/").append(cmd.getTargetHostId());
+            targets.forEach((volume, target) -> {
+                inputs.append('/').append(volume).append('/').append(target.getPoolUuid()).append('/').append(target.getOfferingUuid());
+                if (target.isConvertFormat()) {
+                    inputs.append("/convert");
+                }
+            });
+        }
+        return DigestUtils.sha256Hex(inputs.toString());
     }
 
     VmCloneBatchData decode(VmCloneBatchVO row) {
@@ -557,7 +563,7 @@ public class VmCloneBatchManager implements PluggableService {
                 .orElseThrow(() -> new CloudRuntimeException("Source disk checkpoint is missing"));
         if (volume == null || volume.getAccountId() != row.getAccountId() || !cleanupAssociationSafe(row, data, disk, volume) || volume.isDeleteProtection()
                 || data.sourceDisks.stream().anyMatch(s -> s.id == volume.getId() || s.uuid.equals(volume.getUuid()))
-                || !Objects.equals(source.pool, volume.getPoolId()) || volume.getPoolId() == null
+                || !Objects.equals(disk.targetPool == null ? source.pool : disk.targetPool, volume.getPoolId()) || volume.getPoolId() == null
                 || !Objects.equals(String.valueOf(source.id), volumeDetails.listDetailsKeyPairs(volume.getId()).get(com.cloud.storage.VolumeAllocationClone.SOURCE)))
             throw new CloudRuntimeException("Failed disk identity, owner, pool, attachment or protection cannot be confirmed");
         accounts.checkAccess(CallContext.current().getCallingAccount(), null, true, volume);
@@ -565,7 +571,9 @@ public class VmCloneBatchManager implements PluggableService {
             throw new CloudRuntimeException("Disk is not a removed failed allocation; use its normal volume deletion action first");
         if (volumeStores.findByVolume(volume.getId()) != null) throw new CloudRuntimeException("Storage references remain");
         org.apache.cloudstack.storage.datastore.db.StoragePoolVO pool = pools.findById(volume.getPoolId());
-        if (pool == null || pool.isManaged() || !List.of(com.cloud.storage.Storage.StoragePoolType.RBD, com.cloud.storage.Storage.StoragePoolType.SharedMountPoint).contains(pool.getPoolType()))
+        if (pool == null || pool.isManaged() || !(pool.getPoolType() == com.cloud.storage.Storage.StoragePoolType.RBD
+                || pool.getPoolType() == com.cloud.storage.Storage.StoragePoolType.SharedMountPoint
+                || (disk.targetPool != null && pool.getPoolType() == com.cloud.storage.Storage.StoragePoolType.Filesystem && pool.isLocal())))
             throw new CloudRuntimeException("The original qualified storage pool is unavailable");
         verifyAbsent(volume, pool);
         finishVerifiedVolume(row, data, disk, volume, pool);
@@ -651,6 +659,10 @@ public class VmCloneBatchManager implements PluggableService {
     }
 
     public void volume(CloneVMCmd cmd, VolumeVO source, String targetUuid) {
+        volume(cmd, source, targetUuid, null);
+    }
+
+    public void volume(CloneVMCmd cmd, VolumeVO source, String targetUuid, Long targetPool) {
         change(
                 cmd,
                 d -> {
@@ -658,6 +670,7 @@ public class VmCloneBatchManager implements PluggableService {
                     VmCloneBatchData.Disk disk = new VmCloneBatchData.Disk();
                     disk.uuid = targetUuid;
                     disk.sourceId = source.getId();
+                    disk.targetPool = targetPool;
                     disk.type = source.getVolumeType().name();
                     disk.attempt = cmd.getInjectedJobId();
                     i.disks.add(disk);

@@ -75,28 +75,45 @@
       </div>
     </header>
 
-    <div v-show="!collapsed" class="bottom-activity-panel__body">
+    <div v-show="!collapsed" class="bottom-activity-panel__body" :class="{ 'has-operation': selectedOperation }">
       <a-table
         v-if="activeTab === 'events'"
         :columns="eventColumns"
         :dataSource="events"
+        :custom-row="operationRow"
         rowKey="id"
         :bordered="false"
         :pagination="false"
-        :scroll="{ x: 1160, y: tableBodyHeight }"
+        :scroll="{ x: 1320, y: tableBodyHeight }"
         size="small"
-        class="bottom-activity-panel__table" />
+        class="bottom-activity-panel__table">
+        <template #bodyCell="{ column, record }">
+          <a-button v-if="column.key === 'operation' && record.vmStorageOperation" type="link" size="small" :aria-expanded="selectedRowId === record.id" @click.stop="selectOperation(record)">
+            {{ storageOperationLabel(record.vmStorageOperation, $t) }}
+          </a-button>
+        </template>
+      </a-table>
 
       <a-table
         v-else
         :columns="alertColumns"
         :dataSource="alerts"
+        :custom-row="operationRow"
         rowKey="id"
         :bordered="false"
         :pagination="false"
-        :scroll="{ x: 760, y: tableBodyHeight }"
+        :scroll="{ x: 920, y: tableBodyHeight }"
         size="small"
-        class="bottom-activity-panel__table" />
+        class="bottom-activity-panel__table">
+        <template #bodyCell="{ column, record }">
+          <a-button v-if="column.key === 'operation' && record.vmStorageOperation" type="link" size="small" :aria-expanded="selectedRowId === record.id" @click.stop="selectOperation(record)">
+            {{ storageOperationLabel(record.vmStorageOperation, $t) }}
+          </a-button>
+        </template>
+      </a-table>
+      <div v-if="selectedOperation" class="bottom-activity-panel__details">
+        <VmStorageOperationDetails :operation="selectedOperation" @updated="fetchActiveTab" />
+      </div>
     </div>
 
     <footer v-show="!collapsed" class="bottom-activity-panel__footer">
@@ -109,6 +126,9 @@
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import { DownOutlined, UpOutlined } from '@ant-design/icons-vue'
 import { getAPI } from '@/api'
+import VmStorageOperationDetails from '@/components/view/VmStorageOperationDetails'
+import { eventViewScope } from '@/utils/eventTimeline'
+import { listVmStorageOperations, storageOperationLabel, VM_STORAGE_OPERATIONS_API, wireEventOperations } from '@/utils/vmStorageOperations'
 
 const DEFAULT_HEIGHT = 220
 const MIN_HEIGHT = 140
@@ -121,7 +141,8 @@ export default {
   name: 'EventSidebar',
   components: {
     DownOutlined,
-    UpOutlined
+    UpOutlined,
+    VmStorageOperationDetails
   },
   props: {
     isVisible: {
@@ -135,6 +156,7 @@ export default {
       alerts: [],
       collapsed: false,
       events: [],
+      selectedRowId: '',
       eventListBarMinutes: 5 * 60 * 1000,
       expandedHeight: DEFAULT_HEIGHT,
       refreshInterval: null,
@@ -145,6 +167,7 @@ export default {
         { title: this.$t('label.level'), dataIndex: 'level', key: 'level', width: 80, ellipsis: true },
         { title: this.$t('label.type'), dataIndex: 'type', key: 'type', width: 150, ellipsis: true },
         { title: this.$t('label.state'), dataIndex: 'state', key: 'state', width: 100, ellipsis: true },
+        { title: this.$t('label.vm.operation.progress'), key: 'operation', width: 160 },
         { title: this.$t('label.description'), dataIndex: 'description', key: 'description', width: 360, ellipsis: true },
         { title: this.$t('label.resource'), dataIndex: 'resourcename', key: 'resourcename', width: 160, ellipsis: true },
         { title: this.$t('label.username'), dataIndex: 'username', key: 'username', width: 120, ellipsis: true },
@@ -161,6 +184,7 @@ export default {
       ],
       alertColumns: [
         { title: this.$t('label.name'), dataIndex: 'name', key: 'name', width: 180, ellipsis: true },
+        { title: this.$t('label.vm.operation.progress'), key: 'operation', width: 160 },
         { title: this.$t('label.description'), dataIndex: 'description', key: 'description', width: 420, ellipsis: true },
         { title: this.$t('label.type'), dataIndex: 'type', key: 'type', width: 120, ellipsis: true },
         {
@@ -191,13 +215,25 @@ export default {
       return Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, Math.floor(window.innerHeight * 0.5)))
     },
     tableBodyHeight () {
-      return Math.max(54, this.expandedHeight - 94)
+      return this.selectedOperation ? Math.max(54, Math.floor((this.expandedHeight - 94) / 3)) : Math.max(54, this.expandedHeight - 94)
     },
     activeRows () {
       return this.activeTab === 'events' ? this.events : this.alerts
+    },
+    selectedOperation () {
+      return this.activeRows.find(row => row.id === this.selectedRowId)?.vmStorageOperation
+    },
+    eventScope () {
+      return eventViewScope(this.$store.getters)
     }
   },
   watch: {
+    eventScope () {
+      this.selectedRowId = ''
+      this.events = []
+      this.alerts = []
+      if (this.isVisible && !this.collapsed) this.fetchActiveTab()
+    },
     isVisible (visible) {
       if (visible) {
         this.openSidebar()
@@ -223,6 +259,14 @@ export default {
     this.stopResize()
   },
   methods: {
+    storageOperationLabel,
+    operationRow (row) {
+      return row.vmStorageOperation ? { onClick: () => this.selectOperation(row), class: 'bottom-activity-panel__operation-row' } : {}
+    },
+    selectOperation (row) {
+      this.selectedRowId = this.selectedRowId === row.id ? '' : row.id
+      if (this.selectedRowId) this.expandedHeight = Math.max(this.expandedHeight, this.clampHeight(340))
+    },
     async openSidebar () {
       this.collapsed = false
       await this.loadRecentMinutes()
@@ -246,6 +290,7 @@ export default {
       }
     },
     selectTab (tab) {
+      if (this.activeTab !== tab) this.selectedRowId = ''
       this.activeTab = tab
       if (this.collapsed) {
         this.collapsed = false
@@ -275,11 +320,14 @@ export default {
     async fetchEvents () {
       if (!this.canListEvents) return
       const request = this.listRequestToken('fetchEvents')
+      const projectId = this.eventScope
       try {
-        const response = await getAPI('listEvents', { page: 1, pagesize: 20, listall: true })
-        if (!this.isListRequestCurrent('fetchEvents', request)) return
-        const events = response?.listeventsresponse?.event || []
-        this.events = this.filterRecentEvents(events, this.eventListBarMinutes)
+        const project = projectId === '0' ? { ignoreproject: true } : { projectid: projectId }
+        const response = await getAPI('listEvents', { page: 1, pagesize: 20, listall: true, ...project })
+        const recent = this.filterRecentEvents(response?.listeventsresponse?.event || [], this.eventListBarMinutes)
+        const operations = await this.readOperations({ eventIds: recent.map(row => row.id), active: true, projectId })
+        if (projectId !== this.eventScope || !this.isListRequestCurrent('fetchEvents', request)) return
+        this.events = wireEventOperations(recent, operations, true)
       } catch (error) {
         if (!this.isListRequestCurrent('fetchEvents', request)) return
         request.failed = true
@@ -290,16 +338,26 @@ export default {
     async fetchAlerts () {
       if (!this.canListAlerts) return
       const request = this.listRequestToken('fetchAlerts')
+      const projectId = this.eventScope
       try {
         const response = await getAPI('listAlerts', { page: 1, pagesize: 20, listall: true })
+        const rows = response?.listalertsresponse?.alert || []
+        const operations = await this.readOperations({ alertIds: rows.map(row => row.id), projectId })
         if (!this.isListRequestCurrent('fetchAlerts', request)) return
-        this.alerts = response?.listalertsresponse?.alert || []
+        if (projectId !== this.eventScope) return
+        const byAlert = new Map(operations.map(operation => [operation.alertid, operation]))
+        this.alerts = rows.map(row => byAlert.has(row.id) ? { ...row, vmStorageOperation: byAlert.get(row.id) } : row)
       } catch (error) {
         if (!this.isListRequestCurrent('fetchAlerts', request)) return
         request.failed = true
         this.listRefreshFailed = true
         console.error('Error getting alert list:', error)
       }
+    },
+    readOperations (parameters) {
+      return VM_STORAGE_OPERATIONS_API in this.$store.getters.apis
+        ? listVmStorageOperations(parameters).catch(() => [])
+        : Promise.resolve([])
     },
     filterRecentEvents (events, timeRange = 5 * 60 * 1000) {
       const timeThreshold = Date.now() - timeRange
@@ -462,12 +520,31 @@ export default {
     height: calc(100% - 58px);
     min-height: 0;
     overflow: hidden;
+
+    &.has-operation {
+      display: flex;
+      flex-direction: column;
+
+      .bottom-activity-panel__table {
+        height: auto;
+        flex: 0 0 auto;
+      }
+    }
+  }
+
+  &__details {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding-inline: 8px;
   }
 
   &__table {
     height: 100%;
 
     .ant-table { font-size: 12px; }
+
+    :deep(.bottom-activity-panel__operation-row) { cursor: pointer; }
 
     .ant-table-thead > tr > th,
     .ant-table-tbody > tr > td {

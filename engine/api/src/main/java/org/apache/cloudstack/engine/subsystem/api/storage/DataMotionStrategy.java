@@ -51,5 +51,9 @@ public interface DataMotionStrategy {
 
     void copyAsync(Map<VolumeInfo, DataStore> volumeMap, VirtualMachineTO vmTo, Host srcHost, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback);
 
+    default boolean finalizeRecoveredLiveStorageMigration(Map<VolumeInfo, VolumeInfo> volumes, Host sourceHost, Host destinationHost, boolean switched) {
+        return false;
+    }
+
     void cloneAsync(DataObject srcData, DataObject destData, Host destHost, AsyncCompletionCallback<CopyCommandResult> callback);
 }

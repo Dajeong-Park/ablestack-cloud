@@ -241,6 +241,7 @@ public class AblestackNetBackupClient {
                     && response.getJSONObject("links").has("next") && !response.getJSONObject("links").isNull("next")) {
                 throw new CloudRuntimeException("NetBackup SLP image query is ambiguous or incomplete");
             }
+            boolean inactive = false;
             if (images.length() == 1) {
                 JSONObject record = images.getJSONObject(0);
                 JSONObject attributes = record.getJSONObject("attributes");
@@ -251,6 +252,7 @@ public class AblestackNetBackupClient {
                         || !image.slpName.equals(attributes.getString("slpName")) || image.slpVersion != attributes.getInt("slpVersion")) {
                     throw new CloudRuntimeException("NetBackup SLP image ownership differs from its catalog image");
                 }
+                inactive = attributes.optBoolean("isStorageLifecycleInactive", false);
                 JSONArray copies = attributes.getJSONArray("copies");
                 result.offsiteConfigured = false;
                 for (Object item : copies) {
@@ -261,17 +263,17 @@ public class AblestackNetBackupClient {
                     }
                     ThirdPartyBackupCopies.Copy copy = observedCopy(artifact, metadata, image, number);
                     String type = nativeCopy.getString("copyType");
-                    copy.role = "BACKUP".equals(type) ? "PRIMARY" : "OFFSITE";
-                    if (!"BACKUP".equals(type)) { result.offsiteConfigured = true; }
-                    copy.expected = true;
-                    copy.storage = nativeCopy.optString("residence", null);
                     copy.nativeState = nativeCopy.getString("copyState");
-                    copy.plannedExpiration = nativeCopy.optString("expireLCTime", null);
+                    boolean managed = !"NOT_MANAGED".equals(copy.nativeState);
+                    copy.role = managed ? "BACKUP".equals(type) ? "PRIMARY" : "OFFSITE" : "ADDITIONAL";
+                    copy.expected = managed;
+                    copy.storage = nativeCopy.optString("residence", null);
+                    copy.plannedExpiration = copyTimestamp(nativeCopy, "expireLCTime");
                     copy.jobId = nativeCopy.optLong("jobId", 0) > 0 ? String.valueOf(nativeCopy.getLong("jobId")) : null;
                     copy.retryCount = nativeCopy.optInt("retryCount", 0);
-                    copy.lastRetryAt = nativeCopy.optString("lastRetryTime", null);
+                    copy.lastRetryAt = copyTimestamp(nativeCopy, "lastRetryTime");
                     if (Set.of("BACKUP", "DUPLICATE", "DUPLICATION").contains(type)) {
-                        normalizeCopyState(copy, image.slpComplete, attributes.optBoolean("isStorageLifecycleInactive", false));
+                        normalizeCopyState(copy, image.slpComplete, inactive);
                     } else {
                         copy.available = false;
                         copy.state = "UNKNOWN";
@@ -279,12 +281,10 @@ public class AblestackNetBackupClient {
                     }
                     result.copies.put(number, copy);
                 }
-                if (result.copies.isEmpty() || result.copies.values().stream().noneMatch(copy -> "PRIMARY".equals(copy.role))) {
-                    throw new CloudRuntimeException("NetBackup SLP expected copy inventory is incomplete");
-                }
-            } else {
-                readSlpDefinition(artifact, metadata, result);
             }
+            // 10.5 may omit duplication records until processing starts. The original
+            // SLP version defines expected copies; native records supply their observed outcomes.
+            readSlpDefinition(artifact, metadata, result, inactive);
         } catch (RuntimeException e) {
             result.offsiteConfigured = null;
             result.error = e.getMessage();
@@ -300,6 +300,11 @@ public class AblestackNetBackupClient {
         return result;
     }
 
+    private String copyTimestamp(JSONObject copy, String field) {
+        String value = copy.optString(field, null);
+        return StringUtils.isNotBlank(value) && Instant.parse(value).isAfter(Instant.EPOCH) ? value : null;
+    }
+
     private ThirdPartyBackupCopies.Copy observedCopy(ThirdPartyBackupManifest.Artifact artifact,
             boolean metadata, ImageRetention image, int number) {
         ThirdPartyBackupCopies.Copy copy = new ThirdPartyBackupCopies.Copy();
@@ -308,16 +313,42 @@ public class AblestackNetBackupClient {
         copy.metadata = metadata;
         copy.number = number;
         copy.scope = image.copyScopes.get(number);
-        copy.storage = copy.scope;
+        copy.storage = copyStorage(copy.scope);
         copy.expiration = image.catalogCopies.containsKey(number) ? image.catalogCopies.get(number).toString() : null;
         copy.copyDate = image.copyDates.containsKey(number) ? image.copyDates.get(number).toString() : null;
         copy.available = image.copies.containsKey(number);
         return copy;
     }
 
+    private String copyStorage(String scope) {
+        if (scope == null) { return null; }
+        try {
+            JSONArray storage = new JSONArray(new JSONArray(scope).getString(1));
+            return String.format("%s / %s (%s)", storage.getString(1), storage.getString(2), storage.getString(0));
+        } catch (org.json.JSONException e) {
+            return null;
+        }
+    }
+
     private void normalizeCopyState(ThirdPartyBackupCopies.Copy copy, boolean slpComplete, boolean inactive) {
-        if (copy.available && (slpComplete || "PRIMARY".equals(copy.role) || Set.of("COPYCOMPLETE", "JOBCOMPLETE").contains(copy.nativeState))) {
+        if (copy.available && (slpComplete || "PRIMARY".equals(copy.role) || "COPYCOMPLETE".equals(copy.nativeState)
+                || "ADDITIONAL".equals(copy.role) && "NOT_MANAGED".equals(copy.nativeState))) {
             copy.state = "COMPLETED";
+        } else if (copy.available && "JOBCOMPLETE".equals(copy.nativeState)) {
+            // A duplication Job may have ended with an error while SLP bookkeeping
+            // still says JOBCOMPLETE. Verify its result before using the catalog copy.
+            copy.available = false;
+            copy.state = "VERIFYING";
+            if (copy.jobId != null && copyJobSucceeded(copy)) {
+                copy.available = true;
+                copy.state = "COMPLETED";
+            } else if (copy.jobId == null) {
+                copy.state = "UNKNOWN";
+                copy.error = "NetBackup duplication Job completion is unconfirmed";
+            }
+        } else if ("PRIMARY".equals(copy.role) && slpComplete && copy.expiration == null) {
+            copy.state = "UNAVAILABLE";
+            copy.error = "The primary catalog copy is no longer present";
         } else if ("CANCELLED".equals(copy.nativeState)) {
             copy.available = false;
             copy.state = "CANCELED";
@@ -331,28 +362,34 @@ public class AblestackNetBackupClient {
             copy.available = false;
             copy.state = Set.of("CANT_PROCESS", "IMPORT_FAILED").contains(copy.nativeState) ? "FAILED"
                     : slpComplete ? "FAILED" : copy.nativeState.contains("IN_PROCESS") ? "RUNNING" : "PENDING";
-            if (copy.jobId != null && !slpComplete) {
-                try {
-                    JSONObject job = copyInventoryGet(NETBACKUP_JOBS_PATH + copy.jobId, true);
-                    if (job != null) {
-                        JSONObject attributes = job.getJSONObject("data").getJSONObject("attributes");
-                        if (!copy.jobId.equals(String.valueOf(attributes.getLong("jobId")))) {
-                            throw new CloudRuntimeException("NetBackup SLP Job identity is unconfirmed");
-                        }
-                        copy.jobState = attributes.getString("state");
-                        copy.jobStatus = attributes.has("status") ? attributes.getInt("status") : null;
-                        if ("DONE".equals(copy.jobState) && copy.jobStatus != null && copy.jobStatus != 0) {
-                            copy.state = "RETRYING";
-                            copy.error = "NetBackup Duplication Job " + copy.jobId + " failed with status " + copy.jobStatus;
-                        }
-                    }
-                } catch (RuntimeException e) { copy.error = e.getMessage(); copy.state = "UNKNOWN"; }
-            }
+            if (copy.jobId != null && !slpComplete) { copyJobSucceeded(copy); }
             if (slpComplete && "FAILED".equals(copy.state)) { copy.error = "SLP processing ended without the expected usable catalog copy"; }
         }
     }
 
-    private void readSlpDefinition(ThirdPartyBackupManifest.Artifact artifact, boolean metadata, CopyInspection result) {
+    private boolean copyJobSucceeded(ThirdPartyBackupCopies.Copy copy) {
+        try {
+            JSONObject job = copyInventoryGet(NETBACKUP_JOBS_PATH + copy.jobId, true);
+            if (job == null) { throw new CloudRuntimeException("NetBackup SLP Job outcome is unconfirmed"); }
+            JSONObject attributes = job.getJSONObject("data").getJSONObject("attributes");
+            if (!copy.jobId.equals(String.valueOf(attributes.getLong("jobId")))) {
+                throw new CloudRuntimeException("NetBackup SLP Job identity is unconfirmed");
+            }
+            copy.jobState = attributes.getString("state");
+            copy.jobStatus = attributes.has("status") ? attributes.getInt("status") : null;
+            if ("DONE".equals(copy.jobState) && copy.jobStatus != null && copy.jobStatus != 0) {
+                copy.state = "RETRYING";
+                copy.error = "NetBackup Duplication Job " + copy.jobId + " failed with status " + copy.jobStatus;
+            }
+            return "DONE".equals(copy.jobState) && Integer.valueOf(0).equals(copy.jobStatus);
+        } catch (RuntimeException e) {
+            copy.error = e.getMessage();
+            copy.state = "UNKNOWN";
+            return false;
+        }
+    }
+
+    private void readSlpDefinition(ThirdPartyBackupManifest.Artifact artifact, boolean metadata, CopyInspection result, boolean inactive) {
         ImageRetention image = result.image;
         if (image.slpVersion < 0) { throw new CloudRuntimeException("Original NetBackup SLP version is unconfirmed"); }
         JSONObject response = copyInventoryGet("/config/slps/" + uriSegment(image.slpName) + "/versions/" + image.slpVersion, false);
@@ -362,7 +399,8 @@ public class AblestackNetBackupClient {
                 || image.slpVersion != attributes.getInt("versionNumber")) {
             throw new CloudRuntimeException("Original NetBackup SLP definition identity is unconfirmed");
         }
-        result.offsiteConfigured = false;
+        boolean offsiteConfigured = false;
+        Set<Integer> operations = new LinkedHashSet<>();
         for (Object item : attributes.getJSONArray("operationList")) {
             JSONObject operation = (JSONObject) item;
             String type = operation.getString("operationType");
@@ -370,17 +408,46 @@ public class AblestackNetBackupClient {
                 throw new CloudRuntimeException("NetBackup SLP copy observation does not support operation " + type);
             }
             int number = operation.getInt("operationIndex");
-            if (number <= 0 || result.copies.containsKey(number)) { throw new CloudRuntimeException("NetBackup SLP operation index is invalid"); }
-            ThirdPartyBackupCopies.Copy copy = observedCopy(artifact, metadata, image, number);
-            copy.role = "BACKUP".equals(type) ? "PRIMARY" : "OFFSITE";
+            if (number <= 0 || !operations.add(number)) { throw new CloudRuntimeException("NetBackup SLP operation index is invalid"); }
+            String role = "BACKUP".equals(type) ? "PRIMARY" : "OFFSITE";
+            if (!"BACKUP".equals(type)) { offsiteConfigured = true; }
+            String storage = operation.getJSONObject("storage").getString("name");
+            JSONArray flags = operation.optJSONArray("flagValues");
+            boolean paused = inactive || !attributes.optBoolean("active", true) || flags != null && flags.toList().contains("inactive");
+            ThirdPartyBackupCopies.Copy copy = result.copies.get(number);
+            if (copy != null && "NOT_MANAGED".equals(copy.nativeState)) {
+                // A manual copy may reuse a number without being an outcome of this SLP operation.
+                if (StringUtils.isBlank(copy.storage)) { copy.storage = copyStorage(copy.scope); }
+                continue;
+            }
+            if (copy == null) {
+                copy = observedCopy(artifact, metadata, image, number);
+                copy.role = role;
+                copy.storage = storage;
+                copy.nativeState = copy.available && image.slpComplete ? "COPYCOMPLETE" : "NOT_STARTED";
+                normalizeCopyState(copy, image.slpComplete, paused);
+                // Preserve native states only when they were actually returned by NetBackup.
+                copy.nativeState = null;
+                result.copies.put(number, copy);
+            } else if (!role.equals(copy.role)) {
+                throw new CloudRuntimeException("NetBackup SLP copy type differs from its original operation");
+            } else if (paused && Set.of("PENDING", "RUNNING", "RETRYING", "VERIFYING").contains(copy.state)) {
+                copy.state = "PAUSED";
+            }
             copy.expected = true;
-            if (!"BACKUP".equals(type)) { result.offsiteConfigured = true; }
-            copy.storage = operation.getJSONObject("storage").getString("name");
-            copy.nativeState = copy.available && image.slpComplete ? "COPYCOMPLETE" : "NOT_STARTED";
-            normalizeCopyState(copy, image.slpComplete, !attributes.optBoolean("active", true));
-            result.copies.put(number, copy);
+            if (StringUtils.isBlank(copy.storage)) { copy.storage = storage; }
         }
-        if (result.copies.isEmpty()) { throw new CloudRuntimeException("NetBackup SLP has no operation inventory"); }
+        for (ThirdPartyBackupCopies.Copy copy : result.copies.values()) {
+            if (!operations.contains(copy.number)) {
+                copy.role = "ADDITIONAL";
+                copy.expected = false;
+            }
+            if (StringUtils.isBlank(copy.storage)) { copy.storage = copyStorage(copy.scope); }
+        }
+        if (operations.isEmpty() || result.copies.values().stream().noneMatch(copy -> "PRIMARY".equals(copy.role))) {
+            throw new CloudRuntimeException("NetBackup SLP expected copy inventory is incomplete");
+        }
+        result.offsiteConfigured = offsiteConfigured;
     }
 
     private JSONObject copyInventoryGet(String path, boolean missingAllowed) {

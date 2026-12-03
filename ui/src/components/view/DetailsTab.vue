@@ -16,6 +16,7 @@
 // under the License.
 
 <template>
+  <VmStorageOperationDetails v-if="$route.meta.name === 'event' && dataResource.id" :event-id="dataResource.id" />
   <a-alert type="error" v-if="['vm', 'systemvm', 'router', 'ilbvm'].includes($route.meta.name) && 'hostcontrolstate' in resource && resource.hostcontrolstate !== 'Enabled'">
     <template #message>
       <div class="title">
@@ -236,6 +237,7 @@
           <network-ip-vm-link v-else-if="$route.meta.name === 'publicip' && item === 'virtualmachinename'" :record="dataResource" />
           <InternalLbRules v-else-if="$route.meta.name === 'ilb' && item === 'loadbalancerrule'" :record="dataResource" :loading="loading" />
           <div v-else-if="allocationDetails[item]">{{ allocationDetails[item].value }}</div>
+          <div v-else-if="$route.meta.name === 'diskoffering' && item === 'storagetype'">{{ $t(diskOfferingStorageLabel(dataResource.storagetype)) }}</div>
           <div v-else-if="item === 'vlan' && guestPvlan">
             {{ guestPvlan.primary }}
             <div>{{ $t('label.isolatedpvlantype') }} · {{ $t('label.l2.pvlan.' + guestPvlan.type) }}</div>
@@ -584,6 +586,7 @@ import Ipv4SubnetResourceLink from '@/components/widgets/Ipv4SubnetResourceLink'
 import AclScopeValue from '@/components/view/AclScopeValue'
 import { aclDisplayLabel } from '@/utils/vpcAclAccess'
 import { eventTypeLabel } from '@/utils/eventTimeline'
+import VmStorageOperationDetails from '@/components/view/VmStorageOperationDetails'
 import S2sGatewayValue from '@/components/view/S2sGatewayValue'
 import { kmsRoute, hsmOwnerScope, kmsProtocolOptions } from '@/utils/kmsSearch'
 import { networkTypeLabel } from '@/utils/networkLifecycle'
@@ -615,7 +618,7 @@ import { getAPI } from '@/api'
 import CodeHighlight from 'vue-code-highlight/src/CodeHighlight.vue'
 import 'vue-code-highlight/themes/prism-okaidia.css'
 
-import { allocationDetailFields } from '@/utils/volumeAllocation'
+import { allocationDetailFields, diskOfferingStorageLabel } from '@/utils/volumeAllocation'
 import PvlanSupportNotice from '@/components/network/PvlanSupportNotice'
 import VpnPsk from '@/components/network/VpnPsk'
 import InternalLbRules from '@/components/network/InternalLbRules'
@@ -624,6 +627,7 @@ import VnfAccessNotice from '@/components/compute/VnfAccessNotice'
 export default {
   name: 'DetailsTab',
   components: {
+    VmStorageOperationDetails,
     RuntimeCatalogValue,
     Ipv4SubnetResourceLink,
     VpnUserValue,
@@ -713,6 +717,7 @@ export default {
       if (!['volume', 'diskoffering', 'computeoffering', 'systemoffering'].includes(name)) return {}
       return allocationDetailFields(this.resource, this.$t, value => this.$bytesToHumanReadableSize(value), {
         volume: name === 'volume',
+        definitionOnly: name === 'diskoffering',
         inheritance: ['computeoffering', 'systemoffering'].includes(name)
       })
     },
@@ -789,6 +794,7 @@ export default {
     }
   },
   methods: {
+    diskOfferingStorageLabel,
     gpuInventoryMode,
     profileVram,
     systemOfferingValue,

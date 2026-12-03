@@ -78,7 +78,8 @@ public class MigrateVirtualMachineWithVolumeCmd extends BaseAsyncCmd {
                "want to migrate, volume=<uuid> indicates the UUID of the volume that you want to migrate, and pool=<uuid> indicates the UUID of the pool where you want to " +
                "migrate the volume. Example: migrateto[0].volume=<71f43cd6-69b0-4d3b-9fbc-67f50963d60b>&migrateto[0].pool=<a382f181-3d2b-4413-b92d-b8931befa7e1>&" +
                "migrateto[1].volume=<88de0173-55c0-4c1c-a269-83d0279eeedf>&migrateto[1].pool=<95d6e97c-6766-4d67-9a30-c449c15011d1>&migrateto[2].volume=" +
-               "<1b331390-59f2-4796-9993-bf11c6e76225>&migrateto[2].pool=<41fdb564-9d3b-447d-88ed-7628f7640cbc>")
+               "<1b331390-59f2-4796-9993-bf11c6e76225>&migrateto[2].pool=<41fdb564-9d3b-447d-88ed-7628f7640cbc>. For an explicit format conversion, specify " +
+               "migrateto[i].convertformat=true and migrateto[i].diskofferingid=<uuid>.")
     private Map migrateVolumeTo;
 
     @Parameter(name = ApiConstants.AUTO_SELECT,
@@ -112,6 +113,33 @@ public class MigrateVirtualMachineWithVolumeCmd extends BaseAsyncCmd {
             }
         }
         return volumeToPoolMap;
+    }
+
+    public Map<String, String> getConversionOfferings() {
+        return parseConversionOfferings(migrateVolumeTo);
+    }
+
+    static Map<String, String> parseConversionOfferings(Map<?, ?> mappings) {
+        Map<String, String> result = new HashMap<>();
+        if (mappings == null) {
+            return result;
+        }
+        for (Object row : mappings.values()) {
+            if (!(row instanceof Map)) {
+                throw new InvalidParameterValueException("Invalid disk placement row");
+            }
+            Map<?, ?> mapping = (Map<?, ?>)row;
+            if (!mapping.containsKey("convertformat") && !mapping.containsKey("diskofferingid")) {
+                continue;
+            }
+            Object offering = mapping.get("diskofferingid");
+            Object volume = mapping.get("volume");
+            if (!"true".equalsIgnoreCase(String.valueOf(mapping.get("convertformat"))) || !(offering instanceof String) ||
+                    !(volume instanceof String) || result.putIfAbsent((String)volume, (String)offering) != null) {
+                throw new InvalidParameterValueException("Format conversion requires a unique volume and explicit diskofferingid");
+            }
+        }
+        return result;
     }
 
     /////////////////////////////////////////////////////
@@ -179,11 +207,15 @@ public class MigrateVirtualMachineWithVolumeCmd extends BaseAsyncCmd {
 
         try {
             VirtualMachine migratedVm = null;
+            Map<String, String> conversionOfferings = getConversionOfferings();
             if (getHostId() != null || Boolean.TRUE.equals(autoSelect)) {
                 Host destinationHost = getDestinationHost();
-                migratedVm = _userVmService.migrateVirtualMachineWithVolume(getVirtualMachineId(), destinationHost, getVolumeToPool());
+                migratedVm = conversionOfferings.isEmpty()
+                        ? _userVmService.migrateVirtualMachineWithVolume(getVirtualMachineId(), destinationHost, getVolumeToPool())
+                        : _userVmService.migrateVirtualMachineConvertingStorage(getVirtualMachineId(), destinationHost, getVolumeToPool(), conversionOfferings);
             } else if (MapUtils.isNotEmpty(migrateVolumeTo)) {
-                migratedVm = _userVmService.vmStorageMigration(getVirtualMachineId(), getVolumeToPool());
+                migratedVm = conversionOfferings.isEmpty() ? _userVmService.vmStorageMigration(getVirtualMachineId(), getVolumeToPool()) :
+                        _userVmService.convertVmStorage(getVirtualMachineId(), getVolumeToPool(), conversionOfferings);
             }
             if (migratedVm != null) {
                 setResponseBasedOnVmType(virtualMachine, migratedVm);

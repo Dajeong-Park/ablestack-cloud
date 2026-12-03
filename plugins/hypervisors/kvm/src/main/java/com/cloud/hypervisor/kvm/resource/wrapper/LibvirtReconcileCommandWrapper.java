@@ -26,6 +26,7 @@ import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.agent.api.to.NfsTO;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
+import com.cloud.hypervisor.kvm.resource.LibvirtDomainXMLParser;
 import com.cloud.hypervisor.kvm.resource.LibvirtVMDef;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
@@ -46,6 +47,7 @@ import org.apache.cloudstack.storage.volume.VolumeOnStorageTO;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo.DomainState;
+import org.libvirt.Error.ErrorNumber;
 import org.libvirt.LibvirtException;
 
 import java.util.ArrayList;
@@ -55,6 +57,8 @@ import java.util.Map;
 
 @ResourceWrapper(handles =  ReconcileCommand.class)
 public final class LibvirtReconcileCommandWrapper extends CommandWrapper<ReconcileCommand, Answer, LibvirtComputingResource> {
+
+    private static final int VIR_DOMAIN_JOB_NONE = 0;
 
     @Override
     public Answer execute(final ReconcileCommand command, final LibvirtComputingResource libvirtComputingResource) {
@@ -70,6 +74,20 @@ public final class LibvirtReconcileCommandWrapper extends CommandWrapper<Reconci
     }
 
     private ReconcileAnswer handle(final ReconcileMigrateCommand reconcileCommand, final LibvirtComputingResource libvirtComputingResource) {
+        if (reconcileCommand.getVmUuid() != null) {
+            if (reconcileCommand.isReleaseTransferRecord()) {
+                try {
+                    LiveStorageTransferRecord.release(reconcileCommand.getVmUuid(), reconcileCommand.getTransferId());
+                } catch (java.io.IOException | IllegalArgumentException e) {
+                    logger.debug("Unable to release the live storage migration record for {}", reconcileCommand.getVmName(), e);
+                }
+                return new ReconcileMigrateAnswer(reconcileCommand.getVmName(), VirtualMachine.State.Unknown);
+            }
+            ReconcileMigrateAnswer runtime = inspectMigrationRuntime(reconcileCommand, libvirtComputingResource);
+            boolean sourceIdle = runtime.getVmState() == VirtualMachine.State.Running && !runtime.getRuntimeDisks().isEmpty();
+            runtime.setMigrationFailedOnSource(LiveStorageTransferRecord.failed(reconcileCommand.getVmUuid(), reconcileCommand.getTransferId(), sourceIdle));
+            return runtime;
+        }
         String vmName = reconcileCommand.getVmName();
         final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
 
@@ -90,6 +108,72 @@ public final class LibvirtReconcileCommandWrapper extends CommandWrapper<Reconci
             logger.debug(String.format("Failed to get state of VM %s, assume it is Stopped", vmName));
             VirtualMachine.State state = VirtualMachine.State.Stopped;
             answer = new ReconcileMigrateAnswer(vmName, state);
+        }
+        return answer;
+    }
+
+    private ReconcileMigrateAnswer inspectMigrationRuntime(ReconcileMigrateCommand command, LibvirtComputingResource resource) {
+        String name = command.getVmName();
+        ReconcileMigrateAnswer answer = new ReconcileMigrateAnswer(name, VirtualMachine.State.Unknown);
+        Domain domain = null;
+        try {
+            Connect connection = resource.getLibvirtUtilitiesHelper().getConnectionByVmName(name);
+            try {
+                domain = connection.domainLookupByName(name);
+            } catch (LibvirtException absent) {
+                if (absent.getError() != null && absent.getError().getCode() == ErrorNumber.VIR_ERR_NO_DOMAIN) {
+                    answer.setVmState(VirtualMachine.State.Stopped);
+                    answer.setRuntimeDisks(List.of());
+                    return answer;
+                }
+                throw absent;
+            }
+            if (!command.getVmUuid().equalsIgnoreCase(domain.getUUIDString())) {
+                return answer;
+            }
+            if (domain.isActive() == 0 && domain.getInfo().state == DomainState.VIR_DOMAIN_SHUTOFF) {
+                answer.setVmState(VirtualMachine.State.Stopped);
+                answer.setRuntimeDisks(List.of());
+                return answer;
+            }
+            if (domain.getInfo().state != DomainState.VIR_DOMAIN_RUNNING || domain.getJobInfo().getType() != VIR_DOMAIN_JOB_NONE) {
+                return answer;
+            }
+            LibvirtDomainXMLParser parser = new LibvirtDomainXMLParser();
+            if (!parser.parseDomainXML(domain.getXMLDesc(0))) {
+                return answer;
+            }
+            List<ReconcileMigrateAnswer.RuntimeDisk> disks = new ArrayList<>();
+            for (LibvirtVMDef.DiskDef disk : parser.getDisks()) {
+                if (disk.getDeviceType() != LibvirtVMDef.DiskDef.DeviceType.DISK) {
+                    continue;
+                }
+                String device = disk.getDiskLabel();
+                String path = disk.getDiskPath();
+                if (device == null || path == null || disk.getDiskFormatType() == null) {
+                    return answer;
+                }
+                long capacity = domain.blockInfo(device).getCapacity();
+                if (capacity <= 0) {
+                    return answer;
+                }
+                disks.add(new ReconcileMigrateAnswer.RuntimeDisk(device, path, disk.getDiskFormatType().toString(), capacity));
+            }
+            if (!disks.isEmpty() && domain.getInfo().state == DomainState.VIR_DOMAIN_RUNNING
+                    && domain.getJobInfo().getType() == VIR_DOMAIN_JOB_NONE) {
+                answer.setVmState(VirtualMachine.State.Running);
+                answer.setRuntimeDisks(disks);
+            }
+        } catch (LibvirtException | RuntimeException e) {
+            logger.debug("Unable to verify migration runtime for {}", name, e);
+        } finally {
+            if (domain != null) {
+                try {
+                    domain.free();
+                } catch (LibvirtException e) {
+                    logger.debug("Unable to free domain {}", name, e);
+                }
+            }
         }
         return answer;
     }

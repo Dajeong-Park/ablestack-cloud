@@ -1007,6 +1007,17 @@ public class NetBackupChainRetentionTest {
         assertTrue(copies.nextCheckAt > 0);
     }
 
+    @Test public void verifyingTheDuplicationJobDoesNotHideItsStateOrInvalidateThePrimary() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 2);
+        mockCopyInspections(true, "VERIFYING", false);
+        ThirdPartyBackupCopies.State copies = copies(full);
+        assertEquals("VERIFIED", copies.primaryState);
+        assertEquals("VERIFYING", copies.offsiteState);
+        assertTrue(copies.restoreAvailable);
+        assertTrue(copies.nextCheckAt > 0);
+    }
+
     @Test public void canceledOrFailedOffsiteDoesNotDeleteOrInvalidateThePrimary() {
         BackupVO full = point(1, null, early);
         removeCopy(full, 2);
@@ -1017,6 +1028,51 @@ public class NetBackupChainRetentionTest {
             assertTrue(copies.restoreAvailable);
             assertEquals("VERIFIED", copies.primaryState);
         }
+    }
+
+    @Test public void anAdditionalCopyCanRecoverAfterPrimaryExpiryWithoutHidingTheCanceledSlp() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 1);
+        removeCopy(full, 2);
+        manifest(full).getOwnedArtifacts().forEach(artifact -> expirations.get(artifact.externalId).put(3, early));
+        mockCopyInspections(true, "CANCELED", true);
+        ThirdPartyBackupCopies.State copies = copies(full);
+        assertEquals("UNAVAILABLE", copies.primaryState);
+        assertEquals("CANCELED", copies.offsiteState);
+        assertTrue(copies.restoreAvailable);
+        assertEquals("copy:3", copies.restoreScope);
+        assertTrue(copies.copies.stream().anyMatch(copy -> copy.number == 3 && copy.available && !copy.expected));
+    }
+
+    @Test public void aPurgedNativeCopyRetainsItsPreviouslyConfirmedCancellation() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 2);
+        mockCopyInspections(true, "CANCELED", true, "CANCELLED");
+        assertEquals("CANCELED", copies(full).offsiteState);
+        mockCopyInspections(true, "FAILED", true);
+        ThirdPartyBackupCopies.State refreshed = copies(full);
+        assertEquals("CANCELED", refreshed.offsiteState);
+        assertTrue(refreshed.restoreAvailable);
+        assertTrue(refreshed.copies.stream().filter(copy -> copy.number == 2).allMatch(copy ->
+                "CANCELLED".equals(copy.nativeState) && !copy.available && copy.expiration == null && copy.copyDate == null));
+    }
+
+    @Test public void aFreshNativeObservationReplacesThePreviousCancellation() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 2);
+        mockCopyInspections(true, "CANCELED", true, "CANCELLED");
+        assertEquals("CANCELED", copies(full).offsiteState);
+        mockCopyInspections(true, "FAILED", true, "NOT_STARTED");
+        assertEquals("FAILED", copies(full).offsiteState);
+    }
+
+    @Test public void aRestartedSlpDoesNotInheritThePreviousCancellation() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 2);
+        mockCopyInspections(true, "CANCELED", true, "CANCELLED");
+        assertEquals("CANCELED", copies(full).offsiteState);
+        mockCopyInspections(true, "PENDING", false);
+        assertEquals("PENDING", copies(full).offsiteState);
     }
 
     @Test public void onlyACompleteNasChainCanReplaceAnExpiredPrimaryForRecovery() {
@@ -1080,6 +1136,10 @@ public class NetBackupChainRetentionTest {
     }
 
     private void mockCopyInspections(boolean offsite, String secondaryState, boolean complete) {
+        mockCopyInspections(offsite, secondaryState, complete, null);
+    }
+
+    private void mockCopyInspections(boolean offsite, String secondaryState, boolean complete, String nativeState) {
         doAnswer(call -> {
             ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
             Map<Integer, Instant> dates = expirations.get(artifact.externalId);
@@ -1087,15 +1147,18 @@ public class NetBackupChainRetentionTest {
             inspection.offsiteConfigured = offsite;
             inspection.image = new AblestackNetBackupClient.ImageRetention(artifact.externalId, "host", dates,
                     dates.keySet().stream().collect(java.util.stream.Collectors.toMap(number -> number, number -> "copy:" + number)), complete);
-            for (int number : List.of(1, 2)) {
+            Set<Integer> numbers = new HashSet<>(List.of(1, 2));
+            numbers.addAll(dates.keySet());
+            for (int number : numbers) {
                 ThirdPartyBackupCopies.Copy copy = new ThirdPartyBackupCopies.Copy();
                 copy.imageId = artifact.externalId; copy.backupUuid = artifact.backupUuid; copy.number = number;
-                copy.metadata = call.getArgument(1); copy.expected = number == 1 || offsite;
-                copy.role = number == 1 ? "PRIMARY" : offsite ? "OFFSITE" : "ADDITIONAL";
+                copy.metadata = call.getArgument(1); copy.expected = number == 1 || number == 2 && offsite;
+                copy.role = number == 1 ? "PRIMARY" : number == 2 && offsite ? "OFFSITE" : "ADDITIONAL";
                 copy.scope = "copy:" + number;
                 copy.available = dates.containsKey(number);
                 copy.expiration = dates.containsKey(number) ? dates.get(number).toString() : null;
-                copy.state = number == 1 ? copy.available ? "COMPLETED" : "UNAVAILABLE" : secondaryState;
+                copy.state = number == 2 ? secondaryState : copy.available ? "COMPLETED" : "UNAVAILABLE";
+                copy.nativeState = number == 2 ? nativeState : null;
                 inspection.copies.put(number, copy);
             }
             return inspection;

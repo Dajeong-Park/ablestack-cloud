@@ -84,6 +84,10 @@ public class AblestackBackupOperationGuard extends ManagerBase {
         checkActiveOperations(vmId, null);
     }
 
+    public void checkLiveMigration(long vmId) {
+        checkActiveOperations(vmId, null);
+    }
+
     private void checkRequest(long vmId, String provider, boolean restore, boolean volumeAttach, Long acceptedBackupId) {
         if (!supports(provider)) { return; }
         VMInstanceVO vm = vmDao.findByIdIncludingRemoved(vmId);

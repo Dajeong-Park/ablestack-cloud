@@ -21,11 +21,16 @@ import com.cloud.network.Network;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.fsm.NoTransitionException;
+import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiErrorCode;
 import org.apache.cloudstack.api.response.ExceptionResponse;
@@ -55,6 +60,10 @@ public class AsyncJobManagerImplTest {
     VMInstanceDao vmInstanceDao;
     @Mock
     VirtualMachineManager virtualMachineManager;
+    @Mock
+    VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Mock
+    VolumeDao volumeDao;
     @Mock
     NetworkDao networkDao;
     @Mock
@@ -109,6 +118,46 @@ public class AsyncJobManagerImplTest {
         when(vmInstanceVO.getHostId()).thenReturn(1L);
         asyncJobManager.cleanupResources(job);
         Mockito.verify(virtualMachineManager, Mockito.times(1)).stateTransitTo(vmInstanceVO, VirtualMachine.Event.OperationFailed, 1L);
+    }
+
+    @Test
+    public void leavesVmAndVolumesForVerifiedLiveStorageRecovery() {
+        AsyncJobVO job = new AsyncJobVO();
+        job.setInstanceType(ApiCommandResourceType.VirtualMachine.toString());
+        job.setInstanceId(806L);
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        when(vmInstanceDao.findById(806L)).thenReturn(vm);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Migrating);
+        when(vmInstanceDetailsDao.findDetail(806L, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL))
+                .thenReturn(Mockito.mock(VMInstanceDetailVO.class));
+
+        asyncJobManager.cleanupResources(job);
+
+        Mockito.verifyNoInteractions(virtualMachineManager, volumeDao, volFactory);
+    }
+
+    @Test
+    public void leavesDetachedMigrationDestinationForVerifiedLiveStorageRecovery() {
+        AsyncJobVO job = new AsyncJobVO();
+        job.setInstanceType(ApiCommandResourceType.Volume.toString());
+        job.setInstanceId(1942L);
+        VolumeInfo volume = Mockito.mock(VolumeInfo.class);
+        VolumeVO stagingRecord = Mockito.mock(VolumeVO.class);
+        VolumeVO original = Mockito.mock(VolumeVO.class);
+        when(volFactory.getVolume(1942L)).thenReturn(volume);
+        when(volume.getId()).thenReturn(1942L);
+        when(volume.getInstanceId()).thenReturn(null);
+        when(volume.getState()).thenReturn(Volume.State.Migrating);
+        when(volumeDao.findById(1942L)).thenReturn(stagingRecord);
+        when(stagingRecord.getLastId()).thenReturn(1941L);
+        when(volumeDao.findById(1941L)).thenReturn(original);
+        when(original.getInstanceId()).thenReturn(1340L);
+        when(vmInstanceDetailsDao.findDetail(1340L, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL))
+                .thenReturn(Mockito.mock(VMInstanceDetailVO.class));
+
+        asyncJobManager.cleanupResources(job);
+
+        Mockito.verify(volume, Mockito.never()).stateTransit(Mockito.any());
     }
 
     @Test

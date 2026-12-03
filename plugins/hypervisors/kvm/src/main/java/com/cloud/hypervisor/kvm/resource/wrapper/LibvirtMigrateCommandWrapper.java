@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -128,6 +129,8 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
         String xmlDesc = null;
         List<Ternary<String, Boolean, String>> vmsnapshots = null;
         MigrationCancelHook cancelHook = null;
+        Future<Domain> migrateThread = null;
+        Path storageTransfer = null;
 
         try {
             final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
@@ -141,6 +144,12 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             to = command.getVirtualMachine();
 
             dm = conn.domainLookupByName(vmName);
+            if (command.getStorageTransferId() != null) {
+                if (!to.getUuid().equals(dm.getUUIDString())) {
+                    throw new IOException("Live storage migration domain identity changed");
+                }
+                storageTransfer = LiveStorageTransferRecord.begin(to.getUuid(), command.getStorageTransferId());
+            }
             /*
                 We replace the VNC graphics listen address with the VNC address configured for
                 the target host. This is typically the private IP address of the destination
@@ -253,7 +262,8 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             final Callable<Domain> worker = new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
                     migrateStorage, migrateNonSharedInc,
                     command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
-            final Future<Domain> migrateThread = executor.submit(worker);
+            migrateThread = executor.submit(worker);
+            LibvirtVmMigrationControlWrapper.attach(command, migrateThread);
             executor.shutdown();
             long sleeptime = 0;
             final int migrateDowntime = libvirtComputingResource.getMigrateDowntime();
@@ -346,7 +356,9 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     LibvirtComputingResource.modifyClvmVolumesStateForMigration(disks, to, LibvirtComputingResource.ClvmVolumeState.DEACTIVATE);
                 }
 
-                deleteOrDisconnectDisksOnSourcePool(libvirtComputingResource, migrateDiskInfoList, disks);
+                if (!command.isSourceStorageCleanupDeferred()) {
+                    deleteOrDisconnectDisksOnSourcePool(libvirtComputingResource, migrateDiskInfoList, disks);
+                }
                 libvirtComputingResource.cleanOldSecretsByDiskDef(conn, disks);
             }
 
@@ -371,6 +383,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 result = "Exception during migrate: " + e.getMessage();
             }
         } finally {
+            LibvirtVmMigrationControlWrapper.detach(command);
             if (cancelHook != null) {
                 libvirtComputingResource.removeDisconnectHook(cancelHook);
             }
@@ -382,7 +395,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     }
                 }
                 if (dm != null) {
-                    if (dm.isPersistent() == 1) {
+                    if (dm.isPersistent() == 1 && !(result != null && command.isSourceStorageCleanupDeferred())) {
                         dm.undefine();
                     }
                     dm.free();
@@ -399,6 +412,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 }
             } catch (final LibvirtException e) {
                 logger.trace("Ignoring libvirt error.", e);
+            }
+        }
+
+        if (storageTransfer != null && (migrateThread == null || (migrateThread.isDone() && !migrateThread.isCancelled()))) {
+            try {
+                LiveStorageTransferRecord.finish(storageTransfer, destDomain != null);
+            } catch (IOException e) {
+                logger.warn("Unable to record the final live storage migration result for {}", vmName, e);
             }
         }
 
@@ -768,6 +789,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                                     Node driverNodeAttribute = driverNodeAttributes.getNamedItem("type");
 
                                     driverNodeAttribute.setTextContent(migrateDiskInfo.getDriverType().toString());
+                                    if (migrateDiskInfo.isConvertFormat()
+                                            && migrateDiskInfo.getDriverType() == MigrateCommand.MigrateDiskInfo.DriverType.RAW) {
+                                        NodeList caches = ((Element) driverNode).getElementsByTagName("metadata_cache");
+                                        while (caches.getLength() > 0) {
+                                            Node cache = caches.item(0);
+                                            cache.getParentNode().removeChild(cache);
+                                        }
+                                    }
                                 } else if ("source".equals(diskChildNode.getNodeName())) {
                                     diskNode.removeChild(diskChildNode);
 
@@ -1045,11 +1074,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     }
 
     /**
-     * Determines if the driver type should be updated during migration based on CLVM involvement.
-     * The driver type needs to be updated when:
-     * - Managed storage is being migrated, OR
-     * - Source pool is CLVM or CLVM_NG, OR
-     * - Destination pool is CLVM or CLVM_NG
+     * Updates the driver type for explicit format conversions and managed or CLVM migrations.
      *
      * This ensures the libvirt XML driver type matches the destination format (raw/qcow2/etc).
      *
@@ -1066,6 +1091,6 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 Storage.StoragePoolType.CLVM_NG == migrateDiskInfo.getDestPoolType();
 
         boolean isClvmRelatedMigration = sourceIsClvm || destIsClvm;
-        return migrateStorageManaged || isClvmRelatedMigration;
+        return migrateDiskInfo.isConvertFormat() || migrateStorageManaged || isClvmRelatedMigration;
     }
 }

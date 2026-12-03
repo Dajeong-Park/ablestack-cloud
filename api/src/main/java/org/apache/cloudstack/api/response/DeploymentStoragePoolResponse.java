@@ -39,10 +39,20 @@ public class DeploymentStoragePoolResponse extends BaseResponse {
     @SerializedName("requiredbytes") @Param(description = "Requested bytes for this storage pool") private Long requiredBytes;
     @SerializedName("suitable") @Param(description = "Whether the requested size fits") private boolean suitable;
     @SerializedName("hostids") @Param(description = "UUIDs of common eligible deployment hosts") private List<String> hostIds;
+    @SerializedName("localhostname") @Param(description = "Owning host name for a host-local pool") private String localHostName;
 
-    @SerializedName("unsuitablereason") @Param(description = "Capacity or IOPS limitation") private String unsuitableReason;
+    @SerializedName("unsuitablereason") @Param(description = "Capacity, physical space, IOPS or allocation capability limitation") private String unsuitableReason;
     @SerializedName("diskoffering") @Param(description = "Effective disk offering for this candidate") private DiskOfferingResponse diskOffering;
     public void setDiskOffering(DiskOfferingResponse offering) { diskOffering = offering; }
+    public void setLocalHostName(String name) { localHostName = name; }
+    public void setUnqualifiedAllocation() {
+        suitable = false;
+        unsuitableReason = "allocation";
+    }
+    public void setInsufficientPhysicalCapacity() {
+        suitable = false;
+        unsuitableReason = "physical";
+    }
     public void setIopsSufficient(boolean sufficient) {
         if (!sufficient) { suitable = false; unsuitableReason = "iops"; }
     }

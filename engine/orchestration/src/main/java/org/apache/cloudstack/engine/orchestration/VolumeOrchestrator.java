@@ -151,6 +151,7 @@ import com.cloud.storage.StorageUtil;
 import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.Volume;
 import com.cloud.storage.Volume.Type;
+import com.cloud.storage.VolumeAllocationLifecycle;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeDetailVO;
 import com.cloud.storage.VolumeVO;
@@ -1974,9 +1975,32 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
     }
 
-    private void requireAllocationMigration(Map<Volume, StoragePool> volumeToPool) {
-        for (Volume volume : volumeToPool.keySet()) {
-            com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(_volDetailDao.listDetailsKeyPairs(volume.getId()), "VM storage migration");
+    private void requireAllocationMigration(VirtualMachine vm, Map<Volume, StoragePool> volumeToPool, Map<Long, Long> conversions) {
+        for (Map.Entry<Volume, StoragePool> placement : volumeToPool.entrySet()) {
+            Volume volume = placement.getKey();
+            Map<String, String> details = _volDetailDao.listDetailsKeyPairs(volume.getId());
+            StoragePoolVO source = volume.getPoolId() == null ? null : _storagePoolDao.findById(volume.getPoolId());
+            StoragePool target = placement.getValue();
+            if (VolumeAllocationLifecycle.usesRbd(source, target)) {
+                if (source != null && source.getId() == target.getId()) {
+                    continue;
+                }
+                boolean supported = conversions.containsKey(volume.getId()) ?
+                        VolumeAllocationLifecycle.supportsRbdFormatConversion(details, VolumeAllocationLifecycle.rbdFormatConversionTarget(target),
+                                source, target, volume.getFormat(), volume.getEncryptFormat()) :
+                        VolumeAllocationLifecycle.supportsRbdLiveMigration(details, source, target, volume.getFormat(), volume.getEncryptFormat());
+                if (vm.getHypervisorType() != HypervisorType.KVM || !supported) {
+                    throw new CloudRuntimeException("LIVE_MIGRATION_RBD_ALLOCATION_UNSUPPORTED");
+                }
+                continue;
+            }
+            if (com.cloud.storage.VolumeAllocationLifecycle.intent(details).isEmpty()) {
+                continue;
+            }
+            if (vm.getHypervisorType() != HypervisorType.KVM || !com.cloud.storage.VolumeAllocationLifecycle.supportsLocalLiveMigration(
+                    details, source, target, volume.getFormat(), volume.getEncryptFormat())) {
+                com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(details, "VM storage migration");
+            }
         }
     }
 
@@ -1986,7 +2010,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         // Check if the storage pool is of the right type.
         // Create a VolumeInfo to DataStore map too.
 
-        requireAllocationMigration(volumeToPool);
+        requireAllocationMigration(vm, volumeToPool, vmTo == null ? java.util.Collections.emptyMap() : vmTo.getStorageConversionOfferings());
 
         Map<VolumeInfo, DataStore> volumeMap = new HashMap<VolumeInfo, DataStore>();
         for (Map.Entry<Volume, StoragePool> entry : volumeToPool.entrySet()) {
@@ -2034,9 +2058,11 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                     updateClvmLockHostAfterMigration(volume, destPool, "vm-migrated");
                 }
             }
-        } catch (InterruptedException |  ExecutionException e) {
-            logger.error("Failed to migrate VM [{}] along with its volumes due to [{}].", vm, e.getMessage());
-            logger.debug("Exception: ", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CloudRuntimeException("Interrupted while waiting for VM storage migration", e);
+        } catch (ExecutionException e) {
+            throw new CloudRuntimeException("Unable to obtain VM storage migration result", e);
         }
     }
 

@@ -29,6 +29,15 @@ import com.cloud.vm.VirtualMachine.Type;
 import com.cloud.vm.VmDetailConstants;
 
 public class VirtualMachineTO {
+    private transient Map<Long, Long> storageConversionOfferings;
+
+    public void setStorageConversionOfferings(Map<Long, Long> offerings) {
+        storageConversionOfferings = offerings;
+    }
+
+    public Map<Long, Long> getStorageConversionOfferings() {
+        return storageConversionOfferings == null ? java.util.Collections.emptyMap() : storageConversionOfferings;
+    }
     private long id;
     private String name;
     private BootloaderType bootloader;

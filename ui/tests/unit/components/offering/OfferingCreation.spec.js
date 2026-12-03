@@ -78,6 +78,30 @@ test.each([
   expect(getAPI).not.toHaveBeenCalled(); w.unmount()
 })
 
+test('disk offering Europa mode keeps local placement and validates only supported policy pairs', async () => {
+  const form = reactive({ storagetype: 'local', provisioningtype: 'thin', allocationmode: 'legacy' })
+  const w = shallowMount(Editor, {
+    props: { form, apiParams, allowLocal: true, onChange: values => Object.assign(form, values) },
+    global: testGlobals
+  })
+  w.vm.changeMode('explicit')
+  expect(form).toMatchObject({ storagetype: 'local', allocationformat: 'raw', allocationpolicy: 'off' })
+  await expect(w.vm.validate()).resolves.toBeUndefined()
+  w.vm.changeFormat('qcow2')
+  expect(form).toMatchObject({ storagetype: 'local', allocationformat: 'qcow2', allocationpolicy: 'metadata' })
+  await expect(w.vm.validate()).resolves.toBeUndefined()
+  form.storagetype = 'shared'
+  form.allocationpolicy = 'full'
+  await expect(w.vm.validate()).resolves.toBeUndefined()
+  form.storagetype = 'local'
+  expect(form.allocationpolicy).toBe('full')
+  await expect(w.vm.validate()).rejects.toThrow('message.offering.allocation.local.policy')
+  form.allocationpolicy = 'metadata'
+  form.encryptdisk = true
+  await expect(w.vm.validate()).rejects.toThrow('message.offering.encryption.unsupported')
+  w.unmount()
+})
+
 test('tab changes keep every field mounted, retain input and reveal an invalid advanced field inside its collapsed group', async () => {
   const w = mount({
     components: { Sections, Group },

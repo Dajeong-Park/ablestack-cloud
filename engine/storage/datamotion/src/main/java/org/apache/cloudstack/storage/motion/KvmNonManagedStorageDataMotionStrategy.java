@@ -20,7 +20,6 @@ package org.apache.cloudstack.storage.motion;
 
 import java.io.File;
 import java.util.Map;
-import java.util.Set;
 
 import javax.inject.Inject;
 
@@ -48,6 +47,7 @@ import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Storage.StoragePoolType;
+import com.cloud.storage.VolumeAllocationLifecycle;
 import com.cloud.storage.StorageManager;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.VMTemplateStoragePoolVO;
@@ -87,10 +87,16 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
             return StrategyPriority.HYPERVISOR;
         }
 
-        Set<VolumeInfo> volumeInfoSet = volumeMap.keySet();
-        for (VolumeInfo volumeInfo : volumeInfoSet) {
-            StoragePoolVO storagePoolVO = _storagePoolDao.findById(volumeInfo.getPoolId());
-            if (!supportStoragePoolType(storagePoolVO.getPoolType())) {
+        for (Map.Entry<VolumeInfo, DataStore> placement : volumeMap.entrySet()) {
+            StoragePoolVO source = _storagePoolDao.findById(placement.getKey().getPoolId());
+            StoragePoolVO target = _storagePoolDao.findById(placement.getValue().getId());
+            if (VolumeAllocationLifecycle.usesRbd(source, target) && source != null && target != null &&
+                    isVerifiedLiveMigrationPool(source.getId()) && isVerifiedLiveMigrationPool(target.getId())) {
+                continue;
+            }
+            if (source == null || (!supportStoragePoolType(source.getPoolType())
+                    && !(source.getPoolType() == StoragePoolType.SharedMountPoint
+                        && isFileMigrationPool(source.getId()) && isFileMigrationPool(placement.getValue().getId())))) {
                 return StrategyPriority.CANT_HANDLE;
             }
         }
@@ -150,7 +156,8 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
     protected MigrateCommand.MigrateDiskInfo configureMigrateDiskInfo(VolumeInfo srcVolumeInfo, String destPath, String backingPath) {
             return new MigrateCommand.MigrateDiskInfo(srcVolumeInfo.getPath(),
                     MigrateCommand.MigrateDiskInfo.DiskType.FILE,
-                    MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
+                    srcVolumeInfo.getFormat() == Storage.ImageFormat.RAW ? MigrateCommand.MigrateDiskInfo.DriverType.RAW
+                            : MigrateCommand.MigrateDiskInfo.DriverType.QCOW2,
                     MigrateCommand.MigrateDiskInfo.Source.FILE,
                     destPath,
                     backingPath);
@@ -162,6 +169,9 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
      */
     @Override
     protected String generateDestPath(Host destHost, StoragePoolVO destStoragePool, VolumeInfo destVolumeInfo) {
+        if (VolumeAllocationLifecycle.isRbdLiveMigrationPool(destStoragePool)) {
+            return VolumeAllocationLifecycle.liveMigrationDiskPath(destStoragePool, destVolumeInfo.getUuid());
+        }
         if (destStoragePool.getPoolType() == StoragePoolType.CLVM || destStoragePool.getPoolType() == StoragePoolType.CLVM_NG) {
             String vgName = destStoragePool.getPath();
             if (StringUtils.isBlank(vgName)) {
@@ -210,7 +220,13 @@ public class KvmNonManagedStorageDataMotionStrategy extends StorageSystemDataMot
      */
     @Override
     protected boolean shouldMigrateVolume(StoragePoolVO sourceStoragePool, Host destHost, StoragePoolVO destStoragePool) {
-        return supportStoragePoolType(sourceStoragePool.getPoolType());
+        if (VolumeAllocationLifecycle.usesRbd(sourceStoragePool, destStoragePool)) {
+            return sourceStoragePool.getId() != destStoragePool.getId() &&
+                    isVerifiedLiveMigrationPool(sourceStoragePool.getId()) && isVerifiedLiveMigrationPool(destStoragePool.getId());
+        }
+        return supportStoragePoolType(sourceStoragePool.getPoolType())
+                || (sourceStoragePool.getPoolType() == StoragePoolType.SharedMountPoint
+                    && !sourceStoragePool.isManaged() && isFileMigrationPool(destStoragePool.getId()));
     }
 
     /**
