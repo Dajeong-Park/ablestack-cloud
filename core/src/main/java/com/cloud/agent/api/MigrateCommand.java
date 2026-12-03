@@ -44,6 +44,7 @@ public class MigrateCommand extends Command {
 
     private int newVmCpuShares;
     private boolean clvmCrossPoolMigration;
+    private Map<String, String> gpuAddressMapping;
 
     Map<String, Boolean> vlanToPersistenceMap = new HashMap<>();
 
@@ -61,6 +62,14 @@ public class MigrateCommand extends Command {
 
     public void setVlanToPersistenceMap(Map<String, Boolean> vlanToPersistenceMap) {
         this.vlanToPersistenceMap = vlanToPersistenceMap;
+    }
+
+    public Map<String, String> getGpuAddressMapping() {
+        return gpuAddressMapping;
+    }
+
+    public void setGpuAddressMapping(Map<String, String> gpuAddressMapping) {
+        this.gpuAddressMapping = gpuAddressMapping;
     }
 
     protected MigrateCommand() {

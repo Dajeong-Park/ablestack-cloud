@@ -138,7 +138,12 @@ public class DrPlanOwnedTransportServiceImplTest {
         Assert.assertEquals(1, exports.size());
         ArgumentCaptor<FtctlDrActionCommand> command = ArgumentCaptor.forClass(FtctlDrActionCommand.class);
         Mockito.verify(agentManager, Mockito.times(2)).easySend(Mockito.eq(22L), command.capture());
+        FtctlDrActionCommand stop = command.getAllValues().get(0);
+        Assert.assertEquals(FtctlDrActionCommand.Action.TARGET_EXPORT_STOP, stop.getAction());
+        Assert.assertEquals(plan.getUuid(), com.google.gson.JsonParser.parseString(stop.getProfileJson())
+                .getAsJsonObject().getAsJsonObject("request").get("forwardExportAuthorityScope").getAsString());
         Assert.assertEquals(FtctlDrActionCommand.Action.TARGET_EXPORT_START, command.getValue().getAction());
+        Assert.assertFalse(command.getValue().getProfileJson().contains("forwardExportAuthorityScope"));
         Assert.assertEquals("target", command.getValue().getRole());
         Assert.assertEquals("target-worker-uuid", command.getValue().getTargetWorkerUuid());
     }

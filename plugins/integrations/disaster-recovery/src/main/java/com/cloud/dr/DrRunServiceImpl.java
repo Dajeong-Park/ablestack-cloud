@@ -175,18 +175,18 @@ public class DrRunServiceImpl extends ManagerBase implements DrRunService {
         FtctlDrCancelAnswer answer = (FtctlDrCancelAnswer) rawAnswer;
         boolean identityMatches = StringUtils.equals(plan.getUuid(), answer.getPlanUuid())
                 && StringUtils.equals(run.getUuid(), answer.getRunUuid());
-        if (answer.getResult() && Boolean.TRUE.equals(answer.getAccepted()) && identityMatches
-                && StringUtils.equalsIgnoreCase(answer.getFtctlResult(), "already_terminal")
-                && hasAuthoritativeExistingTerminal(answer.getOutput())) {
-            return CancelDispatchOutcome.ALREADY_TERMINAL;
+        if (answer.getResult() && Boolean.TRUE.equals(answer.getAccepted()) && identityMatches) {
+            if (hasAuthoritativeCancelTerminal(answer.getOutput())) {
+                return CancelDispatchOutcome.CANCELED;
+            }
+            if (StringUtils.equalsIgnoreCase(answer.getFtctlResult(), "already_terminal")
+                    && hasAuthoritativeExistingTerminal(answer.getOutput())) {
+                return CancelDispatchOutcome.ALREADY_TERMINAL;
+            }
         }
-        if (!answer.getResult() || !Boolean.TRUE.equals(answer.getAccepted()) || !identityMatches
-                || !hasAuthoritativeCancelTerminal(answer.getOutput())) {
-            recordCancelDispatchPending(run, StringUtils.defaultIfBlank(answer.getDetails(),
-                    "FTCTL_DR cancel did not return authoritative drained terminal evidence"));
-            return CancelDispatchOutcome.PENDING;
-        }
-        return CancelDispatchOutcome.CANCELED;
+        recordCancelDispatchPending(run, StringUtils.defaultIfBlank(answer.getDetails(),
+                "FTCTL_DR cancel did not return authoritative drained terminal evidence"));
+        return CancelDispatchOutcome.PENDING;
     }
 
     private boolean dispatchesCancelOnRemoteSource(DrPlanVO plan, DrRunVO run) {

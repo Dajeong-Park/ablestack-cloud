@@ -40,7 +40,9 @@ describe('DR operation history refresh', () => {
   })
 
   afterEach(() => {
-    wrapper?.unmount()
+    if (wrapper) {
+      wrapper.unmount()
+    }
     visibility.mockRestore()
     jest.useRealTimers()
   })

@@ -133,7 +133,7 @@ fi
 echo "SystemVM product version: $release_version"
 
 DNSMASQ_VERSION=$(chroot "$MOUNT_DIR" dpkg-query -W -f='${Version}' dnsmasq-base)
-if ! dpkg --compare-versions "$DNSMASQ_VERSION" ge '2.90-7~' &&
+if ! chroot "$MOUNT_DIR" dpkg --compare-versions "$DNSMASQ_VERSION" ge '2.90-7~' &&
    [[ "$DNSMASQ_VERSION" != *+ablestack1 ]]; then
   echo "SystemVM dnsmasq lacks the DHCP reload fix: $DNSMASQ_VERSION" >&2
   exit 1

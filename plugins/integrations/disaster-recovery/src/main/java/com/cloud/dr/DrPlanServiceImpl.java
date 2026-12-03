@@ -34,6 +34,7 @@ import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrSiteDao;
+import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
@@ -293,6 +294,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         boolean ftctlDrPlan = isFtctlDrPlan(plan);
         DrPlanReadiness targetReadiness = drPlanReadinessValidator != null ? drPlanReadinessValidator.validateTargetReadiness(plan) : null;
         boolean targetReady = targetReadiness != null ? targetReadiness.isTargetMaterialized() : plan.getTargetReadyAt() != null;
+        boolean cutoverTargetReady = targetReady || targetReadiness != null && targetReadiness.isTargetRecoverable();
         boolean failedOver = StringUtils.equals(DrConstants.PLAN_STATE_FAILED_OVER, plan.getState());
         boolean lifecycleTransition = StringUtils.equals(DrConstants.PLAN_STATE_COMMIT_VERIFYING, plan.getState());
         boolean targetActive = StringUtils.equalsIgnoreCase("TARGET", plan.getActiveSide());
@@ -325,7 +327,10 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
                         && !StringUtils.equalsIgnoreCase(planRuntime.getReconciliationState(), "TERMINAL"));
         DrProtectionAuthoritySnapshot authority = ftctlDrPlan && drProtectionAuthorityService != null
                 ? drProtectionAuthorityService.getAuthority(planId) : null;
-        boolean normalCutoverReady = !ftctlDrPlan || (authority != null && authority.isNormalCutoverReady());
+        boolean nutanixPlan = DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection());
+        boolean retryFencedNutanixCutover = nutanixPlan && sourceAuthority && hasVerifiedPreviousNutanixFence(plan);
+        boolean normalCutoverReady = !ftctlDrPlan || retryFencedNutanixCutover
+                || (authority != null && authority.isNormalCutoverReady());
         boolean committedTargetAuthority = !ftctlDrPlan || hasCommittedTargetAuthority(plan);
         DrCurrentAuthorityProjection currentAuthority = ftctlDrPlan && drCurrentAuthorityResolver != null
                 ? drCurrentAuthorityResolver.resolve(plan) : null;
@@ -353,9 +358,9 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         eligibility.put("stopTestFailover", enabled && !activeRun && hasEngine && ftctlDrPlan && ftctlDrControlReady && testRunning);
         eligibility.put("failover", enabled && !activeRun && hasEngine
                 && sourceAuthority
-                && (legacyFtctlPlan || (ftctlDrPlan && ftctlDrControlReady && targetReady && normalCutoverReady)));
+                && (legacyFtctlPlan || (ftctlDrPlan && ftctlDrControlReady && cutoverTargetReady && normalCutoverReady)));
         eligibility.put("disasterFailover", enabled && !activeRun && hasEngine
-                && sourceAuthority && ftctlDrPlan && ftctlDrControlReady && targetReady);
+                && sourceAuthority && ftctlDrPlan && ftctlDrControlReady && cutoverTargetReady);
         eligibility.put("confirmFenceClear", enabled && !activeRun && hasEngine && legacyFtctlPlan && failedOver);
         eligibility.put("failback", enabled && !activeRun && hasEngine
                 && (legacyFtctlPlan || (ftctlDrPlan && ftctlDrControlReady && (failedOver || targetActive))));
@@ -366,6 +371,21 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         eligibility.put("releaseProtection", enabled && !activeRun && hasEngine && ftctlDrPlan && ftctlDrControlReady && ftctlDrReleaseReady);
         eligibility.put("migrationOnly", vmwarePhase1 || v2kPlan);
         eligibility.put("cancelRun", activeRun);
+        if (nutanixPlan) {
+            if (retryFencedNutanixCutover) {
+                eligibility.put("sync", false);
+                eligibility.put("recoverSync", false);
+                eligibility.put("resumeSync", false);
+            }
+            eligibility.put("failback", false);
+            eligibility.put("reprotect", false);
+            if (testRunning) {
+                eligibility.put("testFailover", false);
+                eligibility.put("failover", false);
+                eligibility.put("disasterFailover", false);
+                eligibility.put("releaseProtection", false);
+            }
+        }
         if (capabilitySnapshot != null) {
             for (String action : new String[] {"sync", "recoverSync", "pauseSync", "resumeSync",
                     "testFailover", "stopTestFailover", "failover", "failback", "reprotect",
@@ -400,6 +420,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         context.sourceAuthority = sourceAuthority;
         context.targetAuthority = failedOver || targetActive;
         context.v2kPlan = v2kPlan;
+        context.nutanixPlan = nutanixPlan;
         context.legacyFtctlPlan = legacyFtctlPlan;
         context.ftctlDrPlan = ftctlDrPlan;
         context.syncPausable = syncPausable;
@@ -407,6 +428,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         context.recoverSyncRequired = recoverSyncRequired;
         context.testRunning = testRunning;
         context.targetReady = targetReady;
+        context.targetRecoverable = cutoverTargetReady;
         context.normalCutoverReady = normalCutoverReady;
         context.failedOver = failedOver || targetNeedsReprotect;
         context.committedTargetAuthority = committedTargetAuthority;
@@ -430,6 +452,29 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         }
         return new DrPlanActionEvaluation(eligibility,
                 ACTION_AVAILABILITY_EVALUATOR.evaluate(eligibility, context));
+    }
+
+    private boolean hasVerifiedPreviousNutanixFence(DrPlanVO plan) {
+        if (drCutoverSessionDao == null) {
+            return false;
+        }
+        DrCutoverSessionVO session = drCutoverSessionDao.findLatestByPlanId(plan.getId());
+        if (session == null || !StringUtils.equalsIgnoreCase(session.getMode(), "planned")
+                || !StringUtils.equalsIgnoreCase(session.getSourceFenceState(), "VERIFIED")
+                || !StringUtils.equalsIgnoreCase(session.getSourcePowerState(), "POWERED_OFF")
+                || StringUtils.equalsIgnoreCase(session.getTargetPowerState(), "POWERED_ON")) {
+            return false;
+        }
+        DrRunVO failed = drRunDao.findById(session.getRunId());
+        DrRunVO latest = drRunDao.findLatestByPlanId(plan.getId());
+        if (latest != null && latest.getId() > session.getRunId()
+                && StringUtils.equalsIgnoreCase(latest.getState(), DrConstants.RUN_STATE_SUCCEEDED)
+                && StringUtils.equalsAnyIgnoreCase(latest.getRunType(), DrConstants.RUN_TYPE_RELEASE,
+                    DrConstants.RUN_TYPE_SYNC, DrConstants.RUN_TYPE_RECOVER_SYNC)) {
+            return false;
+        }
+        return failed != null && failed.getPlanId() == plan.getId()
+                && StringUtils.equalsAnyIgnoreCase(failed.getState(), DrConstants.RUN_STATE_FAILED, DrConstants.RUN_STATE_CANCELED);
     }
 
     // A persistent scheduler is expected to survive a completed control Run.
@@ -630,11 +675,16 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         String direction = StringUtils.upperCase(plan.getDirection());
         String engineType = StringUtils.upperCase(StringUtils.defaultIfBlank(plan.getEngineType(), plan.getEngineBindingType()));
         if (!StringUtils.equalsAny(direction, DrConstants.DIRECTION_KVM_TO_KVM, DrConstants.DIRECTION_KVM_TO_VMWARE,
-                DrConstants.DIRECTION_VMWARE_TO_VMWARE, DrConstants.DIRECTION_VMWARE_TO_KVM)) {
+                DrConstants.DIRECTION_VMWARE_TO_VMWARE, DrConstants.DIRECTION_VMWARE_TO_KVM, DrConstants.DIRECTION_NUTANIX_TO_KVM)) {
             throw new InvalidParameterValueException("Unsupported DR plan direction: " + plan.getDirection());
         }
 
         validateSiteHypervisor(direction, sourceSite, targetSite);
+        if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equals(direction)
+                && (!DrNutanixInventoryClient.supports(sourceSite) || plan.getSourceVmId() != null
+                        || StringUtils.isBlank(plan.getSourceExternalRef()) || !DrConstants.ENGINE_TYPE_FTCTL_DR.equals(engineType))) {
+            throw new InvalidParameterValueException("Nutanix DR requires a Prism AHV workload reference and the FTCTL_DR engine");
+        }
         if (StringUtils.equals(engineType, DrConstants.ENGINE_TYPE_FTCTL)
                 && !StringUtils.equals(direction, DrConstants.DIRECTION_KVM_TO_KVM)) {
             throw new InvalidParameterValueException("FTCTL DR plans support only " + DrConstants.DIRECTION_KVM_TO_KVM);

@@ -52,6 +52,20 @@ public class DrPlanActionAvailabilityEvaluatorTest {
     }
 
     @Test
+    public void reconstructableTargetRemainsEligibleForDisasterRecoveryWhenNormalCutoverIsUnavailable() {
+        DrPlanActionAvailabilityContext context = baseContext();
+        context.sourceAuthority = true;
+        context.targetReady = false;
+        context.targetRecoverable = true;
+        context.normalCutoverReady = false;
+
+        Map<String, DrActionAvailability> result = evaluator.evaluate(eligibility(), context);
+
+        Assert.assertEquals(DrPlanActionAvailabilityEvaluator.CUTOVER_NOT_READY, result.get("failover").getReasonCode());
+        Assert.assertEquals(DrPlanActionAvailabilityEvaluator.TARGET_NOT_READY, result.get("testFailover").getReasonCode());
+    }
+
+    @Test
     public void targetAuthorityShowsFailbackAndReprotectOnlyForCommittedTarget() {
         DrPlanActionAvailabilityContext context = baseContext();
         context.sourceAuthority = false;

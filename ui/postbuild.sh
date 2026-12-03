@@ -41,4 +41,5 @@ if [ ! -f "$distConfigFile" ]; then
     exit 1
 fi
 
-node "$DIR/build.js" "$distConfigFile"
+node "$DIR/build.js" "$distConfigFile" &&
+    node "$DIR/stamp-build.js" "$DIR/dist"

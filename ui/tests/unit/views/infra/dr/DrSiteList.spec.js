@@ -48,7 +48,6 @@ describe('DrSiteList create form contract', () => {
   })
 })
 
-
 describe('DR site list and health history', () => {
   test('preserves the list position and filters on detail return', () => {
     expect(drSiteListQuery({

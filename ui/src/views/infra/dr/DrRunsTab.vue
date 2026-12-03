@@ -17,21 +17,25 @@
   under the License.
 -->
 <template>
-  <a-spin :spinning="loading">
-    <a-alert v-if="loadError" type="warning" show-icon class="cross-dr-detail-warning" :message="loadError">
+  <div>
+    <div class="detail-tab-toolbar">
+      <a-button :loading="loading || !!listRefreshing" @click="fetchData">
+        <template #icon><ReloadOutlined /></template>
+        {{ $t('label.refresh') }}
+      </a-button>
+      <slot name="filters" />
+    </div>
+    <a-alert v-if="loadError" type="warning" show-icon class="detail-tab-notice" :message="loadError">
       <template #description>
         <span v-if="listLastUpdated">{{ $t('message.dr.last.successful.read', { time: $toLocaleDate(new Date(listLastUpdated).toISOString()) }) }}</span>
       </template>
     </a-alert>
-    <div class="cross-dr-tab-toolbar">
-      <a-button size="small" :loading="loading || !!listRefreshing" @click="fetchData">
-        <template #icon><ReloadOutlined /></template>
-        {{ $t(loadError ? 'label.retry' : 'label.refresh') }}
-      </a-button>
-    </div>
-    <a-table
+    <mold-list-table
+      detail-tab
+      :show-selection="false"
       v-if="!loadError || listLastUpdated"
-      size="small"
+      size="middle"
+      :loading="loading"
       :columns="columns"
       :scroll="{ x: 'max-content' }"
       :dataSource="runs"
@@ -43,27 +47,31 @@
       </template>
       <template #bodyCell="{ column, record, text }">
         <template v-if="column.key === 'state'">
-          <dr-status-pill :status="text" />
+          <dr-status-pill v-if="hasDrValue(text)" :status="text" />
+          <span v-else>{{ $t('label.dr.value.unreported') }}</span>
         </template>
         <template v-else-if="column.key === 'currentstep'">
-          {{ stepText(record) || '-' }}
+          {{ reported(stepText(record)) }}
         </template>
         <template v-else-if="column.key === 'errorcode'">
-          {{ errorCode(record) || '-' }}
+          {{ reported(errorCode(record)) }}
         </template>
         <template v-else-if="column.key === 'progresspercent'">
           <span v-if="progressValue(record) !== null">{{ progressValue(record) }}%</span>
-          <span v-else>-</span>
+          <span v-else>{{ $t('label.dr.value.unmeasured') }}</span>
         </template>
         <template v-else-if="column.key === 'id'">
           <router-link :to="{ path: '/drplan/' + planId, query: { ...$route.query, tab: 'history', history: 'operations', runid: record.id } }">{{ text }}</router-link>
         </template>
+        <template v-else>{{ reported(text) }}</template>
       </template>
-    </a-table>
-  </a-spin>
+    </mold-list-table>
+  </div>
 </template>
 
 <script>
+import MoldListTable from '@/components/view/MoldListTable.vue'
+import { hasDrValue } from '@/utils/dr/displayValue'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrRunProgress from '@/components/dr/DrRunProgress.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
@@ -78,7 +86,9 @@ export default {
     scopeKey: vm => [vm.planId, vm.refreshKey, vm.$store.getters.userInfo?.id]
   })],
   name: 'DrRunsTab',
+  inject: { readDrPlanRuns: { default: () => listDrRuns } },
   components: {
+    MoldListTable,
     DrRunProgress,
     DrStatusPill
   },
@@ -124,6 +134,10 @@ export default {
     this.fetchData()
   },
   methods: {
+    hasDrValue,
+    reported (value) {
+      return hasDrValue(value) ? value : this.$t('label.dr.value.unreported')
+    },
     stepText (run) {
       return drOperationStepText(run, this.$t)
     },
@@ -135,7 +149,7 @@ export default {
       }
       const request = this.listRequestToken('fetchData')
       this.loading = !request.loaded && this.runs.length === 0
-      return listDrRuns({ planid: this.planId }).then(result => {
+      return this.readDrPlanRuns({ planid: this.planId }).then(result => {
         if (!this.isListRequestCurrent('fetchData', request)) return
         this.loadError = ''
         this.runs = result.items || []

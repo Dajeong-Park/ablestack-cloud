@@ -205,11 +205,15 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
         }
         boolean release = StringUtils.equalsIgnoreCase(run.getRunType(), DrConstants.RUN_TYPE_RELEASE);
         JsonObject stopProfile = parseObject(ownershipProfile(profileJson, generation));
+        JsonObject intent = objectAt(stopProfile, "request");
         if (release) {
-            JsonObject intent = objectAt(stopProfile, "request");
             intent.addProperty("actionIntent", DrConstants.RUN_TYPE_RELEASE);
             intent.addProperty("releaseExportAuthorityScope", plan.getUuid());
+        } else {
+            // A worker shared by both sites can still hold this Plan's stopped reverse receipt.
+            intent.addProperty("forwardExportAuthorityScope", plan.getUuid());
         }
+        String stopProfileJson = GSON.toJson(stopProfile);
         hosts.add(selected.getId());
         hosts = new TreeSet<>(exportOwnershipStore.rememberHosts(plan.getId(), hosts));
         for (Long hostId : hosts) {
@@ -219,13 +223,13 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
                         + hostId + " requires verified fencing before export transfer");
             }
             FtctlDrActionCommand stop = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_STOP,
-                    "target", host.getUuid(), GSON.toJson(stopProfile));
+                    "target", host.getUuid(), stopProfileJson);
             requireOwnership(agentManager.easySend(hostId, stop), generation, hostId, release ? plan.getUuid() : null);
         }
         // Only after every writer is drained may a real cutover seal its reverse baseline.
         if (checkpointSequence != null) {
             FtctlDrActionCommand stop = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_STOP,
-                    "target", selected.getUuid(), ownershipProfile(profileJson, generation));
+                    "target", selected.getUuid(), stopProfileJson);
             stop.setCutoverCheckpointSequence(checkpointSequence);
             requireOwnership(agentManager.easySend(selected.getId(), stop), generation, selected.getId());
         }

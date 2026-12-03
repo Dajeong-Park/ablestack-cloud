@@ -41,7 +41,7 @@ public class DrSiteHealthCheckServiceImpl extends ManagerBase implements DrSiteH
     @Inject
     private DrSiteCredentialDao drSiteCredentialDao;
 
-    private final List<DrSiteProbe> probes = Arrays.asList(new DrMoldSiteProbe(), new DrVmwareDirectSiteProbe());
+    private final List<DrSiteProbe> probes = Arrays.asList(new DrMoldSiteProbe(), new DrVmwareDirectSiteProbe(), new DrNutanixSiteProbe());
 
     @Override
     public DrSiteHealthCheckResult checkSite(DrSiteVO site, boolean persistCredentialValidation) {

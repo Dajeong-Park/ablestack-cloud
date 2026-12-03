@@ -20,15 +20,18 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.cloudstack.backup.Backup;
 import org.apache.cloudstack.backup.BackupDetailVO;
 import org.apache.cloudstack.backup.BackupVO;
 import org.apache.cloudstack.backup.AblestackBackupFrameworkUtils;
 import org.apache.cloudstack.backup.ThirdPartyBackupManifest;
+import org.apache.cloudstack.backup.ThirdPartyBackupCopies;
 import org.apache.cloudstack.backup.ThirdPartyBackupRestore;
 import org.apache.cloudstack.backup.dao.BackupDao;
 import org.apache.cloudstack.backup.dao.BackupDetailsDao;
@@ -70,6 +73,9 @@ public class NetBackupChainRetentionTest {
     private final BackupDetailsDao details = mock(BackupDetailsDao.class);
     private final Map<String, BackupVO> points = new HashMap<>();
     private final Map<String, Map<Integer, Instant>> expirations = new LinkedHashMap<>();
+    private final Map<String, Map<Integer, String>> copyScopes = new HashMap<>();
+    private final Map<String, Map<Integer, Instant>> copyDates = new HashMap<>();
+    private final Set<String> incompleteSlpImages = new HashSet<>();
     private final Instant early = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(86400);
     private final Instant later = early.plusSeconds(7 * 86400);
     private final NetBackupChainRetention protection = new NetBackupChainRetention(client, backups, details);
@@ -97,7 +103,10 @@ public class NetBackupChainRetentionTest {
             ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
             Map<Integer, Instant> copies = expirations.get(artifact.externalId);
             if (copies == null) { throw new CloudRuntimeException("Missing image"); }
-            return new AblestackNetBackupClient.ImageRetention(artifact.externalId, "host", copies);
+            Map<Integer, String> scopes = copyScopes.containsKey(artifact.externalId) ? copyScopes.get(artifact.externalId)
+                    : copies.keySet().stream().collect(java.util.stream.Collectors.toMap(number -> number, number -> "copy:" + number));
+            return new AblestackNetBackupClient.ImageRetention(artifact.externalId, "host", copies, scopes,
+                    copyDates.getOrDefault(artifact.externalId, Map.of()), !incompleteSlpImages.contains(artifact.externalId));
         });
         when(client.extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any())).thenAnswer(call -> {
             ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
@@ -166,6 +175,265 @@ public class NetBackupChainRetentionTest {
         for (Map<Integer, Instant> copies : expirations.values()) { assertTrue(copies.values().stream().allMatch(later::equals)); }
         assertEquals("COMPLETED", state(leaf).state);
         verify(client, times(8)).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void primaryAndOffsiteKeepTheirSeparateNativeDatesForAnIndependentFull() {
+        BackupVO full = point(1, null, early, 2);
+        setCopyDates(full, early, later);
+        protection.protect(full, 0, true);
+        assertCopyDates(full, early, later);
+        assertEquals(later.toString(), state(full).protectedUntil);
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void eightDailyPointsExtendEachStorageOnlyToItsOwnLastIncremental() {
+        Instant start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        Instant primary = start.plusSeconds(30 * 86400L);
+        Instant offsite = start.plusSeconds(60 * 86400L);
+        BackupVO full = point(1, null, primary, 2);
+        setCopyDates(full, primary, offsite);
+        java.util.List<BackupVO> chain = new java.util.ArrayList<>(List.of(full));
+        protection.protect(full, 0, true);
+        BackupVO previous = full;
+        for (int day = 1; day < 8; day++) {
+            Instant primaryDate = primary.plusSeconds(day * 86400L);
+            Instant offsiteDate = offsite.plusSeconds(day * 86400L);
+            BackupVO child = point(day + 1, previous, primaryDate, 2);
+            setCopyDates(child, primaryDate, offsiteDate);
+            protection.protect(child, 0, true);
+            chain.add(child);
+            for (BackupVO point : chain) { assertCopyDates(point, primaryDate, offsiteDate); }
+            previous = child;
+        }
+        org.mockito.Mockito.clearInvocations(client);
+        protection.protect(previous, 0, true);
+        protection.protect(full, 0, true);
+        BackupVO nextFull = point(9, null, primary.plusSeconds(8 * 86400L), 2);
+        setCopyDates(nextFull, primary.plusSeconds(8 * 86400L), offsite.plusSeconds(8 * 86400L));
+        protection.protect(nextFull, 0, true);
+        for (BackupVO point : chain) { assertCopyDates(point, primary.plusSeconds(7 * 86400L), offsite.plusSeconds(7 * 86400L)); }
+        assertCopyDates(nextFull, primary.plusSeconds(8 * 86400L), offsite.plusSeconds(8 * 86400L));
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void metadataAlignmentDoesNotMixPrimaryAndOffsiteRetention() {
+        BackupVO full = point(1, null, early);
+        full.setStatus(Backup.Status.BackingUp);
+        setCopyDates(full, early, later);
+        String metadata = manifest(full).getMetadata().externalId;
+        expirations.get(metadata).replaceAll((number, expiration) -> expiration.plusSeconds(55));
+        protection.protect(full, 0, true);
+        assertCopyDates(full, early.plusSeconds(55), later.plusSeconds(55));
+    }
+
+    @Test public void oldMoldExtensionsCanReturnToSeparateNativeDatesWithoutShorteningOffsite() {
+        BackupVO full = point(1, null, later);
+        NetBackupChainRetention.State saved = new NetBackupChainRetention.State();
+        saved.backupUuid = full.getUuid();
+        saved.state = "COMPLETED";
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            for (int number : List.of(1, 2)) {
+                NetBackupChainRetention.CopyState copy = new NetBackupChainRetention.CopyState();
+                copy.original = (number == 1 ? early : later).toString();
+                copy.managed = later.toString();
+                copy.restorable = true;
+                saved.copies.put(artifact.externalId + ":" + number, copy);
+            }
+        }
+        full.getDetails().put(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY, new Gson().toJson(saved));
+        protection.protect(full, 0, true);
+        assertCopyDates(full, early, later);
+        verify(client, times(2)).restoreImageRetention(any(), anyBoolean(), anyString(), eq(1), eq(later), eq(early));
+        verify(client, never()).restoreImageRetention(any(), anyBoolean(), anyString(), eq(2), any(), any());
+    }
+
+    @Test public void aCopyNumberOnAnotherStorageCannotProtectTheWrongChain() {
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(child).getOwnedArtifacts()) {
+            copyScopes.put(artifact.externalId, Map.of(1, "other-primary", 2, "other-offsite"));
+        }
+        CloudRuntimeException failure = assertThrows(CloudRuntimeException.class, () -> protection.protect(child, 0, true));
+        assertTrue(failure.getMessage().contains("copy storage layouts"));
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void slpWaitCreatesNoUnconfirmedIntentAndChecksAgainAfterBackoff() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        doThrow(new AblestackNetBackupClient.RetentionUpdateDeferred("NETBACKUP_SLP_PENDING: SLP is incomplete"))
+                .when(client).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(child, 0, true));
+        assertTrue(state(child).pending.isEmpty());
+        assertThrows(CloudRuntimeException.class, () -> at(now.plusSeconds(5)).protect(child, 0, true));
+        verify(client).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        doAnswer(call -> {
+            ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
+            expirations.get(artifact.externalId).put(call.getArgument(3), call.getArgument(4));
+            return new AblestackNetBackupClient.ExpireImageResult(true, null);
+        }).when(client).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        at(now.plusSeconds(NetBackupChainRetention.SLP_RECHECK_SECONDS + 1)).protect(child, 0, true);
+        assertEquals("COMPLETED", state(child).state);
+        assertExpirations(full, later);
+    }
+
+    @Test public void finalizationWaitsForTheCompleteSlpInventoryWithoutSendingAnUpdate() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, early);
+        full.setStatus(Backup.Status.BackingUp);
+        java.util.concurrent.atomic.AtomicBoolean complete = new java.util.concurrent.atomic.AtomicBoolean(false);
+        doAnswer(call -> {
+            ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
+            return new AblestackNetBackupClient.ImageRetention(artifact.externalId, "host", expirations.get(artifact.externalId),
+                    Map.of(1, "primary", 2, "offsite"), complete.get());
+        }).when(client).imageRetention(any(), anyBoolean(), anyString());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(full, 0, true));
+        assertTrue(state(full).reason.contains("NETBACKUP_SLP_PENDING"));
+        assertTrue(state(full).pending.isEmpty());
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        complete.set(true);
+        at(now.plusSeconds(NetBackupChainRetention.SLP_RECHECK_SECONDS + 1)).protect(full, 0, true);
+        assertEquals("COMPLETED", state(full).state);
+    }
+
+    @Test public void waitingForAnOffsiteCopyKeepsTheAncestorPreparationLease() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(300));
+        BackupVO child = point(2, full, now.plusSeconds(3600));
+        child.setStatus(Backup.Status.BackingUp);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(child).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).remove(2);
+            incompleteSlpImages.add(artifact.externalId);
+        }
+        at(now).protect(child, 43200, false);
+        assertExpirations(full, now.plusSeconds(NetBackupChainRetention.LEASE_SECONDS));
+        assertThrows(CloudRuntimeException.class, () -> at(now.plusSeconds(1250)).protect(child, 0, true));
+        assertTrue(state(child).leaseActive);
+        assertTrue(state(child).pending.isEmpty());
+        assertCopyDates(full, now.plusSeconds(3600), now.plusSeconds(1250 + NetBackupChainRetention.LEASE_SECONDS));
+    }
+
+    @Test public void aLongSlpWaitRenewsUntilTheOffsiteDatesCanBeConfirmed() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(300));
+        BackupVO child = point(2, full, now.plusSeconds(7200));
+        child.setStatus(Backup.Status.BackingUp);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(child).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).remove(2);
+            incompleteSlpImages.add(artifact.externalId);
+        }
+        at(now).protect(child, 43200, false);
+        assertThrows(CloudRuntimeException.class, () -> at(now.plusSeconds(1250)).protect(child, 0, true));
+        assertCopyDates(full, now.plusSeconds(7200), now.plusSeconds(3050));
+        assertThrows(CloudRuntimeException.class, () -> at(now.plusSeconds(2500)).protect(child, 0, true));
+        assertCopyDates(full, now.plusSeconds(7200), now.plusSeconds(4300));
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(child).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).put(2, now.plusSeconds(14400));
+            incompleteSlpImages.remove(artifact.externalId);
+        }
+        at(now.plusSeconds(2531)).protect(child, 0, true);
+        assertEquals("COMPLETED", state(child).state);
+        assertFalse(state(child).leaseActive);
+        assertCopyDates(full, now.plusSeconds(7200), now.plusSeconds(14400));
+        child.setStatus(Backup.Status.BackedUp);
+        at(now.plusSeconds(2600)).protect(child, 0, true);
+        assertCopyDates(full, now.plusSeconds(7200), now.plusSeconds(14400));
+    }
+
+    @Test public void parentsAreProtectedBeforeAnIncompleteChildRejectsItsOwnExtension() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(300));
+        BackupVO child = point(2, full, now.plusSeconds(300));
+        child.setStatus(Backup.Status.BackingUp);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(child).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).remove(2);
+            incompleteSlpImages.add(artifact.externalId);
+        }
+        doAnswer(call -> {
+            ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
+            if (child.getUuid().equals(artifact.backupUuid)) {
+                throw new AblestackNetBackupClient.RetentionUpdateDeferred("NETBACKUP_SLP_PENDING: SLP is incomplete");
+            }
+            expirations.get(artifact.externalId).put(call.getArgument(3), call.getArgument(4));
+            return new AblestackNetBackupClient.ExpireImageResult(true, null);
+        }).when(client).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(child, 0, true));
+        assertExpirations(full, now.plusSeconds(NetBackupChainRetention.LEASE_SECONDS));
+        assertTrue(state(child).leaseActive);
+        assertTrue(state(child).pending.isEmpty());
+        assertTrue(state(child).reason.startsWith("NETBACKUP_SLP_PENDING:"));
+    }
+
+    @Test public void anExistingCopyReceiptCannotFollowANewStorageDestination() {
+        BackupVO full = point(1, null, early);
+        protection.protect(full, 0, true);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            copyScopes.put(artifact.externalId, Map.of(1, "new-primary", 2, "copy:2"));
+        }
+        CloudRuntimeException failure = assertThrows(CloudRuntimeException.class, () -> protection.protect(full, 0, true));
+        assertTrue(failure.getMessage().contains("storage changed"));
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        verify(client, never()).restoreImageRetention(any(), anyBoolean(), anyString(), anyInt(), any(), any());
+    }
+
+    @Test public void aRecreatedPrimaryKeepsItsNewNativeDateEvenWhenItsNumberAndExpirationMatchTheOldReceipt() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(300));
+        setCopyDates(full, now.plusSeconds(300), later);
+        full.setStatus(Backup.Status.BackingUp);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            copyDates.put(artifact.externalId, Map.of(1, now.minusSeconds(120), 2, now.minusSeconds(60)));
+        }
+        at(now).protect(full, 43200, false);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            copyDates.put(artifact.externalId, Map.of(1, now.plusSeconds(60), 2, now.minusSeconds(60)));
+        }
+        full.setStatus(Backup.Status.BackedUp);
+        at(now.plusSeconds(60)).protect(full, 0, true);
+        assertCopyDates(full, now.plusSeconds(NetBackupChainRetention.LEASE_SECONDS), later);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            NetBackupChainRetention.CopyState receipt = state(full).copies.get(artifact.externalId + ":1");
+            assertEquals(now.plusSeconds(NetBackupChainRetention.LEASE_SECONDS).toString(), receipt.original);
+            assertEquals(now.plusSeconds(60).toString(), receipt.copyDate);
+            assertEquals(null, receipt.managed);
+        }
+        verify(client, never()).restoreImageRetention(any(), anyBoolean(), anyString(), anyInt(), any(), any());
+    }
+
+    @Test public void aRecreatedCopyCannotAbsorbAnOlderUnconfirmedRetentionRequest() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(300));
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            copyDates.put(artifact.externalId, Map.of(1, now.minusSeconds(120), 2, now.minusSeconds(60)));
+        }
+        doThrow(new CloudRuntimeException("Response lost"))
+                .when(client).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(full, 43200, false));
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            copyDates.put(artifact.externalId, Map.of(1, now.plusSeconds(60), 2, now.plusSeconds(60)));
+        }
+        CloudRuntimeException failure = assertThrows(CloudRuntimeException.class, () -> at(now.plusSeconds(60)).protect(full, 0, true));
+        assertTrue(failure.getMessage().contains("copy was recreated"));
+        assertFalse(state(full).pending.isEmpty());
+        verify(client).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void restoreAfterPrimaryExpiryUsesOnlyTheRemainingOffsiteCopies() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(60));
+        setCopyDates(full, now.plusSeconds(60), now.plusSeconds(300));
+        at(now).protect(full, 0, true);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).remove(1);
+        }
+        full.getDetails().put(AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL, "restore-offsite");
+        full.getDetails().put(ThirdPartyBackupRestore.CLEANUP_STATE_KEY, "WAITING");
+        at(now.plusSeconds(120)).protect(full, 43200, false);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            assertEquals(Map.of(2, now.plusSeconds(120 + NetBackupChainRetention.LEASE_SECONDS)), expirations.get(artifact.externalId));
+        }
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), eq(1), any());
     }
 
     @Test public void longerParentRetentionIsNeverShortenedOrCopiedBackIntoTheChild() {
@@ -300,9 +568,9 @@ public class NetBackupChainRetentionTest {
         assertEquals(later.plusSeconds(1).toString(), state(full).protectedUntil);
         assertEquals("COMPLETED", state(full).state);
         assertTrue(state(full).pending.isEmpty());
-        expirations.values().forEach(copies -> assertTrue(copies.values().stream().allMatch(later.plusSeconds(1)::equals)));
+        assertCopyDates(full, later.plusSeconds(1), early);
         protection.protect(full, 43200, false);
-        verify(client, times(4)).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+        verify(client, times(2)).extendImageRetention(any(), anyBoolean(), anyString(), eq(1), any());
     }
 
     @Test public void legacyTruncatedPendingKeepsItsOriginalBoundDuringFinalization() {
@@ -648,6 +916,192 @@ public class NetBackupChainRetentionTest {
         verify(client, times(4)).restoreImageRetention(any(), anyBoolean(), anyString(), anyInt(), any(), any());
     }
 
+    @Test public void aVerifiedPrimaryCanFinalizeWhileItsOptionalSlpCopyIsPending() {
+        BackupVO full = point(1, null, early);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).remove(2);
+            incompleteSlpImages.add(artifact.externalId);
+        }
+        assertEquals("copy:1", protection.protectRecovery(full, 0, true, "copy:1"));
+        assertEquals("COMPLETED", state(full).state);
+        assertEquals(early.toString(), state(full).verifiedUntil);
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void scopedCompletionDoesNotWriteJustToAlignTheCurrentVolumesToLaterMetadata() {
+        BackupVO full = point(1, null, early);
+        expirations.get(manifest(full).getMetadata().externalId).put(1, early.plusSeconds(30));
+        manifest(full).getOwnedArtifacts().forEach(artifact -> incompleteSlpImages.add(artifact.externalId));
+        protection.protectRecovery(full, 0, true, "copy:1");
+        assertEquals(early.toString(), state(full).verifiedUntil);
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), anyInt(), any());
+    }
+
+    @Test public void aCompleteNasChainCanFinalizeEvenWhenOnlyTheChildStillHasAPrimaryCopy() {
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) { expirations.get(artifact.externalId).remove(1); }
+        assertEquals("copy:2", protection.protectRecovery(child, 0, true, "copy:2"));
+        assertEquals(later.toString(), state(child).verifiedUntil);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            assertEquals(Map.of(2, later), expirations.get(artifact.externalId));
+        }
+        verify(client, never()).extendImageRetention(any(), anyBoolean(), anyString(), eq(1), any());
+    }
+
+    @Test public void anAbsentRequestedScopeCannotBeMistakenForAnotherAvailableDestination() {
+        BackupVO full = point(1, null, early);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) { expirations.get(artifact.externalId).remove(1); }
+        assertThrows(CloudRuntimeException.class, () -> protection.protectRecovery(full, 0, true, "copy:1"));
+        assertEquals("WAITING", state(full).state);
+    }
+
+    @Test public void anUnconfirmedSecondaryApprovalDoesNotBlockAnIndependentPrimaryProof() {
+        BackupVO full = point(1, null, early);
+        protection.protect(full, 0, true);
+        NetBackupChainRetention.State receipt = state(full);
+        ThirdPartyBackupManifest.Artifact artifact = manifest(full).getOwnedArtifacts().get(0);
+        NetBackupChainRetention.Pending pending = new NetBackupChainRetention.Pending();
+        pending.previous = early.toString(); pending.target = later.toString(); pending.ticket = "offsite-ticket";
+        receipt.pending.put(artifact.externalId + ":2", pending);
+        full.getDetails().put(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY, new Gson().toJson(receipt));
+        protection.protectRecovery(full, 0, true, "copy:1");
+        assertEquals("COMPLETED", state(full).state);
+        assertTrue(state(full).pending.containsKey(artifact.externalId + ":2"));
+        assertEquals(early.toString(), state(full).verifiedUntil);
+    }
+
+    @Test public void restUsesAndProtectsEachImagesPromotedNativeDefaultWithoutInventingAnApiCopySelector() {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        BackupVO full = point(1, null, now.plusSeconds(60));
+        BackupVO child = point(2, full, now.plusSeconds(120));
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) { expirations.get(artifact.externalId).remove(1); }
+        at(now).protectRestoreDefaults(child, 43200);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            assertEquals(Map.of(2, now.plusSeconds(1800)), expirations.get(artifact.externalId));
+        }
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(child).getOwnedArtifacts()) {
+            assertEquals(now.plusSeconds(1800), expirations.get(artifact.externalId).get(1));
+            assertEquals(now.plusSeconds(120), expirations.get(artifact.externalId).get(2));
+        }
+    }
+
+    @Test public void copyOutcomesKeepNoOffsiteConfigurationsNormal() {
+        BackupVO full = point(1, null, early);
+        mockCopyInspections(false, "COMPLETED", true);
+        ThirdPartyBackupCopies.State copies = copies(full);
+        assertEquals("VERIFIED", copies.primaryState);
+        assertEquals("NOT_CONFIGURED", copies.offsiteState);
+        assertTrue(copies.restoreAvailable);
+        assertEquals("copy:1", copies.restoreScope);
+    }
+
+    @Test public void pendingNativeDuplicationDoesNotPreventAProtectedPrimaryCompletion() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 2);
+        mockCopyInspections(true, "PENDING", false);
+        ThirdPartyBackupCopies.State copies = copies(full);
+        assertEquals("VERIFIED", copies.primaryState);
+        assertEquals("PENDING", copies.offsiteState);
+        assertTrue(copies.restoreAvailable);
+        assertTrue(copies.nextCheckAt > 0);
+    }
+
+    @Test public void canceledOrFailedOffsiteDoesNotDeleteOrInvalidateThePrimary() {
+        BackupVO full = point(1, null, early);
+        removeCopy(full, 2);
+        for (String state : List.of("CANCELED", "FAILED", "RETRYING")) {
+            mockCopyInspections(true, state, true);
+            ThirdPartyBackupCopies.State copies = copies(full);
+            assertEquals(state, copies.offsiteState);
+            assertTrue(copies.restoreAvailable);
+            assertEquals("VERIFIED", copies.primaryState);
+        }
+    }
+
+    @Test public void onlyACompleteNasChainCanReplaceAnExpiredPrimaryForRecovery() {
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        removeCopy(full, 1);
+        mockCopyInspections(true, "COMPLETED", true);
+        ThirdPartyBackupCopies.State copies = copies(child);
+        assertEquals("UNAVAILABLE", copies.primaryState);
+        assertEquals("COMPLETED", copies.offsiteState);
+        assertEquals("copy:2", copies.restoreScope);
+        assertTrue(copies.restoreAvailable);
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(full).getOwnedArtifacts()) {
+            assertEquals(later, expirations.get(artifact.externalId).get(2));
+        }
+        assertTrue(copies.copies.stream().filter(copy -> !copy.owned).allMatch(copy -> copy.expiration == null || later.toString().equals(copy.expiration)));
+    }
+
+    @Test public void isolatedCopiesOnDifferentDestinationsCannotPretendToBeARecoverableChain() {
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        removeCopy(full, 2); removeCopy(child, 1);
+        mockCopyInspections(true, "COMPLETED", true);
+        ThirdPartyBackupCopies.State copies = copies(child);
+        assertFalse(copies.restoreAvailable);
+        assertEquals("PARTIAL", copies.offsiteState);
+    }
+
+    @Test public void unconfirmedOffsiteProtectionIsIndependentFromVerifiedPrimaryProtection() {
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        mockCopyInspections(true, "COMPLETED", true);
+        doReturn(new AblestackNetBackupClient.ExpireImageResult(false, "offsite-ticket"))
+                .when(client).extendImageRetention(any(), anyBoolean(), anyString(), eq(2), any());
+        ThirdPartyBackupCopies.State copies = copies(child);
+        assertTrue(copies.restoreAvailable);
+        assertEquals("VERIFIED", copies.primaryState);
+        assertEquals("VERIFYING", copies.offsiteState);
+        assertTrue(copies.offsiteReason.contains("offsite-ticket"));
+    }
+
+    @Test public void losingAnAncestorReplacesAStaleSuccessfulProofWithAnUnconfirmedOutcome() {
+        BackupVO full = point(1, null, early);
+        BackupVO child = point(2, full, later);
+        mockCopyInspections(true, "COMPLETED", true);
+        assertTrue(copies(child).restoreAvailable);
+        full.setStatus(Backup.Status.Expired);
+        ThirdPartyBackupCopies.State copies = copies(child);
+        assertFalse(copies.restoreAvailable);
+        assertEquals("UNKNOWN", copies.primaryState);
+        assertTrue(copies.primaryReason.contains("ancestor"));
+        assertFalse(ThirdPartyBackupCopies.read(child).restoreAvailable);
+    }
+
+    private void removeCopy(Backup backup, int number) {
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(backup).getOwnedArtifacts()) { expirations.get(artifact.externalId).remove(number); }
+    }
+
+    private ThirdPartyBackupCopies.State copies(Backup backup) {
+        return new NetBackupCopyProtection(client, backups, details).refresh(backup, true);
+    }
+
+    private void mockCopyInspections(boolean offsite, String secondaryState, boolean complete) {
+        doAnswer(call -> {
+            ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
+            Map<Integer, Instant> dates = expirations.get(artifact.externalId);
+            AblestackNetBackupClient.CopyInspection inspection = new AblestackNetBackupClient.CopyInspection();
+            inspection.offsiteConfigured = offsite;
+            inspection.image = new AblestackNetBackupClient.ImageRetention(artifact.externalId, "host", dates,
+                    dates.keySet().stream().collect(java.util.stream.Collectors.toMap(number -> number, number -> "copy:" + number)), complete);
+            for (int number : List.of(1, 2)) {
+                ThirdPartyBackupCopies.Copy copy = new ThirdPartyBackupCopies.Copy();
+                copy.imageId = artifact.externalId; copy.backupUuid = artifact.backupUuid; copy.number = number;
+                copy.metadata = call.getArgument(1); copy.expected = number == 1 || offsite;
+                copy.role = number == 1 ? "PRIMARY" : offsite ? "OFFSITE" : "ADDITIONAL";
+                copy.scope = "copy:" + number;
+                copy.available = dates.containsKey(number);
+                copy.expiration = dates.containsKey(number) ? dates.get(number).toString() : null;
+                copy.state = number == 1 ? copy.available ? "COMPLETED" : "UNAVAILABLE" : secondaryState;
+                inspection.copies.put(number, copy);
+            }
+            return inspection;
+        }).when(client).inspectImageCopies(any(), anyBoolean(), anyString());
+    }
+
     private NetBackupChainRetention at(Instant now) {
         return new NetBackupChainRetention(client, backups, details, Clock.fixed(now, ZoneOffset.UTC));
     }
@@ -655,6 +1109,19 @@ public class NetBackupChainRetentionTest {
     private void assertExpirations(Backup backup, Instant expected) {
         for (ThirdPartyBackupManifest.Artifact artifact : manifest(backup).getOwnedArtifacts()) {
             expirations.get(artifact.externalId).values().forEach(expiration -> assertEquals(expected, expiration));
+        }
+    }
+
+    private void setCopyDates(Backup backup, Instant primary, Instant offsite) {
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(backup).getOwnedArtifacts()) {
+            expirations.get(artifact.externalId).put(1, primary);
+            expirations.get(artifact.externalId).put(2, offsite);
+        }
+    }
+
+    private void assertCopyDates(Backup backup, Instant primary, Instant offsite) {
+        for (ThirdPartyBackupManifest.Artifact artifact : manifest(backup).getOwnedArtifacts()) {
+            assertEquals(Map.of(1, primary, 2, offsite), expirations.get(artifact.externalId));
         }
     }
 

@@ -41,16 +41,25 @@ public final class DrConstants {
     public static final String DIRECTION_KVM_TO_KVM = "KVM_TO_KVM";
     public static final String DIRECTION_KVM_TO_VMWARE = "KVM_TO_VMWARE";
     public static final String DIRECTION_VMWARE_TO_VMWARE = "VMWARE_TO_VMWARE";
+    public static final String DIRECTION_NUTANIX_TO_KVM = "NUTANIX_TO_KVM";
+    public static final String FTCTL_NUTANIX_TARGET_TEST_CAPABILITY = "dr-nutanix-target-test-v1";
+    public static final String FTCTL_NUTANIX_OPERATIONAL_CUTOVER_CAPABILITY = "dr-nutanix-operational-cutover-v1";
     public static final String DIRECTION_VMWARE_TO_KVM = "VMWARE_TO_KVM";
     public static final String PROVIDER_PAIR_ABLESTACK_TO_ABLESTACK = "ABLESTACK_TO_ABLESTACK";
     public static final String PROVIDER_PAIR_ABLESTACK_TO_VMWARE = "ABLESTACK_TO_VMWARE";
     public static final String PROVIDER_PAIR_VMWARE_TO_ABLESTACK = "VMWARE_TO_ABLESTACK";
+    public static final String PROVIDER_NUTANIX = "NUTANIX";
+    public static final String PROVIDER_PAIR_NUTANIX_TO_ABLESTACK = "NUTANIX_TO_ABLESTACK";
     public static final String PROVIDER_PAIR_VMWARE_TO_VMWARE = "VMWARE_TO_VMWARE";
     public static final String OPERATION_INTENT_FAILBACK_FINAL = "FAILBACK_FINAL";
 
     public static final String HYPERVISOR_TYPE_KVM = "KVM";
     public static final String HYPERVISOR_TYPE_VMWARE = "VMware";
 
+    public static final String HYPERVISOR_TYPE_AHV = "AHV";
+    public static final String SITE_TYPE_NUTANIX_DIRECT = "NUTANIX_DIRECT";
+
+    public static final String CREDENTIAL_TYPE_PRISM = "PRISM";
     public static final String CREDENTIAL_TYPE_MOLD_API = "MOLD_API";
     public static final String CREDENTIAL_TYPE_VCENTER = "VCENTER";
     public static final String CREDENTIAL_STATE_CONFIGURED = "CONFIGURED";
@@ -71,6 +80,8 @@ public final class DrConstants {
     public static final String HEALTH_REASON_ENDPOINT_UNREACHABLE = "ENDPOINT_UNREACHABLE";
     public static final String HEALTH_REASON_ENDPOINT_HTTP_ERROR = "ENDPOINT_HTTP_ERROR";
     public static final String HEALTH_REASON_MOLD_API_OK = "MOLD_API_OK";
+    public static final String HEALTH_REASON_PRISM_API_OK = "PRISM_API_OK";
+    public static final String HEALTH_REASON_PRISM_CLUSTER_INVALID = "PRISM_CLUSTER_INVALID";
     public static final String HEALTH_REASON_VCENTER_API_OK = "VCENTER_API_OK";
     public static final String HEALTH_REASON_VCENTER_ENDPOINT_REACHABLE = "VCENTER_ENDPOINT_REACHABLE";
     public static final String HEALTH_REASON_UNSUPPORTED_SITE_TYPE = "UNSUPPORTED_SITE_TYPE";
@@ -121,6 +132,8 @@ public final class DrConstants {
 
     public static final String RUN_TYPE_SYNC = "SYNC";
     public static final String RUN_TYPE_RECOVER_SYNC = "RECOVER_SYNC";
+    public static final String RUN_STEP_AGENT_ACCEPT = "agent-accept";
+    public static final String RUN_DETAIL_AGENT_HOST_ID = "agentHostId";
     public static final String RUN_TYPE_PAUSE_SYNC = "PAUSE_SYNC";
     public static final String RUN_TYPE_RESUME_SYNC = "RESUME_SYNC";
     public static final String RUN_TYPE_TEST_FAILOVER = "TEST_FAILOVER";

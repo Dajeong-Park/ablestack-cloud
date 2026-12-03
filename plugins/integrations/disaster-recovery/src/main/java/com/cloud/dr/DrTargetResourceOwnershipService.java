@@ -31,7 +31,10 @@ import org.apache.commons.lang3.StringUtils;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
 import com.cloud.dr.dao.DrTargetResourceClaimDao;
+import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.vm.dao.UserVmDao;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
@@ -49,6 +52,10 @@ public class DrTargetResourceOwnershipService {
     private DrReplicaDiskDao replicaDiskDao;
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Inject
+    private VolumeDao volumeDao;
+    @Inject
+    private UserVmDao userVmDao;
 
     public DrTargetResourceClaimVO claimVm(DrPlanVO plan, DrReplicaVO replica, DrRunVO run, UserVmVO vm) {
         try (var guard = DrVmOperationLocks.lockResource(vm.getId())) {
@@ -111,6 +118,71 @@ public class DrTargetResourceOwnershipService {
                 throw ownershipConflict("VOLUME", volume.getId(), attachedPlanId, vmDetails.get("dr.plan.uuid"));
             }
         }
+    }
+
+    boolean canRecoverVm(DrPlanVO plan, DrReplicaVO replica) {
+        if (replica == null || !"VALID".equals(replica.getOwnershipState())
+                || StringUtils.isBlank(replica.getMaterializationDigest())
+                || findPresentVm(replica.getTargetVmId()) != null) {
+            return false;
+        }
+        List<DrReplicaDiskVO> disks = replicaDiskDao.listActiveByReplicaId(replica.getId());
+        if (disks == null || disks.isEmpty()) {
+            return false;
+        }
+        long roots = 0;
+        for (DrReplicaDiskVO disk : disks) {
+            VolumeVO volume = recoverableVolume(plan, replica, disk, null);
+            if (volume == null) {
+                return false;
+            }
+            if (volume.getVolumeType() == Volume.Type.ROOT) {
+                roots++;
+            }
+        }
+        return roots == 1;
+    }
+
+    UserVmVO findPresentVm(Long id) {
+        UserVmVO vm = id == null ? null : userVmDao.findById(id);
+        return vm != null && vm.getRemoved() == null ? vm : null;
+    }
+
+    VolumeVO recoverableVolume(DrPlanVO plan, DrReplicaVO replica, DrReplicaDiskVO disk, Long recoveryVmId) {
+        if (disk.getTargetVolumeId() == null || disk.getTargetClaimId() == null
+                || disk.getRemoved() != null || disk.getReplicaId() != replica.getId()) {
+            return null;
+        }
+        VolumeVO volume = volumeDao.findById(disk.getTargetVolumeId());
+        DrTargetResourceClaimVO claim = claimDao.findActiveByResourceKey("VOLUME:" + disk.getTargetVolumeId());
+        if (volume == null || volume.getRemoved() != null || volume.getState() != Volume.State.Ready
+                || StringUtils.isBlank(volume.getPath())
+                || volume.getInstanceId() != null && !volume.getInstanceId().equals(recoveryVmId)
+                || claim == null || claim.getId() != disk.getTargetClaimId()) {
+            return null;
+        }
+        if (claim.getPlanId() != plan.getId() || claim.getReplicaId() != replica.getId()
+                || !Long.valueOf(disk.getId()).equals(claim.getReplicaDiskId())
+                || !StringUtils.equals(claim.getResourceUuid(), volume.getUuid())
+                || !StringUtils.equals(claim.getResourceLocatorHash(), sha256(volume.getPath()))
+                || volume.getFormat() == null || !StringUtils.equalsIgnoreCase(disk.getFormat(), volume.getFormat().toString())) {
+            return null;
+        }
+        return volume;
+    }
+
+    void retireMissingVmClaim(DrPlanVO plan, DrReplicaVO replica) {
+        String role = "PLAN:" + plan.getId() + ":REPLICA:" + replica.getId() + ":TARGET_VM";
+        DrTargetResourceClaimVO claim = claimDao.findActiveByRoleKey(role);
+        if (claim == null) {
+            return;
+        }
+        Long retiredId = replica.getTargetVmId();
+        if (retiredId == null || !retiredId.equals(claim.getResourceId()) || findPresentVm(retiredId) != null) {
+            throw ownershipConflict("VM", claim.getResourceId(), String.valueOf(claim.getPlanId()), null);
+        }
+        claim.release();
+        claimDao.update(claim.getId(), claim);
     }
 
     public void releasePlanClaims(long planId) {

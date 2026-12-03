@@ -66,6 +66,7 @@ export default {
   name: 'ResourceActionMenu',
   props: {
     entries: { type: Array, default: () => [] },
+    groups: { type: Array, default: undefined },
     title: { type: String, default: '' },
     titleSuffix: { type: String, default: '' },
     showResourceTitle: { type: Boolean, default: false }
@@ -73,7 +74,7 @@ export default {
   emits: ['execute'],
   computed: {
     groupedEntries () {
-      return groupActionMenuEntries(this.entries)
+      return groupActionMenuEntries(this.entries, this.groups)
     }
   },
   methods: {

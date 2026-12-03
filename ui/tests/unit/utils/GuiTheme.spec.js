@@ -27,7 +27,7 @@ jest.mock('@/vue-app', () => ({ vueProps: { $config: {}, $localStorage: { get: j
 
 describe('GUI theme login domain', () => {
   beforeEach(() => {
-    global.fetch = jest.fn().mockResolvedValue({ json: async () => ({ appTitle: 'ABLESTACK', loginBaseDomain: 'static', plugins: [] }) })
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ appTitle: 'ABLESTACK', loginBaseDomain: 'static', plugins: [] }) })
     getAPI.mockReset()
   })
   afterEach(() => { delete global.fetch })
@@ -40,9 +40,16 @@ describe('GUI theme login domain', () => {
   })
   it('uses static branding without requesting an API denied by the discovered role', async () => {
     await applyCustomGuiTheme('read-only-account', 'domain', false)
+    expect(fetch).toHaveBeenCalledWith('config.json', { cache: 'no-store' })
     expect(getAPI).not.toHaveBeenCalled()
     expect(vueProps.$config.appTitle).toBe('ABLESTACK')
     expect(vueProps.$config.loginBaseDomain).toBe('static')
+  })
+  it('uses the fresh startup configuration without fetching it again', async () => {
+    const config = { appTitle: 'New Mold', loginBaseDomain: 'updated', plugins: [] }
+    await applyCustomGuiTheme('read-only-account', 'domain', false, config)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(vueProps.$config.loginBaseDomain).toBe('updated')
   })
   it('uses an explicit override, then restores the static value on a later theme selection', async () => {
     getAPI.mockResolvedValue({ listguithemesresponse: { guiThemes: [{ loginbasedomain: 'tenant' }] } })

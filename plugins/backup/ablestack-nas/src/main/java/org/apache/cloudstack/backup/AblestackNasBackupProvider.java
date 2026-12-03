@@ -1171,7 +1171,7 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
             } else {
                 volumePathPrefix = String.format("/mnt/%s", storagePool.getUuid());
             }
-            volumePaths.add(String.format("%s/%s", volumePathPrefix, volume.getPath()));
+            volumePaths.add(AblestackBackupFrameworkUtils.resolveBackupVolumePath(volumePathPrefix, volume.getPath(), storagePool.getPoolType()));
         }
         return volumePaths;
     }
@@ -1189,7 +1189,7 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
             volumePools.add(dataStore != null ? (PrimaryDataStoreTO)dataStore.getTO() : null);
 
             String volumePathPrefix = getVolumePathPrefix(storagePool);
-            volumePaths.add(String.format("%s/%s", volumePathPrefix, volume.getPath()));
+            volumePaths.add(AblestackBackupFrameworkUtils.resolveBackupVolumePath(volumePathPrefix, volume.getPath(), storagePool.getPoolType()));
         }
         return new Pair<>(volumePools, volumePaths);
     }

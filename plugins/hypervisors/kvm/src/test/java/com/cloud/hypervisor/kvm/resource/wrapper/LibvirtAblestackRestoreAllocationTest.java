@@ -73,11 +73,31 @@ public class LibvirtAblestackRestoreAllocationTest {
         result.setAllocation(VolumeAllocationPolicy.evidence(policy.intent, policy.backend, "copy", method, 4096L, Instant.now(), "test-observation"));
         return result;
     }
+    @Test public void importedRestoreDestinationsCanUsePoolSubdirectoriesButCannotEscapeTheirPool() throws Exception {
+        Path primary = folder.newFolder().toPath();
+        Path imported = Files.createDirectory(primary.resolve("imported"));
+        Path outside = folder.newFolder().toPath();
+        KVMStoragePoolManager manager = mock(KVMStoragePoolManager.class);
+        KVMStoragePool pool = mock(KVMStoragePool.class);
+        when(manager.getStoragePool(Storage.StoragePoolType.SharedMountPoint, "pool")).thenReturn(pool);
+        when(pool.getUuid()).thenReturn("pool"); when(pool.getLocalPath()).thenReturn(primary.toString());
+        var policy = policy("GFS2", "full");
+        try (var adapters = mockConstruction(Gfs2VolumeAllocation.class, (adapter, context) ->
+                when(adapter.capabilities(pool, "qcow2", "copy")).thenReturn(Map.of("full", "qemu-preallocation-full")))) {
+            LibvirtAblestackRestoreAllocation.check(manager, Map.of(imported.resolve("v2k-root").toString(), policy));
+            assertThrows(CloudRuntimeException.class,
+                    () -> LibvirtAblestackRestoreAllocation.check(manager, Map.of(outside.resolve("disk").toString(), policy)));
+            Path alias = Files.createSymbolicLink(primary.resolve("outside"), outside);
+            assertThrows(CloudRuntimeException.class,
+                    () -> LibvirtAblestackRestoreAllocation.check(manager, Map.of(alias.resolve("disk").toString(), policy)));
+        }
+    }
     private void fileRestore(String allocation, boolean failAfterCopy, boolean failPromote) throws Exception {
         fileRestore(allocation, failAfterCopy, failPromote, "qcow2");
     }
     private void fileRestore(String allocation, boolean failAfterCopy, boolean failPromote, String format) throws Exception {
-        Path primary = folder.newFolder().toPath(); Path target = Files.writeString(primary.resolve("root"), "original");
+        Path primary = folder.newFolder().toPath();
+        Path target = Files.writeString(Files.createDirectory(primary.resolve("imported")).resolve("root"), "original");
         Path journal = folder.newFolder().toPath(); Path receipts = folder.newFolder().toPath();
         var policy = new BackupVolumeAllocation();
         policy.volumeUuid = "volume"; policy.volumeId = 1; policy.accountId = 2; policy.bytes = 4096;
@@ -133,7 +153,7 @@ public class LibvirtAblestackRestoreAllocationTest {
                 assertEquals(policy.intent, receipt.policies.get(target.toString()).intent);
                 assertEquals("qemu-preallocation-" + allocation, receipt.evidence.get(target.toString()).get(VolumeAllocationPolicy.METHOD));
             }
-            try (var paths = Files.list(primary)) { assertEquals(1, paths.count()); }
+            try (var paths = Files.walk(primary)) { assertEquals(1, paths.filter(Files::isRegularFile).count()); }
         }
     }
     @Test public void allThreeQcow2PoliciesPublishOnlyVerifiedReplacementVolumes() throws Exception {

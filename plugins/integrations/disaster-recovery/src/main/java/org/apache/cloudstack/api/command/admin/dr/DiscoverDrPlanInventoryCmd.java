@@ -71,6 +71,10 @@ public class DiscoverDrPlanInventoryCmd extends BaseAsyncCmd {
             description = "whether to include target placement inventory")
     private Boolean includePlacement;
 
+    @Parameter(name = "targetplacementonly", type = CommandType.BOOLEAN,
+            description = "return target placement without contacting the source site")
+    private Boolean targetPlacementOnly;
+
     @Parameter(name = "includedisks", type = CommandType.BOOLEAN,
             description = "whether to include selected source workload disk inventory")
     private Boolean includeDisks;
@@ -99,6 +103,7 @@ public class DiscoverDrPlanInventoryCmd extends BaseAsyncCmd {
         request.setSourceExternalRef(sourceExternalRef);
         request.setKeyword(keyword);
         request.setIncludePlacement(includePlacement);
+        request.setTargetPlacementOnly(targetPlacementOnly);
         request.setIncludeDisks(includeDisks);
         request.setIncludeNetworks(includeNetworks);
         return request;

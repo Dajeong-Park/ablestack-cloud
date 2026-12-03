@@ -34,6 +34,8 @@ import com.cloud.dr.DrFailbackRouteContract;
 import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrRunStepVO;
 import com.cloud.dr.DrRunVO;
+import com.cloud.dr.DrRunTargetCompute;
+import com.cloud.dr.DrTargetMaterializationService;
 import com.cloud.dr.DrTestSessionState;
 import com.cloud.dr.DrTestSessionVO;
 import com.cloud.dr.dao.DrEventDao;
@@ -81,6 +83,8 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
     private DrTestSessionDao drTestSessionDao;
     @Inject
     private DrFailbackSessionDao drFailbackSessionDao;
+    @Inject
+    private DrTargetMaterializationService drTargetMaterializationService;
 
     @Override
     public DrRunVO createRun(final long planId, final String runType, final String idempotencyKey, final Long requestedByUserId, final Long asyncJobId) {
@@ -149,13 +153,15 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
                 DrRunVO run = new DrRunVO(planId, runType);
                 run.setState(DrConstants.RUN_STATE_QUEUED);
                 run.setIdempotencyKey(idempotencyKey);
-                run.setRequestJson(requestJson);
+                String effectiveRequest = DrRunTargetCompute.appliesTo(runType)
+                        ? drTargetMaterializationService.snapshotTargetCompute(plan, runType, requestJson) : requestJson;
+                run.setRequestJson(effectiveRequest);
                 run.setRequestedByUserId(requestedByUserId);
                 run.setAsyncJobId(asyncJobId);
                 run.setCurrentStepName(INITIAL_STEP);
                 run = drRunDao.persist(run);
 
-                createRequestedTestSession(plan, run, requestJson);
+                createRequestedTestSession(plan, run, effectiveRequest);
                 createRequestedFailbackSession(plan, run, requestJson);
 
                 DrRunStepVO step = new DrRunStepVO(run.getId(), INITIAL_STEP, 0);
@@ -185,6 +191,11 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
                 && !StringUtils.equalsIgnoreCase(existingIntent, requestedIntent))) {
             throw new InvalidParameterValueException(DrConstants.ERROR_ACTION_IDEMPOTENCY_CONFLICT
                     + ": idempotency key is already bound to another DR action");
+        }
+        if (DrRunTargetCompute.appliesTo(requestedRunType)
+                && !DrRunTargetCompute.input(existing.getRequestJson()).equals(DrRunTargetCompute.input(requestedJson))) {
+            throw new InvalidParameterValueException(DrConstants.ERROR_ACTION_IDEMPOTENCY_CONFLICT
+                    + ": idempotency key is already bound to another target compute request");
         }
     }
 

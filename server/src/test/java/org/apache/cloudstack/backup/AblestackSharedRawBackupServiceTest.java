@@ -88,6 +88,7 @@ public class AblestackSharedRawBackupServiceTest {
         when(disk.getSize()).thenReturn(4096L); when(disk.getFormat()).thenReturn(Storage.ImageFormat.RAW);
         when(disk.getInstanceId()).thenReturn(20L); when(disk.getDiskOfferingId()).thenReturn(30L);
         pool = mock(StoragePoolVO.class); when(pool.getId()).thenReturn(10L); when(pool.getUuid()).thenReturn("pool");
+        when(pool.getPath()).thenReturn("/mnt/glue-gfs");
         when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.SharedMountPoint); when(pool.getClusterId()).thenReturn(40L);
         when(pools.findById(10L)).thenReturn(pool);
         DiskOfferingVO offering = mock(DiskOfferingVO.class); when(offering.getShareable()).thenReturn(true);
@@ -117,6 +118,52 @@ public class AblestackSharedRawBackupServiceTest {
     @Test public void incrementalRequestIsRejectedBeforeHostOrDbMutation() {
         assertThrows(CloudRuntimeException.class, () -> service.protect(backup("INCREMENTAL"), worker, "job", "BACKUP", List.of(disk)));
         verifyNoInteractions(agents, backupDetails, poolDetails);
+    }
+
+    @Test public void importedAbsolutePathUsesTheSameOfflineIdentityAsARelativePath() {
+        when(disk.getPath()).thenReturn("/mnt/glue-gfs/shared.raw");
+        when(volumes.findBySharedVolume(10L, "shared.raw")).thenReturn(List.of());
+        when(volumes.findBySharedVolume(10L, "/mnt/glue-gfs/shared.raw")).thenReturn(List.of(disk));
+        var plan = service.protect(backup("FULL"), worker, "job", "BACKUP", List.of(disk));
+        assertEquals("shared.raw", plan.disks.get(0).path);
+        assertEquals(List.of(1L), plan.disks.get(0).volumeIds);
+        verify(poolDetails).addDetail(eq(10L), eq(AblestackSharedRawBackupServiceImpl.marker("shared.raw")), anyString(), eq(false));
+    }
+
+    @Test public void nestedImportedSourceKeepsItsPoolRelativeIdentity() {
+        when(disk.getPath()).thenReturn("/mnt/glue-gfs/imported/shared.raw");
+        when(volumes.findBySharedVolume(10L, "/mnt/glue-gfs/imported/shared.raw")).thenReturn(List.of(disk));
+        var plan = service.protect(backup("FULL"), worker, "job", "BACKUP", List.of(disk));
+        assertEquals("imported/shared.raw", plan.disks.get(0).path);
+    }
+
+    @Test public void absoluteAliasOfARelativeSourceStillRequiresEveryConnectedVmStopped() {
+        VolumeVO peer = mock(VolumeVO.class);
+        when(peer.getId()).thenReturn(2L); when(peer.getInstanceId()).thenReturn(21L);
+        when(peer.getSize()).thenReturn(4096L); when(peer.getFormat()).thenReturn(Storage.ImageFormat.RAW);
+        when(volumes.findBySharedVolume(10L, "/mnt/glue-gfs/shared.raw")).thenReturn(List.of(peer));
+        VMInstanceVO running = mock(VMInstanceVO.class);
+        when(running.getState()).thenReturn(VirtualMachine.State.Running); when(vms.findById(21L)).thenReturn(running);
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class, () -> service.checkSources(20L));
+        assertTrue(error.getMessage().contains("BACKUP_VM_NOT_STOPPED"));
+        verifyNoInteractions(agents);
+    }
+
+    @Test public void relativeOwnershipBlocksAbsolutePathMutationsAndStarts() {
+        when(disk.getPath()).thenReturn("/mnt/glue-gfs/shared.raw");
+        String key = AblestackSharedRawBackupServiceImpl.marker("shared.raw");
+        var plan = new AblestackSharedRawBackup.Plan(); plan.jobId = "job"; plan.operation = "BACKUP";
+        when(poolDetails.findDetail(10L, key)).thenReturn(new StoragePoolDetailVO(10L, key, new Gson().toJson(plan), false));
+        assertThrows(CloudRuntimeException.class, () -> service.guardStart(20L));
+        assertThrows(CloudRuntimeException.class, () -> service.guardVolume(null, null, 10L, "/mnt/glue-gfs/shared.raw"));
+    }
+
+    @Test public void sourcesOutsideTheirPoolAndParentTraversalRemainRejected() {
+        for (String path : List.of("/other/shared.raw", "../shared.raw", "/mnt/glue-gfs/../shared.raw")) {
+            when(disk.getPath()).thenReturn(path);
+            assertThrows(CloudRuntimeException.class, () -> service.checkSources(20L));
+        }
+        verifyNoInteractions(agents, backupDetails);
     }
     @Test public void runningNonshareableTargetCannotBeBackedUp() {
         when(offerings.findByIdIncludingRemoved(30L).getShareable()).thenReturn(false);
@@ -198,7 +245,7 @@ public class AblestackSharedRawBackupServiceTest {
         });
         VolumeVO alias = mock(VolumeVO.class);
         when(alias.getId()).thenReturn(2L); when(alias.getPoolId()).thenReturn(10L);
-        when(alias.getPath()).thenReturn("shared.raw"); when(alias.getInstanceId()).thenReturn(21L);
+        when(alias.getPath()).thenReturn("/mnt/glue-gfs/shared.raw"); when(alias.getInstanceId()).thenReturn(21L);
         when(volumes.findByInstance(21L)).thenReturn(List.of(alias));
         try (var first = service.guardStart(20L)) {
             try (var second = service.guardStart(21L)) { assertEquals(5, names.size()); }
