@@ -35,6 +35,7 @@ import com.cloud.ftctl.dao.FtctlProtectionVolumeDao;
 import com.cloud.host.DetailVO;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
+import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
@@ -76,6 +77,7 @@ import org.apache.cloudstack.api.response.ftctl.FtctlHealthResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlProtectionResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.outofbandmanagement.OutOfBandManagement;
+import org.apache.cloudstack.api.response.OutOfBandManagementResponse;
 import org.apache.cloudstack.outofbandmanagement.OutOfBandManagementService;
 import org.apache.cloudstack.outofbandmanagement.dao.OutOfBandManagementDao;
 import org.junit.Assert;
@@ -411,6 +413,100 @@ public class FtctlServiceImplTest {
         Assert.assertEquals("Running", getFieldValue(response, "secondaryVirtualMachineState"));
         Assert.assertEquals("error", getFieldValue(response, "protectionState"));
         Assert.assertEquals("xcolo_runtime_recovery_required", getFieldValue(response, "lastError"));
+    }
+
+    private FtctlProtectionVO prepareAutomaticFtPromotion() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        setField(protection, "id", 821L);
+        setField(protection, "secondaryVmId", 102L);
+        setField(protection, "peerHostId", 202L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("colo_running");
+        protection.setTransportState("mirroring");
+        protection.setActiveSide("primary");
+        protection.setAdminState("active");
+        Mockito.when(ftctlProtectionDao.listActive()).thenReturn(Collections.singletonList(protection));
+        Mockito.lenient().when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        UserVmVO peerVm = Mockito.mock(UserVmVO.class);
+        Mockito.lenient().when(peerVm.getInstanceName()).thenReturn("peer-vm");
+        Mockito.when(peerVm.getHostId()).thenReturn(202L);
+        Mockito.when(userVmDao.findById(102L)).thenReturn(peerVm);
+
+        HostVO source = Mockito.mock(HostVO.class);
+        Mockito.when(source.getId()).thenReturn(201L);
+        Mockito.lenient().when(source.getUuid()).thenReturn("source-host-uuid");
+        Mockito.lenient().when(source.getName()).thenReturn("source-host");
+        Mockito.when(source.getStatus()).thenReturn(Status.Disconnected);
+        Mockito.when(hostDao.findById(201L)).thenReturn(source);
+        HostVO target = Mockito.mock(HostVO.class);
+        Mockito.when(target.getId()).thenReturn(202L);
+        Mockito.when(target.getStatus()).thenReturn(Status.Up);
+        Mockito.when(hostDao.findById(202L)).thenReturn(target);
+        OutOfBandManagement config = Mockito.mock(OutOfBandManagement.class);
+        Mockito.when(config.isEnabled()).thenReturn(true);
+        Mockito.when(config.getDriver()).thenReturn("ipmitool");
+        Mockito.when(config.getAddress()).thenReturn("test-controller");
+        Mockito.when(config.getUsername()).thenReturn("test-user");
+        Mockito.when(config.getPassword()).thenReturn("test-value");
+        Mockito.when(outOfBandManagementDao.findByHost(201L)).thenReturn(config);
+        Mockito.when(outOfBandManagementService.isOutOfBandManagementEnabled(source)).thenReturn(true);
+        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-20261204070000-aabbccdd");
+        return protection;
+    }
+
+    @Test
+    public void testAutomaticFtPromotionRequiresVerifiedSourcePowerOff() throws Exception {
+        FtctlProtectionVO protection = prepareAutomaticFtPromotion();
+        OutOfBandManagementResponse response = new OutOfBandManagementResponse();
+        response.setSuccess(true);
+        response.setPowerState(OutOfBandManagement.PowerState.Off);
+        response.setResultDescription("Chassis Power is on");
+        Mockito.when(outOfBandManagementService.executePowerOperation(Mockito.any(), Mockito.eq(OutOfBandManagement.PowerOperation.STATUS),
+                Mockito.isNull())).thenReturn(response);
+
+        ftctlService.reconcileCloudManagedFailovers();
+        ftctlService.reconcileCloudManagedFailovers();
+
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(202L), Mockito.any(Command.class));
+        Assert.assertEquals("primary", protection.getActiveSide());
+        Assert.assertEquals("xcolo_source_fence_unconfirmed", vmDetails.get("101:ftctl.auto.promotion.blocker"));
+    }
+
+    @Test
+    public void testAutomaticFtPromotionUsesPeerAndRetainsSecondaryAuthority() throws Exception {
+        FtctlProtectionVO protection = prepareAutomaticFtPromotion();
+        OutOfBandManagementResponse response = new OutOfBandManagementResponse();
+        response.setSuccess(true);
+        response.setPowerState(OutOfBandManagement.PowerState.On);
+        response.setResultDescription("Chassis Power is off");
+        Mockito.when(outOfBandManagementService.executePowerOperation(Mockito.any(), Mockito.eq(OutOfBandManagement.PowerOperation.STATUS),
+                Mockito.isNull())).thenReturn(response);
+        Mockito.when(agentManager.send(Mockito.eq(202L), Mockito.any(Command.class))).thenAnswer(invocation -> {
+            FtctlActionCommand command = invocation.getArgument(1);
+            Assert.assertEquals("peer-vm", command.getVmName());
+            com.google.gson.JsonObject payload = JsonParser.parseString(command.getContextParam(FtctlActionCommand.FT_TARGET_PROMOTION_REQUEST)).getAsJsonObject();
+            Assert.assertEquals("vm-uuid", payload.get("secondary_uuid").getAsString());
+            Assert.assertEquals("confirmed_off", payload.getAsJsonObject("fence").get("state").getAsString());
+            payload.addProperty("result", "ok");
+            payload.addProperty("active_side", "secondary");
+            payload.addProperty("transport_state", "colo_failover");
+            return new FtctlActionAnswer(command, true, "OK", FtctlActionCommand.Action.FAILOVER, "ok", 0, payload.toString());
+        });
+
+        ftctlService.reconcileCloudManagedFailovers();
+        ftctlService.reconcileCloudManagedFailovers();
+        ftctlService.reconcileCloudManagedFailovers();
+        Mockito.verify(agentManager, Mockito.times(1)).send(Mockito.eq(202L), Mockito.any(Command.class));
+
+        FtctlStatusAnswer stale = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, "OK",
+                "ok", "vm-name", "ft", "colo_running", "mirroring", "primary", "active", "clear", "", null, 0, 0);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class))).thenReturn(stale);
+        ftctlService.syncActiveProtectionRuntimeStates();
+
+        Assert.assertEquals("failed_over", protection.getProtectionState());
+        Assert.assertEquals("secondary", protection.getActiveSide());
+        Assert.assertEquals("ipmi-fenced", protection.getFencingState());
     }
 
     @Test
