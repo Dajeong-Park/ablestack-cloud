@@ -117,7 +117,8 @@ public class ApiServlet extends HttpServlet {
             "quotavalidateactivationrule",
             "quotatariffupdate",
             "listandswitchsamlaccount",
-            "uploadresourceicon"
+            "uploadresourceicon",
+            "updateracklayout"
     ));
 
     @Inject

@@ -541,6 +541,10 @@
                         v-html="renderBadgeIcon(getDevicePanelType(item))"
                       ></div>
 
+                      <div v-if="getDevicePanelType(item) === 'server'" class="server-front-vents" aria-hidden="true">
+                        <span v-for="slot in 10" :key="slot"></span>
+                      </div>
+
                       <div class="device-name-tag">
                         <div class="tag-content">
                           <span v-if="item.type !== 'custom'" class="tag-text">{{ item.label }}</span>
@@ -548,6 +552,15 @@
                           <span class="tag-badge">{{ item.height }}U</span>
                         </div>
                       </div>
+
+                      <div v-if="getDevicePanelType(item) === 'server'" class="server-io-band" aria-hidden="true">
+                        <div class="server-io-ports" v-html="renderServerPortRows(item)"></div>
+                      </div>
+
+                      <rack-host-status-led
+                        v-if="getRackHostId(item)"
+                        :host-id="getRackHostId(item)"
+                      />
 
                       <div class="device-actions">
                         <a-tooltip :title="t('rackDiagram.cloneDevice')" :mouseEnterDelay="0.1">
@@ -642,16 +655,39 @@
                 <div class="device-summary-subtitle">
                   <span>{{ selectedDeviceTypeLabel }}</span>
                   <span v-if="selectedDeviceIp">· {{ t('label.ip') }} {{ selectedDeviceIp }}</span>
-                  <span v-if="selectedDeviceStatusLabel">·</span>
-                  <span v-if="selectedDeviceStatusLabel" class="device-status-inline">
-                    <span class="device-status-dot"></span>{{ selectedDeviceStatusLabel }}
-                  </span>
+                  <template v-if="selectedDeviceHostStatus">
+                    <span>·</span>
+                    <rack-host-status-led :host-id="selectedRackHostId" inline />
+                  </template>
                 </div>
               </div>
             </div>
 
             <a-tabs v-model:activeKey="deviceInfoActiveTab" size="small" class="device-info-tabs">
               <a-tab-pane key="summary" :tab="t('rackDiagram.tabSummary')">
+                <div v-if="selectedDeviceHostStatus" class="device-info-section rack-host-operation-status">
+                  <div class="device-info-section-heading">
+                    <div class="device-info-section-title">{{ t('rackDiagram.hostStatus.heading') }}</div>
+                  </div>
+                  <div class="device-info-table">
+                    <div class="device-info-table-row">
+                      <div>{{ t('rackDiagram.hostStatus.hostState') }}</div>
+                      <div>{{ selectedDeviceHostStatus.status === 'unavailable' ? '–' : selectedDeviceHost.state || '–' }}</div>
+                    </div>
+                    <div class="device-info-table-row">
+                      <div>{{ t('label.resourcestate') }}</div>
+                      <div>{{ selectedDeviceHostStatus.status === 'unavailable' ? '–' : selectedDeviceHost.resourcestate || '–' }}</div>
+                    </div>
+                    <div class="device-info-table-row">
+                      <div>{{ t('rackDiagram.hostStatus.lastChecked') }}</div>
+                      <div><time :datetime="selectedDeviceHostCheckedAt.toISOString()">{{ selectedDeviceHostCheckedAt.toLocaleString() }}</time></div>
+                    </div>
+                    <div class="device-info-table-row">
+                      <div>{{ t('rackDiagram.hostStatus.refreshInterval') }}</div>
+                      <div>{{ t('rackDiagram.hostStatus.seconds', { count: RACK_HOST_REFRESH_MS / 1000 }) }}</div>
+                    </div>
+                  </div>
+                </div>
                 <div class="device-info-section">
                   <div class="device-info-section-heading">
                     <div class="device-info-section-title">{{ t('rackDiagram.sectionBasicInfo') }}</div>
@@ -1377,13 +1413,15 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, computed, watch, onBeforeUnmount, nextTick, getCurrentInstance } from 'vue'
+import { ref, reactive, onMounted, computed, watch, onBeforeUnmount, nextTick, getCurrentInstance, provide } from 'vue'
 import { message } from 'ant-design-vue'
 import html2canvas from 'html2canvas'
-import { getAPI } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import { useRouter } from 'vue-router'
 import { useStore } from 'vuex'
 import RackListCardIcon from './components/RackListCardIcon.vue'
+import RackHostStatusLed from './components/RackHostStatusLed.vue'
+import { getRackHostId, RACK_HOST_REFRESH_MS, rackHostStatusesKey, useRackHostStatus } from './rackHostStatus'
 import {
   CopyOutlined,
   EditOutlined,
@@ -1447,10 +1485,8 @@ const MAX_RACK_COUNT = 20
 // The backend accepts up to 1 MiB while rackml_config.content uses MEDIUMTEXT.
 const MAX_RACK_LAYOUT_BYTES = 1024 * 1024
 
-const getRackLayoutSize = (racks) => new Blob([JSON.stringify(racks)]).size
-
-const validateRackLayoutSize = (racks) => {
-  if (getRackLayoutSize(racks) <= MAX_RACK_LAYOUT_BYTES) return true
+const validateRackLayoutSize = (jsonContent) => {
+  if (new Blob([jsonContent]).size <= MAX_RACK_LAYOUT_BYTES) return true
 
   message.error(t('rackDiagram.msg.layoutSizeExceeded', { max: '1MB' }))
   return false
@@ -1463,7 +1499,7 @@ const validateRackCount = (racks) => {
   return false
 }
 
-const validateRackLayoutLimits = (racks) => validateRackCount(racks) && validateRackLayoutSize(racks)
+const validateRackLayoutLimits = (racks) => validateRackCount(racks) && validateRackLayoutSize(JSON.stringify(racks))
 
 const toggleExpandedView = () => {
   isExpanded.value = !isExpanded.value
@@ -1594,7 +1630,12 @@ const selectedDevice = computed(() => {
   if (!item || item.type === 'gap') return null
   return item
 })
-const selectedDeviceHost = ref(null)
+const rackHostStatus = useRackHostStatus(parsedRacks)
+provide(rackHostStatusesKey, rackHostStatus)
+const selectedRackHostId = computed(() => getRackHostId(selectedDevice.value))
+const selectedDeviceHostStatus = computed(() => rackHostStatus.hosts.get(selectedRackHostId.value))
+const selectedDeviceHost = computed(() => selectedDeviceHostStatus.value?.host || null)
+const selectedDeviceHostCheckedAt = computed(() => new Date(selectedDeviceHostStatus.value?.checkedAt))
 const deviceInfoActiveTab = ref('summary')
 const activeInlineField = ref('')
 const selectedDeviceDraft = reactive({
@@ -2039,27 +2080,9 @@ const selectedDeviceTypeLabel = computed(() => {
   return type ? t(deviceTypeLabelKeys[type] || 'rackDiagram.deviceTypeCustom') : '-'
 })
 const selectedDeviceIp = computed(() => selectedDeviceHost.value?.ipaddress || '')
-const selectedDeviceStatusLabel = computed(() => {
-  const state = selectedDeviceHostInfo.value.find(row => row.label === t('label.state'))?.value
-  return state && state !== '-' ? state : ''
-})
-const selectedDeviceHostInfo = computed(() => {
+const selectedDeviceHostInfoCompact = computed(() => {
   const host = selectedDeviceHost.value
   if (!host) return []
-  const toStateLabel = (state) => {
-    const s = String(state || '').toLowerCase()
-    if (s === 'up' || s === 'running') return t('label.running')
-    if (s === 'enabled' || s === 'normal') return t('label.enabled')
-    if (s === 'disabled') return t('label.disabled')
-    return state || '-'
-  }
-  const toPowerLabel = (state) => {
-    const s = String(state || '').toLowerCase()
-    if (!s) return '-'
-    if (s === 'disabled' || s === 'off' || s === 'inactive') return t('label.disabled')
-    if (s === 'enabled' || s === 'on' || s === 'active') return t('label.enabled')
-    return state
-  }
   const toHaLabel = (v) => {
     const s = String(v ?? '').toLowerCase()
     if (s === 'true' || s === 'enabled' || s === 'yes' || s === '1') return t('label.enabled')
@@ -2067,25 +2090,11 @@ const selectedDeviceHostInfo = computed(() => {
     return '-'
   }
 
-  const powerRaw = host?.powerstate || host?.outofbandmanagement?.powerstate || host?.details?.powerstate
   const haRaw = host?.haenable ?? host?.haenabled ?? host?.hahost ?? host?.details?.haenable ?? host?.details?.haenabled ?? host?.details?.hahost
   return [
-    { label: t('label.ip'), value: host.ipaddress || '-' },
-    { label: t('label.state'), value: toStateLabel(host.state) },
-    { label: t('label.resourcestate'), value: toStateLabel(host.resourcestate) },
-    { label: t('label.powerstate'), value: toPowerLabel(powerRaw) },
     { label: t('label.ha'), value: toHaLabel(haRaw) },
     { label: t('label.hypervisor'), value: host.hypervisor || '-' }
   ]
-})
-const selectedDeviceHostInfoCompact = computed(() => {
-  const hiddenLabels = new Set([
-    t('label.ip'),
-    t('label.state'),
-    t('label.resourcestate'),
-    t('label.powerstate')
-  ])
-  return selectedDeviceHostInfo.value.filter(row => !hiddenLabels.has(row.label))
 })
 const selectedDeviceLinkedAsset = computed(() => {
   const sourceRef = selectedDeviceDraft.sourceRef
@@ -2146,21 +2155,10 @@ const handleAssetLinkDraftChange = (value) => {
   selectedDeviceDraft.label = selected.meta?.name || selected.label || selectedDeviceDraft.label
 }
 
-const submitAssetLinkModal = async () => {
+const submitAssetLinkModal = () => {
   const before = JSON.stringify(getSideDraftSnapshot())
   selectedDeviceDraft.sourceRef = assetLinkDraft.value || null
   handleAssetLinkDraftChange(selectedDeviceDraft.sourceRef)
-  selectedDeviceHost.value = null
-  if (selectedDeviceDraft.sourceRef && String(selectedDeviceDraft.sourceRef).startsWith('host:')) {
-    const hostId = String(selectedDeviceDraft.sourceRef).split(':')[1] || ''
-    if (hostId) {
-      try {
-        selectedDeviceHost.value = await fetchHostById(hostId)
-      } catch (e) {
-        selectedDeviceHost.value = null
-      }
-    }
-  }
   applyInlineDeviceChangesToRack()
   if (before !== JSON.stringify(getSideDraftSnapshot())) {
     isDirty.value = true
@@ -2175,10 +2173,6 @@ const openQuickLink = (link) => {
 const updateSidePaneAvailableHeight = () => {
   const slot = rackSidePaneSlotRef.value
   if (!slot || showRackList.value || !selectedDevice.value) return
-
-  if (!rackScrollContainer) {
-    rackScrollContainer = rackDiagramRootRef.value?.closest('.layout-content') || null
-  }
 
   const slotRect = slot.getBoundingClientRect()
   const scrollRect = rackScrollContainer?.getBoundingClientRect()
@@ -2234,9 +2228,8 @@ watch(zoomPercent, (val) => {
   zoomPercentUi.value = clampZoomPercent(val)
 })
 
-watch(selectedDevice, async (device) => {
+watch(selectedDevice, (device) => {
   nextTick(() => scheduleSidePaneHeightUpdate())
-  selectedDeviceHost.value = null
   deviceInfoActiveTab.value = 'summary'
   if (!device) {
     activeInlineField.value = ''
@@ -2244,16 +2237,6 @@ watch(selectedDevice, async (device) => {
   }
   syncSelectedDeviceDraft(device)
   syncSideMemoFields(device)
-  const sourceRef = String(device?.sourceRef || '')
-  if (!sourceRef.startsWith('host:')) return
-  const hostId = sourceRef.split(':')[1] || ''
-  if (!hostId) return
-  try {
-    const host = await fetchHostById(hostId)
-    selectedDeviceHost.value = host || null
-  } catch (e) {
-    selectedDeviceHost.value = null
-  }
 })
 
 watch(showRackList, () => {
@@ -2348,6 +2331,7 @@ const normalizeLoadedRackLayouts = (layouts) => {
 }
 
 const saveRackData = () => {
+  if (saving.value) return Promise.resolve(false)
   if (!currentZoneId.value) {
     message.error(t('rackDiagram.msg.noZoneToSave'))
     return Promise.resolve(false)
@@ -2356,18 +2340,19 @@ const saveRackData = () => {
     applyInlineDeviceChangesToRack()
   }
 
-  if (!validateRackLayoutLimits(parsedRacks.value)) return Promise.resolve(false)
+  const jsonContent = JSON.stringify(parsedRacks.value)
+  if (!validateRackCount(parsedRacks.value) || !validateRackLayoutSize(jsonContent)) return Promise.resolve(false)
 
   saving.value = true
-  const jsonContent = JSON.stringify(parsedRacks.value)
-
-  return getAPI('updateRackLayout', {}, 'POST', {
+  return postAPI('updateRackLayout', {
     zoneid: currentZoneId.value,
     name: 'default',
     content: jsonContent
-  }).then(json => {
+  }, { preserveOnFailure: true }).then(() => {
     message.success(t('rackDiagram.msg.rackSaved'))
-    isDirty.value = false // 저장 성공 시 변경 상태 뱃지 숨김
+    if (JSON.stringify(parsedRacks.value) === jsonContent) {
+      isDirty.value = false
+    }
     return true
   }).catch(error => {
     console.error('랙 데이터 저장 실패:', error)
@@ -2532,6 +2517,8 @@ const triggerImport = () => {
   }
 }
 
+const isJsonObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
 // 선택된 JSON 파일 읽고 화면에 렌더링 (Import)
 const handleImport = (event) => {
   const file = event.target.files[0]
@@ -2543,8 +2530,9 @@ const handleImport = (event) => {
       // 1. 파일 내용 파싱
       const importedData = JSON.parse(e.target.result)
 
-      // 2. 간단한 유효성 검사 (배열 형태인지 확인)
-      if (Array.isArray(importedData)) {
+      // 2. 랙과 장비 목록의 기본 구조를 확인한다.
+      if (Array.isArray(importedData) && importedData.every(rack =>
+        isJsonObject(rack) && Array.isArray(rack.items) && rack.items.every(isJsonObject))) {
         if (!validateRackLayoutLimits(importedData)) return
         parsedRacks.value = importedData // 화면 갱신
         message.success(t('rackDiagram.msg.importSuccess'))
@@ -4022,16 +4010,17 @@ const renderStorageDetails = ({ panelX, panelY, panelW, panelH, rowSpan }) => {
   return slots(x, y, count, slotW, slotH, gap, true)
 }
 
-const renderServerDetails = ({ panelX, panelY, panelW, panelH, rowSpan }) => {
-  const tier = sizeTier(rowSpan)
-  const bandH = tier === 'compact' ? 28 : (tier === 'medium' ? 40 : 56)
-  const y = centerY(panelY, panelH, bandH)
-  const cy = panelY + panelH / 2
-  const driveY = y + 2
-  const portY = y + bandH - 13
-  const ventCount = fitRange(densityByHeight(panelH, 8, 40), 8, 14)
-  const driveCount = tier === 'large' ? 4 : 3
-  return `${vents(panelX + 32, y + 4, ventCount, 32, 10, 5)}${svgCircle(panelX + 172, cy, 4, 'fan-ring')}${svgCircle(panelX + 198, cy, 2.3, DETAIL.dark)}${repeat(driveCount, i => svgRect(panelX + panelW - 205 + i * 52, driveY, 42, 14, 'drive'))}${repeat(driveCount, i => svgPort(panelX + panelW - 205 + i * 52, portY, 38, 11))}`
+const renderServerPortRows = (item) => {
+  const portCount = sizeTier(rowMetric(item).rowSpan) === 'large' ? 4 : 3
+  const portWidth = 28
+  const portHeight = 14
+  const gap = 6
+  const width = portCount * portWidth + (portCount - 1) * gap + 2
+  // Keep ports proportional independently of the stretchable chassis SVG.
+  return [svgRect, svgPort].map(renderPort => {
+    const ports = repeat(portCount, i => renderPort(1 + i * (portWidth + gap), 1, portWidth, portHeight, 'drive'))
+    return `<svg viewBox="0 0 ${width} ${portHeight + 2}" preserveAspectRatio="xMidYMid meet">${ports}</svg>`
+  }).join('')
 }
 
 const renderBladeDetails = ({ panelX, panelY, panelW, panelH, rowSpan }) => {
@@ -4265,7 +4254,6 @@ const renderDevicePanel = (item) => {
   const metric = rowMetric(item)
   const renderers = {
     storage: renderStorageDetails,
-    server: renderServerDetails,
     blade: renderBladeDetails,
     switch: renderSwitchDetails,
     patch: renderPatchPanelDetails,
@@ -4281,7 +4269,7 @@ const renderDevicePanel = (item) => {
     blank: renderBlankDetails,
     custom: renderCustomDetails
   }
-  const body = (renderers[type] || renderCustomDetails)(metric)
+  const body = type === 'server' ? '' : (renderers[type] || renderCustomDetails)(metric)
   return `<svg class="device-panel-svg" viewBox="0 0 ${PANEL_VIEW_WIDTH} ${metric.viewHeight}" preserveAspectRatio="none" aria-hidden="true">
     <g id="device-${type}">
       <rect x="${metric.panelX}" y="${metric.panelY}" width="${metric.panelW}" height="${metric.panelH}" rx="6" class="panel-shell" />
@@ -4321,7 +4309,7 @@ onMounted(() => {
   window.addEventListener('beforeunload', handleBeforeUnload)
   window.addEventListener('resize', handleResponsiveResize)
   nextTick(() => {
-    rackScrollContainer = rackDiagramRootRef.value?.closest('.layout-content') || null
+    rackScrollContainer = rackDiagramRootRef.value?.closest('.workspace-panel, .layout-content') || null
     if (rackScrollContainer) {
       rackScrollContainer.addEventListener('scroll', scheduleSidePaneHeightUpdate, { passive: true })
     }
@@ -5475,19 +5463,6 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-.device-status-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.device-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #22c55e;
-}
-
 .device-info-section {
   border: 1px solid rgba(0,0,0,0.06);
   border-radius: 8px;
@@ -5532,7 +5507,6 @@ onBeforeUnmount(() => {
   scrollbar-width: thin;
   scrollbar-color: var(--device-scrollbar-thumb) transparent;
   scrollbar-gutter: stable;
-  overscroll-behavior: contain;
 }
 
 .device-info-tabs :deep(.ant-tabs-tabpane::-webkit-scrollbar) {
@@ -6473,6 +6447,7 @@ onBeforeUnmount(() => {
 .device-pattern :deep(.detail-fill),
 .device-pattern :deep(.bay),
 .device-pattern :deep(.drive),
+.server-io-ports :deep(.drive),
 .device-pattern :deep(.screen),
 .device-pattern :deep(.blade-slot) {
   fill: #bfccd9;
@@ -6498,6 +6473,7 @@ onBeforeUnmount(() => {
 .device-pattern :deep(.sfp),
 .device-pattern :deep(.key),
 .device-pattern :deep(.port-shell),
+.server-io-ports :deep(.port-shell),
 .device-pattern :deep(.outlet-shell),
 .device-pattern :deep(.plug-shell) {
   fill: #f8fafc;
@@ -6518,6 +6494,7 @@ onBeforeUnmount(() => {
 
 .device-pattern :deep(.hole),
 .device-pattern :deep(.port-hole),
+.server-io-ports :deep(.port-hole),
 .device-pattern :deep(.detail-dark) {
   fill: #475569;
   stroke: none;
@@ -6625,6 +6602,73 @@ onBeforeUnmount(() => {
   -webkit-backdrop-filter: none;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
   gap: 8px;
+}
+
+.device-content:has(> .panel-server) {
+  display: grid;
+  grid-template-columns: clamp(34px, 10%, 52px) minmax(0, 1fr) clamp(122px, 32%, 176px);
+  align-items: center;
+  gap: clamp(6px, 2%, 12px);
+  padding-inline: 90px 20px;
+  box-sizing: border-box;
+}
+
+.server-front-vents,
+.server-io-band {
+  display: grid;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.server-front-vents {
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 2px;
+  height: clamp(22px, calc(60% - 8px), 104px);
+}
+
+.server-front-vents > span {
+  border-radius: 1px;
+  background: #aebccc;
+}
+
+.server-io-band {
+  align-items: center;
+  height: clamp(32px, calc(82% - 9px), 144px);
+  border-radius: 5px;
+  background: #dfe7ef;
+}
+
+.server-io-ports {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  height: calc(100% - 10px);
+  min-width: 0;
+  margin-inline: 8px 34px;
+  padding-inline-end: 7px;
+  border-inline-end: 1px solid #bdcbd9;
+}
+
+.server-io-ports :deep(svg) {
+  display: block;
+  width: 100%;
+  height: min(20px, 42%);
+}
+
+.panel-server ~ .device-name-tag {
+  position: relative;
+  inset: auto;
+  transform: none;
+  min-width: 0;
+}
+
+.device-content .panel-server ~ .device-name-tag .tag-content {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding-inline: 8px;
+  gap: 6px;
+  box-shadow: none;
 }
 
 .tag-text {
@@ -7172,7 +7216,7 @@ onBeforeUnmount(() => {
   color: rgba(255, 255, 255, 0.66);
 }
 
-.rack-diagram-root.is-dark .device-status-inline {
+.rack-diagram-root.is-dark :deep(.rack-host-led-inline) {
   color: rgba(255, 255, 255, 0.72);
 }
 
@@ -7447,9 +7491,22 @@ onBeforeUnmount(() => {
   stroke: #4a5a6d;
 }
 
+.rack-diagram-root.is-dark .server-front-vents > span {
+  background: #74849a;
+}
+
+.rack-diagram-root.is-dark .server-io-band {
+  background: #344253;
+}
+
+.rack-diagram-root.is-dark .server-io-ports {
+  border-inline-end-color: #5a6c81;
+}
+
 .rack-diagram-root.is-dark .device-pattern :deep(.detail-fill),
 .rack-diagram-root.is-dark .device-pattern :deep(.bay),
 .rack-diagram-root.is-dark .device-pattern :deep(.drive),
+.rack-diagram-root.is-dark .server-io-ports :deep(.drive),
 .rack-diagram-root.is-dark .device-pattern :deep(.screen),
 .rack-diagram-root.is-dark .device-pattern :deep(.blade-slot) {
   fill: #607086;
@@ -7474,6 +7531,7 @@ onBeforeUnmount(() => {
 .rack-diagram-root.is-dark .device-pattern :deep(.sfp),
 .rack-diagram-root.is-dark .device-pattern :deep(.key),
 .rack-diagram-root.is-dark .device-pattern :deep(.port-shell),
+.rack-diagram-root.is-dark .server-io-ports :deep(.port-shell),
 .rack-diagram-root.is-dark .device-pattern :deep(.outlet-shell),
 .rack-diagram-root.is-dark .device-pattern :deep(.plug-shell),
 .rack-diagram-root.is-dark .device-pattern :deep(.outlet) {
@@ -7483,6 +7541,7 @@ onBeforeUnmount(() => {
 
 .rack-diagram-root.is-dark .device-pattern :deep(.hole),
 .rack-diagram-root.is-dark .device-pattern :deep(.port-hole),
+.rack-diagram-root.is-dark .server-io-ports :deep(.port-hole),
 .rack-diagram-root.is-dark .device-pattern :deep(.detail-dark),
 .rack-diagram-root.is-dark .device-pattern :deep(.battery) {
   fill: #cbd5e1;
@@ -7509,6 +7568,10 @@ onBeforeUnmount(() => {
 .rack-diagram-root.is-dark .tag-content {
   background: rgba(15, 23, 42, 0.72);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.rack-diagram-root.is-dark .panel-server ~ .device-name-tag .tag-content {
+  box-shadow: none;
 }
 
 @media (min-width: 981px) and (max-width: 1640px) {
