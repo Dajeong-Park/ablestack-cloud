@@ -128,6 +128,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -223,6 +225,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     public static final String DETAIL_LAST_PROTECTION_STATE = "ftctl.last.protection.state";
     public static final String DETAIL_LAST_TRANSPORT_STATE = "ftctl.last.transport.state";
     public static final String DETAIL_LAST_ACTIVE_SIDE = "ftctl.last.active.side";
+    private static final String DETAIL_FT_RUNTIME_OBSERVATION = "ftctl.last.runtime.observation";
+    private static final String FT_RUNTIME_OBSERVATION_UNAVAILABLE = "xcolo_runtime_observation_unavailable";
     public static final String DETAIL_LAST_ADMIN_STATE = "ftctl.last.admin.state";
     public static final String DETAIL_LAST_FENCING_STATE = "ftctl.last.fencing.state";
     public static final String DETAIL_LAST_ERROR = "ftctl.last.error";
@@ -4165,6 +4169,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         response.setFencingResult(getDetailValue(sourceVmId, DETAIL_FENCING_RESULT));
         response.setFencingReason(getDetailValue(sourceVmId, DETAIL_FENCING_REASON));
         response.setLastError(getDetailValue(sourceVmId, DETAIL_LAST_ERROR));
+        applyFtRuntimeObservation(protection, response);
         purgeLegacyProgressDetails(sourceVmId);
         return response;
     }
@@ -4818,6 +4823,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         FtctlStatusAnswer statusAnswer = fetchRuntimeStatus(primaryVm);
         if (statusAnswer == null) {
+            if (isCloudManagedFtRuntime(protection)) {
+                removeVmDetail(primaryVm.getId(), DETAIL_FT_RUNTIME_OBSERVATION);
+            }
             logger.debug(String.format("Skipping FTCTL runtime sync for VM %s because no agent runtime state was available",
                     primaryVm.getUuid()));
             return;
@@ -4840,6 +4848,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return false;
         }
         Long virtualMachineId = userVm.getId();
+        if ("ft".equalsIgnoreCase(statusAnswer.getMode()) &&
+                isCloudManagedFtRuntime(findActiveProtectionForVm(virtualMachineId))) {
+            recordFtRuntimeObservation(virtualMachineId, statusAnswer);
+        }
         if (statusAnswer.getProtectionState() != null) {
             putVmDetail(virtualMachineId, DETAIL_LAST_PROTECTION_STATE, statusAnswer.getProtectionState());
         }
@@ -4870,6 +4882,82 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                             statusAnswer.getActiveSide(), statusAnswer.getAdminState(), statusAnswer.getFencingState()));
         }
         return changed;
+    }
+
+    private boolean isCloudManagedFtRuntime(FtctlProtectionVO protection) {
+        return isCloudManagedProvisioning(protection) && "ft".equalsIgnoreCase(protection.getMode());
+    }
+
+    private void recordFtRuntimeObservation(Long vmId, FtctlStatusAnswer answer) {
+        JsonObject status = parseJsonObject(answer.getDetails());
+        JsonObject observation = new JsonObject();
+        observation.addProperty("observedAt", StringUtils.defaultIfBlank(
+                getJsonString(status, "xcolo_observed_at"), Instant.now().toString()));
+        observation.addProperty("primaryState", getJsonString(status, "xcolo_observed_primary_domain_state"));
+        observation.addProperty("secondaryState", getJsonString(status, "xcolo_observed_secondary_domain_state"));
+        putVmDetail(vmId, DETAIL_FT_RUNTIME_OBSERVATION, observation.toString());
+    }
+
+    private void applyFtRuntimeObservation(FtctlProtectionVO protection, FtctlProtectionResponse response) {
+        if (!isCloudManagedFtRuntime(protection)) {
+            return;
+        }
+        JsonObject observation = parseJsonObject(getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_RUNTIME_OBSERVATION));
+        if (isFreshFtRuntimeObservation(getJsonString(observation, "observedAt"))) {
+            String primaryState = getObservedFtVmState(getJsonString(observation, "primaryState"));
+            String secondaryState = getObservedFtVmState(getJsonString(observation, "secondaryState"));
+            if (primaryState != null) {
+                response.setPrimaryVirtualMachineState(primaryState);
+            }
+            if (secondaryState != null) {
+                response.setSecondaryVirtualMachineState(secondaryState);
+            }
+            return;
+        }
+        if ("colo_running".equalsIgnoreCase(protection.getProtectionState()) &&
+                "mirroring".equalsIgnoreCase(protection.getTransportState())) {
+            response.setProtectionState("error");
+            response.setTransportState("unknown");
+            response.setActiveSide("unknown");
+            response.setFencingState("unknown");
+            response.setLastError(FT_RUNTIME_OBSERVATION_UNAVAILABLE);
+            response.setPrimaryVirtualMachineState("Unknown");
+            response.setSecondaryVirtualMachineState("Unknown");
+        }
+    }
+
+    private boolean isFreshFtRuntimeObservation(String value) {
+        if (StringUtils.isBlank(value)) {
+            return false;
+        }
+        try {
+            Instant observed = OffsetDateTime.parse(value).toInstant();
+            Instant now = Instant.now();
+            long syncInterval = FtctlRuntimeStateSyncInterval.value();
+            long maxAge = Math.max(15L, 3L * syncInterval);
+            return !observed.isBefore(now.minusSeconds(maxAge)) && !observed.isAfter(now.plusSeconds(syncInterval));
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    private String getObservedFtVmState(String state) {
+        switch (StringUtils.trimToEmpty(state)) {
+            case "running":
+            case "idle":
+            case "blocked":
+                return "Running";
+            case "paused":
+                return "Paused";
+            case "not-found":
+            case "shut off":
+                return "Stopped";
+            case "unknown":
+            case "unreachable":
+                return "Unknown";
+            default:
+                return null;
+        }
     }
 
     private void purgeLegacyProgressDetails(Long virtualMachineId) {

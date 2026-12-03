@@ -365,6 +365,55 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testCloudManagedFtReportsUnavailableRuntimeWithoutUsingOldHealthyState() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("colo_running");
+        protection.setTransportState("mirroring");
+        protection.setActiveSide("primary");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        vmDetails.put("101:ftctl.last.protection.state", "colo_running");
+        vmDetails.put("101:ftctl.last.transport.state", "mirroring");
+        vmDetails.put("101:ftctl.last.active.side", "primary");
+        vmDetails.put("101:ftctl.last.runtime.observation", "{\"observedAt\":\"2020-01-01T00:00:00Z\"}");
+
+        GetFtctlProtectionCmd cmd = Mockito.mock(GetFtctlProtectionCmd.class);
+        Mockito.when(cmd.getVirtualMachineId()).thenReturn(101L);
+        FtctlProtectionResponse response = ftctlService.getFtctlProtection(cmd);
+        Assert.assertEquals("error", getFieldValue(response, "protectionState"));
+        Assert.assertEquals("unknown", getFieldValue(response, "activeSide"));
+        Assert.assertEquals("Unknown", getFieldValue(response, "primaryVirtualMachineState"));
+        Assert.assertEquals("xcolo_runtime_observation_unavailable", getFieldValue(response, "lastError"));
+    }
+
+    @Test
+    public void testCloudManagedFtUsesObservedDomainStatesInRecovery() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("colo_running");
+        protection.setTransportState("mirroring");
+        protection.setActiveSide("primary");
+        Mockito.when(ftctlProtectionDao.listActive()).thenReturn(Collections.singletonList(protection));
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        String evidence = "{\"xcolo_observed_at\":\"" + java.time.OffsetDateTime.now(java.time.ZoneOffset.ofHours(9)) +
+                "\",\"xcolo_observed_primary_domain_state\":\"not-found\",\"xcolo_observed_secondary_domain_state\":\"running\"}";
+        FtctlStatusAnswer answer = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, evidence, "ok",
+                "vm-name", "ft", "error", "unknown", "unknown", "active", "unknown", "xcolo_runtime_recovery_required", null, null, null);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class))).thenReturn(answer);
+
+        ftctlService.syncActiveProtectionRuntimeStates();
+        GetFtctlProtectionCmd cmd = Mockito.mock(GetFtctlProtectionCmd.class);
+        Mockito.when(cmd.getVirtualMachineId()).thenReturn(101L);
+        FtctlProtectionResponse response = ftctlService.getFtctlProtection(cmd);
+        Assert.assertEquals("Stopped", getFieldValue(response, "primaryVirtualMachineState"));
+        Assert.assertEquals("Running", getFieldValue(response, "secondaryVirtualMachineState"));
+        Assert.assertEquals("error", getFieldValue(response, "protectionState"));
+        Assert.assertEquals("xcolo_runtime_recovery_required", getFieldValue(response, "lastError"));
+    }
+
+    @Test
     public void testCloudManagedFailoverMonitorConvertsRepeatedCandidateToManualRequired() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         setField(protection, "id", 801L);
