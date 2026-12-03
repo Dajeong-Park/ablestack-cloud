@@ -1933,6 +1933,10 @@ export default {
           } : {})
         }))
       }
+      if (this.$route.name === 'alertRules') {
+        const widths = { silenceEndsAt: 152, threshold: 168, lastEvaluation: 152 }
+        return columns.map(column => ({ ...column, width: widths[column.key] || column.width }))
+      }
       if (s2sGatewayRoute(this.$route)) return columns.filter(column => column.key !== 'project' || s2sGatewayProject(this.$store.getters) !== '0')
       if (vpnConnectionListRoute(this.$route)) {
         const widths = { publicip: 154, state: 118, gateway: 180, ipsecpsk: 120, ikepolicy: 162, esppolicy: 162, filtercolumn: 42 }
