@@ -34,6 +34,7 @@ import org.xml.sax.InputSource;
 import com.ceph.rados.IoCTX;
 import com.ceph.rados.Rados;
 import com.ceph.rados.exceptions.RadosException;
+import com.ceph.rados.exceptions.RadosNotFoundException;
 import com.ceph.rbd.Rbd;
 import com.ceph.rbd.RbdException;
 import com.ceph.rbd.RbdImage;
@@ -145,13 +146,25 @@ class RbdDeletionProbe {
 
     static void configure(Rados connection, KVMStoragePool pool) throws RadosException {
         connection.confSet("mon_host", monitors(pool));
-        connection.confSet("auth_supported", StringUtils.isBlank(pool.getAuthUserName()) ? "none" : "cephx");
+        configureAuthOption(connection, StringUtils.isBlank(pool.getAuthUserName()) ? "none" : "cephx");
         if (StringUtils.isNotBlank(pool.getAuthUserName())) {
             connection.confSet("key", pool.getAuthSecret());
         }
         connection.confSet("client_mount_timeout", "30");
         connection.confSet("rados_mon_op_timeout", "30");
         connection.confSet("rados_osd_op_timeout", "30");
+    }
+
+    private static void configureAuthOption(Rados connection, String authMode) throws RadosException {
+        try {
+            connection.confSet("auth_client_required", authMode);
+        } catch (RadosException e) {
+            if (e instanceof RadosNotFoundException || e.getReturnValue() == -2) {
+                connection.confSet("auth_supported", authMode);
+                return;
+            }
+            throw e;
+        }
     }
 
     private static Set<String> hosts(String value) {
