@@ -103,6 +103,7 @@ public final class NetBackupCopyProtection {
                     AblestackNetBackupClient.CopyInspection inspection = client.inspectImageCopies(artifact, artifact == manifest.getMetadata(), policy);
                     inspections.put(artifact.externalId, inspection);
                     for (ThirdPartyBackupCopies.Copy copy : inspection.copies.values()) {
+                        retainConfirmedCancellation(copy, inspection, previous);
                         copy.owned = backup.getUuid().equals(owner.getUuid());
                         state.copies.add(copy);
                     }
@@ -182,6 +183,25 @@ public final class NetBackupCopyProtection {
         return state;
     }
 
+    private void retainConfirmedCancellation(ThirdPartyBackupCopies.Copy copy, AblestackNetBackupClient.CopyInspection inspection,
+            ThirdPartyBackupCopies.State previous) {
+        // NetBackup may purge a canceled SLP copy when a manual copy is added. Keep
+        // the confirmed outcome only while its native record and catalog copy are absent.
+        if (previous == null || inspection.error != null || inspection.image == null || !inspection.image.slpComplete
+                || !copy.expected || !"OFFSITE".equals(copy.role) || copy.available || copy.nativeState != null
+                || !"FAILED".equals(copy.state) || copy.expiration != null || copy.copyDate != null) { return; }
+        for (ThirdPartyBackupCopies.Copy prior : previous.copies) {
+            if (Objects.equals(copy.backupUuid, prior.backupUuid) && Objects.equals(copy.imageId, prior.imageId)
+                    && copy.number == prior.number && copy.metadata == prior.metadata && prior.expected
+                    && "OFFSITE".equals(prior.role) && "CANCELED".equals(prior.state) && "CANCELLED".equals(prior.nativeState)) {
+                copy.state = prior.state; copy.nativeState = prior.nativeState; copy.error = prior.error;
+                copy.jobId = prior.jobId; copy.jobState = prior.jobState; copy.jobStatus = prior.jobStatus;
+                copy.retryCount = prior.retryCount; copy.lastRetryAt = prior.lastRetryAt;
+                return;
+            }
+        }
+    }
+
     private void save(Backup backup, ThirdPartyBackupCopies.State state) {
         String json = new Gson().toJson(state);
         details.addDetail(backup.getId(), ThirdPartyBackupCopies.DETAIL_KEY, json, false);
@@ -219,7 +239,7 @@ public final class NetBackupCopyProtection {
                     .orElse("Secondary images do not have a complete protected parent chain on the same destination");
             return;
         }
-        for (String candidate : List.of("CANCELED", "FAILED", "UNKNOWN", "PAUSED", "RETRYING", "RUNNING", "EXPIRED", "PENDING")) {
+        for (String candidate : List.of("CANCELED", "FAILED", "UNKNOWN", "PAUSED", "RETRYING", "RUNNING", "VERIFYING", "EXPIRED", "PENDING")) {
             ThirdPartyBackupCopies.Copy matching = expected.stream().filter(copy -> candidate.equals(copy.state)).findFirst().orElse(null);
             if (matching != null) {
                 state.offsiteState = candidate;

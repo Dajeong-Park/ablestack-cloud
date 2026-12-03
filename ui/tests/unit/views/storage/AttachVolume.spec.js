@@ -117,17 +117,31 @@ test('an explicit host-local volume disables a known different VM host and reche
   const otherVm = { ...duplicate, state: 'Running', hostid: 'other-host' }
   getAPI.mockImplementation(async (cmd, args) => {
     if (cmd === 'getVolumeAllocationCapabilities') {
-      return { getvolumeallocationcapabilitiesresponse: { volumeallocationcapability: {
-        contractversion: 1, storageid: 'pool', allocationformat: 'raw', operation: 'create',
-        hostid: 'owner-host', backend: 'LOCAL', supported: true, agentpolicies: { off: 'qemu-preallocation-off' }
-      } } }
+      return {
+        getvolumeallocationcapabilitiesresponse: {
+          volumeallocationcapability: {
+            contractversion: 1,
+            storageid: 'pool',
+            allocationformat: 'raw',
+            operation: 'create',
+            hostid: 'owner-host',
+            backend: 'LOCAL',
+            supported: true,
+            agentpolicies: { off: 'qemu-preallocation-off' }
+          }
+        }
+      }
     }
     if (cmd === 'listHosts') return { listhostsresponse: { host: [{ id: 'owner-host', name: 'owner', state: 'Up', hypervisor: 'KVM' }] } }
     if (args.id) return body([{ ...localVm, hostid: 'other-host' }])
     return body(args.state === 'Running' ? [localVm, otherVm] : [])
   })
-  const w = mount({ ...resource, storagetype: 'Local (DATADISK)', storageid: 'pool',
-    allocation: { contractversion: '1', requestedformat: 'raw', requestedpolicy: 'off', appliedbackend: 'LOCAL' } })
+  const w = mount({
+    ...resource,
+    storagetype: 'Local (DATADISK)',
+    storageid: 'pool',
+    allocation: { contractversion: '1', requestedformat: 'raw', requestedpolicy: 'off', appliedbackend: 'LOCAL' }
+  })
   await flushPromises()
   expect(w.vm.localOwner.hostName).toBe('owner')
   w.vm.form.virtualmachineid = otherVm.id

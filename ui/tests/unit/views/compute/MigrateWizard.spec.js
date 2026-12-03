@@ -142,7 +142,7 @@ it('submits the selected conversion for each moved volume and omits volumes stay
   mockAxios.mockResolvedValue({ migratevirtualmachinewithvolumeresponse: { jobid: 'migration-job' } })
   await MigrateWizard.methods.submitForm.call(vm)
   await flushPromises()
-  const params = mockAxios.mock.calls.at(-1)[0].data
+  const params = mockAxios.mock.calls[mockAxios.mock.calls.length - 1][0].data
   expect(params.get('migrateto[0].volume')).toBe('root')
   expect(params.get('migrateto[0].convertformat')).toBe('true')
   expect(params.get('migrateto[0].diskofferingid')).toBe('raw-off')
@@ -165,14 +165,14 @@ it('searches for explicit storage placement without offering automatic migration
   mockAxios.mockResolvedValue({ findhostsformigrationresponse: { count: 1, host: [host] } })
   MigrateWizard.methods.fetchHostsForMigration.call(vm, true)
   await flushPromises()
-  expect(mockAxios.mock.calls.at(-1)[0].params.explicitstorageplacement).toBe(true)
+  expect(mockAxios.mock.calls[mockAxios.mock.calls.length - 1][0].params.explicitstorageplacement).toBe(true)
   expect(vm.hosts).toEqual([host])
   expect(vm.selectedHost).toEqual({})
 
   vm.migrateWithStorage = false
   MigrateWizard.methods.fetchHostsForMigration.call(vm, true)
   await flushPromises()
-  expect(mockAxios.mock.calls.at(-1)[0].params).not.toHaveProperty('explicitstorageplacement')
+  expect(mockAxios.mock.calls[mockAxios.mock.calls.length - 1][0].params).not.toHaveProperty('explicitstorageplacement')
   expect(vm.hosts[0].id).toBe(-1)
 })
 

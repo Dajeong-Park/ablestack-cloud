@@ -49,6 +49,9 @@ public class NetBackupCopyInventoryTest {
     private JSONObject slp;
     private JSONObject definition;
     private int slpStatus = 200;
+    private int definitionStatus = 200;
+    private int jobStatus = 84;
+    private int jobResponseStatus = 200;
 
     @Before public void setup() throws Exception {
         client = new AblestackNetBackupClient("https://primary:1556/netbackup", "synthetic", 5);
@@ -71,10 +74,11 @@ public class NetBackupCopyInventoryTest {
             int status = 200;
             JSONObject body;
             if (path.contains("/catalog/slp-images")) { status = slpStatus; body = slp; }
-            else if (path.contains("/config/slps/")) { assertTrue(path.endsWith("/versions/7")); body = definition; }
+            else if (path.contains("/config/slps/")) { assertTrue(path.endsWith("/versions/7")); status = definitionStatus; body = definition; }
             else if (path.contains("/admin/jobs/")) {
+                status = jobResponseStatus;
                 body = new JSONObject().put("data", new JSONObject().put("attributes", new JSONObject()
-                        .put("jobId", 91).put("state", "DONE").put("status", 84)));
+                        .put("jobId", 91).put("state", "DONE").put("status", jobStatus)));
             } else { body = catalog; }
             BasicHttpResponse response = new BasicHttpResponse(HttpVersion.HTTP_1_1, status, "fixture");
             response.setEntity(new StringEntity(body.toString(), "UTF-8"));
@@ -93,7 +97,77 @@ public class NetBackupCopyInventoryTest {
     @Test public void aBackupOnlySlpIsNotAnOffsiteConfiguration() {
         enableSlp(false);
         slpAttributes().getJSONArray("copies").remove(1);
+        definitionAttributes().getJSONArray("operationList").remove(1);
         assertEquals(Boolean.FALSE, inspect().offsiteConfigured);
+    }
+
+    @Test public void netBackup105ReportsConfiguredDuplicationBeforeItsCopyRecordExists() {
+        // 10.5 build 0067 returned only this primary record while the original SLP
+        // already defined a DUPLICATE operation. Empty residence and epoch dates are native values.
+        enableSlp(false);
+        catalogAttributes().put("slpCompleted", 1);
+        slpAttributes().put("slpImageState", "NOT_STARTED");
+        slpAttributes().getJSONArray("copies").remove(1);
+        slpAttributes().getJSONArray("copies").getJSONObject(0).put("copyState", "JOBCOMPLETE")
+                .put("residence", "").put("expireLCTime", "1970-01-01T00:00:00.000Z")
+                .put("jobId", 692).put("retryCount", 0).put("lastRetryTime", "1970-01-01T00:00:00.000Z");
+        definitionAttributes().getJSONArray("operationList").getJSONObject(1).put("operationType", "DUPLICATE");
+
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertNull(result.error);
+        assertEquals(Boolean.TRUE, result.offsiteConfigured);
+        assertEquals(2, result.copies.size());
+        assertEquals("COMPLETED", result.copies.get(1).state);
+        assertEquals("stu-1", result.copies.get(1).storage);
+        assertEquals("692", result.copies.get(1).jobId);
+        assertNull(result.copies.get(1).plannedExpiration);
+        assertNull(result.copies.get(1).lastRetryAt);
+        assertEquals("OFFSITE", result.copies.get(2).role);
+        assertEquals("PENDING", result.copies.get(2).state);
+        assertEquals("stu-2", result.copies.get(2).storage);
+        assertTrue(result.copies.get(2).expected);
+        assertFalse(result.copies.get(2).available);
+        assertNull(result.copies.get(2).expiration);
+        assertNull(result.copies.get(2).jobId);
+    }
+
+    @Test public void missingLaterDuplicationIsIncludedEvenWhenAnotherOffsiteRecordExists() {
+        enableSlp(false);
+        definitionAttributes().getJSONArray("operationList").put(operation(3, "DUPLICATION"));
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals(Boolean.TRUE, result.offsiteConfigured);
+        assertEquals(3, result.copies.size());
+        assertEquals("PENDING", result.copies.get(3).state);
+        assertFalse(result.copies.get(3).available);
+    }
+
+    @Test public void imageSpecificPauseAppliesToDuplicationMissingFromNativeInventory() {
+        enableSlp(false);
+        slpAttributes().getJSONArray("copies").remove(1);
+        slpAttributes().put("isStorageLifecycleInactive", true);
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals(Boolean.TRUE, result.offsiteConfigured);
+        assertEquals("PAUSED", result.copies.get(2).state);
+        assertEquals("COMPLETED", result.copies.get(1).state);
+    }
+
+    @Test public void anUnreadableOriginalDefinitionDoesNotConfirmBackupOnlyConfiguration() {
+        enableSlp(false);
+        slpAttributes().getJSONArray("copies").remove(1);
+        definitionStatus = 403;
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertNull(result.offsiteConfigured);
+        assertTrue(result.error.contains("403"));
+        assertTrue(result.copies.get(1).available);
+    }
+
+    @Test public void aDifferentOrDuplicateOriginalDefinitionIsNotMerged() {
+        enableSlp(false);
+        definitionAttributes().put("versionNumber", 8);
+        assertNull(inspect().offsiteConfigured);
+        definitionAttributes().put("versionNumber", 7);
+        definitionAttributes().getJSONArray("operationList").put(operation(2, "DUPLICATION"));
+        assertNull(inspect().offsiteConfigured);
     }
 
     @Test public void aPlannedDuplicationIsPendingAndDoesNotProveACatalogCopyExists() {
@@ -139,6 +213,70 @@ public class NetBackupCopyInventoryTest {
         assertTrue(result.copies.get(1).available);
     }
 
+    @Test public void disablingTheOriginalSlpPausesAnExistingPendingCopyRecord() {
+        enableSlp(false);
+        definitionAttributes().put("active", false);
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals("PAUSED", result.copies.get(2).state);
+        assertTrue(result.copies.get(1).available);
+    }
+
+    @Test public void suspendingOneSlpOperationPausesOnlyThatPendingCopy() {
+        enableSlp(false);
+        definitionAttributes().getJSONArray("operationList").getJSONObject(1).put("flagValues", new JSONArray().put("inactive"));
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals("PAUSED", result.copies.get(2).state);
+        assertEquals("COMPLETED", result.copies.get(1).state);
+    }
+
+    @Test public void aFailedJobCompleteCopyCannotBecomeAvailableJustBecauseItIsInTheCatalog() {
+        enableSlp(false);
+        addOffsite();
+        slpAttributes().getJSONArray("copies").getJSONObject(1).put("copyState", "JOBCOMPLETE").put("jobId", 91);
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals("RETRYING", result.copies.get(2).state);
+        assertFalse(result.copies.get(2).available);
+        assertEquals(Integer.valueOf(84), result.copies.get(2).jobStatus);
+        assertTrue(result.copies.get(1).available);
+    }
+
+    @Test public void aSuccessfulJobCompleteCopyIsAvailableWhileSlpAccountingIsStillPending() {
+        enableSlp(false);
+        addOffsite();
+        jobStatus = 0;
+        slpAttributes().getJSONArray("copies").getJSONObject(1).put("copyState", "JOBCOMPLETE").put("jobId", 91);
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals("COMPLETED", result.copies.get(2).state);
+        assertTrue(result.copies.get(2).available);
+        assertEquals(Integer.valueOf(0), result.copies.get(2).jobStatus);
+    }
+
+    @Test public void aJobCompleteCopyWithAPurgedJobRemainsUnconfirmedUntilSlpCompletion() {
+        enableSlp(false);
+        addOffsite();
+        jobResponseStatus = 404;
+        slpAttributes().getJSONArray("copies").getJSONObject(1).put("copyState", "JOBCOMPLETE").put("jobId", 91);
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals("UNKNOWN", result.copies.get(2).state);
+        assertFalse(result.copies.get(2).available);
+        assertTrue(result.copies.get(1).available);
+    }
+
+    @Test public void completedCopiesRemainUsableAfterTheirSlpIsPausedOrCanceled() {
+        enableSlp(true);
+        addOffsite();
+        definitionAttributes().put("active", false);
+        slpAttributes().put("isStorageLifecycleInactive", true);
+        for (Object value : slpAttributes().getJSONArray("copies")) {
+            ((JSONObject) value).put("copyState", "CANCELLED");
+        }
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertTrue(result.copies.get(1).available);
+        assertTrue(result.copies.get(2).available);
+        assertEquals("COMPLETED", result.copies.get(1).state);
+        assertEquals("COMPLETED", result.copies.get(2).state);
+    }
+
     @Test public void promotedDefaultCopyTwoIsStillOffsiteRatherThanTheOriginalPrimary() {
         enableSlp(true);
         addOffsite();
@@ -146,8 +284,51 @@ public class NetBackupCopyInventoryTest {
         AblestackNetBackupClient.CopyInspection result = inspect();
         assertEquals("PRIMARY", result.copies.get(1).role);
         assertFalse(result.copies.get(1).available);
+        assertEquals("UNAVAILABLE", result.copies.get(1).state);
         assertEquals("OFFSITE", result.copies.get(2).role);
         assertTrue(result.copies.get(2).available);
+    }
+
+    @Test public void aPurgedPrimaryCopyIsUnavailableWhileItsOffsiteCopyRemainsUsable() {
+        enableSlp(true);
+        addOffsite();
+        catalogAttributes().put("primaryCopy", 2).put("numCopies", 1).put("fragments", new JSONArray().put(fragment(2)));
+        slpAttributes().getJSONArray("copies").remove(0);
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals("UNAVAILABLE", result.copies.get(1).state);
+        assertNull(result.copies.get(1).nativeState);
+        assertFalse(result.copies.get(1).available);
+        assertEquals("COMPLETED", result.copies.get(2).state);
+        assertTrue(result.copies.get(2).available);
+    }
+
+    @Test public void aManualAdditionalCopyDoesNotReplaceTheCanceledSlpOutcome() {
+        enableSlp(true);
+        catalogAttributes().put("numCopies", 2).getJSONArray("fragments").put(fragment(3));
+        slpAttributes().getJSONArray("copies").getJSONObject(1).put("copyState", "CANCELLED");
+        // 10.5 reports a manually created copy as BACKUP / NOT_MANAGED.
+        slpAttributes().getJSONArray("copies").put(copy(3, "BACKUP", "NOT_MANAGED").put("residence", ""));
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals(Boolean.TRUE, result.offsiteConfigured);
+        assertEquals("CANCELED", result.copies.get(2).state);
+        assertFalse(result.copies.get(2).available);
+        assertEquals("ADDITIONAL", result.copies.get(3).role);
+        assertEquals("COMPLETED", result.copies.get(3).state);
+        assertTrue(result.copies.get(3).available);
+        assertFalse(result.copies.get(3).expected);
+    }
+
+    @Test public void anUnmanagedDuplicateDoesNotInventOffsiteForABackupOnlySlp() {
+        enableSlp(true);
+        definitionAttributes().getJSONArray("operationList").remove(1);
+        slpAttributes().getJSONArray("copies").remove(1);
+        catalogAttributes().put("numCopies", 2).getJSONArray("fragments").put(fragment(3));
+        slpAttributes().getJSONArray("copies").put(copy(3, "DUPLICATE", "NOT_MANAGED"));
+        AblestackNetBackupClient.CopyInspection result = inspect();
+        assertEquals(Boolean.FALSE, result.offsiteConfigured);
+        assertEquals("ADDITIONAL", result.copies.get(3).role);
+        assertFalse(result.copies.get(3).expected);
+        assertTrue(result.copies.get(3).available);
     }
 
     @Test public void expiredSlpBookkeepingUsesTheImagesOriginalVersionRatherThanTheLatestDefinition() {
@@ -183,6 +364,7 @@ public class NetBackupCopyInventoryTest {
     private void enableSlp(boolean complete) { catalogAttributes().put("slpName", "primary-offsite").put("slpVersion", 7).put("slpCompleted", complete ? 3 : 2); }
     private JSONObject catalogAttributes() { return catalog.getJSONObject("data").getJSONObject("attributes"); }
     private JSONObject slpAttributes() { return slp.getJSONArray("data").getJSONObject(0).getJSONObject("attributes"); }
+    private JSONObject definitionAttributes() { return definition.getJSONObject("data").getJSONObject("attributes"); }
     private void addOffsite() { catalogAttributes().put("numCopies", 2).getJSONArray("fragments").put(fragment(2)); }
     private JSONObject fragment(int number) {
         return new JSONObject().put("copyNumber", number).put("fragmentNumber", 1).put("expiration", future.toString())

@@ -131,11 +131,15 @@ describe('Components > View > EventSidebar.vue', () => {
     const completed = { ...old, id: 'completed' }
     getAPI.mockImplementation(command => Promise.resolve(command === 'listEvents'
       ? { listeventsresponse: { event: [recent, old, completed] } }
-      : { listvmstorageoperationsresponse: { vmstorageoperation: [
-          { id: 'r', phase: 'TRANSFERRING', event: recent },
-          { id: 'o', phase: 'RECOVERING', event: old },
-          { id: 'c', phase: 'SUCCEEDED', event: completed }
-        ] } }))
+      : {
+        listvmstorageoperationsresponse: {
+          vmstorageoperation: [
+            { id: 'r', phase: 'TRANSFERRING', event: recent },
+            { id: 'o', phase: 'RECOVERING', event: old },
+            { id: 'c', phase: 'SUCCEEDED', event: completed }
+          ]
+        }
+      }))
     const wrapper = factory({}, true)
     await wrapper.vm.fetchEvents()
     expect(wrapper.vm.events.map(event => [event.id, event.vmStorageOperation?.id])).toEqual([['recent', 'r'], ['old', 'o']])
