@@ -72,6 +72,7 @@
           <a-select
             v-model:value="form.targetstoragepoolid"
             :loading="storagePoolsLoading"
+            :disabled="showFtFields && storagePoolsLoading"
             :placeholder="$t('placeholder.ftctl.target.storage.pool')"
             showSearch
             optionFilterProp="label"
@@ -356,6 +357,7 @@ export default {
       hostsLoading: false,
       hosts: [],
       storagePoolsLoading: false,
+      storagePoolRequestVersion: 0,
       storagePools: [],
       networksLoading: false,
       networks: [],
@@ -625,9 +627,12 @@ export default {
       }
     },
     fetchStoragePools (peerHostId = this.form?.peerhostid) {
+      const version = ++this.storagePoolRequestVersion
       if (!this.resource?.zoneid || this.isDrRemoteMold) {
+        this.storagePoolsLoading = false
         return
       }
+      const isCurrent = () => version === this.storagePoolRequestVersion
       this.storagePoolsLoading = true
       const peerHost = this.hosts.find(host => host.id === peerHostId)
       const targetZoneId = this.resolveLocalTargetZoneId(peerHost)
@@ -646,6 +651,7 @@ export default {
         params.clusterid = this.resource.clusterid
       }
       getAPI('listStoragePools', params).then((json) => {
+        if (!isCurrent()) return
         const pools = json?.liststoragepoolsresponse?.storagepool || []
         this.storagePools = pools.filter(pool => !pool.state || pool.state === 'Up')
         const selectedPool = this.storagePools.find(pool => pool.id === this.form.targetstoragepoolid)
@@ -659,9 +665,14 @@ export default {
           this.form.targetstoragescope = 'shared'
         }
       }).catch((error) => {
+        if (!isCurrent()) return
+        if (this.showFtFields) {
+          this.storagePools = []
+          this.form.targetstoragepoolid = null
+        }
         this.$notifyError(error)
       }).finally(() => {
-        this.storagePoolsLoading = false
+        if (isCurrent()) this.storagePoolsLoading = false
       })
     },
     fetchTargetNetworks (peerHostId = this.form?.peerhostid) {
@@ -1134,7 +1145,9 @@ export default {
         this.$message.error(this.ftMachineCompatibilityMessage || this.$t('message.ftctl.ft.machine.incompatible'))
         return false
       }
-      if (this.showLocalStorageFields && (!values.targetstoragepoolid || !values.targetstoragescope)) {
+      const unavailableFtPool = this.showFtFields &&
+        (this.storagePoolsLoading || !this.storagePools.some(pool => pool.id === values.targetstoragepoolid))
+      if (this.showLocalStorageFields && (!values.targetstoragepoolid || !values.targetstoragescope || unavailableFtPool)) {
         this.$message.error(this.$t('message.ftctl.validation.target.storage.required'))
         return false
       }

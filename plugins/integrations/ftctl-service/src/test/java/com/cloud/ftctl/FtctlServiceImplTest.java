@@ -43,6 +43,9 @@ import com.cloud.storage.ScopeType;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.storage.StoragePoolStatus;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountVO;
@@ -120,6 +123,8 @@ public class FtctlServiceImplTest {
     private HostDao hostDao;
     @Mock
     private PrimaryDataStoreDao primaryDataStoreDao;
+    @Mock
+    private StoragePoolHostDao storagePoolHostDao;
     @Mock
     private OutOfBandManagementDao outOfBandManagementDao;
     @Mock
@@ -413,6 +418,27 @@ public class FtctlServiceImplTest {
         Assert.assertEquals("Running", getFieldValue(response, "secondaryVirtualMachineState"));
         Assert.assertEquals("error", getFieldValue(response, "protectionState"));
         Assert.assertEquals("xcolo_runtime_recovery_required", getFieldValue(response, "lastError"));
+    }
+
+    @Test
+    public void testFtPoolMustBeAttachedToSelectedHost() throws Exception {
+        StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(pool.getId()).thenReturn(411L);
+        Mockito.when(pool.getStatus()).thenReturn(StoragePoolStatus.Up);
+        Mockito.when(pool.getName()).thenReturn("gpu2-local");
+        HostVO host = Mockito.mock(HostVO.class);
+        Mockito.when(host.getId()).thenReturn(502L);
+        Mockito.when(host.getName()).thenReturn("gpu3");
+
+        Method validator = FtctlServiceImpl.class.getDeclaredMethod("validateFtPoolConnection",
+                StoragePoolVO.class, HostVO.class, String.class);
+        validator.setAccessible(true);
+
+        java.lang.reflect.InvocationTargetException failure = Assert.assertThrows(
+                java.lang.reflect.InvocationTargetException.class, () -> validator.invoke(ftctlService, pool, host, "target"));
+        Assert.assertTrue(failure.getCause().getMessage().contains("FTCTL_FT_POOL_UNAVAILABLE"));
+        Mockito.when(storagePoolHostDao.findByPoolHost(411L, 502L)).thenReturn(Mockito.mock(StoragePoolHostVO.class));
+        validator.invoke(ftctlService, pool, host, "target");
     }
 
     private FtctlProtectionVO prepareAutomaticFtPromotion() throws Exception {
@@ -1683,13 +1709,18 @@ public class FtctlServiceImplTest {
         Mockito.when(hostDao.findById(201L)).thenReturn(localHost);
         Mockito.when(hostDao.findById(202L)).thenReturn(peerHost);
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
-        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
-        Mockito.doReturn(new FtctlProtectionProvisioningContext(
+        java.util.concurrent.atomic.AtomicBoolean provisioned = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L))
+                .thenAnswer(invocation -> provisioned.get() ? protection : null);
+        mockFtStoragePlacement(primaryDataStoreDao.findById(501L), peerHost);
+        Mockito.doAnswer(invocation -> {
+            provisioned.set(true);
+            return new FtctlProtectionProvisioningContext(
                 FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED,
                 FtctlProtectionProvisioningService.STATE_READY,
                 "i-2-401-VM",
-                "sda=/var/lib/libvirt/images/standby-root.qcow2"))
-                .when(ftctlProtectionProvisioningService).prepareProtection(Mockito.any());
+                "sda=/var/lib/libvirt/images/standby-root.qcow2");
+        }).when(ftctlProtectionProvisioningService).prepareProtection(Mockito.any());
 
         FtctlSyncAnswer clusterAnswer = new FtctlSyncAnswer(new FtctlSyncClusterCommand(), true, "OK", "ok", 0, "cluster-synced");
         FtctlSyncAnswer profileAnswer = new FtctlSyncAnswer(new FtctlSyncProfileCommand(), true, "OK", "ok", 0, "profile-synced");
@@ -1909,17 +1940,22 @@ public class FtctlServiceImplTest {
         Mockito.when(clusterPool.getPath()).thenReturn("rbd");
         Mockito.when(primaryDataStoreDao.findById(501L)).thenReturn(clusterPool);
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
-        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        java.util.concurrent.atomic.AtomicBoolean provisioned = new java.util.concurrent.atomic.AtomicBoolean(false);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L))
+                .thenAnswer(invocation -> provisioned.get() ? protection : null);
         HostVO localHost = mockHost(201L, 301L, "10.0.0.11");
         HostVO peerHost = mockHost(202L, 301L, "10.0.0.12");
         Mockito.when(hostDao.findById(201L)).thenReturn(localHost);
         Mockito.when(hostDao.findById(202L)).thenReturn(peerHost);
-        Mockito.doReturn(new FtctlProtectionProvisioningContext(
+        mockFtStoragePlacement(primaryDataStoreDao.findById(501L), peerHost);
+        Mockito.doAnswer(invocation -> {
+            provisioned.set(true);
+            return new FtctlProtectionProvisioningContext(
                 FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED,
                 FtctlProtectionProvisioningService.STATE_READY,
                 "i-2-401-VM",
-                "sda=/dev/rbd/rbd/standby-root"))
-                .when(ftctlProtectionProvisioningService).prepareProtection(Mockito.any());
+                "sda=/dev/rbd/rbd/standby-root");
+        }).when(ftctlProtectionProvisioningService).prepareProtection(Mockito.any());
 
         FtctlSyncAnswer clusterAnswer = new FtctlSyncAnswer(new FtctlSyncClusterCommand(), true, "OK", "ok", 0, "cluster-synced");
         FtctlSyncAnswer profileAnswer = new FtctlSyncAnswer(new FtctlSyncProfileCommand(), true, "OK", "ok", 0, "profile-synced");
@@ -2172,6 +2208,27 @@ public class FtctlServiceImplTest {
         } catch (ReflectiveOperationException e) {
             throw new AssertionError("Unable to invoke continueCloudManagedFailbackAfterReverseSync", e);
         }
+    }
+
+    private void mockFtStoragePlacement(StoragePoolVO target, HostVO peer) {
+        Mockito.when(peer.getDataCenterId()).thenReturn(401L);
+        Mockito.when(peer.getStatus()).thenReturn(Status.Up);
+        Mockito.when(target.getId()).thenReturn(501L);
+        Mockito.when(target.getStatus()).thenReturn(StoragePoolStatus.Up);
+        Mockito.when(storagePoolHostDao.findByPoolHost(501L, 202L)).thenReturn(Mockito.mock(StoragePoolHostVO.class));
+
+        VolumeVO root = Mockito.mock(VolumeVO.class);
+        Mockito.when(root.getVolumeType()).thenReturn(Volume.Type.ROOT);
+        Mockito.when(root.getState()).thenReturn(Volume.State.Ready);
+        Mockito.when(root.getPoolId()).thenReturn(502L);
+        Mockito.when(root.getPath()).thenReturn("primary-root");
+        Mockito.when(volumeDao.findByInstance(101L)).thenReturn(List.of(root));
+
+        StoragePoolVO source = Mockito.mock(StoragePoolVO.class);
+        Mockito.when(source.getId()).thenReturn(502L);
+        Mockito.when(source.getStatus()).thenReturn(StoragePoolStatus.Up);
+        Mockito.when(primaryDataStoreDao.findById(502L)).thenReturn(source);
+        Mockito.when(storagePoolHostDao.findByPoolHost(502L, 201L)).thenReturn(Mockito.mock(StoragePoolHostVO.class));
     }
 
     private RegisterFtctlProtectionCmd buildRegisterCmd() {

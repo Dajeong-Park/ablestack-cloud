@@ -48,12 +48,15 @@ import com.cloud.host.DetailVO;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.Storage;
+import com.cloud.storage.StoragePoolStatus;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
@@ -335,6 +338,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     @Inject
     private PrimaryDataStoreDao primaryDataStoreDao;
     @Inject
+    private StoragePoolHostDao storagePoolHostDao;
+    @Inject
     private OutOfBandManagementDao outOfBandManagementDao;
     @Inject
     private OutOfBandManagementService outOfBandManagementService;
@@ -443,6 +448,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         validateResolvedRegisterRequest(cmd, backendMode, targetStorageScope, secondaryTargetDir, remoteNbdExportAddr);
         validateDrCloudManagedTargetNetworks(cmd, provisioningBackend);
         validateFtMachineTypeContractBeforeProvisioning(userVm, cmd);
+        if ("ft".equalsIgnoreCase(cmd.getMode())) {
+            validateFtStoragePlacement(cmd, userVm, targetStoragePool);
+            reconcileFailedFtProvisioningBeforeRegistration(userVm);
+        }
         FtctlIpmiFencingConfig ipmiFencingConfig = resolveIpmiFencingConfig(userVm, cmd);
         String remoteDrSshKeyFile = null;
         if (remoteMoldDr) {
@@ -458,8 +467,22 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         FtctlProtectionProvisioningContext provisioningContext;
         try {
             provisioningContext = prepareProtection(userVm, cmd, targetStoragePool, backendMode, provisioningBackend);
-        } catch (CloudRuntimeException e) {
+        } catch (RuntimeException failure) {
+            if (!(failure instanceof CloudRuntimeException) && !"ft".equalsIgnoreCase(cmd.getMode())) {
+                throw failure;
+            }
+            CloudRuntimeException e = failure instanceof CloudRuntimeException ?
+                    (CloudRuntimeException) failure : new CloudRuntimeException("Unable to provision FT standby resources", failure);
             persistProvisioningFailure(cmd.getVirtualMachineId(), provisioningBackend, e);
+            if ("ft".equalsIgnoreCase(cmd.getMode()) &&
+                    FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED.equalsIgnoreCase(provisioningBackend)) {
+                try {
+                    reconcileFailedFtProvisioningBeforeRegistration(userVm);
+                } catch (RuntimeException cleanupFailure) {
+                    e.addSuppressed(cleanupFailure);
+                    logger.warn("Unable to clean up partial FT protection of VM {}", userVm.getUuid(), cleanupFailure);
+                }
+            }
             throw e;
         }
 
@@ -1704,6 +1727,57 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         return storagePool;
     }
 
+    private void validateFtStoragePlacement(RegisterFtctlProtectionCmd cmd, UserVmVO primary, StoragePoolVO targetPool) {
+        HostVO source = hostDao.findById(requireExecutionHostId(primary));
+        HostVO peer = hostDao.findById(cmd.getPeerHostId());
+        if (source == null || peer == null || source.getId() == peer.getId() ||
+                peer.getDataCenterId() != primary.getDataCenterId() || peer.getStatus() != Status.Up ||
+                peer.getType() != Host.Type.Routing || peer.getHypervisorType() != HypervisorType.KVM) {
+            throw new CloudRuntimeException("FTCTL_FT_PEER_UNAVAILABLE: select a different, available KVM host in the VM zone");
+        }
+        validateFtPoolConnection(targetPool, peer, "target");
+        List<VolumeVO> volumes = volumeDao.findByInstance(primary.getId());
+        if (volumes == null || volumes.isEmpty()) {
+            throw new CloudRuntimeException("FTCTL_FT_SOURCE_DISK_UNAVAILABLE: the VM needs an available root volume");
+        }
+        boolean rootVolumeFound = false;
+        for (VolumeVO volume : volumes) {
+            if (volume.getVolumeType() != Volume.Type.ROOT && volume.getVolumeType() != Volume.Type.DATADISK) {
+                continue;
+            }
+            if (volume.getState() != Volume.State.Ready || volume.getPoolId() == null || StringUtils.isBlank(volume.getPath())) {
+                throw new CloudRuntimeException("FTCTL_FT_SOURCE_DISK_UNAVAILABLE: volume " + volume.getUuid() + " is not ready");
+            }
+            validateFtPoolConnection(primaryDataStoreDao.findById(volume.getPoolId()), source, "source");
+            rootVolumeFound |= volume.getVolumeType() == Volume.Type.ROOT;
+        }
+        if (!rootVolumeFound) {
+            throw new CloudRuntimeException("FTCTL_FT_SOURCE_DISK_UNAVAILABLE: the VM needs an available root volume");
+        }
+    }
+
+    private void validateFtPoolConnection(StoragePoolVO pool, HostVO host, String role) {
+        if (pool == null || pool.getStatus() != StoragePoolStatus.Up ||
+                storagePoolHostDao.findByPoolHost(pool.getId(), host.getId()) == null) {
+            throw new CloudRuntimeException(String.format("FTCTL_FT_POOL_UNAVAILABLE: %s pool %s is not available on host %s",
+                    role, pool == null ? "(missing)" : pool.getName(), host.getName()));
+        }
+    }
+
+    private void reconcileFailedFtProvisioningBeforeRegistration(UserVmVO primary) {
+        FtctlProtectionVO active = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        if (active == null) {
+            return;
+        }
+        if (!isCloudManagedFtRuntime(active) ||
+                !FtctlProtectionProvisioningService.STATE_PROVISIONING_FAILED.equals(getDetailValue(primary.getId(), DETAIL_PROVISIONING_STATE)) ||
+                Boolean.parseBoolean(getDetailValue(primary.getId(), DETAIL_ENABLED))) {
+            throw new CloudRuntimeException("FTCTL_FT_ALREADY_REGISTERED: release the existing protection before registering it again");
+        }
+        releaseCloudManagedStandbyResources(primary, active);
+        markProtectionRowsRemoved(active);
+    }
+
     private String resolveTargetStorageScope(RegisterFtctlProtectionCmd cmd, StoragePoolVO storagePool, String backendMode) {
         if ("remote-nbd".equalsIgnoreCase(backendMode)) {
             return "secondary-local";
@@ -2439,11 +2513,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private void releaseCloudManagedStandbyResources(UserVmVO primaryVm, FtctlProtectionVO protection) {
-        if (!isCloudManagedProvisioning(protection) || protection.getSecondaryVmId() == null) {
+        if (!isCloudManagedProvisioning(protection) ||
+                (protection.getSecondaryVmId() == null && !isCloudManagedFtRuntime(protection))) {
             return;
         }
         List<Long> secondaryVolumeIds = collectSecondaryVolumeIdsForProtection(protection);
-        UserVmVO secondaryVm = userVmDao.findById(protection.getSecondaryVmId());
+        UserVmVO secondaryVm = protection.getSecondaryVmId() == null ? null : userVmDao.findById(protection.getSecondaryVmId());
         if (secondaryVm == null || secondaryVm.getRemoved() != null) {
             destroySecondaryVolumes(primaryVm, secondaryVolumeIds);
             return;

@@ -773,7 +773,7 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
         if (existingStandby != null) {
             return existingStandby;
         }
-        return createCloudManagedStandbyVm(request, computeOffering, standbyRootVolume, primaryRootVolume);
+        return createCloudManagedStandbyVm(request, protection, computeOffering, standbyRootVolume, primaryRootVolume);
     }
 
     private UserVmVO findExistingStandbyVm(FtctlProtectionProvisioningRequest request, FtctlProtectionVO protection) {
@@ -791,8 +791,8 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
         return userVmDao.findById(vm.getId());
     }
 
-    private UserVmVO createCloudManagedStandbyVm(FtctlProtectionProvisioningRequest request, ServiceOfferingVO computeOffering,
-                                                 VolumeVO standbyRootVolume, VolumeVO primaryRootVolume) {
+    private UserVmVO createCloudManagedStandbyVm(FtctlProtectionProvisioningRequest request, FtctlProtectionVO protection,
+                                                 ServiceOfferingVO computeOffering, VolumeVO standbyRootVolume, VolumeVO primaryRootVolume) {
         UserVmVO primaryVm = request.getPrimaryVm();
         AccountVO owner = accountDao.findById(primaryVm.getAccountId());
         if (owner == null) {
@@ -819,6 +819,10 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
             if (standbyVm == null) {
                 throw new CloudRuntimeException(String.format("Failed to allocate FTCTL standby VM for primary VM %s", primaryVm.getUuid()));
             }
+            if ("ft".equalsIgnoreCase(request.getMode())) {
+                protection.setSecondaryVmId(standbyVm.getId());
+                ftctlProtectionDao.update(protection.getId(), protection);
+            }
             UserVmVO standbyVmVo = userVmDao.findById(standbyVm.getId());
             if (standbyVmVo == null) {
                 throw new CloudRuntimeException(String.format("Unable to reload allocated FTCTL standby VM %s", standbyVm.getUuid()));
@@ -843,7 +847,7 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
         if (targetStoragePool == null) {
             throw new CloudRuntimeException("FTCTL cloud-managed provisioning requires a target storage pool for standby root volume");
         }
-        VolumeVO standbyRootVolume = createCloudManagedStandbyVolume(request, rootDiskOffering, String.format("%s-root", resolveSecondaryVmName(request)), primaryRootVolume);
+        VolumeVO standbyRootVolume = createCloudManagedStandbyVolume(request, protection, rootDiskOffering, String.format("%s-root", resolveSecondaryVmName(request)), primaryRootVolume);
         return ensureStandbyRootVolumeMetadata(standbyRootVolume);
     }
 
@@ -898,7 +902,7 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
         if (existingByLabel != null) {
             return attachStandbyDataVolumeIfNeeded(standbyVm, primaryVolume, existingByLabel);
         }
-        VolumeVO standbyVolume = createCloudManagedStandbyVolume(request, dataDiskOffering,
+        VolumeVO standbyVolume = createCloudManagedStandbyVolume(request, protection, dataDiskOffering,
                 String.format("%s-%s", resolveSecondaryVmName(request), resolveDiskLabel(primaryVolume)), primaryVolume);
         return attachStandbyDataVolumeIfNeeded(standbyVm, primaryVolume, standbyVolume);
     }
@@ -916,7 +920,8 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
         return reloadedVolume != null ? reloadedVolume : standbyVolume;
     }
 
-    private VolumeVO createCloudManagedStandbyVolume(FtctlProtectionProvisioningRequest request, DiskOfferingVO diskOffering, String volumeName, VolumeVO primaryVolume) {
+    private VolumeVO createCloudManagedStandbyVolume(FtctlProtectionProvisioningRequest request, FtctlProtectionVO protection,
+                                                     DiskOfferingVO diskOffering, String volumeName, VolumeVO primaryVolume) {
         StoragePoolVO targetStoragePool = request.getTargetStoragePool();
         if (targetStoragePool == null) {
             throw new CloudRuntimeException("FTCTL cloud-managed provisioning requires a target storage pool for standby volume");
@@ -942,6 +947,18 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
             if (allocatedVolume == null) {
                 throw new CloudRuntimeException(String.format("Failed to allocate FTCTL standby volume for primary VM %s", request.getPrimaryVm().getUuid()));
             }
+            if ("ft".equalsIgnoreCase(request.getMode())) {
+                try {
+                    recordFtStandbyVolumeAllocation(protection, primaryVolume, allocatedVolume.getId());
+                } catch (RuntimeException recordFailure) {
+                    try {
+                        volumeApiService.destroyVolume(allocatedVolume.getId(), owner, true, true);
+                    } catch (RuntimeException cleanupFailure) {
+                        recordFailure.addSuppressed(cleanupFailure);
+                    }
+                    throw recordFailure;
+                }
+            }
             createVolumeCmd.setEntityId(allocatedVolume.getId());
             createVolumeCmd.setEntityUuid(allocatedVolume.getUuid());
             Volume createdVolume = volumeApiService.createVolume(createVolumeCmd);
@@ -952,6 +969,25 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
             return standbyVolume;
         } catch (ResourceAllocationException e) {
             throw new CloudRuntimeException(String.format("Failed to allocate FTCTL standby volume for primary VM %s: %s", request.getPrimaryVm().getUuid(), e.getMessage()), e);
+        }
+    }
+
+    private void recordFtStandbyVolumeAllocation(FtctlProtectionVO protection, VolumeVO primaryVolume, long standbyVolumeId) {
+        FtctlProtectionVolumeVO volume = ftctlProtectionVolumeDao.findActiveByProtectionIdAndPrimaryVolumeId(
+                protection.getId(), primaryVolume.getId());
+        boolean existing = volume != null;
+        if (!existing) {
+            volume = new FtctlProtectionVolumeVO(protection.getId(), primaryVolume.getId());
+        }
+        volume.setPrimaryDiskPath(primaryVolume.getPath());
+        volume.setDiskLabel(resolveDiskLabel(primaryVolume));
+        volume.setSecondaryVolumeId(standbyVolumeId);
+        volume.setSecondaryDiskPath(null);
+        volume.markUpdated();
+        if (existing) {
+            ftctlProtectionVolumeDao.update(volume.getId(), volume);
+        } else {
+            ftctlProtectionVolumeDao.persist(volume);
         }
     }
 

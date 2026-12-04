@@ -187,6 +187,40 @@ public class FtctlProtectionProvisioningServiceImplTest {
     }
 
     @Test
+    public void prepareFtProtectionRecordsAllocatedDiskBeforeCreatingItsStorage() throws Exception {
+        UserVmVO primary = mockPrimaryVm();
+        VolumeVO root = mockVolume(301L, Volume.Type.ROOT, 0L, "root-path");
+        Mockito.when(root.getSize()).thenReturn(10L * 1024 * 1024 * 1024);
+        VolumeVO allocated = mockVolume(501L, Volume.Type.DATADISK, 0L, null);
+        FtctlProtectionProvisioningRequest request = new FtctlProtectionProvisioningRequest(
+                primary, 202L, mockTargetStoragePool(), "ft", "remote-nbd",
+                FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED, "manual-block", "ft-standby");
+        Mockito.when(ftctlProtectionDao.persist(Mockito.any())).thenAnswer(invocation -> invocation.getArgument(0));
+        DiskOfferingVO rootOffering = mockDiskOffering(901L);
+        DiskOfferingVO dataOffering = mockDiskOffering(902L);
+        ServiceOfferingVO computeOffering = mockServiceOffering(801L);
+        AccountVO owner = mockAccount();
+        Mockito.when(diskOfferingDao.findByUniqueName("ABLESTACK.FTCTL.RootDisk.Custom")).thenReturn(rootOffering);
+        Mockito.when(diskOfferingDao.findByUniqueName("ABLESTACK.FTCTL.DataDisk.Custom")).thenReturn(dataOffering);
+        Mockito.when(serviceOfferingDao.findByName("ABLESTACK.FTCTL.Compute.Custom")).thenReturn(computeOffering);
+        Mockito.when(accountDao.findById(11L)).thenReturn(owner);
+        Mockito.when(volumeDao.findByInstance(101L)).thenReturn(List.of(root));
+        Mockito.when(volumeApiService.allocVolume(Mockito.any(FtctlCreateVolumeCmd.class))).thenReturn(allocated);
+        Mockito.when(volumeApiService.createVolume(Mockito.any(FtctlCreateVolumeCmd.class)))
+                .thenThrow(new CloudRuntimeException("Failed to create the allocated storage"));
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> service.prepareProtection(request));
+
+        ArgumentCaptor<FtctlProtectionVolumeVO> captor = ArgumentCaptor.forClass(FtctlProtectionVolumeVO.class);
+        org.mockito.InOrder order = Mockito.inOrder(volumeApiService, ftctlProtectionVolumeDao);
+        order.verify(volumeApiService).allocVolume(Mockito.any(FtctlCreateVolumeCmd.class));
+        order.verify(ftctlProtectionVolumeDao).persist(captor.capture());
+        order.verify(volumeApiService).createVolume(Mockito.any(FtctlCreateVolumeCmd.class));
+        Assert.assertEquals(Long.valueOf(501L), captor.getValue().getSecondaryVolumeId());
+        Mockito.verifyNoInteractions(userVmService);
+    }
+
+    @Test
     public void prepareProtectionAllocatesStandbyVmForCloudManagedBackendAndBlocksUntilDiskPathsAreReady() throws Exception {
         UserVmVO primaryVm = mockPrimaryVm();
         Mockito.when(primaryVm.getDetails()).thenReturn(Map.of(
