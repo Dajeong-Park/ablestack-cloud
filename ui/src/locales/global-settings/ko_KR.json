@@ -2466,8 +2466,8 @@
   "baremetal.provision.done.notification.port": {
     "description": [
       {
-        "enSource": "the port that listens baremetal provision done notification. Should be the same to port management server listening on for now. Please change it to management server port if it's not default 8080",
-        "ko": "베어메탈 프로비저닝 완료 알림을 보낼 포트입니다. 관리 서버의 수신 포트와 동일한 값을 사용하며 기본값은 8080입니다."
+        "enSource": "the port that listens baremetal provision done notification. Should be the same to port management server listening on for now. Please change it to management server port if it's not default 18080",
+        "ko": "베어메탈 프로비저닝 완료 알림을 보낼 포트입니다. 관리 서버의 수신 포트와 동일한 값을 사용하며 기본값은 18080입니다."
       }
     ],
     "displaytext": [
@@ -5810,6 +5810,20 @@
       {
         "enSource": "Globodns override entries",
         "ko": "GloboDNS 기존 레코드 덮어쓰기"
+      }
+    ]
+  },
+  "glue.api.port": {
+    "displaytext": [
+      {
+        "enSource": "Glue api port",
+        "ko": "Glue API 포트"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Glue API port used for host license, user, and disaster recovery API calls.",
+        "ko": "호스트 라이선스, 사용자 동기화 및 재해복구(DR) 스토리지 API 호출에 사용할 Glue API 포트 번호입니다. 1부터 65535 사이의 정수를 사용합니다."
       }
     ]
   },

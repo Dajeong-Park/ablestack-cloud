@@ -149,6 +149,7 @@ import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.utils.net.NetUtils;
+import com.cloud.utils.server.ServerProperties;
 import com.cloud.vm.DiskProfile;
 import com.cloud.vm.NicProfile;
 import com.cloud.vm.NicVO;
@@ -4093,7 +4094,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (StringUtils.contains(firstHost, "://")) {
             return StringUtils.removeEnd(firstHost, "/");
         }
-        return String.format("http://%s:8080/client/api", firstHost);
+        String scheme = ServerProperties.isHttpsEnabled() ? "https" : "http";
+        int port = ServerProperties.isHttpsEnabled() ? ServerProperties.getHttpsPort() : ServerProperties.getHttpPort();
+        return String.format("%s://%s:%d/client/api", scheme, firstHost, port);
     }
 
     private boolean isLocalCloudApiEndpoint(String endpoint) {

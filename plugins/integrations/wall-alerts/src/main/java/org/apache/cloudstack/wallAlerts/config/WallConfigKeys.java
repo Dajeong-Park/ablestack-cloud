@@ -27,7 +27,7 @@ public final class WallConfigKeys {
                     "Enable Wall alerts integration.", false);
 
     public static final ConfigKey<String> WALL_BASE_URL =
-            new ConfigKey<>("Advanced", String.class, "wall.base.url", "https://ccvm:8081",
+            new ConfigKey<>("Advanced", String.class, "wall.base.url", "https://ccvm:18081",
                     "Base URL of Wall.", false, WALL_ALERT_ENABLED.key());
 
     public static final ConfigKey<Boolean> WALL_TLS_VERIFY =

@@ -42,6 +42,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
+import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.commons.collections.CollectionUtils;
@@ -197,7 +198,7 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
                                             for (int i=0; i < array.length; i++) {
                                                 String glueIp = array[i];
                                                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                                                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                                                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                                                 String glueCommand = "/mirror/image/status/rbd/" +imageName;
                                                 String glueMethod = "GET";
                                                 String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -258,7 +259,7 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
                             for (int i=0; i < array.length; i++) {
                                 String glueIp = array[i];
                                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                                 String glueCommand = "/mirror/image/status/rbd/" +imageName;
                                 String glueMethod = "GET";
                                 String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
