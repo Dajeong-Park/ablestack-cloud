@@ -19,7 +19,8 @@ package org.apache.cloudstack.ha.task;
 
 import java.util.concurrent.ExecutorService;
 
-
+import org.apache.cloudstack.api.ApiCommandResourceType;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.ha.HAConfig;
 import org.apache.cloudstack.ha.HAResource;
 import org.apache.cloudstack.ha.HAResourceCounter;
@@ -27,7 +28,14 @@ import org.apache.cloudstack.ha.provider.HACheckerException;
 import org.apache.cloudstack.ha.provider.HAProvider;
 import org.apache.cloudstack.ha.provider.HARecoveryException;
 
+import com.cloud.domain.Domain;
+import com.cloud.event.ActionEventUtils;
+import com.cloud.event.EventTypes;
+import com.cloud.host.Host;
+
 public class RecoveryTask extends BaseHATask {
+
+    private volatile String fenceUnavailableReason;
 
     public RecoveryTask(final HAResource resource, final HAProvider<HAResource> haProvider, final HAConfig haConfig,
                         final HAProvider.HAProviderConfig haProviderConfig, final ExecutorService executor) {
@@ -35,7 +43,11 @@ public class RecoveryTask extends BaseHATask {
     }
 
     public boolean performAction() throws HACheckerException, HARecoveryException {
-        return getHaProvider().recover(getResource());
+        final boolean recovered = getHaProvider().recover(getResource());
+        if (!recovered) {
+            fenceUnavailableReason = getHaProvider().getFenceUnavailableReason(getResource());
+        }
+        return recovered;
     }
 
     public void processResult(boolean result, Throwable e) {
@@ -52,6 +64,20 @@ public class RecoveryTask extends BaseHATask {
         } else {
             Long maxRecoveryAttempts = (Long) getHaProvider().getConfigValue(HAProvider.HAProviderConfig.MaxRecoveryAttempts, getResource());
             if (maxRecoveryAttempts != null && counter.getRecoveryCounter() >= maxRecoveryAttempts) {
+                if (e == null && fenceUnavailableReason != null) {
+                    if (getHaManager().transitionHAState(HAConfig.Event.FencingDeferred, haConfig)) {
+                        counter.resetRecoveryCounter();
+                        counter.resetPowerOffCounter();
+                        counter.markResourceDegraded();
+                        final String hostLabel = getResource() instanceof Host ? ((Host) getResource()).getName() : String.valueOf(getResource());
+                        final String message = String.format(
+                                "[HA Fencing Deferred] Transitioned host HA state from: Recovering to: Degraded after activity check failure for host %s (id=%d): %s",
+                                hostLabel, haConfig.getResourceId(), fenceUnavailableReason);
+                        ActionEventUtils.onActionEvent(CallContext.current().getCallingUserId(), CallContext.current().getCallingAccountId(),
+                                Domain.ROOT_DOMAIN, EventTypes.EVENT_HA_STATE_TRANSITION, message, haConfig.getResourceId(), ApiCommandResourceType.Host.toString());
+                    }
+                    return;
+                }
                 getHaManager().transitionHAState(HAConfig.Event.RecoveryOperationThresholdExceeded, haConfig);
             }
         }
