@@ -59,8 +59,7 @@ const createWrapper = (apis = {}) => {
           warning: jest.fn()
         },
         $pollJob: jest.fn(),
-        $t: (key) => key,
-        $te: () => true
+        $t: (key) => key
       },
       stubs: {
         'a-spin': { template: '<div><slot /></div>' },
@@ -873,7 +872,7 @@ describe('Views > compute > FtctlTab.vue', () => {
     await wrapper.vm.$pollJob.mock.calls[0][0].errorMethod({ jobresult: { errortext: 'reprotect failed' } })
     expect(wrapper.vm.actionLoading.failbackFtctlProtection).toBe(false)
     expect(wrapper.vm.failbackActionLabel).toBe('label.ftctl.retry.reprotect')
-    expect(wrapper.vm.ftFailbackStageLabel).toBe('label.ftctl.failback.stage.reprotect-failed')
+    expect(wrapper.vm.ftFailbackStageLabel).toBe('reprotect-failed')
     expect(wrapper.vm.isFailbackActionReady()).toBe(true)
     wrapper.vm.protection.failbackretry = 'operator'
     expect(wrapper.vm.isFailbackActionReady()).toBe(false)

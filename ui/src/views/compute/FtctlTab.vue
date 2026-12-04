@@ -800,7 +800,8 @@ export default {
     ftFailbackStageLabel () {
       const phase = this.protection.failbackstage
       const key = 'label.ftctl.failback.stage.' + phase
-      return this.$te(key) ? this.$t(key) : phase
+      const translated = this.$t(key)
+      return translated === key ? phase : translated
     },
     ftFailbackRetryMessage () {
       const retry = this.normalizeState(this.protection.failbackretry)
