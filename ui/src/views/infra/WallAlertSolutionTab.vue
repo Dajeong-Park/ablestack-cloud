@@ -137,7 +137,7 @@
 </template>
 
 <script>
-import { getAPI } from '@/api'
+import { getAPI, postAPI } from '@/api'
 import { ClockCircleOutlined } from '@ant-design/icons-vue'
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
@@ -406,15 +406,11 @@ export default {
 
       this.saving = true
       try {
-        await getAPI(
-          'updateWallAlertRuleAnnotations',
-          { uid },
-          'post',
-          {
-            summary: this.draft.summary,
-            description: this.draft.description
-          }
-        )
+        await postAPI('updateWallAlertRuleAnnotations', {
+          uid,
+          summary: this.draft.summary,
+          description: this.draft.description
+        })
 
         this.solutionSummary = this.draft.summary
         this.solutionDescription = this.draft.description
