@@ -48,6 +48,9 @@ import org.apache.cloudstack.outofbandmanagement.OutOfBandManagement.PowerState;
 import org.joda.time.DateTime;
 
 import javax.inject.Inject;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -57,6 +60,10 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 public final class KVMHAProvider extends HAAbstractHostProvider implements HAProvider<Host>, Configurable {
+
+    private static final long DIRECT_AGENT_PROBE_TIMEOUT_SECONDS = 2L;
+    private static final int LIBVIRT_TCP_PROBE_TIMEOUT_MS = 800;
+    private static final int[] LIBVIRT_TCP_PORTS = new int[]{16514, 16509};
 
     @Inject
     protected KVMHostActivityChecker hostActivityChecker;
@@ -99,12 +106,15 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
             }
             checkInterrupted();
             final long deadline = deadlineAfterSeconds(timeout);
-            final OutOfBandManagementResponse response = outOfBandManagementService.executePowerOperation(host, PowerOperation.STATUS, timeout);
+            final OutOfBandManagementResponse response = outOfBandManagementService.queryPowerState(host, timeout);
             checkInterrupted();
             if (nanoTime() > deadline || response == null || !Boolean.TRUE.equals(response.getSuccess())) {
                 return PowerObservation.UNKNOWN;
             }
             if (response.getPowerState() == PowerState.Off) {
+                if (isHostDirectlyReachable(host)) {
+                    return PowerObservation.UNKNOWN;
+                }
                 return PowerObservation.OFF;
             }
             return response.getPowerState() == PowerState.On ? PowerObservation.ON : PowerObservation.UNKNOWN;
@@ -138,6 +148,29 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
         } catch (Exception e) {
             logger.warn("OOBM service is not configured or enabled for this host {} error is {}", r, e.getMessage());
             throw new HARecoveryException(String.format("OOBM service is not configured or enabled for this host %s", r), e);
+        }
+    }
+
+    @Override
+    public boolean confirmVerifiedPowerOff(Host host) throws HAFenceException {
+        try {
+            final HAConfig attempt = requireCurrentFence(host, null);
+            if (!outOfBandManagementService.isOutOfBandManagementEnabled(host)) {
+                return false;
+            }
+            if (checkPowerState(host) == PowerObservation.OFF) {
+                requireCurrentFence(host, attempt);
+                logger.info("Confirmed pre-verified BMC power-off for {}; Maintenance remains enabled", host);
+                return true;
+            }
+            logger.warn("Pre-verified power-off could not be re-confirmed for {}; falling back to full fencing", host);
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new HAFenceException("Interrupted while re-confirming power-off for host " + host.getId(), e);
+        } catch (Exception e) {
+            logger.warn("Unable to re-confirm pre-verified power-off for {}; falling back to full fencing", host, e);
+            return false;
         }
     }
 
@@ -405,10 +438,16 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
                 return false;
             }
             if (state == PowerState.Off) {
-                consecutiveOff++;
-                logger.debug("Fresh power-off confirmation for {}: {}/{}", host, consecutiveOff, settings.confirmations);
-                if (consecutiveOff >= settings.confirmations) {
-                    return true;
+                if (isHostDirectlyReachable(host)) {
+                    consecutiveOff = 0;
+                } else if (remainingSeconds(deadline) < 0) {
+                    return false;
+                } else {
+                    consecutiveOff++;
+                    logger.debug("Fresh power-off confirmation for {}: {}/{}", host, consecutiveOff, settings.confirmations);
+                    if (consecutiveOff >= settings.confirmations) {
+                        return true;
+                    }
                 }
             } else {
                 consecutiveOff = 0;
@@ -434,6 +473,40 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
             throw new IllegalArgumentException("The HA timeout must allow the OFF operation and repeated power observations");
         }
         return new PowerCheckSettings(confirmations, interval, timeout);
+    }
+
+    protected boolean isLibvirtPortReachable(final String hostIp, final int port, final int timeoutMs) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(hostIp, port), timeoutMs);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    protected boolean isHostDirectlyReachable(final Host host) throws InterruptedException {
+        checkInterrupted();
+        if (host == null) {
+            return false;
+        }
+        if (hostActivityChecker != null && hostActivityChecker.isHostAgentResponding(host, DIRECT_AGENT_PROBE_TIMEOUT_SECONDS)) {
+            logger.warn("BMC reported power OFF for {}, but CloudStack agent responded alive; rejecting power-off observation (check OOBM/BMC IP mapping or firmware)", host);
+            return true;
+        }
+        checkInterrupted();
+        final String rawIp = host.getPrivateIpAddress();
+        if (rawIp != null && !rawIp.trim().isEmpty()) {
+            final String hostIp = rawIp.trim();
+            for (final int port : LIBVIRT_TCP_PORTS) {
+                checkInterrupted();
+                if (isLibvirtPortReachable(hostIp, port, LIBVIRT_TCP_PROBE_TIMEOUT_MS)) {
+                    logger.warn("BMC reported power OFF for {}, but Libvirt TCP port {}:{} accepted connection; rejecting power-off observation (check OOBM/BMC IP mapping or firmware)",
+                            host, hostIp, port);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     protected boolean isPowerOffCheckEnabled(Host host) {

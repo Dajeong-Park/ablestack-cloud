@@ -49,6 +49,11 @@ public class RecoveryTask extends BaseHATask {
 
         if (result && e == null) {
             getHaManager().transitionHAState(HAConfig.Event.Recovered, haConfig);
+        } else {
+            Long maxRecoveryAttempts = (Long) getHaProvider().getConfigValue(HAProvider.HAProviderConfig.MaxRecoveryAttempts, getResource());
+            if (maxRecoveryAttempts != null && counter.getRecoveryCounter() >= maxRecoveryAttempts) {
+                getHaManager().transitionHAState(HAConfig.Event.RecoveryOperationThresholdExceeded, haConfig);
+            }
         }
         getHaProvider().sendAlert(getResource(), HAConfig.HAState.Recovering);
     }

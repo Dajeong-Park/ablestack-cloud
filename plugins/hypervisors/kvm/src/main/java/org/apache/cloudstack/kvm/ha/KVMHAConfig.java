@@ -64,13 +64,13 @@ public interface KVMHAConfig {
     public static final ConfigKey<Boolean> KvmHAPowerOffCheckEnabled = new ConfigKey<>("Advanced", Boolean.class, "kvm.ha.power.off.check.enabled", "true",
             "Query BMC power once per health task and count consecutive fresh OFF responses across HA polls. Failed or unknown responses reset the sequence.", true, ConfigKey.Scope.Cluster);
 
-    public static final ConfigKey<Long> KvmHAPowerOffConfirmations = new ConfigKey<>("Advanced", Long.class, "kvm.ha.power.off.confirmations", "3",
+    public static final ConfigKey<Long> KvmHAPowerOffConfirmations = new ConfigKey<>("Advanced", Long.class, "kvm.ha.power.off.confirmations", "5",
             "Consecutive fresh OFF observations across separate health tasks required for early detection. Must be at least 3. Independent of fencing verification.", true, ConfigKey.Scope.Cluster);
 
     public static final ConfigKey<Long> KvmHAPowerOffMaxInterval = new ConfigKey<>("Advanced", Long.class, "kvm.ha.power.off.max.interval", "60",
             "Maximum seconds between consecutive OFF observations for early detection. A longer gap starts a new sequence; this is not a wait. Must be between 1 and 3600.", true, ConfigKey.Scope.Cluster);
 
-    public static final ConfigKey<Long> KvmHAFencePowerOffConfirmations = new ConfigKey<>("Advanced", Long.class, "kvm.ha.fence.power.off.confirmations", "5",
+    public static final ConfigKey<Long> KvmHAFencePowerOffConfirmations = new ConfigKey<>("Advanced", Long.class, "kvm.ha.fence.power.off.confirmations", "3",
             "Consecutive fresh OFF responses required after the fencing OFF command before scheduling VM recovery. Must be at least 3 and fit within the fence timeout.", true, ConfigKey.Scope.Cluster);
 
     public static final ConfigKey<Long> KvmHAPowerCheckInterval = new ConfigKey<>("Advanced", Long.class, "kvm.ha.power.check.interval", "3",

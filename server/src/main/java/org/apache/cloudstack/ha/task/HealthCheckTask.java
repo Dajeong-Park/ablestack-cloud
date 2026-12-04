@@ -69,9 +69,10 @@ public class HealthCheckTask extends BaseHATask {
         if (e == null && powerObservation == HAProvider.PowerObservation.OFF) {
             long confirmations = counter.recordPowerOffObservation(System.nanoTime(), powerOffMaxInterval, requiredPowerOffConfirmations);
             if (confirmations > 0) {
-                logger.debug("Fresh BMC OFF observations across health tasks for {}: {}/{}",
+                logger.debug("Fresh BMC OFF observations (Suspect) for {}: {}/{}",
                         getResource(), confirmations, requiredPowerOffConfirmations);
                 if (confirmations >= requiredPowerOffConfirmations) {
+                    counter.markPowerOffVerified();
                     if (!getHaManager().transitionHAState(HAConfig.Event.PowerOffConfirmed, haConfig)) {
                         counter.resetPowerOffCounter();
                     }

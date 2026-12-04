@@ -61,7 +61,12 @@ public interface HAProvider<R extends HAResource> extends Adapter {
     }
 
     default long getPowerOffConfirmations(R r) {
-        return 3L;
+        return 5L;
+    }
+
+    /** Single fresh power-off re-check after Suspect OFF confirmation and Maintenance entry. */
+    default boolean confirmVerifiedPowerOff(R r) throws HAFenceException {
+        return false;
     }
 
     default long getPowerOffMaxInterval(R r) {
