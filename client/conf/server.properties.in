@@ -24,7 +24,7 @@ context.path=/client
 
 # The HTTP port to be used by the management server
 http.enable=true
-http.port=8080
+http.port=18080
 
 # Max inactivity time in minutes for the session
 session.timeout=10

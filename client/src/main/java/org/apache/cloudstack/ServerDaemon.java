@@ -88,7 +88,7 @@ public class ServerDaemon implements Daemon {
     private Server server;
 
     private boolean httpEnable = true;
-    private int httpPort = 8080;
+    private int httpPort = 18080;
     private int httpsPort = 8443;
     private int sessionTimeout = 10;
     private int maxFormContentSize = DEFAULT_REQUEST_CONTENT_SIZE;
@@ -133,7 +133,7 @@ public class ServerDaemon implements Daemon {
             setBindInterface(properties.getProperty(BIND_INTERFACE, null));
             setContextPath(properties.getProperty(CONTEXT_PATH, "/client"));
             setHttpEnable(Boolean.valueOf(properties.getProperty(ServerProperties.HTTP_ENABLE, "true")));
-            setHttpPort(Integer.valueOf(properties.getProperty(ServerProperties.HTTP_PORT, "8080")));
+            setHttpPort(Integer.valueOf(properties.getProperty(ServerProperties.HTTP_PORT, "18080")));
             setHttpsEnable(Boolean.valueOf(properties.getProperty(ServerProperties.HTTPS_ENABLE, "false")));
             setHttpsPort(Integer.valueOf(properties.getProperty(ServerProperties.HTTPS_PORT, "8443")));
             setKeystoreFile(properties.getProperty(ServerProperties.KEYSTORE_FILE));

@@ -1376,7 +1376,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         HttpsURLConnection connection = null;
         try {
             String ipAddress = host.getPrivateIpAddress();
-            String glueEndpoint = "https://" + ipAddress + ":8080/api/v1/license/controlHostAgent/" + action;
+            String glueEndpoint = "https://" + ipAddress + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1/license/controlHostAgent/" + action;
 
             // SSL 인증서 에러 우회 처리
             final SSLContext sslContext = SSLUtils.getSSLContext();
@@ -9113,7 +9113,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
 
         try {
             String ipAddress = host.getPrivateIpAddress();
-            String licenseApiUrl = "https://" + ipAddress + ":8080/api/v1/license/isLicenseExpired";
+            String licenseApiUrl = "https://" + ipAddress + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1/license/isLicenseExpired";
 
             HttpsURLConnection connection = null;
             try {
@@ -9244,7 +9244,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
             }
 
             // 라이센스 체크 로직
-            String glueEndpoint = "https://" + ipAddress + ":8080/api/v1/license/controlHostAgent/stop";
+            String glueEndpoint = "https://" + ipAddress + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1/license/controlHostAgent/stop";
 
             // SSL 인증서 에러 우회 처리
             final SSLContext sslContext = SSLUtils.getSSLContext();

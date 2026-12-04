@@ -26,7 +26,7 @@ import org.apache.logging.log4j.Logger;
 public class ApiServiceConfiguration implements Configurable {
     protected static Logger LOGGER = LogManager.getLogger(ApiServiceConfiguration.class);
     public static final ConfigKey<String> ManagementServerAddresses = new ConfigKey<>(String.class, "host", "Advanced", "localhost", "The ip address of management server. This can also accept comma separated addresses.", true, ConfigKey.Scope.Global, null, null, null, null, null, ConfigKey.Kind.CSV, null);
-    public static final ConfigKey<String> ApiServletPath = new ConfigKey<String>("Advanced", String.class, "endpoint.url", "http://localhost:8080/client/api",
+    public static final ConfigKey<String> ApiServletPath = new ConfigKey<String>("Advanced", String.class, "endpoint.url", "http://localhost:18080/client/api",
             "API end point. Can be used by CS components/services deployed remotely, for sending CS API requests", true);
     public static final ConfigKey<Long> DefaultUIPageSize = new ConfigKey<Long>("Advanced", Long.class, "default.ui.page.size", "20",
             "The default pagesize to be used by UI and other clients when making list* API calls", true, ConfigKey.Scope.Global);
@@ -41,7 +41,7 @@ public class ApiServiceConfiguration implements Configurable {
     public static final ConfigKey<String> ApiAllowedSourceCidrList = new ConfigKey<>(String.class, "api.allowed.source.cidr.list", "Advanced",
             "0.0.0.0/0,::/0", "Comma separated list of IPv4/IPv6 CIDRs from which API calls can be performed. Can be set on Global and Account levels.", true, ConfigKey.Scope.Account, null, null, null, null, null, ConfigKey.Kind.CSV, null);
     public static final ConfigKey<String> MonitoringWallPortalPort = new ConfigKey<String>("Advanced", String.class, "monitoring.wall.portal.port",
-            "8081", "Monitoring Service Wall Portal Port.(ex:3000)", true);
+            "18081", "Monitoring Service Wall Portal Port.(ex:3000)", true);
     public static final ConfigKey<String> MonitoringWallPortalVmUri = new ConfigKey<String>("Advanced", String.class, "monitoring.wall.portal.vm.uri",
             "/d/uservm?kiosk", "Monitoring Service Wall Portal VM Uri.(ex:/d/uservm?kiosk)", true);
     public static final ConfigKey<String> MonitoringWallPortalHostUri = new ConfigKey<String>("Advanced", String.class, "monitoring.wall.portal.host.uri",
@@ -50,6 +50,8 @@ public class ApiServiceConfiguration implements Configurable {
             "/d/fasdasdasdw?kiosk", "Monitoring Service Wall Portal Cluster Uri.(ex:/d/fasdasdasdw?kiosk)", true);
     public static final ConfigKey<Integer> CubePortalPort = new ConfigKey<Integer>("Advanced", Integer.class, "cube.portal.port",
             "9090", "Cube Portal port used by the host action link.", true, ConfigKey.Scope.Global);
+    public static final ConfigKey<Integer> GlueApiPort = new ConfigKey<Integer>("Advanced", Integer.class, "glue.api.port",
+            "8080", "Glue API port used for host license, user, and disaster recovery API calls.", true, ConfigKey.Scope.Global);
     public static final ConfigKey<Boolean> EventDeleteEnabled = new ConfigKey<>("Advanced", Boolean.class, "event.delete.enabled",
             "false", "Whether active events may be deleted via the API and UI", false);
 
@@ -64,6 +66,11 @@ public class ApiServiceConfiguration implements Configurable {
     public static String getApiServletPathValue() {
         return ApiServletPath.value();
     }
+
+    public static int getGlueApiPort() {
+        Integer port = GlueApiPort.value();
+        return (port != null && port > 0 && port <= 65535) ? port : 8080;
+    }
     @Override
     public String getConfigComponentName() {
         return ApiServiceConfiguration.class.getSimpleName();
@@ -71,7 +78,7 @@ public class ApiServiceConfiguration implements Configurable {
 
     @Override
     public ConfigKey<?>[] getConfigKeys() {
-        return new ConfigKey<?>[] {ManagementServerAddresses, ApiServletPath, DefaultUIPageSize, ApiSourceCidrChecksEnabled, ApiAllowedSourceIp, ApiAllowedSourceCidrList, MonitoringWallPortalProtocol, MonitoringWallPortalDomain, MonitoringWallPortalPort, MonitoringWallPortalVmUri, MonitoringWallPortalHostUri, MonitoringWallPortalClusterUri, CubePortalPort, EventDeleteEnabled};
+        return new ConfigKey<?>[] {ManagementServerAddresses, ApiServletPath, DefaultUIPageSize, ApiSourceCidrChecksEnabled, ApiAllowedSourceIp, ApiAllowedSourceCidrList, MonitoringWallPortalProtocol, MonitoringWallPortalDomain, MonitoringWallPortalPort, MonitoringWallPortalVmUri, MonitoringWallPortalHostUri, MonitoringWallPortalClusterUri, CubePortalPort, GlueApiPort, EventDeleteEnabled};
     }
 
 }
