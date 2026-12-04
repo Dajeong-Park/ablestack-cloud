@@ -2687,15 +2687,25 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
 
     private FtctlActionAnswer sendManagedFtFailback(Long hostId, FtctlActionCommand command, UserVmVO primary)
             throws OperationTimedoutException, AgentUnavailableException {
-        Answer answer = agentManager.send(hostId, command);
-        if (answer instanceof FtctlActionAnswer) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(FTCTL_ACTION_LOCK_RETRY_TIMEOUT_MILLIS);
+        while (true) {
+            Answer answer = agentManager.send(hostId, command);
+            if (!(answer instanceof FtctlActionAnswer)) {
+                break;
+            }
             FtctlActionAnswer action = (FtctlActionAnswer) answer;
             if (action.getResult()) {
                 return action;
             }
-            if (isRetryableFtctlLock(action)) {
+            if (!isRetryableFtctlLock(action)) {
+                break;
+            }
+            String holder = getJsonString(parseJsonObject(action.getOutput()), "holder_command");
+            // A periodic check can hold the VM lock briefly. Never queue behind another user failback.
+            if (!"reconcile".equals(holder) || System.nanoTime() >= deadline) {
                 throw new CloudRuntimeException("An FT operation is already running for this VM. Refresh its protection status.");
             }
+            sleepBeforeFtctlLockRetry(command.getAction(), primary);
         }
         FtctlStatusAnswer status = fetchRuntimeStatus(primary);
         if (status != null) {

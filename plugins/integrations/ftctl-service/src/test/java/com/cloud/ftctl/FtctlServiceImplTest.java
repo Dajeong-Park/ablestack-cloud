@@ -690,6 +690,25 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testManagedFtFailbackRetriesPeriodicCheckButRejectsDuplicateFailback() throws Exception {
+        FtctlActionCommand request = new FtctlActionCommand(FtctlActionCommand.Action.FAILBACK, "vm-name");
+        FtctlActionAnswer checking = new FtctlActionAnswer(request, false, "locked", request.getAction(), "locked", 20,
+                "{\"holder_command\":\"reconcile\"}");
+        FtctlActionAnswer duplicate = new FtctlActionAnswer(request, false, "locked", request.getAction(), "locked", 20,
+                "{\"holder_command\":\"failback\"}");
+        FtctlActionAnswer success = new FtctlActionAnswer(request, true, "ok", request.getAction(), "ok", 0, null);
+        Mockito.when(agentManager.send(201L, request)).thenReturn(checking, success, duplicate);
+        java.lang.reflect.Method method = FtctlServiceImpl.class.getDeclaredMethod("sendManagedFtFailback",
+                Long.class, FtctlActionCommand.class, UserVmVO.class);
+        method.setAccessible(true);
+        Assert.assertSame(success, method.invoke(ftctlService, 201L, request, userVm));
+        java.lang.reflect.InvocationTargetException failure = Assert.assertThrows(java.lang.reflect.InvocationTargetException.class,
+                () -> method.invoke(ftctlService, 201L, request, userVm));
+        Assert.assertTrue(failure.getCause().getMessage().contains("already running"));
+        Mockito.verify(agentManager, Mockito.times(3)).send(201L, request);
+    }
+
+    @Test
     public void testFtCutbackStatusAcceptsOnlyThePromotedGenerationAndClearsFenceOnCompletion() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         setField(protection, "id", 801L);
