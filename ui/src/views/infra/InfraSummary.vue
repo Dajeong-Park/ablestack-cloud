@@ -405,6 +405,14 @@ export default {
 
 <style lang="scss" scoped>
 
+  .infra-summary-root.mold-workspace {
+    flex-flow: column nowrap;
+  }
+
+  .infra-summary-root > .workspace-panel {
+    flex: 1 1 0;
+  }
+
   .breadcrumb-card {
     margin-left: -24px;
     margin-right: -24px;
