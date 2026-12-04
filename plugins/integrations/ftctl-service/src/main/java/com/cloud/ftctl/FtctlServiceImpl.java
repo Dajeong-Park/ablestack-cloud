@@ -5267,13 +5267,15 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (!isCloudManagedFtRuntime(protection)) {
             return;
         }
-        response.setFailbackStage(getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_FAILBACK_STAGE));
-        response.setFailbackRetry(getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_FAILBACK_RETRY));
-        String blocker = getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_PROMOTION_BLOCKER);
+        long primaryVmId = protection.getPrimaryVmId();
+        String failbackStage = getDetailValue(primaryVmId, DETAIL_FT_FAILBACK_STAGE);
+        response.setFailbackStage(failbackStage);
+        response.setFailbackRetry(getDetailValue(primaryVmId, DETAIL_FT_FAILBACK_RETRY));
+        String blocker = getDetailValue(primaryVmId, DETAIL_FT_PROMOTION_BLOCKER);
         if (StringUtils.isNotBlank(blocker) && !"secondary".equalsIgnoreCase(protection.getActiveSide())) {
             response.setLastError(blocker);
         }
-        JsonObject observation = parseJsonObject(getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_RUNTIME_OBSERVATION));
+        JsonObject observation = parseJsonObject(getDetailValue(primaryVmId, DETAIL_FT_RUNTIME_OBSERVATION));
         if (isFreshFtRuntimeObservation(getJsonString(observation, "observedAt"))) {
             String primaryState = getObservedFtVmState(getJsonString(observation, "primaryState"));
             String secondaryState = getObservedFtVmState(getJsonString(observation, "secondaryState"));
@@ -5290,9 +5292,13 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             response.setProtectionState("error");
             response.setTransportState("unknown");
             response.setActiveSide("unknown");
-            response.setFencingState("unknown");
-            response.setLastError(StringUtils.defaultIfBlank(
-                    getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_PROMOTION_BLOCKER), FT_RUNTIME_OBSERVATION_UNAVAILABLE));
+            // Runtime freshness gates VM actions independently of the recorded failback fence.
+            boolean completedFailbackFence = "complete".equals(failbackStage) && "primary".equalsIgnoreCase(protection.getActiveSide()) &&
+                    "clear".equalsIgnoreCase(protection.getFencingState()) &&
+                    StringUtils.isNotBlank(getDetailValue(primaryVmId, DETAIL_FT_PROTECTED_GENERATION)) &&
+                    StringUtils.isBlank(getDetailValue(primaryVmId, DETAIL_FT_PROMOTED_GENERATION));
+            response.setFencingState(completedFailbackFence ? "clear" : "unknown");
+            response.setLastError(StringUtils.defaultIfBlank(blocker, FT_RUNTIME_OBSERVATION_UNAVAILABLE));
             response.setPrimaryVirtualMachineState("Unknown");
             response.setSecondaryVirtualMachineState("Unknown");
         }

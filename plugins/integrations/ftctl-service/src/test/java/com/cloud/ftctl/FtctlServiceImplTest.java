@@ -401,6 +401,35 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testCompletedFailbackRetainsConfirmedFenceWithoutClaimingLiveRuntime() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("colo_running");
+        protection.setTransportState("mirroring");
+        protection.setActiveSide("primary");
+        protection.setFencingState("clear");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        vmDetails.put("101:ftctl.failback.stage", "complete");
+        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-20261204151000-reprotect");
+
+        GetFtctlProtectionCmd cmd = Mockito.mock(GetFtctlProtectionCmd.class);
+        Mockito.when(cmd.getVirtualMachineId()).thenReturn(101L);
+        FtctlProtectionResponse response = ftctlService.getFtctlProtection(cmd);
+        Assert.assertEquals("complete", getFieldValue(response, "failbackStage"));
+        Assert.assertEquals("clear", getFieldValue(response, "fencingState"));
+        Assert.assertEquals("error", getFieldValue(response, "protectionState"));
+        Assert.assertEquals("unknown", getFieldValue(response, "transportState"));
+        Assert.assertEquals("unknown", getFieldValue(response, "activeSide"));
+        Assert.assertEquals("Unknown", getFieldValue(response, "primaryVirtualMachineState"));
+        Assert.assertEquals("xcolo_runtime_observation_unavailable", getFieldValue(response, "lastError"));
+
+        vmDetails.put("101:ftctl.auto.promoted.generation", "protect-vm-name-20261204150000-promoted");
+        response = ftctlService.getFtctlProtection(cmd);
+        Assert.assertEquals("unknown", getFieldValue(response, "fencingState"));
+    }
+
+    @Test
     public void testCloudManagedFtUsesObservedDomainStatesInRecovery() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         protection.setMode("ft");
