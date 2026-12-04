@@ -17,6 +17,8 @@
 package com.cloud.ftctl;
 
 import com.cloud.agent.AgentManager;
+import com.cloud.agent.api.CheckVirtualMachineAnswer;
+import com.cloud.agent.api.CheckVirtualMachineCommand;
 import com.cloud.agent.api.Command;
 import com.cloud.agent.api.FtctlActionAnswer;
 import com.cloud.agent.api.FtctlActionCommand;
@@ -57,6 +59,7 @@ import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.NicDao;
@@ -141,6 +144,9 @@ public class FtctlServiceImplTest {
     private VolumeApiService volumeApiService;
     @Mock
     private EventDao eventDao;
+
+    @Mock
+    private VirtualMachineManager virtualMachineManager;
 
     @InjectMocks
     private FtctlServiceImpl ftctlService;
@@ -632,6 +638,33 @@ public class FtctlServiceImplTest {
         Assert.assertEquals("ok", getFieldValue(response, "result"));
         Assert.assertEquals("paused", getFieldValue(response, "adminState"));
         Mockito.verify(agentManager, Mockito.times(3)).send(Mockito.eq(201L), Mockito.any(Command.class));
+    }
+
+    @Test
+    public void testReconcileRunningFtPrimaryUsesLivePowerState() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setPeerHostId(202L);
+        Mockito.when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        CheckVirtualMachineCommand check = new CheckVirtualMachineCommand("vm-name");
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new CheckVirtualMachineAnswer(check, VirtualMachine.PowerState.PowerOff, null))
+                .thenReturn(new CheckVirtualMachineAnswer(check, VirtualMachine.PowerState.PowerOn, null));
+        java.lang.reflect.Method method = FtctlServiceImpl.class.getDeclaredMethod("reconcileRunningFtPrimary",
+                UserVmVO.class, FtctlProtectionVO.class);
+        method.setAccessible(true);
+
+        method.invoke(ftctlService, userVm, protection);
+        Mockito.verifyNoInteractions(virtualMachineManager);
+
+        UserVmVO starting = Mockito.mock(UserVmVO.class);
+        Mockito.when(starting.getState()).thenReturn(VirtualMachine.State.Starting);
+        Mockito.when(starting.getHostId()).thenReturn(201L);
+        Mockito.when(userVmDao.findById(101L)).thenReturn(starting);
+        Mockito.when(virtualMachineManager.stateTransitTo(userVm, VirtualMachine.Event.StartRequested, 201L)).thenReturn(true);
+
+        method.invoke(ftctlService, userVm, protection);
+        Mockito.verify(virtualMachineManager).stateTransitTo(userVm, VirtualMachine.Event.StartRequested, 201L);
+        Mockito.verify(virtualMachineManager).stateTransitTo(starting, VirtualMachine.Event.OperationSucceeded, 201L);
     }
 
     @Test

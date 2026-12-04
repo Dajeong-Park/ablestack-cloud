@@ -18,6 +18,8 @@ package com.cloud.ftctl;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.CheckVirtualMachineAnswer;
+import com.cloud.agent.api.CheckVirtualMachineCommand;
 import com.cloud.agent.api.FtctlActionAnswer;
 import com.cloud.agent.api.FtctlActionCommand;
 import com.cloud.agent.api.FtctlDrSshAccessCommand;
@@ -61,12 +63,14 @@ import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.vm.UserVmManager;
 import com.cloud.vm.UserVmService;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.NicDao;
@@ -327,6 +331,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private NicDao nicDao;
     @Inject
     private UserVmManager userVmManager;
+    @Inject
+    private VirtualMachineManager virtualMachineManager;
     @Inject
     private UserVmService userVmService;
     @Inject
@@ -5088,14 +5094,15 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return false;
         }
         Long virtualMachineId = userVm.getId();
-        if ("ft".equalsIgnoreCase(statusAnswer.getMode()) &&
-                isCloudManagedFtRuntime(findActiveProtectionForVm(virtualMachineId))) {
+        FtctlProtectionVO protection = findActiveProtectionForVm(virtualMachineId);
+        if ("ft".equalsIgnoreCase(statusAnswer.getMode()) && isCloudManagedFtRuntime(protection)) {
             recordFtRuntimeObservation(virtualMachineId, statusAnswer);
             String generation = getJsonString(parseJsonObject(statusAnswer.getDetails()), "xcolo_overlay_generation");
             if (isFtProtectionGeneration(userVm, generation) && "colo_running".equals(statusAnswer.getProtectionState()) &&
                     "mirroring".equals(statusAnswer.getTransportState()) && "primary".equals(statusAnswer.getActiveSide())) {
                 putVmDetail(virtualMachineId, DETAIL_FT_PROTECTED_GENERATION, generation);
                 removeVmDetail(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
+                reconcileRunningFtPrimary(userVm, protection);
             }
         }
         if (statusAnswer.getProtectionState() != null) {
@@ -5128,6 +5135,32 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                             statusAnswer.getActiveSide(), statusAnswer.getAdminState(), statusAnswer.getFencingState()));
         }
         return changed;
+    }
+
+    private void reconcileRunningFtPrimary(UserVmVO primaryVm, FtctlProtectionVO protection) {
+        Long hostId = getExecutionHostId(primaryVm);
+        if (primaryVm.getState() != VirtualMachine.State.Stopped || hostId == null || hostId.equals(protection.getPeerHostId())) {
+            return;
+        }
+        try {
+            Answer answer = agentManager.send(hostId, new CheckVirtualMachineCommand(primaryVm.getInstanceName()));
+            if (!(answer instanceof CheckVirtualMachineAnswer) || !answer.getResult()
+                    || ((CheckVirtualMachineAnswer) answer).getState() != VirtualMachine.PowerState.PowerOn) {
+                return;
+            }
+            // FTCTL already booted the original. Adopt the live domain without
+            // submitting a second Start command to the host.
+            if (!virtualMachineManager.stateTransitTo(primaryVm, VirtualMachine.Event.StartRequested, hostId)) {
+                return;
+            }
+            UserVmVO starting = userVmDao.findById(primaryVm.getId());
+            if (starting != null && starting.getState() == VirtualMachine.State.Starting
+                    && hostId.equals(getExecutionHostId(starting))) {
+                virtualMachineManager.stateTransitTo(starting, VirtualMachine.Event.OperationSucceeded, hostId);
+            }
+        } catch (AgentUnavailableException | OperationTimedoutException | NoTransitionException e) {
+            logger.debug("Unable to reconcile running FT original {}", primaryVm.getUuid(), e);
+        }
     }
 
     private boolean isCloudManagedFtRuntime(FtctlProtectionVO protection) {
