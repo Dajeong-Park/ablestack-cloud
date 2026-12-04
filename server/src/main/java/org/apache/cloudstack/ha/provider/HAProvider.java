@@ -79,6 +79,14 @@ public interface HAProvider<R extends HAResource> extends Adapter {
 
     boolean fence(R r) throws HAFenceException;
 
+    /**
+     * Returns null if fencing is reachable for the resource, or an operator-facing reason
+     * explaining why fencing must be deferred back to Degraded.
+     */
+    default String getFenceUnavailableReason(R r) throws HACheckerException {
+        return null;
+    }
+
     /** Persist the recovery roster before reboot can erase the source host's VM associations. */
     default void prepareFenceSubResources(R r) {
     }

@@ -152,6 +152,60 @@ public final class KVMHAProvider extends HAAbstractHostProvider implements HAPro
     }
 
     @Override
+    public String getFenceUnavailableReason(final Host host) throws HACheckerException {
+        if (isPcsConfigured(host)) {
+            return null;
+        }
+        if (host == null || !outOfBandManagementService.isOutOfBandManagementEnabled(host)) {
+            return "Out-of-band management is disabled and no Pacemaker fencing fallback is configured";
+        }
+        try {
+            final long rawTimeout = getPowerCheckTimeout(host);
+            final long timeout = (rawTimeout >= 1 && rawTimeout <= 60) ? rawTimeout : 1L;
+            checkInterrupted();
+            final long deadline = deadlineAfterSeconds(timeout);
+            final OutOfBandManagementResponse response = outOfBandManagementService.queryPowerState(host, timeout);
+            checkInterrupted();
+            if (nanoTime() > deadline || response == null || !Boolean.TRUE.equals(response.getSuccess())
+                    || response.getPowerState() == null) {
+                return "BMC (IPMI) did not respond (power state UNKNOWN) and no Pacemaker fencing fallback is configured";
+            }
+            if (response.getPowerState() == PowerState.On) {
+                return null;
+            }
+            if (response.getPowerState() == PowerState.Off) {
+                if (isHostDirectlyReachable(host)) {
+                    return "BMC (IPMI) reported power OFF while host agent/libvirt remained directly reachable (check OOBM/BMC IP mapping)";
+                }
+                return null;
+            }
+            return "BMC (IPMI) returned power state UNKNOWN and no Pacemaker fencing fallback is configured";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new HACheckerException("Interrupted while verifying BMC reachability before fencing", e);
+        } catch (Exception e) {
+            logger.warn("Unable to reach BMC before fencing {}: {}", host, e.getMessage());
+            return "BMC (IPMI) did not respond (power state UNKNOWN) and no Pacemaker fencing fallback is configured";
+        }
+    }
+
+    private boolean isPcsConfigured(final Host host) {
+        if (host == null || host.getUuid() == null || host.getUuid().isBlank()) {
+            return false;
+        }
+        final String pcsCluster = KVMHAConfig.KvmHAPcsFenceCluster.valueIn(host.getClusterId());
+        final Map<UUID, String> pcsNodes = getPcsFenceNodes(host, pcsCluster);
+        if (pcsNodes.size() <= 1) {
+            return false;
+        }
+        try {
+            return pcsNodes.get(UUID.fromString(host.getUuid())) != null;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    @Override
     public boolean confirmVerifiedPowerOff(Host host) throws HAFenceException {
         try {
             final HAConfig attempt = requireCurrentFence(host, null);

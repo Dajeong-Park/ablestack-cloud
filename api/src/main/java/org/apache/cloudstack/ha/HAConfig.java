@@ -53,6 +53,7 @@ public interface HAConfig extends StateObject<HAConfig.HAState>, InternalIdentit
         RetryRecovery,
         RecoveryWaitPeriodTimeout,
         RecoveryOperationThresholdExceeded,
+        FencingDeferred,
         RetryFencing,
         Fenced;
 
@@ -138,6 +139,7 @@ public interface HAConfig extends StateObject<HAConfig.HAState>, InternalIdentit
             FSM.addTransition(Recovering, Event.RetryRecovery, Recovering);
             FSM.addTransition(Recovering, Event.Recovered, Recovered);
             FSM.addTransition(Recovering, Event.RecoveryOperationThresholdExceeded, Fencing);
+            FSM.addTransition(Recovering, Event.FencingDeferred, Degraded);
 
             FSM.addTransition(Recovered, Event.Disabled, Disabled);
             FSM.addTransition(Recovered, Event.Ineligible, Ineligible);
