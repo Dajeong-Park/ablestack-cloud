@@ -690,6 +690,55 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testFtCutbackStatusAcceptsOnlyThePromotedGenerationAndClearsFenceOnCompletion() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        setField(protection, "id", 801L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("failed_over");
+        protection.setTransportState("colo_failover");
+        protection.setActiveSide("secondary");
+        protection.setFencingState("ipmi-fenced");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        String promoted = "protect-vm-name-20261204150000-failover";
+        String newGeneration = "protect-vm-name-20261204151000-reprotect";
+        vmDetails.put("101:ftctl.auto.promoted.generation", promoted);
+
+        java.lang.reflect.Method method = FtctlServiceImpl.class.getDeclaredMethod("persistRuntimeState", UserVmVO.class, FtctlStatusAnswer.class);
+        method.setAccessible(true);
+        FtctlStatusCommand command = new FtctlStatusCommand("vm-name");
+        com.google.gson.JsonObject status = new com.google.gson.JsonObject();
+        status.addProperty("xcolo_overlay_generation", newGeneration);
+        status.addProperty("xcolo_failback_from_generation", "protect-vm-name-old");
+        status.addProperty("xcolo_failback_stage", "complete");
+        FtctlStatusAnswer finished = new FtctlStatusAnswer(command, true, status.toString(), "ok", "vm-name", "ft",
+                "colo_running", "mirroring", "primary", "active", "clear", "", null, 0, 0);
+        Assert.assertEquals(false, method.invoke(ftctlService, userVm, finished));
+        Assert.assertEquals("secondary", protection.getActiveSide());
+        Assert.assertEquals(promoted, vmDetails.get("101:ftctl.auto.promoted.generation"));
+
+        status.addProperty("xcolo_failback_from_generation", promoted);
+        status.addProperty("xcolo_failback_stage", "reprotect-failed");
+        status.addProperty("xcolo_failback_retry", "reprotect");
+        FtctlStatusAnswer failure = new FtctlStatusAnswer(command, true, status.toString(), "ok", "vm-name", "ft",
+                "error", "ft_reprotect_required", "primary", "active", "ipmi-fenced", "reprotect failed", null, 0, 0);
+        method.invoke(ftctlService, userVm, failure);
+        Assert.assertEquals("primary", protection.getActiveSide());
+        Assert.assertEquals("reprotect", vmDetails.get("101:ftctl.failback.retry"));
+        Assert.assertEquals(promoted, vmDetails.get("101:ftctl.auto.promoted.generation"));
+
+        status.addProperty("xcolo_failback_stage", "complete");
+        status.remove("xcolo_failback_retry");
+        finished = new FtctlStatusAnswer(command, true, status.toString(), "ok", "vm-name", "ft",
+                "colo_running", "mirroring", "primary", "active", "clear", "", null, 0, 0);
+        method.invoke(ftctlService, userVm, finished);
+        Assert.assertEquals("clear", protection.getFencingState());
+        Assert.assertEquals("complete", vmDetails.get("101:ftctl.failback.stage"));
+        Assert.assertNull(vmDetails.get("101:ftctl.failback.retry"));
+        Assert.assertNull(vmDetails.get("101:ftctl.auto.promoted.generation"));
+    }
+
+    @Test
     public void testCloudManagedFtReleaseRetainsRowsWithoutMatchingHostConfirmation() throws Exception {
         UserVO caller = new UserVO();
         AccountVO account = new AccountVO("admin", 1L, "ROOT", Account.Type.ADMIN, "account-uuid");

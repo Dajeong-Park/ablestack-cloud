@@ -59,7 +59,8 @@ const createWrapper = (apis = {}) => {
           warning: jest.fn()
         },
         $pollJob: jest.fn(),
-        $t: (key) => key
+        $t: (key) => key,
+        $te: () => true
       },
       stubs: {
         'a-spin': { template: '<div><slot /></div>' },
@@ -838,6 +839,44 @@ describe('Views > compute > FtctlTab.vue', () => {
     expect(wrapper.vm.actionDisabledReason('failbackFtctlProtection')).toBeNull()
     wrapper.vm.protection.secondaryvirtualmachinestate = 'Stopped'
     expect(wrapper.vm.isFailbackStartReady()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the failback button busy until completion and offers only reprotection when the original is serving', async () => {
+    const protection = {
+      enabled: 'true',
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      protectionstate: 'failed_over',
+      transportstate: 'colo_failover',
+      activeside: 'secondary',
+      adminstate: 'active',
+      fencingstate: 'clear'
+    }
+    getAPI.mockResolvedValue({ getftctlprotectionresponse: { ftctlprotection: protection } })
+    postAPI.mockResolvedValue({ failbackftctlprotectionresponse: { jobid: 'ft-failback-job' } })
+    const wrapper = createWrapper({ failbackFtctlProtection: true })
+    await flushPromises()
+
+    await wrapper.vm.runAction('failbackFtctlProtection')
+    expect(wrapper.vm.actionLoading.failbackFtctlProtection).toBe(true)
+    expect(await wrapper.vm.runAction('failbackFtctlProtection')).toBe(false)
+    expect(postAPI).toHaveBeenCalledTimes(1)
+
+    Object.assign(protection, {
+      protectionstate: 'error',
+      transportstate: 'ft_reprotect_required',
+      activeside: 'primary',
+      failbackstage: 'reprotect-failed',
+      failbackretry: 'reprotect'
+    })
+    await wrapper.vm.$pollJob.mock.calls[0][0].errorMethod({ jobresult: { errortext: 'reprotect failed' } })
+    expect(wrapper.vm.actionLoading.failbackFtctlProtection).toBe(false)
+    expect(wrapper.vm.failbackActionLabel).toBe('label.ftctl.retry.reprotect')
+    expect(wrapper.vm.ftFailbackStageLabel).toBe('label.ftctl.failback.stage.reprotect-failed')
+    expect(wrapper.vm.isFailbackActionReady()).toBe(true)
+    wrapper.vm.protection.failbackretry = 'operator'
+    expect(wrapper.vm.isFailbackActionReady()).toBe(false)
     wrapper.unmount()
   })
 

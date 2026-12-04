@@ -235,6 +235,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     public static final String DETAIL_LAST_TRANSPORT_STATE = "ftctl.last.transport.state";
     public static final String DETAIL_LAST_ACTIVE_SIDE = "ftctl.last.active.side";
     private static final String DETAIL_FT_RUNTIME_OBSERVATION = "ftctl.last.runtime.observation";
+    private static final String DETAIL_FT_FAILBACK_STAGE = "ftctl.failback.stage";
+    private static final String DETAIL_FT_FAILBACK_RETRY = "ftctl.failback.retry";
     private static final String DETAIL_FT_PROTECTED_GENERATION = "ftctl.last.protected.generation";
     private static final String DETAIL_FT_PROMOTED_GENERATION = "ftctl.auto.promoted.generation";
     private static final String DETAIL_FT_PROMOTION_BLOCKER = "ftctl.auto.promotion.blocker";
@@ -2655,8 +2657,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
 
     private FtctlActionResponse executeFtctlAgentAction(UserVmVO userVm, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException {
         Long hostId = requireExecutionHostId(userVm);
+        boolean managedFtFailback = action == FtctlActionCommand.Action.FAILBACK
+                && isCloudManagedFtRuntime(ftctlProtectionDao.findActiveByPrimaryVmId(userVm.getId()));
         try {
-            if (action == FtctlActionCommand.Action.FAILBACK) {
+            if (managedFtFailback) {
                 validateAutomaticallyFencedFtFailback(userVm, hostId);
             }
             FtctlActionCommand actionCommand = new FtctlActionCommand(action, userVm.getInstanceName());
@@ -2672,11 +2676,35 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             } else if (action == FtctlActionCommand.Action.UNPROTECT) {
                 actionCommand.setWait(UNPROTECT_ACTION_WAIT_SECONDS);
             }
-            FtctlActionAnswer actionAnswer = sendFtctlActionWithLockRetry(hostId, actionCommand, userVm);
+            FtctlActionAnswer actionAnswer = managedFtFailback
+                    ? sendManagedFtFailback(hostId, actionCommand, userVm)
+                    : sendFtctlActionWithLockRetry(hostId, actionCommand, userVm);
             return buildFtctlActionResponse(userVm, action, actionAnswer);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             throw new CloudRuntimeException(String.format("Unable to execute FTCTL action %s for VM %s", action, userVm.getUuid()), e);
         }
+    }
+
+    private FtctlActionAnswer sendManagedFtFailback(Long hostId, FtctlActionCommand command, UserVmVO primary)
+            throws OperationTimedoutException, AgentUnavailableException {
+        Answer answer = agentManager.send(hostId, command);
+        if (answer instanceof FtctlActionAnswer) {
+            FtctlActionAnswer action = (FtctlActionAnswer) answer;
+            if (action.getResult()) {
+                return action;
+            }
+            if (isRetryableFtctlLock(action)) {
+                throw new CloudRuntimeException("An FT operation is already running for this VM. Refresh its protection status.");
+            }
+        }
+        FtctlStatusAnswer status = fetchRuntimeStatus(primary);
+        if (status != null) {
+            persistRuntimeState(primary, status);
+            if (StringUtils.isNotBlank(status.getLastError())) {
+                throw new CloudRuntimeException(status.getLastError());
+            }
+        }
+        throw new CloudRuntimeException("FT failback did not complete. Check the last operation in the protection tab.");
     }
 
     private void validateAutomaticallyFencedFtFailback(UserVmVO primary, Long hostId)
@@ -2687,8 +2715,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         HostVO host = hostDao.findById(hostId);
         String originalHostId = getDetailValue(primary.getId(), DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID);
-        if (host == null || host.getStatus() != Status.Up || !hostId.toString().equals(originalHostId)
-                || !"secondary".equals(protection.getActiveSide())
+        boolean originalHostReady = host != null && host.getStatus() == Status.Up && hostId.toString().equals(originalHostId);
+        if (originalHostReady && "primary".equals(protection.getActiveSide())
+                && "reprotect".equals(getDetailValue(primary.getId(), DETAIL_FT_FAILBACK_RETRY))) {
+            return;
+        }
+        if (!originalHostReady || !"secondary".equals(protection.getActiveSide())
                 || !"failed_over".equals(protection.getProtectionState()) || !"colo_failover".equals(protection.getTransportState())) {
             throw new CloudRuntimeException("FT failback requires the original host online and the original VM stopped after IPMI fencing.");
         }
@@ -5085,12 +5117,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return;
         }
         FtctlStatusAnswer statusAnswer = fetchRuntimeStatus(primaryVm);
-        if (isCloudManagedFtRuntime(protection) && StringUtils.isNotBlank(getDetailValue(primaryVm.getId(), DETAIL_FT_PROMOTED_GENERATION))) {
-            if (statusAnswer != null) {
-                recordFtRuntimeObservation(primaryVm.getId(), statusAnswer);
-            }
-            return;
-        }
         if (statusAnswer == null) {
             if (isCloudManagedFtRuntime(protection)) {
                 removeVmDetail(primaryVm.getId(), DETAIL_FT_RUNTIME_OBSERVATION);
@@ -5119,12 +5145,27 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         Long virtualMachineId = userVm.getId();
         FtctlProtectionVO protection = findActiveProtectionForVm(virtualMachineId);
         if ("ft".equalsIgnoreCase(statusAnswer.getMode()) && isCloudManagedFtRuntime(protection)) {
+            JsonObject runtime = parseJsonObject(statusAnswer.getDetails());
+            String generation = getJsonString(runtime, "xcolo_overlay_generation");
+            String stage = getJsonString(runtime, "xcolo_failback_stage");
+            String promotedGeneration = getDetailValue(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
+            String failbackGeneration = getJsonString(runtime, "xcolo_failback_from_generation");
+            boolean recordedPromotion = "ipmi-fenced".equals(statusAnswer.getFencingState()) &&
+                    "secondary".equals(statusAnswer.getActiveSide()) && "failed_over".equals(statusAnswer.getProtectionState()) &&
+                    "not-found".equals(getJsonString(runtime, "xcolo_observed_primary_domain_state"));
+            if (StringUtils.isNotBlank(promotedGeneration) && !recordedPromotion &&
+                    (!promotedGeneration.equals(failbackGeneration) || StringUtils.isBlank(stage))) {
+                return false;
+            }
             recordFtRuntimeObservation(virtualMachineId, statusAnswer);
-            String generation = getJsonString(parseJsonObject(statusAnswer.getDetails()), "xcolo_overlay_generation");
+            updateFtFailbackDetails(userVm, runtime, stage);
             if (isFtProtectionGeneration(userVm, generation) && "colo_running".equals(statusAnswer.getProtectionState()) &&
                     "mirroring".equals(statusAnswer.getTransportState()) && "primary".equals(statusAnswer.getActiveSide())) {
                 putVmDetail(virtualMachineId, DETAIL_FT_PROTECTED_GENERATION, generation);
-                removeVmDetail(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
+                if (StringUtils.isBlank(promotedGeneration) || ("complete".equals(stage) && !promotedGeneration.equals(generation)
+                        && "clear".equals(statusAnswer.getFencingState()))) {
+                    removeVmDetail(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
+                }
                 reconcileRunningFtPrimary(userVm, protection);
             }
         }
@@ -5158,6 +5199,27 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                             statusAnswer.getActiveSide(), statusAnswer.getAdminState(), statusAnswer.getFencingState()));
         }
         return changed;
+    }
+
+    private void updateFtFailbackDetails(UserVmVO primary, JsonObject runtime, String stage) {
+        String retry = getJsonString(runtime, "xcolo_failback_retry");
+        String normalizedRetry = Set.of("cutback", "reprotect", "operator").contains(StringUtils.defaultString(retry)) ? retry : null;
+        if (Objects.equals(stage, getDetailValue(primary.getId(), DETAIL_FT_FAILBACK_STAGE))
+                && Objects.equals(normalizedRetry, getDetailValue(primary.getId(), DETAIL_FT_FAILBACK_RETRY))) {
+            return;
+        }
+        if (StringUtils.isBlank(stage)) {
+            removeVmDetail(primary.getId(), DETAIL_FT_FAILBACK_STAGE);
+        } else {
+            putVmDetail(primary.getId(), DETAIL_FT_FAILBACK_STAGE, stage);
+            publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                    String.format("FT failback stage %s, retry %s for VM %s", stage, StringUtils.defaultString(normalizedRetry, "none"), primary.getUuid()));
+        }
+        if (normalizedRetry == null) {
+            removeVmDetail(primary.getId(), DETAIL_FT_FAILBACK_RETRY);
+        } else {
+            putVmDetail(primary.getId(), DETAIL_FT_FAILBACK_RETRY, normalizedRetry);
+        }
     }
 
     private void reconcileRunningFtPrimary(UserVmVO primaryVm, FtctlProtectionVO protection) {
@@ -5195,6 +5257,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (!isCloudManagedFtRuntime(protection)) {
             return;
         }
+        response.setFailbackStage(getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_FAILBACK_STAGE));
+        response.setFailbackRetry(getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_FAILBACK_RETRY));
         String blocker = getDetailValue(protection.getPrimaryVmId(), DETAIL_FT_PROMOTION_BLOCKER);
         if (StringUtils.isNotBlank(blocker) && !"secondary".equalsIgnoreCase(protection.getActiveSide())) {
             response.setLastError(blocker);

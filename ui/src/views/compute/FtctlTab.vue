@@ -343,6 +343,12 @@
               <a-tag v-if="protection.fencingstate" :color="stateTagColor(protection.fencingstate)">{{ protection.fencingstate }}</a-tag>
               <span v-else>-</span>
             </a-descriptions-item>
+            <a-descriptions-item v-if="protection.failbackstage" :label="$t('label.ftctl.failback.stage')">
+              {{ ftFailbackStageLabel }}
+            </a-descriptions-item>
+            <a-descriptions-item v-if="ftFailbackRetryMessage" :label="$t('label.ftctl.failback.recovery')">
+              {{ ftFailbackRetryMessage }}
+            </a-descriptions-item>
             <a-descriptions-item :label="$t('label.ftctl.last.error')">{{ protection.lasterror || '-' }}</a-descriptions-item>
           </a-descriptions>
         </a-card>
@@ -791,7 +797,22 @@ export default {
         Boolean(this.replicaFailbackReplicaMoldApiKey) &&
         Boolean(this.replicaFailbackReplicaMoldSecretKey)
     },
+    ftFailbackStageLabel () {
+      const phase = this.protection.failbackstage
+      const key = 'label.ftctl.failback.stage.' + phase
+      return this.$te(key) ? this.$t(key) : phase
+    },
+    ftFailbackRetryMessage () {
+      const retry = this.normalizeState(this.protection.failbackretry)
+      return ['cutback', 'reprotect', 'operator'].includes(retry) ? this.$t('message.ftctl.failback.recovery.' + retry) : ''
+    },
     failbackActionLabel () {
+      if (this.isCloudManagedFtProtection() && this.protection.failbackretry === 'reprotect') {
+        return this.$t('label.ftctl.retry.reprotect')
+      }
+      if (this.isCloudManagedFtProtection() && this.protection.failbackretry === 'cutback') {
+        return this.$t('label.ftctl.retry.failback')
+      }
       return this.isFailbackContinueReady()
         ? this.$t('label.ftctl.continue.failback')
         : this.$t('label.ftctl.failback')
@@ -1249,6 +1270,16 @@ export default {
         this.isAdminActiveState()
     },
     isFailbackActionReady () {
+      if (this.isCloudManagedFtProtection()) {
+        const retry = this.protection.failbackretry
+        if (retry === 'operator') {
+          return false
+        }
+        if (retry === 'reprotect') {
+          const state = this.ftctlActionState
+          return state.activeSide === 'primary' && state.transport === 'ft_reprotect_required' && this.isAdminActiveState()
+        }
+      }
       return this.isFailbackStartReady() || this.isFailbackContinueReady()
     },
     isReplicaRecoveryActionReady () {
@@ -1329,7 +1360,7 @@ export default {
         case 'clearFtctlFence':
           return this.isManualFenceReleaseReady() ? null : 'Fence release is available only after successful failed-over manual fencing.'
         case 'failbackFtctlProtection':
-          return this.isFailbackActionReady() ? null : 'Failback requires failed-over or reverse-sync-ready secondary side and released fencing.'
+          return this.isFailbackActionReady() ? null : this.ftFailbackRetryMessage || 'Failback requires failed-over or reverse-sync-ready secondary side and released fencing.'
         case 'releaseFtctlProtection':
           return this.protectionEnabled ? null : 'Protection release requires an enabled FTCTL protection row.'
         case 'releaseFtctlDrReplicaProtection':
@@ -2053,6 +2084,7 @@ export default {
         this.$message.warning(disabledReason)
         return false
       }
+      let managedFtJobStarted = false
       this.actionLoading[commandName] = true
       this.errorMessage = null
       this.lastAction = {
@@ -2065,7 +2097,8 @@ export default {
         const payload = this.extractActionResponsePayload(response, commandName)
         const jobId = this.extractJobId(payload)
         if (jobId) {
-          this.startActionJobPolling(commandName, jobId)
+          managedFtJobStarted = commandName === 'failbackFtctlProtection' && this.isCloudManagedFtProtection()
+          this.startActionJobPolling(commandName, jobId, managedFtJobStarted)
           this.lastAction = {
             success: true,
             message: `${this.actionLabel(commandName)} ${this.$t('label.started')} (${jobId})`,
@@ -2095,11 +2128,22 @@ export default {
         }
         return false
       } finally {
-        this.actionLoading[commandName] = false
+        if (!managedFtJobStarted) {
+          this.actionLoading[commandName] = false
+        }
       }
     },
-    startActionJobPolling (commandName, jobId) {
+    startActionJobPolling (commandName, jobId, holdAction = false) {
       const actionLabel = this.actionLabel(commandName)
+      const refresh = async () => {
+        try {
+          await this.fetchAll({ silent: true })
+        } finally {
+          if (holdAction) {
+            this.actionLoading[commandName] = false
+          }
+        }
+      }
       this.$pollJob({
         jobId,
         title: actionLabel,
@@ -2119,7 +2163,7 @@ export default {
           if (this.shouldRefreshParentVm(commandName)) {
             eventBus.emit('vm-refresh-data')
           }
-          await this.fetchAll({ silent: true })
+          await refresh()
         },
         errorMethod: async (result) => {
           this.lastAction = {
@@ -2127,10 +2171,10 @@ export default {
             message: result?.jobresult?.errortext || `${actionLabel} ${this.$t('label.failed')}`,
             timestamp: new Date().toLocaleString()
           }
-          await this.fetchAll({ silent: true })
+          await refresh()
         },
         catchMethod: async () => {
-          await this.fetchAll({ silent: true })
+          await refresh()
         }
       })
     },
