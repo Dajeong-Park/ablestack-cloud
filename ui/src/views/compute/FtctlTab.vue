@@ -806,7 +806,7 @@ export default {
       return this.$t('label.ftctl.release.protection')
     },
     releaseModalDescription () {
-      if (this.releaseCommandName === 'releaseFtctlProtection' && this.isManagedFtRelease()) {
+      if (this.releaseCommandName === 'releaseFtctlProtection' && this.isCloudManagedFtProtection()) {
         return this.$t('message.ftctl.release.verify.runtime')
       }
       if (this.releaseCommandName === 'adoptFtctlDrReplica') {
@@ -1232,10 +1232,12 @@ export default {
     },
     isFailbackStartReady () {
       const state = this.ftctlActionState
+      const ipmiFenced = this.isCloudManagedFtProtection() && state.fencing === 'ipmi-fenced' &&
+        state.secondaryVm === 'running'
       return state.activeSide === 'secondary' &&
         state.protection === 'failed_over' &&
         this.isFailedOverTransport(state.transport) &&
-        this.isFenceClearState(state.fencing) &&
+        (this.isFenceClearState(state.fencing) || ipmiFenced) &&
         this.isAdminActiveState()
     },
     isFailbackContinueReady () {
@@ -1258,12 +1260,12 @@ export default {
         state.protection === 'failed_over' &&
         state.transport === 'failed_over'
     },
-    isManagedFtRelease () {
+    isCloudManagedFtProtection () {
       return this.normalizeState(this.protection.mode) === 'ft' &&
         this.normalizeState(this.protection.provisioningbackend) === 'cloud-managed'
     },
     managedFtReleaseBlocker () {
-      if (!this.isManagedFtRelease()) {
+      if (!this.isCloudManagedFtProtection()) {
         return null
       }
       const state = this.ftctlActionState
@@ -1280,7 +1282,7 @@ export default {
       return null
     },
     isProtectionReleaseReady () {
-      if (this.isManagedFtRelease()) {
+      if (this.isCloudManagedFtProtection()) {
         return !this.managedFtReleaseBlocker()
       }
       const state = this.ftctlActionState

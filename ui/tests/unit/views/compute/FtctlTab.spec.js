@@ -815,6 +815,32 @@ describe('Views > compute > FtctlTab.vue', () => {
     })
   })
 
+  it('allows failback for an automatically promoted FT replica while the original VM state is stale', async () => {
+    getAPI.mockResolvedValue({
+      getftctlprotectionresponse: {
+        ftctlprotection: {
+          enabled: 'true',
+          mode: 'ft',
+          provisioningbackend: 'cloud-managed',
+          protectionstate: 'failed_over',
+          transportstate: 'colo_failover',
+          activeside: 'secondary',
+          adminstate: 'active',
+          fencingstate: 'ipmi-fenced',
+          primaryvirtualmachinestate: 'Running',
+          secondaryvirtualmachinestate: 'Running'
+        }
+      }
+    })
+    const wrapper = createWrapper({ failbackFtctlProtection: true })
+    await flushPromises()
+
+    expect(wrapper.vm.actionDisabledReason('failbackFtctlProtection')).toBeNull()
+    wrapper.vm.protection.secondaryvirtualmachinestate = 'Stopped'
+    expect(wrapper.vm.isFailbackStartReady()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('updates sync progress silently without full tab loading', async () => {
     let eventCallCount = 0
     getAPI.mockImplementation((command) => {

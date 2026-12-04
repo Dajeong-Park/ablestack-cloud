@@ -2656,6 +2656,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private FtctlActionResponse executeFtctlAgentAction(UserVmVO userVm, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException {
         Long hostId = requireExecutionHostId(userVm);
         try {
+            if (action == FtctlActionCommand.Action.FAILBACK) {
+                validateAutomaticallyFencedFtFailback(userVm, hostId);
+            }
             FtctlActionCommand actionCommand = new FtctlActionCommand(action, userVm.getInstanceName());
             actionCommand.setForce(force || action == FtctlActionCommand.Action.FAILOVER || action == FtctlActionCommand.Action.FAILOVER_PREPARE ||
                     action == FtctlActionCommand.Action.FAILBACK ||
@@ -2673,6 +2676,26 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return buildFtctlActionResponse(userVm, action, actionAnswer);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             throw new CloudRuntimeException(String.format("Unable to execute FTCTL action %s for VM %s", action, userVm.getUuid()), e);
+        }
+    }
+
+    private void validateAutomaticallyFencedFtFailback(UserVmVO primary, Long hostId)
+            throws AgentUnavailableException, OperationTimedoutException {
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        if (!isCloudManagedFtRuntime(protection) || !"ipmi-fenced".equals(protection.getFencingState())) {
+            return;
+        }
+        HostVO host = hostDao.findById(hostId);
+        String originalHostId = getDetailValue(primary.getId(), DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID);
+        if (host == null || host.getStatus() != Status.Up || !hostId.toString().equals(originalHostId)
+                || !"secondary".equals(protection.getActiveSide())
+                || !"failed_over".equals(protection.getProtectionState()) || !"colo_failover".equals(protection.getTransportState())) {
+            throw new CloudRuntimeException("FT failback requires the original host online and the original VM stopped after IPMI fencing.");
+        }
+        Answer answer = agentManager.send(hostId, new CheckVirtualMachineCommand(primary.getInstanceName()));
+        if (!(answer instanceof CheckVirtualMachineAnswer) || !answer.getResult()
+                || ((CheckVirtualMachineAnswer) answer).getState() != VirtualMachine.PowerState.PowerOff) {
+            throw new CloudRuntimeException("FT failback could not verify that the original VM is stopped after IPMI fencing.");
         }
     }
 
@@ -5148,16 +5171,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     || ((CheckVirtualMachineAnswer) answer).getState() != VirtualMachine.PowerState.PowerOn) {
                 return;
             }
-            // FTCTL already booted the original. Adopt the live domain without
-            // submitting a second Start command to the host.
-            if (!virtualMachineManager.stateTransitTo(primaryVm, VirtualMachine.Event.StartRequested, hostId)) {
-                return;
-            }
-            UserVmVO starting = userVmDao.findById(primaryVm.getId());
-            if (starting != null && starting.getState() == VirtualMachine.State.Starting
-                    && hostId.equals(getExecutionHostId(starting))) {
-                virtualMachineManager.stateTransitTo(starting, VirtualMachine.Event.OperationSucceeded, hostId);
-            }
+            virtualMachineManager.stateTransitTo(primaryVm, VirtualMachine.Event.FollowAgentPowerOnReport, hostId);
         } catch (AgentUnavailableException | OperationTimedoutException | NoTransitionException e) {
             logger.debug("Unable to reconcile running FT original {}", primaryVm.getUuid(), e);
         }

@@ -656,15 +656,37 @@ public class FtctlServiceImplTest {
         method.invoke(ftctlService, userVm, protection);
         Mockito.verifyNoInteractions(virtualMachineManager);
 
-        UserVmVO starting = Mockito.mock(UserVmVO.class);
-        Mockito.when(starting.getState()).thenReturn(VirtualMachine.State.Starting);
-        Mockito.when(starting.getHostId()).thenReturn(201L);
-        Mockito.when(userVmDao.findById(101L)).thenReturn(starting);
-        Mockito.when(virtualMachineManager.stateTransitTo(userVm, VirtualMachine.Event.StartRequested, 201L)).thenReturn(true);
-
         method.invoke(ftctlService, userVm, protection);
-        Mockito.verify(virtualMachineManager).stateTransitTo(userVm, VirtualMachine.Event.StartRequested, 201L);
-        Mockito.verify(virtualMachineManager).stateTransitTo(starting, VirtualMachine.Event.OperationSucceeded, 201L);
+        Mockito.verify(virtualMachineManager).stateTransitTo(userVm, VirtualMachine.Event.FollowAgentPowerOnReport, 201L);
+    }
+
+    @Test
+    public void testAutomaticallyFencedFtFailbackRequiresRecoveredOriginalHostAndStoppedDomain() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setActiveSide("secondary");
+        protection.setProtectionState("failed_over");
+        protection.setTransportState("colo_failover");
+        protection.setFencingState("ipmi-fenced");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        vmDetails.put("101:" + FtctlServiceImpl.DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID, "201");
+        HostVO source = Mockito.mock(HostVO.class);
+        Mockito.when(source.getStatus()).thenReturn(Status.Down, Status.Up);
+        Mockito.when(hostDao.findById(201L)).thenReturn(source);
+        java.lang.reflect.Method method = FtctlServiceImpl.class.getDeclaredMethod("validateAutomaticallyFencedFtFailback",
+                UserVmVO.class, Long.class);
+        method.setAccessible(true);
+
+        Assert.assertThrows(java.lang.reflect.InvocationTargetException.class, () -> method.invoke(ftctlService, userVm, 201L));
+        Mockito.verifyNoInteractions(agentManager);
+
+        CheckVirtualMachineCommand check = new CheckVirtualMachineCommand("vm-name");
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(CheckVirtualMachineCommand.class)))
+                .thenReturn(new CheckVirtualMachineAnswer(check, VirtualMachine.PowerState.PowerOn, null))
+                .thenReturn(new CheckVirtualMachineAnswer(check, VirtualMachine.PowerState.PowerOff, null));
+        Assert.assertThrows(java.lang.reflect.InvocationTargetException.class, () -> method.invoke(ftctlService, userVm, 201L));
+        method.invoke(ftctlService, userVm, 201L);
     }
 
     @Test
