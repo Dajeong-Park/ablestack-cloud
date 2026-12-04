@@ -3198,7 +3198,17 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         String registeredHost = getDetailValue(primary.getId(), DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID);
         Long sourceHostId = StringUtils.isNumeric(registeredHost) ? Long.valueOf(registeredHost) : getExecutionHostId(primary);
         HostVO source = sourceHostId == null ? null : hostDao.findById(sourceHostId);
-        if (source == null || source.getStatus() == null || !Set.of(Status.Disconnected, Status.Down, Status.Alert).contains(source.getStatus())) {
+        if (source == null) {
+            return;
+        }
+        OutOfBandManagement sourceController = outOfBandManagementDao.findByHost(source.getId());
+        boolean sourceUnavailable = source.getStatus() != null &&
+                Set.of(Status.Disconnected, Status.Down, Status.Alert).contains(source.getStatus());
+        // The independent controller can detect power loss before the agent heartbeat expires.
+        // Its cached state only selects candidates. A fresh IPMI reply is still required for promotion.
+        boolean reportedPowerOff = sourceController != null && sourceController.isEnabled() &&
+                sourceController.getPowerState() == OutOfBandManagement.PowerState.Off;
+        if (!sourceUnavailable && !reportedPowerOff) {
             clearCloudManagedFailoverCandidate(primary.getId());
             removeVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER);
             return;
@@ -3219,8 +3229,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     Math.max(1, FtctlCloudManagedFailoverConfirmations.value())) {
                 return;
             }
-            if (!isUsableIpmiOobm(outOfBandManagementDao.findByHost(source.getId())) ||
-                    !outOfBandManagementService.isOutOfBandManagementEnabled(source)) {
+            if (!isUsableIpmiOobm(sourceController) || !outOfBandManagementService.isOutOfBandManagementEnabled(source)) {
                 putVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER, "xcolo_source_fence_unavailable");
                 return;
             }

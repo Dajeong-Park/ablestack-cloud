@@ -471,11 +471,21 @@ public class FtctlServiceImplTest {
         Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(202L), Mockito.any(Command.class));
         Assert.assertEquals("primary", protection.getActiveSide());
         Assert.assertEquals("xcolo_source_fence_unconfirmed", vmDetails.get("101:ftctl.auto.promotion.blocker"));
+
+        Mockito.when(hostDao.findById(201L).getStatus()).thenReturn(Status.Up);
+        Mockito.when(outOfBandManagementDao.findByHost(201L).getPowerState()).thenReturn(OutOfBandManagement.PowerState.Off);
+        ftctlService.reconcileCloudManagedFailovers();
+        Mockito.verify(outOfBandManagementService, Mockito.times(2)).executePowerOperation(Mockito.any(),
+                Mockito.eq(OutOfBandManagement.PowerOperation.STATUS), Mockito.isNull());
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(202L), Mockito.any(Command.class));
+        Assert.assertEquals("primary", protection.getActiveSide());
     }
 
     @Test
     public void testAutomaticFtPromotionUsesPeerAndRetainsSecondaryAuthority() throws Exception {
         FtctlProtectionVO protection = prepareAutomaticFtPromotion();
+        Mockito.when(hostDao.findById(201L).getStatus()).thenReturn(Status.Up);
+        Mockito.when(outOfBandManagementDao.findByHost(201L).getPowerState()).thenReturn(OutOfBandManagement.PowerState.Off);
         OutOfBandManagementResponse response = new OutOfBandManagementResponse();
         response.setSuccess(true);
         response.setPowerState(OutOfBandManagement.PowerState.On);
