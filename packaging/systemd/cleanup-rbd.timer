@@ -20,6 +20,7 @@ Description=Run cleanup-rbd every 180s
 
 [Timer]
 OnBootSec=10s
+OnActiveSec=10s
 OnUnitActiveSec=180s
 AccuracySec=3s
 Unit=cleanup-rbd.service

@@ -61,24 +61,12 @@ then
        exit 1
 fi
 
-# Default case for Linux sed, just use "-i"
-sedi='-i'
-case "$(uname)" in
-  # For macOS, use two parameters, if gnu sed is not set up
-  Darwin*)
-    if ! $(which sed | grep -q gnu); then
-      sedi='-i ""'
-    fi
-  ;;
-esac
-
 set -e
 (cd "$DISTDIR/xmldoc"
  cp "$thisdir"/*.java .
  cp "$thisdir"/*.xsl .
- sed -e 's,%API_HEADER%,All APIs,g' "$thisdir/generatetoc_header.xsl" >generatetoc.xsl
- sed $sedi "s/%ACS_RELEASE%/${ACS_RELEASE}/g" generatetoc.xsl
- sed $sedi "s/%ACS_RELEASE%/${ACS_RELEASE}/g" generatecommands.xsl
+ sed -e 's,%API_HEADER%,All APIs,g' -e "s/%ACS_RELEASE%/${ACS_RELEASE}/g" "$thisdir/generatetoc_header.xsl" >generatetoc.xsl
+ sed -e "s/%ACS_RELEASE%/${ACS_RELEASE}/g" "$thisdir/generatecommands.xsl" >generatecommands.xsl
 
  PLATFORM=`uname -s`
  if [[ "$PLATFORM" =~ .*WIN.* ]]

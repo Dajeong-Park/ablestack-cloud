@@ -542,6 +542,8 @@ fi
 if [ "$1" == "0" ] ; then
     /sbin/service mold-agent stop || true
     /sbin/chkconfig --del mold-agent > /dev/null 2>&1 || true
+    /usr/bin/systemctl stop cleanup-rbd.timer cleanup-rbd.service > /dev/null 2>&1 || true
+    /usr/bin/systemctl disable cleanup-rbd.timer > /dev/null 2>&1 || true
 fi
 
 %pre agent
@@ -576,6 +578,17 @@ fi
 # VHBA 복원 서비스 활성화
 /usr/bin/systemctl enable restore-vhba.service > /dev/null 2>&1 || true
 systemctl daemon-reload
+
+# 구버전 수동 cleanup-rbd 오버라이드가 있으면 패키지 버전이 적용되도록 백업 이동
+if [ -f /etc/systemd/system/cleanup-rbd.service ] && grep -q '/usr/local/sbin/cleanup_rbd.sh' /etc/systemd/system/cleanup-rbd.service; then
+    mv -f /etc/systemd/system/cleanup-rbd.service /etc/systemd/system/cleanup-rbd.service.rpmsave || true
+fi
+if [ -f /etc/systemd/system/cleanup-rbd.timer ] && ! grep -qE 'OnBootSec|OnActiveSec' /etc/systemd/system/cleanup-rbd.timer; then
+    mv -f /etc/systemd/system/cleanup-rbd.timer /etc/systemd/system/cleanup-rbd.timer.rpmsave || true
+fi
+/usr/bin/systemctl daemon-reload
+/usr/bin/systemctl enable cleanup-rbd.timer > /dev/null 2>&1 || true
+/usr/bin/systemctl restart cleanup-rbd.timer > /dev/null 2>&1 || true
 
 # if saved configs from upgrade exist, copy them over
 if [ -f "%{_sysconfdir}/cloud.rpmsave/agent/agent.properties" ]; then
