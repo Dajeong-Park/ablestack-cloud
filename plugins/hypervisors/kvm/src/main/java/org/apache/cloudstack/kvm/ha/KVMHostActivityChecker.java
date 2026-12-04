@@ -29,6 +29,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.CheckHealthAnswer;
+import com.cloud.agent.api.CheckHealthCommand;
 import com.cloud.agent.api.CheckOnHostCommand;
 import com.cloud.agent.api.CheckVMActivityOnStoragePoolCommand;
 import com.cloud.agent.api.CheckVMActivityOnStoragePoolAnswer;
@@ -109,6 +111,23 @@ public class KVMHostActivityChecker extends AdapterBase implements ActivityCheck
     @Override
     public boolean isHealthy(Host r) {
         return isHostAgentUp(r);
+    }
+
+    public boolean isHostAgentResponding(final Host host, final long timeoutSeconds) throws InterruptedException {
+        if (host == null || agentMgr == null || timeoutSeconds < 1) {
+            return false;
+        }
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        try {
+            final Answer answer = sendProbe(host.getId(), new CheckHealthCommand(), deadline);
+            return answer instanceof CheckHealthAnswer && answer.getResult();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        } catch (Exception e) {
+            logger.debug("Direct agent health probe did not get a live response from {}: {}", host, e.getMessage());
+            return false;
+        }
     }
 
     private boolean isHostAgentUp(Host host) {

@@ -115,6 +115,7 @@ import com.cloud.api.query.dao.UserVmJoinDao;
 
 public final class HAManagerImpl extends ManagerBase implements HAManager, ClusterManagerListener, PluggableService, Configurable, StateListener<HAConfig.HAState, HAConfig.Event, HAConfig> {
 
+    private static final long MAX_INVESTIGATION_POLL_INTERVAL_SECONDS = 5L;
     private volatile long scheduledCheckingIntervalSeconds;
     private final Set<String> warnedPowerObservationIntervals = ConcurrentHashMap.newKeySet();
 
@@ -904,7 +905,7 @@ public final class HAManagerImpl extends ManagerBase implements HAManager, Clust
                 executor.submit(injectedTask);
                 return true;
             } catch (RuntimeException e) {
-                counter.finishTask(token);
+                counter.abortTask(token);
                 logger.warn("Unable to submit {} for {}; it will be retried", operation, resource, e);
                 return false;
             }
@@ -1031,7 +1032,9 @@ public final class HAManagerImpl extends ManagerBase implements HAManager, Clust
             }
             switch (config.getState()) {
                 case Available:
-                    submitHATask(resource, provider, config, counter, HAResourceCounter.Operation.HEALTH);
+                    if (counter.canPerformHealthCheck(Math.max(1L, HACheckingInterval.value()))) {
+                        submitHATask(resource, provider, config, counter, HAResourceCounter.Operation.HEALTH);
+                    }
                     break;
                 case Suspect:
                 case Degraded:
@@ -1144,9 +1147,11 @@ public final class HAManagerImpl extends ManagerBase implements HAManager, Clust
 
         @Override
         public Long getDelay() {
-            // The background scheduler reads this once at startup. Diagnostics
-            // must use that actual delay, not a later unscheduled config update.
-            scheduledCheckingIntervalSeconds = HACheckingInterval.value();
+            // The background scheduler reads this once at startup. Keep the poll tick
+            // fast enough for Suspect/Degraded/Recovering/Fencing while Available hosts
+            // still honor HACheckingInterval via canPerformHealthCheck().
+            long configuredInterval = Math.max(1L, HACheckingInterval.value());
+            scheduledCheckingIntervalSeconds = Math.min(configuredInterval, MAX_INVESTIGATION_POLL_INTERVAL_SECONDS);
             return scheduledCheckingIntervalSeconds * 1000L;
         }
     }

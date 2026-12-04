@@ -46,6 +46,7 @@ public final class HAResourceCounter {
     private long lastPowerOffObservationNanos;
     private long powerOffRequiredConfirmations;
     private boolean powerOffActivityRecheckRequired;
+    private boolean powerOffVerified;
     private String powerObservationProvider;
     private AtomicLong activityCheckCounter = new AtomicLong(0);
     private AtomicLong activityCheckFailureCounter = new AtomicLong(0);
@@ -54,6 +55,7 @@ public final class HAResourceCounter {
     private AtomicLong recoveryOperationCounter = new AtomicLong(0);
 
     private Long firstHealthCheckFailureTimestamp;
+    private Long lastHealthCheckTimestamp;
     private Long lastActivityCheckTimestamp;
     private Long degradedTimestamp;
     private Long recoverTimestamp;
@@ -127,11 +129,22 @@ public final class HAResourceCounter {
         powerOffActivityRecheckRequired = false;
     }
 
+    public synchronized void markPowerOffVerified() {
+        powerOffVerified = true;
+    }
+
+    public synchronized boolean consumePowerOffVerified() {
+        boolean verified = powerOffVerified;
+        powerOffVerified = false;
+        return verified;
+    }
+
     public synchronized void resetPowerOffCounter() {
         consecutivePowerOffCounter = 0;
         lastPowerOffObservationNanos = 0;
         powerOffRequiredConfirmations = 0;
         powerOffActivityRecheckRequired = false;
+        powerOffVerified = false;
     }
 
     public synchronized void synchronizePowerObservationProvider(String provider) {
@@ -194,6 +207,15 @@ public final class HAResourceCounter {
             if (token.operation == Operation.HEALTH || token.operation == Operation.ACTIVITY) {
                 lastProbeOperation = token.operation;
             }
+            if (token.operation == Operation.HEALTH) {
+                lastHealthCheckTimestamp = System.currentTimeMillis();
+            }
+            activeTask = null;
+        }
+    }
+
+    public synchronized void abortTask(TaskToken token) {
+        if (activeTask == token) {
             activeTask = null;
         }
     }
@@ -208,6 +230,7 @@ public final class HAResourceCounter {
         resetActivityCounter();
         resetRecoveryCounter();
         firstHealthCheckFailureTimestamp = null;
+        lastHealthCheckTimestamp = null;
         lastActivityCheckTimestamp = null;
         degradedTimestamp = null;
         lastProbeOperation = null;
@@ -226,6 +249,11 @@ public final class HAResourceCounter {
 
     public boolean hasActivityFailureThresholdExceeded(final double failureRatio) {
         return activityCheckFailureCounter.get() > (activityCheckCounter.get() * failureRatio);
+    }
+
+    public synchronized boolean canPerformHealthCheck(final long healthCheckIntervalSeconds) {
+        return lastHealthCheckTimestamp == null
+                || (System.currentTimeMillis() - lastHealthCheckTimestamp) >= (healthCheckIntervalSeconds * 1000L);
     }
 
     public synchronized boolean canPerformActivityCheck(final Long activityCheckInterval) {

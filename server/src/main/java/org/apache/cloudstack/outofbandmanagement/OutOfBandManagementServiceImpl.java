@@ -445,6 +445,14 @@ public class OutOfBandManagementServiceImpl extends ManagerBase implements OutOf
         return executePowerOperation(host, powerOperation, timeout, outOfBandManagementConfig, driver);
     }
 
+    @Override
+    public OutOfBandManagementResponse queryPowerState(final Host host, final Long timeout) {
+        checkOutOfBandManagementEnabledByZoneClusterHost(host);
+        final OutOfBandManagement outOfBandManagementConfig = getConfigForHost(host);
+        final OutOfBandManagementDriver driver = getDriver(outOfBandManagementConfig);
+        return executePowerOperation(host, OutOfBandManagement.PowerOperation.STATUS, timeout, outOfBandManagementConfig, driver);
+    }
+
     protected OutOfBandManagementResponse executePowerOperation(final Host host, final OutOfBandManagement.PowerOperation powerOperation,
             final Long timeout, final OutOfBandManagement outOfBandManagementConfig, final OutOfBandManagementDriver driver) {
         final ImmutableMap<OutOfBandManagement.Option, String> options = getOptions(outOfBandManagementConfig);

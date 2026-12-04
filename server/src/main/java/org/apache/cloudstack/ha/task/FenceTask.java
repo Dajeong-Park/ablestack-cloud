@@ -49,6 +49,9 @@ public class FenceTask extends BaseHATask {
         if (!isCurrentTask()) {
             return false;
         }
+        if (getCounter().consumePowerOffVerified() && getHaProvider().confirmVerifiedPowerOff(getResource())) {
+            return true;
+        }
         return getHaProvider().fence(getResource());
     }
 

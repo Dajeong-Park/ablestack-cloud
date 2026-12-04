@@ -103,7 +103,39 @@ if [ -z "$UUIDList" ]; then
    exit 0
 fi
 
+collect_other_host_ips() {
+   local ips=""
+   local local_ips
+   local_ips=$(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -vxF "$HostIP" || true)
+   ips="$local_ips"
+   if [ -r /etc/hosts ]; then
+      local target_num target_storage_ip peer_ips
+      target_num=$(awk -v hip="$HostIP" '$1 == hip { for (i = 2; i <= NF; i++) if ($i ~ /^ablecube[0-9]*-[0-9]+$/) { sub(/.*-/, "", $i); print $i; exit } }' /etc/hosts)
+      if [ -n "$target_num" ]; then
+         target_storage_ip=$(awk -v name="pn-ablecube${target_num}" '{ for (i = 2; i <= NF; i++) if ($i == name) { print $1; exit } }' /etc/hosts)
+         peer_ips=$(awk -v hip="$HostIP" -v sip="$target_storage_ip" '
+            /^[[:space:]]*#/ || NF < 2 { next }
+            {
+               for (i = 2; i <= NF; i++) {
+                  if ($i ~ /^(ablecube[0-9]*-[0-9]+|pn-ablecube[0-9]+)$/) {
+                     if ($1 != hip && (sip == "" || $1 != sip)) {
+                        print $1
+                     }
+                     break
+                  }
+               }
+            }
+         ' /etc/hosts)
+         if [ -n "$peer_ips" ]; then
+            ips="${ips}"$'\n'"${peer_ips}"
+         fi
+      fi
+   fi
+   printf '%s\n' "$ips" | awk 'NF && !seen[$0]++'
+}
+
 # 2차 확인 : RBD 이미지 사용 여부 체크
+otherHostIps=$(collect_other_host_ips)
 unknownActivity=false
 for img in $(echo "$UUIDList" | tr ',' ' '); do
    # rbd status 명령어 실행 (5초 타임아웃 적용)
@@ -126,6 +158,27 @@ for img in $(echo "$UUIDList" | tr ',' ' '); do
 
    if ! echo "$output" | grep -q '^[[:space:]]*watcher='; then
       unknownActivity=true
+      continue
+   fi
+
+   watcherIps=$(echo "$output" | sed -nE 's/^[[:space:]]*watcher=(\[[^]]+\]|[^:[:space:]]+):.*/\1/p' | tr -d '[]')
+   if [ -z "$watcherIps" ]; then
+      unknownActivity=true
+      continue
+   fi
+   targetWatcherFound=false
+   ignoredWatchers=""
+   while IFS= read -r wip; do
+      [ -z "$wip" ] && continue
+      if [ -n "$otherHostIps" ] && printf '%s\n' "$otherHostIps" | grep -Fxq "$wip"; then
+         ignoredWatchers="${ignoredWatchers:+${ignoredWatchers},}${wip}"
+         continue
+      fi
+      targetWatcherFound=true
+      break
+   done <<< "$watcherIps"
+   if [ "$targetWatcherFound" = false ]; then
+      logger -p user.info -t MOLD-HA-AC "[Checking] 호스트:${HostIP} | ${img} 타 호스트 Watcher(${ignoredWatchers})만 존재 -> 대상 호스트 비활동으로 간주"
       continue
    fi
 
