@@ -29,6 +29,7 @@ public class CopyCommand extends StorageSubSystemCommand {
     private DataTO destTO;
     private DataTO cacheTO;
     private boolean executeInSequence = false;
+    private boolean cloneStaging;
     private Map<String, String> options = new HashMap<>();
     private Map<String, String> options2 = new HashMap<>();
 
@@ -58,6 +59,14 @@ public class CopyCommand extends StorageSubSystemCommand {
 
     public DataTO getSrcTO() {
         return srcTO;
+    }
+
+    public boolean isCloneStaging() {
+        return cloneStaging;
+    }
+
+    public void setCloneStaging(boolean cloneStaging) {
+        this.cloneStaging = cloneStaging;
     }
 
     @Override

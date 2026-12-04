@@ -18,6 +18,7 @@ package com.cloud.vm;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -52,10 +53,12 @@ import org.apache.cloudstack.framework.jobs.impl.AsyncJobVO;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 public class VmCloneBatchManagerTest {
     private VmCloneBatchManager manager;
@@ -249,6 +252,27 @@ public class VmCloneBatchManagerTest {
         assertTrue(manager.preflight(cmd, source));
         when(cmd.getRetryIndices()).thenReturn(List.of(2));
         assertThrows(InvalidParameterValueException.class, () -> manager.preflight(cmd, source));
+    }
+
+    @Test
+    public void placementFingerprintIncludesExactPoolsAndIgnoresRowIndexOrder() {
+        CloneVMCmd placement = new CloneVMCmd();
+        String rootUuid = "11111111-1111-4111-8111-111111111111";
+        String dataUuid = "22222222-2222-4222-8222-222222222222";
+        String poolA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        String poolB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        Map<String, String> rootTarget = Map.of("volume", rootUuid, "pool", poolA);
+        Map<String, String> dataTarget = Map.of("volume", dataUuid, "pool", poolB);
+        ReflectionTestUtils.setField(placement, "virtualmachineid", 10L);
+        ReflectionTestUtils.setField(placement, "targetHostId", 35L);
+        ReflectionTestUtils.setField(placement, "cloneTo", Map.of(0, rootTarget, 1, dataTarget));
+        String initial = VmCloneBatchManager.fingerprint(placement);
+
+        ReflectionTestUtils.setField(placement, "cloneTo", Map.of(0, dataTarget, 1, rootTarget));
+        assertEquals(initial, VmCloneBatchManager.fingerprint(placement));
+
+        ReflectionTestUtils.setField(placement, "cloneTo", Map.of(0, rootTarget, 1, Map.of("volume", dataUuid, "pool", poolA)));
+        assertNotEquals(initial, VmCloneBatchManager.fingerprint(placement));
     }
 
     @Test

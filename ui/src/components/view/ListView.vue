@@ -106,6 +106,9 @@
         <Status v-if="['enabled', 'state'].includes(column.key) && text != null" :text="String(text)" :display-label="kmsValue(column.key, text)" display-text />
         <template v-else>{{ kmsValue(column.key, text) }}</template>
       </TableOverflowText>
+      <TableOverflowText
+        v-else-if="$route.meta?.name === 'diskoffering' && ['storagetype', 'allocation.requested'].includes(column.key)"
+        :text="column.key === 'storagetype' ? $t(diskOfferingStorageLabel(record.storagetype)) : allocationLabel(record, $t)" />
       <TableOverflowText v-else-if="$route.meta?.name === 'oauthsetting' && ['description', 'clientid', 'redirecturi'].includes(column.key)" :text="text || '—'" />
       <TableOverflowText v-else-if="isProjectMainList && column.key === 'displaytext'" :text="text || '—'" />
       <TableOverflowText
@@ -694,6 +697,7 @@
           <template-availability v-else-if="['template', 'iso'].includes($route.meta?.name)" :kind="$route.meta.name" :record="record" compact single-line />
           <status v-else-if="$route.path.startsWith('/host')" :text="getHostState(record)" displayText />
           <status v-else :text="text ? text : ''" :displayLabel="column.stateLabel ? column.stateLabel(record) : ''" displayText />
+          <a-tag v-if="record.vmStorageOperation">{{ storageOperationLabel(record.vmStorageOperation, $t) }}</a-tag>
           <clone-flatten-control :record="record" @refresh="$emit('refresh')" />
         </span>
       </template>
@@ -1437,6 +1441,7 @@
 </template>
 
 <script>
+import { allocationLabel, diskOfferingStorageLabel } from '@/utils/volumeAllocation'
 import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import { runtimeCatalogListQuery } from '@/utils/runtimeCatalog'
 import { changedSelectionAnchor, defaultListContextEntries, isListRowClick, listGroupActionAvailable, listSelectionForClick, MOLD_SELECTION_WIDTH, moldListRecords, visibleListRowKeys } from '@/utils/moldListSelection'
@@ -1465,6 +1470,7 @@ import { accountDetailLocation } from '@/utils/accountSearch'
 import { roleDetailLocation } from '@/utils/roleSearch'
 import { aclDisplayLabel, aclListDetailLocation, isAclListRoute } from '@/utils/vpcAclAccess'
 import { eventDetailLocation, eventTypeLabel, isEventDetailRoute, isEventTimelineRoute } from '@/utils/eventTimeline'
+import { storageOperationLabel } from '@/utils/vmStorageOperations'
 import S2sGatewayValue from '@/components/view/S2sGatewayValue'
 import { networkTypeLabel } from '@/utils/networkLifecycle'
 import { kmsDetailLocation } from '@/utils/kmsNavigation'
@@ -1953,6 +1959,9 @@ export default {
     }
   },
   methods: {
+    storageOperationLabel,
+    allocationLabel,
+    diskOfferingStorageLabel,
     gpuInventoryMode,
     profileVram,
     runtimeCatalogListQuery,

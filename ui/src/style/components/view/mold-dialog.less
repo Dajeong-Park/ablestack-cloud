@@ -301,6 +301,17 @@ body .mold-dialog-standard {
 }
 .storage-query-error { margin-bottom: 16px; }
 
+.mold-dialog-standard.vm-action-form-dialog {
+  .ant-modal-header { padding-inline-end: 52px; }
+  .ant-modal-body { overflow-x: hidden; overflow-wrap: anywhere; }
+  .ant-modal-body .vm-action-form { width: 100%; max-width: 100%; min-width: 0; }
+  .ant-table-wrapper, .ant-list, .ant-card, .ant-form-item, .ant-select { min-width: 0; max-width: 100%; }
+  .ant-radio-wrapper { white-space: normal; }
+  .ant-pagination { display: flex; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+  .dialog-offering-toolbar { flex-wrap: wrap; gap: 8px; }
+  .mold-dialog-actions .ant-btn { height: auto; min-height: 32px; max-width: 100%; white-space: normal; }
+}
+
 body .mold-dialog-standard {
   .ant-checkbox .ant-checkbox-inner { background: var(--ui-bg-input); border-color: var(--ui-border-strong); }
   .ant-checkbox-checked .ant-checkbox-inner { background: var(--ui-action-primary-bg); border-color: var(--ui-link); }

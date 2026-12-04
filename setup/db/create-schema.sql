@@ -19,6 +19,7 @@ use cloud;
 
 DROP VIEW IF EXISTS `cloud`.`port_forwarding_rules_view`;
 DROP TABLE IF EXISTS `cloud`.`vm_clone_batch`;
+DROP TABLE IF EXISTS `cloud`.`vm_storage_operation`;
 DROP TABLE IF EXISTS `cloud`.`dr_test_disk`;
 DROP TABLE IF EXISTS `cloud`.`dr_test_session`;
 DROP TABLE IF EXISTS `cloud`.`dr_target_resource_claim`;
@@ -3465,6 +3466,28 @@ CREATE TABLE IF NOT EXISTS `cloud`.`vm_process_profile` (
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
 -- under the License.
+CREATE TABLE IF NOT EXISTS cloud.vm_storage_operation (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  uuid VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  vm_id BIGINT UNSIGNED NOT NULL,
+  account_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  start_event_id BIGINT UNSIGNED NOT NULL,
+  alert_id BIGINT UNSIGNED DEFAULT NULL,
+  source_host_id BIGINT UNSIGNED DEFAULT NULL,
+  kind VARCHAR(32) NOT NULL,
+  phase VARCHAR(24) NOT NULL,
+  batch_uuid VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+  reason VARCHAR(64) DEFAULT NULL,
+  progress_percent TINYINT UNSIGNED DEFAULT NULL,
+  updated DATETIME(3) NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_vm_storage_operation_uuid (uuid),
+  KEY idx_vm_storage_operation_event (start_event_id),
+  KEY idx_vm_storage_operation_alert (alert_id),
+  KEY idx_vm_storage_operation_owner_phase (account_id,phase,updated)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS cloud.vm_clone_batch (
  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
  uuid VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,

@@ -810,6 +810,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     @DB
     @ActionEvent(eventType = EventTypes.EVENT_VOLUME_CREATE, eventDescription = "creating volume", create = true)
     public VolumeVO allocVolume(CreateVolumeCmd cmd) throws ResourceAllocationException {
+        Long requiredHostId = null;
+        if (cmd.getVirtualMachineId() != null) {
+            UserVmVO vm = _userVmDao.findById(cmd.getVirtualMachineId());
+            if (vm == null) throw new InvalidParameterValueException("Unable to find VM");
+            _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, vm);
+            backupVolumeGuard.check(vm.getId());
+            requiredHostId = vm.getHostId() == null ? vm.getLastHostId() : vm.getHostId();
+        }
         if (cmd.getDiskOfferingId() != null) {
             DiskOfferingVO allocationOffering = _diskOfferingDao.findById(cmd.getDiskOfferingId());
             if (allocationOffering != null) {
@@ -817,18 +825,16 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                 if (!intent.isEmpty() && (allocationOffering.getEncrypt() || cmd.getKmsKeyId() != null)) {
                     throw new InvalidParameterValueException("ALLOCATION_OPERATION_UNSUPPORTED: encryption is not qualified with explicit allocation");
                 }
-                if (!intent.isEmpty() || cmd.getStorageId() != null) {
-                    allocationService.validateCreate(intent, allocationOffering.getProvisioningType(), cmd.getZoneId(), cmd.getStorageId(), allocationOffering.getTagsArray());
+                if (!intent.isEmpty()) {
+                    allocationService.validateCreateForOffering(intent, allocationOffering.getProvisioningType(), cmd.getZoneId(),
+                            cmd.getStorageId(), allocationOffering.getTagsArray(), allocationOffering.isUseLocalStorage(), requiredHostId);
+                } else if (cmd.getStorageId() != null) {
+                    allocationService.validateCreate(intent, allocationOffering.getProvisioningType(), cmd.getZoneId(),
+                            cmd.getStorageId(), allocationOffering.getTagsArray());
                 }
             }
         }
 
-        if (cmd.getVirtualMachineId() != null) {
-            UserVmVO vm = _userVmDao.findById(cmd.getVirtualMachineId());
-            if (vm == null) throw new InvalidParameterValueException("Unable to find VM");
-            _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, vm);
-            backupVolumeGuard.check(vm.getId());
-        }
         return allocVolume(cmd.getEntityOwnerId(), cmd.getZoneId(), cmd.getDiskOfferingId(), cmd.getVirtualMachineId(),
                 cmd.getSnapshotId(), getVolumeNameFromCommand(cmd.getVolumeName()), cmd.getSize(),
                 cmd.getDisplayVolume(), cmd.getMinIops(), cmd.getMaxIops(), cmd.getCustomId(), cmd.getKmsKeyId());
@@ -2945,6 +2951,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             }
 
             UserVmVO vm = _userVmDao.findById(vmId);
+            validateLocalVolumeAttachment(volumeToAttach, vm);
             VolumeVO existingVolumeOfVm = getVmExistingVolumeForVolumeAttach(vm, volumeToAttach);
             VolumeInfo newVolumeOnPrimaryStorage = createVolumeOnPrimaryForAttachIfNeeded(volumeToAttach, vm, existingVolumeOfVm);
 
@@ -3322,6 +3329,20 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         if (vmSnapshots.size() > 0) {
             throw new InvalidParameterValueException(String.format("Unable to attach volume to Instance %s/%s, please specify an Instance that does not have Instance Snapshots", vm.getName(), vm.getUuid()));
         }
+    }
+
+    private void validateLocalVolumeAttachment(VolumeInfo volume, UserVmVO vm) {
+        DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
+        if (offering == null || !offering.isUseLocalStorage()) {
+            return;
+        }
+        Map<String, String> intent = com.cloud.storage.VolumeAllocationPolicy.requireCreationIntent(_volsDetailsDao.listDetailsKeyPairs(volume.getId()));
+        if (intent.isEmpty()) {
+            return;
+        }
+        Long hostId = vm.getHostId() != null ? vm.getHostId() : vm.getLastHostId();
+        allocationService.validateCreateForOffering(intent, volume.getProvisioningType(), volume.getDataCenterId(),
+                volume.getPoolId(), offering.getTagsArray(), true, hostId);
     }
 
     /**
@@ -4097,6 +4118,11 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
     }
 
+    @Override
+    public org.apache.cloudstack.api.response.VolumeMigrationPlanResponse getVolumeMigrationPlan(long volumeId, Long poolId, Long offeringId) {
+        return _userVmMgr.getVolumeMigrationPlan(volumeId, poolId, offeringId);
+    }
+
     private Volume migrateVolumeWithBackupGuard(MigrateVolumeCmd cmd) {
         Account caller = CallContext.current().getCallingAccount();
         Long volumeId = cmd.getVolumeId();
@@ -4110,7 +4136,12 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         _accountMgr.checkAccess(caller, null, true, vol);
         DrVolumeOperationGuard.check(volumeId, null, Operation.MIGRATE);
         ablestackBackupOperationGuard.checkVolumeOperation(vol, "migrate the volume");
-        com.cloud.storage.VolumeAllocationPolicy.requireUnqualifiedLifecycle(_volsDetailsDao.listDetailsKeyPairs(vol.getId()), "migrate");
+        if (!VolumeAllocationLifecycle.intent(_volsDetailsDao.listDetailsKeyPairs(vol.getId())).isEmpty()) {
+            return _userVmMgr.migrateAllocatedVolume(cmd);
+        }
+        if (cmd.isConvertFormat() || cmd.getSourcePoolId() != null && !Objects.equals(cmd.getSourcePoolId(), vol.getPoolId())) {
+            throw new InvalidParameterValueException("VOLUME_MIGRATION_SOURCE_CHANGED");
+        }
 
         if (vol.getState() != Volume.State.Ready) {
             throw new InvalidParameterValueException("Volume must be in ready state");

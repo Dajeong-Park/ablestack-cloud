@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <div :class="['form-layout', { 'form-list': operationKeys.length > 0 }]" v-ctrl-enter="handleSubmit">
+  <div :class="['form-layout', 'vm-action-form', { 'form-list': operationKeys.length > 0 }]" v-ctrl-enter="handleSubmit">
     <section v-if="!showGroupActionModal" class="vm-delete-preflight" aria-live="polite">
       <a-alert type="info" show-icon :message="$t('message.vm.delete.preflight')" />
       <ul class="vm-delete-targets">
@@ -84,10 +84,6 @@
                 </template>
               </a-alert>
           </div>
-          <div :span="24" class="action-button">
-            <a-button @click="closeAction">{{ $t(operationStarted ? 'label.close' : 'label.cancel') }}</a-button>
-            <a-button :loading="loading || checking" :disabled="!canSubmit" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-          </div>
         </a-form>
       </a-spin>
     </div>
@@ -112,7 +108,7 @@
               :dataSource="operationItems"
               :rowKey="(record, idx) => record.id || record.name || record.usageType || idx + '-' + Math.random()"
               :pagination="true"
-              style="overflow-y: auto"
+              :scroll="isVmDialog ? { x: 760 } : undefined"
             >
               <template
                 #expandedRowRender="{ record } "
@@ -145,13 +141,14 @@
           </a-form>
         </div>
 
-        <div :span="24" class="action-button">
-          <a-button @click="closeAction">{{ $t(operationStarted ? 'label.close' : 'label.cancel') }}</a-button>
-          <a-button :loading="loading || checking" :disabled="!canSubmit" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-        </div>
       </div>
     </div>
+    <mold-dialog-actions v-if="!showGroupActionModal">
+      <a-button @click="closeAction">{{ $t(operationStarted ? 'label.close' : 'label.cancel') }}</a-button>
+      <a-button :loading="loading || checking" :disabled="!canSubmit" ref="submit" type="primary" danger @click="handleSubmit">{{ $t('label.ok') }}</a-button>
+    </mold-dialog-actions>
     <bulk-action-progress
+      :vm-dialog="isVmDialog"
       :showGroupActionModal="showGroupActionModal"
       :selectedItems="selectedItemsProgress"
       :selectedColumns="selectedColumns"
@@ -163,15 +160,16 @@
 <script>
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import BulkActionProgress from '@/components/view/BulkActionProgress'
 import { vmProtection, vmDeletionScope, vmDeletionReason, readVmDeletionTarget } from '@/utils/vmDeletion'
 
-import { vmDisplayName } from '@/utils/vmIdentity'
+import { isVmIdentityRoute, vmDisplayName } from '@/utils/vmIdentity'
 
 export default {
   name: 'DestroyVM',
-  components: { TooltipLabel, BulkActionProgress },
+  components: { MoldDialogActions, TooltipLabel, BulkActionProgress },
   props: {
     resource: { type: Object, required: true },
     action: { type: Object, default: () => ({}) },
@@ -208,6 +206,7 @@ export default {
     }
   },
   computed: {
+    isVmDialog () { return isVmIdentityRoute(this.$route) },
     currentAction () { return this.deletionAction },
     isExpunge () { return this.currentAction.api === 'expungeVirtualMachine' },
     contextKey () { return vmDeletionScope(this.$route, this.$store) },
@@ -414,10 +413,10 @@ export default {
 </script>
 
 <style scoped lang="less">
-  .vm-delete-targets { padding-left: 20px; max-height: 220px; overflow-y: auto; }
+  .vm-delete-targets { padding-left: 20px; }
   .vm-delete-targets li { margin: 12px 0; overflow-wrap: anywhere; }
   .vm-delete-targets small { display: block; }
-  .vm-delete-reason { color: var(--error-color, #cf1322); }
+  .vm-delete-reason { color: var(--ui-error-text); }
   .vm-delete-preflight p { margin-top: 10px; }
   .form-layout {
     &.form-list {
@@ -435,7 +434,7 @@ export default {
     .row-keys {
       .ant-select {
         display: block;
-        width: 90%;
+        width: 100%;
       }
     }
   }

@@ -35,6 +35,7 @@
         class="org.apache.cloudstack.framework.jobs.dao.AsyncJobJoinMapDaoImpl" />
     <bean id="asyncJobManagerImpl"
         class="org.apache.cloudstack.framework.jobs.impl.AsyncJobManagerImpl" />
+    <bean id="vmStorageOperations" class="org.apache.cloudstack.framework.jobs.VmStorageOperations" />
     <bean id="asyncJobMonitor"
         class="org.apache.cloudstack.framework.jobs.impl.AsyncJobMonitor" />
     <bean id="syncQueueDaoImpl"

@@ -16,11 +16,17 @@
 // under the License.
 
 <template>
-  <div class="form-layout" v-ctrl-enter="handleKeyboardSubmit">
+  <div class="form-layout vm-action-form" v-ctrl-enter="handleKeyboardSubmit">
     <a-alert type="warning">
       <template #message>
         <span v-html="$t('message.migrate.instance.to.ps')" />
       </template>
+      <template v-if="conversionAvailable && migrateMode !== 3" #description>
+        {{ $t('message.vm.storage.migration.format.guidance', { formatConversion: $t('label.vm.storage.conversion.mode') }) }}
+      </template>
+    </a-alert>
+    <a-alert v-if="lookupError" type="error" show-icon :message="lookupError" class="top-spaced">
+      <template #description><a-button size="small" @click="fetchVolumes">{{ $t('label.retry') }}</a-button></template>
     </a-alert>
     <a-radio-group
       v-if="migrateVmWithVolumeAllowed"
@@ -32,39 +38,62 @@
       <a-radio class="radio-style" :value="2">
         {{ $t('label.migrate.instance.specific.storages') }}
       </a-radio>
+      <a-radio v-if="conversionAvailable" class="radio-style" :value="3">
+        {{ $t('label.vm.storage.conversion.mode') }}
+      </a-radio>
     </a-radio-group>
     <div v-if="migrateMode == 1">
       <storage-pool-select-view
         ref="storagePoolSelection"
         :resource="resource"
+        :dialog-layout="isUserVm"
         @select="handleStoragePoolChange" />
     </div>
     <instance-volumes-storage-pool-select-list-view
-      v-else
+      v-else-if="migrateMode === 2"
       :resource="resource"
+      :dialog-layout="isUserVm"
       @select="handleVolumeToPoolChange" />
+    <vm-clone-placement
+      v-else
+      conversion-only
+      :resource="resource"
+      :volumes="volumes"
+      :count="1"
+      @change="handleConversionChange" />
 
-    <a-divider />
-
-    <div class="actions">
+    <vm-operation-volumes
+      v-if="isUserVm"
+      :volumes="volumes"
+      :pool="migrateMode === 1 && selectedPool.id ? selectedPool : null"
+      :mappings="migrateMode === 3 ? conversion.mappings : volumeToPoolSelection"
+      :unresolved-target="migrateMode === 3 ? 'label.vm.storage.operation.keep' :
+        migrateMode === 2 && volumeToPoolSelection.length ? 'label.auto.assign' : 'label.vm.storage.operation.unassigned'" />
+    <mold-dialog-actions :busy="submitting">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
-      <a-button type="primary" :disabled="!formSubmitAllowed" @click="submitForm">{{ $t('label.ok') }}</a-button>
-    </div>
+      <a-button type="primary" :loading="submitting" :disabled="!formSubmitAllowed" @click="submitForm">{{ $t('label.ok') }}</a-button>
+    </mold-dialog-actions>
   </div>
 </template>
 
 <script>
-import { postAPI } from '@/api'
-import TooltipLabel from '@/components/widgets/TooltipLabel'
+import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import StoragePoolSelectView from '@/components/view/StoragePoolSelectView'
 import InstanceVolumesStoragePoolSelectListView from '@/components/view/InstanceVolumesStoragePoolSelectListView'
+import VmOperationVolumes from './VmOperationVolumes.vue'
+import VmClonePlacement from './VmClonePlacement.vue'
+import { readAllocationList } from '@/utils/volumeAllocation'
+import { vmDisplayName } from '@/utils/vmIdentity'
 
 export default {
   name: 'MigrateVMStorage',
   components: {
-    TooltipLabel,
+    MoldDialogActions,
     StoragePoolSelectView,
-    InstanceVolumesStoragePoolSelectListView
+    InstanceVolumesStoragePoolSelectListView,
+    VmOperationVolumes,
+    VmClonePlacement
   },
   props: {
     resource: {
@@ -76,50 +105,64 @@ export default {
     return {
       migrateMode: 1,
       selectedPool: {},
-      volumeToPoolSelection: []
+      volumeToPoolSelection: [],
+      conversion: { params: null, mappings: [] },
+      volumes: [],
+      volumesLoading: false,
+      lookupError: '',
+      volumeRequest: 0,
+      submitting: false
     }
   },
   beforeCreate () {
     this.migrateVmWithVolumeApiParams = this.$getApiParams('migrateVirtualMachineWithVolume')
   },
+  created () {
+    if (this.isUserVm) this.fetchVolumes()
+  },
+  beforeUnmount () {
+    this.volumeRequest++
+  },
   computed: {
+    isUserVm () {
+      return this.$route.meta.resourceType === 'UserVm'
+    },
     migrateVmWithVolumeAllowed () {
-      return this.$route.meta.name === 'vm' && this.migrateVmWithVolumeApiParams.hostid && this.migrateVmWithVolumeApiParams.hostid.required === false
+      return this.$route.meta.name === 'vm' && this.migrateVmWithVolumeApiParams?.hostid?.required === false
+    },
+    conversionAvailable () {
+      return this.isUserVm && this.resource.hypervisor === 'KVM' && this.resource.state === 'Stopped' &&
+        this.$store.getters.userInfo?.roletype === 'Admin' &&
+        ['listHosts', 'listStoragePools', 'listDiskOfferings', 'getVolumeAllocationCapabilities']
+          .every(api => api in this.$store.getters.apis)
     },
     formSubmitAllowed () {
-      return this.migrateMode === 2 ? this.volumeToPoolSelection.length > 0 : this.selectedPool.id
-    },
-    isSelectedVolumeOnlyClusterStoragePoolVolume () {
-      if (this.volumesWithClusterStoragePool.length !== 1) {
-        return false
-      }
-      for (const volume of this.volumesWithClusterStoragePool) {
-        if (volume.id === this.selectedVolumeForStoragePoolSelection.id) {
-          return true
-        }
-      }
-      return false
+      if (this.submitting || this.volumesLoading || this.lookupError) return false
+      if (this.migrateMode === 3) return this.conversionAvailable && !!this.conversion.params
+      return this.migrateMode === 2 ? this.volumeToPoolSelection.length > 0 : Boolean(this.selectedPool.id)
     }
   },
   methods: {
-    fetchData () {
-      if (this.migrateMode === 2) {
-        this.fetchVolumes()
+    async fetchVolumes () {
+      const request = ++this.volumeRequest
+      const current = () => request === this.volumeRequest
+      this.volumesLoading = true
+      this.lookupError = ''
+      try {
+        const volumes = await readAllocationList(getAPI, 'listVolumes', 'volume',
+          { listall: true, virtualmachineid: this.resource.id }, current)
+        if (current() && volumes) this.volumes = volumes
+      } catch (error) {
+        if (current()) this.lookupError = this.$t('message.vm.storage.operation.lookup.failed')
+      } finally {
+        if (current()) this.volumesLoading = false
       }
     },
     handleMigrateModeChange (value) {
       this.migrateMode = value
       this.selectedPool = {}
       this.volumeToPoolSelection = []
-    },
-    isValidValueForKey (obj, key) {
-      return key in obj && obj[key] != null
-    },
-    arrayHasItems (array) {
-      return array !== null && array !== undefined && Array.isArray(array) && array.length > 0
-    },
-    isObjectEmpty (obj) {
-      return !(obj !== null && obj !== undefined && Object.keys(obj).length > 0 && obj.constructor === Object)
+      this.conversion = { params: null, mappings: [] }
     },
     handleStoragePoolChange (storagePool) {
       this.selectedPool = storagePool
@@ -127,42 +170,47 @@ export default {
     handleVolumeToPoolChange (volumeToPool) {
       this.volumeToPoolSelection = volumeToPool
     },
+    handleConversionChange (conversion) {
+      this.conversion = conversion
+    },
     handleKeyboardSubmit () {
       if (this.formSubmitAllowed) {
         this.submitForm()
       }
     },
     submitForm () {
-      var isUserVm = true
-      if (this.$route.meta.resourceType !== 'UserVm') {
-        isUserVm = false
-      }
-      var migrateApi = isUserVm ? 'migrateVirtualMachine' : 'migrateSystemVm'
-      if (isUserVm && this.migrateMode === 2) {
-        migrateApi = 'migrateVirtualMachineWithVolume'
-        this.migrateVm(migrateApi, null, this.volumeToPoolSelection)
+      if (!this.formSubmitAllowed) return
+      if (this.isUserVm && this.migrateMode !== 1) {
+        const mappings = this.migrateMode === 3 ? this.conversion.mappings : this.volumeToPoolSelection
+        this.migrateVm('migrateVirtualMachineWithVolume', null, mappings)
         return
       }
-      this.migrateVm(migrateApi, this.selectedPool.id, null)
+      this.migrateVm(this.isUserVm ? 'migrateVirtualMachine' : 'migrateSystemVm', this.selectedPool.id, null)
     },
     migrateVm (migrateApi, storageId, volumeToPool) {
       var params = {
         virtualmachineid: this.resource.id
       }
-      if (this.migrateMode === 2) {
+      if (volumeToPool) {
         for (var i = 0; i < volumeToPool.length; i++) {
           const mapping = volumeToPool[i]
           params['migrateto[' + i + '].volume'] = mapping.volume
           params['migrateto[' + i + '].pool'] = mapping.pool
+          if (mapping.convertsFormat) {
+            params['migrateto[' + i + '].convertformat'] = true
+            params['migrateto[' + i + '].diskofferingid'] = mapping.targetOffering.id
+          }
         }
       } else {
         params.storageid = storageId
       }
-      postAPI(migrateApi, params).then(response => {
+      this.submitting = true
+      const name = this.isUserVm ? vmDisplayName(this.resource) : this.resource.name
+      postAPI(migrateApi, params, { preserveOnFailure: true }).then(response => {
         const jobId = response[migrateApi.toLowerCase() + 'response'].jobid
         this.$pollJob({
-          title: `${this.$t('label.migrating')} ${this.resource.name}`,
-          description: this.resource.name,
+          title: `${this.$t('label.migrating')} ${name}`,
+          description: name,
           jobId: jobId,
           successMessage: `${this.$t('message.success.migrating')} ${this.resource.name}`,
           successMethod: () => {
@@ -180,8 +228,9 @@ export default {
         })
         this.closeModal()
       }).catch(error => {
-        console.error(error)
-        this.$message.error(`${this.$t('message.migrating.vm.to.storage.failed')} ${storageId}`)
+        this.$notifyError(error)
+      }).finally(() => {
+        this.submitting = false
       })
     },
     closeModal () {
@@ -207,19 +256,9 @@ export default {
   .radio-style {
     display: block;
     margin-left: 10px;
-    height: 40px;
-    line-height: 40px;
+    align-items: flex-start;
+    padding-block: 8px;
+    white-space: normal;
   }
 
-  .actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 20px;
-
-    button {
-      &:not(:last-child) {
-        margin-right: 10px;
-      }
-    }
-  }
 </style>

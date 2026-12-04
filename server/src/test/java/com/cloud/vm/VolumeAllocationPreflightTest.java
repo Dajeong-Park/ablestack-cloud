@@ -24,14 +24,24 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.offering.DiskOffering;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.user.Account;
+import com.cloud.user.AccountManager;
+import com.cloud.user.User;
+import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
+import com.cloud.vm.dao.VbmcDao;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -44,6 +54,10 @@ public class VolumeAllocationPreflightTest {
     @Mock private com.cloud.storage.VolumeAllocationService allocationService;
     @Mock private com.cloud.storage.dao.VolumeDao volumeDao;
     @Mock private com.cloud.storage.dao.VolumeDetailsDao volumeDetails;
+    @Mock private AccountManager accountManager;
+    @Mock private VMInstanceDao vmInstanceDao;
+    @Mock private VMInstanceDetailsDao vmInstanceDetailsDao;
+    @Mock private VbmcDao vbmcDao;
     @Before public void setUp() {
         when(offering.getId()).thenReturn(1L);
         when(offering.getDiskSize()).thenReturn(1073741824L);
@@ -53,7 +67,7 @@ public class VolumeAllocationPreflightTest {
         try {
             com.cloud.dc.DataCenter zone = org.mockito.Mockito.mock(com.cloud.dc.DataCenter.class); when(zone.getId()).thenReturn(10L);
             org.mockito.Mockito.doThrow(new InvalidParameterValueException("ALLOCATION_AGENT_UNAVAILABLE: unqualified host"))
-                    .when(allocationService).validateCreate(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any());
+                    .when(allocationService).validateCreateForOffering(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(false), org.mockito.ArgumentMatchers.isNull());
             ReflectionTestUtils.invokeMethod(manager, "validateAllocationOffering", offering, zone);
             fail("VM must be rejected before allocating VM/NIC/volume records");
         } catch (InvalidParameterValueException expected) {
@@ -81,7 +95,7 @@ public class VolumeAllocationPreflightTest {
         when(detailsDao.listDetailsKeyPairs(1L)).thenReturn(VolumeAllocationPolicy.request("full", "raw", null));
         com.cloud.dc.DataCenter zone = org.mockito.Mockito.mock(com.cloud.dc.DataCenter.class); when(zone.getId()).thenReturn(10L);
         ReflectionTestUtils.invokeMethod(manager, "validateAllocationOffering", offering, zone);
-        org.mockito.Mockito.verify(allocationService).validateCreate(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any());
+        org.mockito.Mockito.verify(allocationService).validateCreateForOffering(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(10L), org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(false), org.mockito.ArgumentMatchers.isNull());
         verifyNoInteractions(volumeService);
     }
     @Test(expected = InvalidParameterValueException.class) public void fullVmCloneIsBlockedBeforeMutation() {
@@ -91,11 +105,27 @@ public class VolumeAllocationPreflightTest {
         ReflectionTestUtils.invokeMethod(manager, "requireUnqualifiedVmAllocation", 3L, "VM clone");
     }
 
-    @Test(expected = InvalidParameterValueException.class) public void fullVmStorageMigrationIsBlockedAtEntry() throws Exception {
-        com.cloud.storage.VolumeVO volume = org.mockito.Mockito.mock(com.cloud.storage.VolumeVO.class); when(volume.getId()).thenReturn(2L);
+    @Test
+    public void explicitAllocationIsRejectedAtAnUnqualifiedMigrationEntry() {
+        com.cloud.storage.VolumeVO volume = mock(com.cloud.storage.VolumeVO.class);
+        when(volume.getId()).thenReturn(2L);
         when(volumeDao.findByInstance(3L)).thenReturn(java.util.List.of(volume));
         when(volumeDetails.listDetailsKeyPairs(2L)).thenReturn(VolumeAllocationPolicy.request("full", "raw", null));
-        manager.migrateVirtualMachineWithVolume(3L, null, Map.of());
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getHypervisorType()).thenReturn(HypervisorType.VMware);
+        when(vmInstanceDao.findById(3L)).thenReturn(vm);
+        Account account = mock(Account.class);
+        when(account.getId()).thenReturn(1L);
+        when(accountManager.isRootAdmin(1L)).thenReturn(true);
+
+        CallContext.register(mock(User.class), account);
+        try {
+            InvalidParameterValueException error = assertThrows(InvalidParameterValueException.class,
+                    () -> manager.migrateVirtualMachineWithVolume(3L, null, Map.of()));
+            assertTrue(error.getMessage().startsWith("ALLOCATION_OPERATION_UNSUPPORTED: VM storage migration"));
+        } finally {
+            CallContext.unregister();
+        }
     }
 
 }

@@ -24,6 +24,7 @@ public class VmWorkMigrateWithStorage extends VmWork {
     long srcHostId;
     long destHostId;
     Map<Long, Long> volumeToPool;
+    private Map<Long, Long> conversionOfferings;
 
     public VmWorkMigrateWithStorage(long userId, long accountId, long vmId, String handlerName, long srcHostId,
             long destHostId, Map<Long, Long> volumeToPool) {
@@ -40,6 +41,14 @@ public class VmWorkMigrateWithStorage extends VmWork {
         this.srcHostId = srcHostId;
         this.destHostId = destHostId;
         this.volumeToPool = volumeToPool;
+    }
+
+    public void setConversionOfferings(Map<Long, Long> conversionOfferings) {
+        this.conversionOfferings = conversionOfferings;
+    }
+
+    public Map<Long, Long> getConversionOfferings() {
+        return conversionOfferings == null ? java.util.Collections.emptyMap() : conversionOfferings;
     }
 
     public long getSrcHostId() {

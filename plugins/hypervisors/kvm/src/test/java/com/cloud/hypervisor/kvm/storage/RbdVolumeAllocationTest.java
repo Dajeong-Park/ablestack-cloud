@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.hypervisor.kvm.storage;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +29,7 @@ import org.junit.Before;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.mock;
@@ -127,6 +129,20 @@ public class RbdVolumeAllocationTest {
         assertFalse(command("--thick-provision")); assertFalse(command("rm"));
     }
     @Test public void noSecretAppearsInArguments() { create(source()); assertFalse(runner.commands.toString().contains("AQABCDEF=")); }
+
+    @Test
+    public void stoppedCloneRejectsRbdImageWithAnActiveWatcherBeforeExport() {
+        request.setFormat(Storage.ImageFormat.RAW);
+        request.setPath("data-image");
+        runner.watched = true;
+
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                () -> adapter.exportVolume(request, pool, Path.of("/unused"), 60_000, true));
+
+        assertTrue(error.getMessage().contains("CLONE_RBD_SOURCE_BUSY"));
+        assertTrue(command("status", "rbd/data-image"));
+        assertFalse(command("convert"));
+    }
 
     @Test public void differentVolumeRecordCannotAdoptAnOldReceipt() {
         request.setVolumeId(1426L); create(null); runner.commands.clear(); request.setVolumeId(1427L);

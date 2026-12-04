@@ -108,7 +108,7 @@
       <AllocationSummary v-if="selectedDiskOffering" :resource="selectedDiskOffering" compact />
       <p v-if="explicitAllocation" class="volume-storage-error">{{ $t('message.allocation.cost.' + explicitAllocation.policy) }}</p>
       <p v-if="explicitAllocation && !createOnStorage" class="volume-storage-error">{{ $t('message.allocation.target.pending') }}</p>
-      <a-alert v-if="allocationError" type="error" show-icon :message="$t('message.allocation.capability.failed')" />
+      <a-alert v-if="allocationError || allocationOwnerMismatch || localStorageDisabled" type="error" show-icon :message="$t(allocationMessage)" />
       <a-button v-if="allocationError" size="small" @click="queryAllocation">{{ $t('label.retry') }}</a-button>
       <a-alert v-if="createVolumeFromSnapshot && allocationBlocked" type="error" show-icon :message="$t('message.allocation.snapshot.unsupported')" />
       <span v-if="customDiskOffering">
@@ -210,6 +210,9 @@
             </template>
           </a-select>
           <storage-pool-capacity v-if="selectedStoragePool" :pool="selectedStoragePool" summary />
+          <p v-if="allocationCap?.hostName" class="volume-storage-name">
+            {{ $t('label.offering.storage.local.owner') }} · {{ allocationCap.hostName }}
+          </p>
           <p v-if="hasRuleStoragePools" class="volume-storage-error">{{ $t('message.volume.storage.rule.automatic') }}</p>
           <p v-if="storageFetchError" class="volume-storage-error">{{ $t('message.volume.storage.failed') }}</p>
         </a-form-item>
@@ -324,6 +327,7 @@ export default {
       snapshotZoneIds: [],
       allocationLoading: false,
       allocationError: false,
+      allocationErrorReason: '',
       allocationCap: null,
       allocationRequestId: 0,
       snapshotAllocation: null,
@@ -352,8 +356,22 @@ export default {
     snapshotRestore () { return snapshotRestoreInheritance(this.snapshotSafetyContext) },
     snapshotRestoreBlocked () { return this.createVolumeFromSnapshot && !this.snapshotRestore },
     explicitAllocation () { return allocationIntent(this.selectedDiskOffering) },
+    explicitLocal () { return !!this.explicitAllocation && this.selectedDiskOffering?.storagetype === 'local' },
+    localStorageDisabled () {
+      const zone = this.zones.find(zone => zone.id === this.form.zoneid)
+      return this.explicitLocal && zone?.localstorageenabled === false
+    },
+    allocationOwnerMismatch () {
+      const vm = this.createVolumeFromVM ? this.resource : this.virtualmachines.find(vm => vm.id === this.form.virtualmachineid)
+      return this.explicitLocal && !!this.allocationCap?.hostId && !!vm?.hostid && this.allocationCap.hostId !== vm.hostid
+    },
+    allocationMessage () {
+      if (this.localStorageDisabled) return 'message.volume.storage.local.disabled'
+      if (this.allocationOwnerMismatch) return 'message.volume.storage.local.owner.mismatch'
+      return this.allocationErrorReason || 'message.allocation.capability.failed'
+    },
     allocationBlocked () {
-      return (this.createOnStorage && !!this.explicitAllocation && (this.allocationLoading || this.allocationError || !this.allocationCap?.policies[this.explicitAllocation.policy])) ||
+      return this.localStorageDisabled || this.allocationOwnerMismatch || (this.createOnStorage && !!this.explicitAllocation && (this.allocationLoading || this.allocationError || !this.allocationCap?.policies[this.explicitAllocation.policy])) ||
         (this.createVolumeFromSnapshot && (this.snapshotAllocationLoading || (this.snapshotAllocationError && this.snapshotSafetyContext?.source.sourceavailable !== false) || !!this.explicitAllocation || !!allocationIntent(this.snapshotAllocation)))
     },
     eligibleStoragePools () { return offeringStoragePools(this.storagePools, this.selectedDiskOffering).filter(pool => poolAcceptsIntent(pool, this.selectedDiskOffering)) },
@@ -404,7 +422,7 @@ export default {
   methods: {
     async queryAllocation () {
       const id = ++this.allocationRequestId
-      this.allocationCap = null; this.allocationError = false; this.allocationLoading = false
+      this.allocationCap = null; this.allocationError = false; this.allocationErrorReason = ''; this.allocationLoading = false
       if (!this.createOnStorage || !this.explicitAllocation || !this.selectedStoragePool) return
       this.allocationLoading = true
       const current = () => id === this.allocationRequestId
@@ -413,7 +431,15 @@ export default {
         if (!current()) return
         this.allocationCap = cap
         if (!cap?.policies[this.explicitAllocation.policy]) this.allocationError = true
-      } catch (e) { if (current()) this.allocationError = true } finally { if (current()) this.allocationLoading = false }
+      } catch (error) {
+        if (current()) {
+          this.allocationError = true
+          const reasons = ['message.volume.storage.local.disabled', 'message.volume.storage.local.owner.mismatch']
+          this.allocationErrorReason = reasons.includes(error.message) ? error.message : ''
+        }
+      } finally {
+        if (current()) this.allocationLoading = false
+      }
     },
     validateDeviceId (rule, value) {
       const reason = volumeDeviceIdReason(value)
@@ -646,7 +672,7 @@ export default {
         if (this.createOnStorage && (this.storageFetchError || this.storageLoading || !this.selectedStoragePool)) {
           throw new Error(this.$t(this.storageFetchError ? 'message.volume.storage.failed' : 'message.volume.storage.select.matching'))
         }
-        if (this.allocationBlocked) throw new Error(this.$t('message.allocation.capability.failed'))
+        if (this.allocationBlocked) throw new Error(this.$t(this.allocationMessage))
         const formRaw = toRaw(this.form)
         let values = this.handleRemoveFields(formRaw)
         if (this.createVolumeFromVM) {

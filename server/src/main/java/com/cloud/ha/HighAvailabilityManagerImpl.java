@@ -98,6 +98,7 @@ import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachineProfile;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 
@@ -448,6 +449,9 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
     public boolean scheduleStop(VMInstanceVO vm, long hostId, WorkType type, ReasonType reasonType) {
         assert (type == WorkType.CheckStop || type == WorkType.ForceStop || type == WorkType.Stop);
 
+        if (isLiveStorageMigrationPending(vm)) {
+            return false;
+        }
         if (_haDao.hasBeenScheduled(vm.getId(), type)) {
             logger.info("There's already a job scheduled to stop " + vm);
             return false;
@@ -485,7 +489,7 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
 
     @Override
     public boolean scheduleMigration(final VMInstanceVO vm, ReasonType reasonType) {
-        if (vm.getHostId() == null) {
+        if (vm.getHostId() == null || isLiveStorageMigrationPending(vm)) {
             return false;
         }
         if (!VmHaEnabled.valueIn(vm.getDataCenterId())) {
@@ -512,6 +516,9 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
 
     @Override
     public void scheduleRestart(VMInstanceVO vm, boolean investigate, ReasonType reasonType) {
+        if (isLiveStorageMigrationPending(vm)) {
+            return;
+        }
         if (!VmHaEnabled.valueIn(vm.getDataCenterId())) {
             String message = String.format("Unable to schedule restart for the VM %s (%d), VM high availability manager is disabled.", vm.getName(), vm.getId());
             if (logger.isDebugEnabled()) {
@@ -638,7 +645,6 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         }
         scheduleFencedRestart(vm, sourceHostId);
     }
-
     private void scheduleFencedRestart(final VMInstanceVO vm, final long sourceHostId) {
         final HaWorkVO work = new HaWorkVO(vm.getId(), vm.getType(), WorkType.HA, Step.Stopping,
                 sourceHostId, vm.getState(), 0, vm.getUpdated(), ReasonType.HostFenced);
@@ -648,7 +654,6 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         }
         wakeupWorkers();
     }
-
     protected VirtualMachine prepareFencedVmForRestart(final HaWorkVO work, VirtualMachine vm) {
         final Long currentHostId = vm.getHostId();
         if (currentHostId != null && currentHostId != work.getHostId()
@@ -656,7 +661,6 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
             logger.info("VM {} has moved since host {} was fenced; discarding {}", vm, work.getHostId(), work);
             return null;
         }
-
         final boolean alreadyStopped = vm.getState() == VirtualMachine.State.Stopped && currentHostId == null;
         if (!alreadyStopped) {
             if (vm.getState() != VirtualMachine.State.Stopping
@@ -687,7 +691,6 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         }
         return vm;
     }
-
     protected Map<VirtualMachineProfile.Param, Object> getHaRestartParameters(final HaWorkVO work) {
         final Map<VirtualMachineProfile.Param, Object> params = new HashMap<>();
         if (_haTag != null) {
@@ -700,6 +703,9 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
             }
         }
         return params;
+    }
+    private boolean isLiveStorageMigrationPending(VMInstanceVO vm) {
+        return _instanceDetailsDao.findDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null;
     }
 
     private boolean isFtctlLifecycleGuarded(VMInstanceVO vm) {

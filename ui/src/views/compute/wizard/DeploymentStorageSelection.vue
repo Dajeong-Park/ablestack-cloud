@@ -33,10 +33,19 @@
       :scroll="{ x: 760 }"
       :row-selection="rowSelection">
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'name'">{{ record.name }}<div class="storage-meta">{{ record.type }} · {{ record.scope }}</div></template>
+        <template v-if="column.key === 'name'">
+          {{ record.name }}
+          <div class="storage-meta">{{ record.type }} · {{ record.scope }}</div>
+          <div v-if="record.localhostname" class="storage-meta">{{ $t('label.offering.storage.local.owner') }} · {{ record.localhostname }}</div>
+          <div v-if="record.scope === 'HOST' && record.diskoffering?.allocation?.contractversion === '1'" class="storage-meta">
+            {{ allocationLabel(record.diskoffering, $t) }}
+          </div>
+        </template>
         <template v-else-if="column.key === 'requiredbytes'">
           {{ bytes(record.requiredbytes) }}
-          <div v-if="record.requiredbytes == null" class="storage-meta">{{ $t('message.vm.storage.size.pending') }}</div>
+          <div v-if="record.unsuitablereason === 'allocation'" class="storage-meta storage-warning">{{ $t('message.volume.storage.local.capability') }}</div>
+          <div v-else-if="record.unsuitablereason === 'physical'" class="storage-meta storage-warning">{{ $t('message.vm.storage.local.root.physical') }}</div>
+          <div v-else-if="record.requiredbytes == null" class="storage-meta">{{ $t('message.vm.storage.size.pending') }}</div>
           <div v-else-if="!record.suitable" class="storage-meta storage-warning">{{ $t(record.unsuitablereason === 'iops' ? 'message.vm.storage.iops.insufficient' : 'message.vm.storage.insufficient') }}</div>
         </template>
         <template v-else>{{ bytes(record[column.key]) }}</template>
@@ -52,6 +61,7 @@
 
 <script>
 import { getAPI } from '@/api'
+import { allocationLabel } from '@/utils/volumeAllocation'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 
 export default {
@@ -92,7 +102,7 @@ export default {
         type: 'radio',
         selectedRowKeys: this.value.id ? [this.value.id] : [],
         onChange: (keys, rows) => this.select(rows[0]),
-        getCheckboxProps: record => ({ disabled: record.requiredbytes != null && !record.suitable })
+        getCheckboxProps: record => ({ disabled: record.unsuitablereason === 'allocation' || (record.requiredbytes != null && !record.suitable) })
       }
     }
   },
@@ -112,6 +122,7 @@ export default {
   },
   beforeUnmount () { clearTimeout(this.refreshTimer); this.requestSequence++ },
   methods: {
+    allocationLabel,
     bytes (value) {
       if (value == null || !Number.isFinite(Number(value))) return '—'
       const number = Number(value)

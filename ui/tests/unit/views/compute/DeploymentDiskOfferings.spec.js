@@ -18,6 +18,7 @@
 import { getAPI } from '@/api'
 import { fetchDeploymentDiskOfferings, deploymentDiskOfferingScope } from '@/utils/deploymentDiskOfferings'
 import DeployVM from '@/views/compute/DeployVM.vue'
+import { NO_USER_DATA } from '@/utils/userDataSelection'
 jest.mock('@/api', () => ({ getAPI: jest.fn(), postAPI: jest.fn() }))
 jest.mock('@/store', () => ({ getters: {} }))
 const context = () => ({
@@ -97,4 +98,18 @@ test('an unmounted wizard ignores a completed response', async () => {
 test('deployment stays blocked during lookup or after a lookup failure', () => {
   expect(DeployVM.computed.diskPlanIncomplete.call({ loading: { diskOfferings: true } })).toBe(true)
   expect(DeployVM.computed.diskPlanIncomplete.call({ diskOfferingsError: 'Failed' })).toBe(true)
+})
+
+test.each([
+  [undefined, undefined, true, false],
+  [NO_USER_DATA, undefined, true, false],
+  [undefined, 'prefilled-user-data', true, true],
+  ['selected-user-data', undefined, true, true],
+  ['selected-user-data', undefined, false, false]
+])('validates only requested saved user data (selected=%s, prefilled=%s, pending=%s)', (selected, prefilled, pending, blocked) => {
+  expect(DeployVM.computed.registeredUserDataBlocksDeployment.call({
+    form: { userdataid: selected },
+    dataPreFill: { userdataid: prefilled },
+    userDataSelectionBlocked: pending
+  })).toBe(blocked)
 })

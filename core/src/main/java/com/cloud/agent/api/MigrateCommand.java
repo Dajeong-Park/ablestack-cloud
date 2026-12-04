@@ -44,6 +44,9 @@ public class MigrateCommand extends Command {
 
     private int newVmCpuShares;
     private boolean clvmCrossPoolMigration;
+    private boolean deferSourceStorageCleanup;
+    private String storageTransferId;
+    private String operationId;
     private Map<String, String> gpuAddressMapping;
 
     Map<String, Boolean> vlanToPersistenceMap = new HashMap<>();
@@ -85,6 +88,14 @@ public class MigrateCommand extends Command {
 
     public void setMigrateStorage(Map<String, MigrateDiskInfo> migrateStorage) {
         this.migrateStorage = migrateStorage;
+    }
+
+    public String getOperationId() {
+        return operationId;
+    }
+
+    public void setOperationId(String operationId) {
+        this.operationId = operationId;
     }
 
     public Map<String, MigrateDiskInfo> getMigrateStorage() {
@@ -168,6 +179,19 @@ public class MigrateCommand extends Command {
         this.clvmCrossPoolMigration = clvmCrossPoolMigration;
     }
 
+    public boolean isSourceStorageCleanupDeferred() {
+        return deferSourceStorageCleanup;
+    }
+
+    public void deferSourceStorageCleanup(String storageTransferId) {
+        this.deferSourceStorageCleanup = true;
+        this.storageTransferId = storageTransferId;
+    }
+
+    public String getStorageTransferId() {
+        return storageTransferId;
+    }
+
     public static class MigrateDiskInfo {
         public enum DiskType {
             FILE, BLOCK;
@@ -202,6 +226,7 @@ public class MigrateCommand extends Command {
         private final Source source;
         private final String sourceText;
         private final String backingStoreText;
+        private boolean convertFormat;
         private boolean isSourceDiskOnStorageFileSystem;
         private Storage.StoragePoolType sourcePoolType;
         private Storage.StoragePoolType destPoolType;
@@ -222,6 +247,14 @@ public class MigrateCommand extends Command {
             this.source = source;
             this.sourceText = sourceText;
             this.backingStoreText = backingStoreText;
+        }
+
+        public boolean isConvertFormat() {
+            return convertFormat;
+        }
+
+        public void setConvertFormat(boolean convertFormat) {
+            this.convertFormat = convertFormat;
         }
 
         public String getSerialNumber() {

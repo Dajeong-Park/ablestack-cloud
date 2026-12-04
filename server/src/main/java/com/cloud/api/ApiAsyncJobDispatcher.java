@@ -31,6 +31,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.jobs.AsyncJob;
 import org.apache.cloudstack.framework.jobs.AsyncJobDispatcher;
 import org.apache.cloudstack.framework.jobs.AsyncJobManager;
+import org.apache.cloudstack.framework.jobs.VmStorageOperations;
 import org.apache.cloudstack.jobs.JobInfo;
 
 import com.cloud.exception.InvalidParameterValueException;
@@ -39,6 +40,7 @@ import com.cloud.user.User;
 import com.cloud.utils.component.AdapterBase;
 import com.cloud.utils.component.ComponentContext;
 import com.cloud.utils.db.EntityManager;
+import com.cloud.vm.VmStorageOperationVO.Phase;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 
@@ -51,6 +53,8 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
     private AsyncJobManager _asyncJobMgr;
     @Inject
     private EntityManager _entityMgr;
+    @Inject
+    private VmStorageOperations vmStorageOperations;
 
     public ApiAsyncJobDispatcher() {
     }
@@ -58,7 +62,11 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
     @Override
     public void runJob(final AsyncJob job) {
         BaseAsyncCmd cmdObj = null;
+        boolean trackStorageOperation = VmStorageOperations.tracks(job);
         try {
+            if (trackStorageOperation && !vmStorageOperations.begin(job.getUuid())) {
+                throw new ServerApiException(ApiErrorCode.RESOURCE_IN_USE_ERROR, "VM_STORAGE_OPERATION_CANCELLED");
+            }
             Class<?> cmdClass = Class.forName(job.getCmd());
             cmdObj = (BaseAsyncCmd)cmdClass.newInstance();
             cmdObj = ComponentContext.inject(cmdObj);
@@ -112,6 +120,9 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
 
                 // serialize this to the async job table
                 _asyncJobMgr.completeAsyncJob(job.getId(), JobInfo.Status.SUCCEEDED, 0, ApiSerializerHelper.toSerializedString(cmdObj.getResponseObject()));
+                if (trackStorageOperation) {
+                    vmStorageOperations.complete(job.getUuid(), Phase.SUCCEEDED, null);
+                }
             } catch (InvalidParameterValueException ipve) {
                 throw new ServerApiException(ApiErrorCode.PARAM_ERROR, ipve.getMessage());
             } finally {
@@ -135,6 +146,9 @@ public class ApiAsyncJobDispatcher extends AdapterBase implements AsyncJobDispat
             response.setResponseName((cmdObj == null) ? "unknowncommandresponse" : cmdObj.getCommandName());
 
             _asyncJobMgr.completeAsyncJob(job.getId(), JobInfo.Status.FAILED, errorCode, ApiSerializerHelper.toSerializedString(response));
+            if (trackStorageOperation) {
+                vmStorageOperations.complete(job.getUuid(), Phase.FAILED, "JOB_FAILED");
+            }
         }
     }
 }

@@ -1,0 +1,1049 @@
+<!doctype html>
+<html lang="ko">
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Epic #2080 현행·개선 UI 비교</title>
+  <style>
+    html { color-scheme: light dark; }
+    body { margin: 0; background: var(--ui-bg-page); }
+    main { max-width: 1360px; margin: 0 auto; padding: clamp(8px, 2vw, 24px); }
+  </style>
+</head>
+<body>
+<main>
+<div id="epic2080-review">
+  <div class="review-controls">
+    <label for="epic2080-workstream">작업 선택</label>
+    <select id="epic2080-workstream" data-review="workstream">
+      <option value="offering">1. 디스크 오퍼링 추가·복제</option>
+      <option value="placement">2. 로컬 볼륨 배치</option>
+      <option value="legacy-ops">3. 기존 복제·마이그레이션</option>
+      <option value="clone">4. 정지 VM Full 복제</option>
+      <option value="preflight">5. 라이브 이동 사전 검사</option>
+      <option value="live">6. 라이브 전송·복구</option>
+      <option value="operation-events">7. 이벤트 진행·작업 중단</option>
+      <option value="running-clone">8. 실행 중 VM Full 복제</option>
+      <option value="rbd">9. RBD 지원 조합</option>
+      <option value="qcow2-rbd">10. QCOW2·RBD 양방향 변환</option>
+      <option value="same-host">11. 동일 호스트 스토리지 이동</option>
+    </select>
+    <label for="epic2080-scenario">예시 상태</label>
+    <select id="epic2080-scenario" data-review="scenario"></select>
+  </div>
+  <div class="viz-dotted-background review-preview">
+    <div class="review-pair"></div>
+  </div>
+</div>
+
+<style>
+#epic2080-review {
+  container: epic2080 / inline-size;
+  color-scheme: light dark;
+  --mold-bg: var(--ui-bg-navigation);
+  --mold-panel: var(--ui-bg-surface);
+  --mold-soft: var(--ui-bg-hover);
+  --mold-text: var(--ui-text-primary);
+  --mold-muted: var(--ui-text-secondary);
+  --mold-border: var(--ui-border);
+  --mold-primary: var(--ui-link);
+  color: var(--mold-text);
+  font: 14px/1.55 "Malgun Gothic", "Noto Sans KR", system-ui, sans-serif;
+}
+#epic2080-review *, #epic2080-review *::before, #epic2080-review *::after { box-sizing: border-box; }
+#epic2080-review h2, #epic2080-review h3, #epic2080-review h4, #epic2080-review p { margin: 0; }
+#epic2080-review h2, #epic2080-review h3, #epic2080-review h4 { color: var(--ui-text-primary); }
+#epic2080-review h2 { font-size: 15px; font-weight: 700; }
+#epic2080-review h3 { font-size: 19px; font-weight: 700; line-height: 1.35; }
+#epic2080-review h4 { font-size: 14px; font-weight: 700; }
+#epic2080-review .review-controls select { font: inherit; color: inherit; }
+#epic2080-review button:focus-visible, #epic2080-review input:focus-visible, #epic2080-review select:focus-visible {
+  outline: 2px solid var(--mold-primary); outline-offset: 2px;
+}
+#epic2080-review .review-controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+  max-width: 840px;
+  margin: 0 0 14px;
+}
+#epic2080-review .review-controls label { color: var(--mold-muted); font-weight: 700; }
+#epic2080-review .review-controls select {
+  width: 100%; min-width: 0; min-height: 36px; padding: 6px 10px; background: var(--mold-panel);
+  border: 1px solid var(--mold-border); border-radius: 4px;
+}
+#epic2080-review .review-preview { padding: 10px; }
+#epic2080-review .review-pair { display: grid; gap: 16px; align-items: start; }
+#epic2080-review .mold-side { min-width: 0; }
+#epic2080-review .mold-side > h2 { margin: 0 0 8px 1px; }
+#epic2080-review .mold-window {
+  background: var(--mold-panel); border: 1px solid var(--mold-border); border-radius: 4px;
+}
+#epic2080-review .mold-chrome {
+  display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: baseline;
+  padding: 10px 14px; background: var(--mold-bg); border-bottom: 1px solid var(--mold-border); color: var(--mold-muted);
+}
+#epic2080-review .mold-brand { font-weight: 800; color: var(--mold-primary); }
+#epic2080-review .mold-dialog-embed .ant-modal-wrap { position: static; overflow: visible; }
+#epic2080-review .mold-dialog-embed .ant-modal-centered::before { display: none; }
+#epic2080-review .mold-dialog-embed .ant-modal { margin: 0; top: 0; max-width: 100%; padding: 0; }
+#epic2080-review .mold-dialog-embed .ant-modal-content { max-height: none; overflow: visible; box-shadow: none; }
+#epic2080-review .mold-dialog-embed .ant-modal-header { padding: 14px 16px; }
+#epic2080-review .mold-dialog-embed .ant-modal-body { padding: 0; overflow: visible; }
+#epic2080-review .mold-dialog-embed .ant-modal-footer { padding: 10px 16px; }
+#epic2080-review .mold-dialog-embed .ant-modal-title > div > p { padding-top: 4px; color: var(--mold-muted); font-size: 13px; font-weight: 400; }
+#epic2080-review .mold-content { display: grid; gap: 14px; padding: 16px; min-width: 0; }
+#epic2080-review .mold-section { display: grid; gap: 8px; min-width: 0; }
+#epic2080-review .mold-columns { display: grid; gap: 10px; }
+#epic2080-review .mold-field { display: grid; gap: 5px; min-width: 0; align-content: start; }
+#epic2080-review .mold-field > label, #epic2080-review .mold-field > legend { font-weight: 600; }
+#epic2080-review fieldset.mold-field { border: 0; margin: 0; padding: 0; }
+#epic2080-review .mold-field > legend { padding: 0; margin-bottom: 5px; font-size: 14px; line-height: 22px; }
+#epic2080-review .mold-hint { color: var(--mold-muted); font-size: 13px; }
+#epic2080-review .mold-options .ant-radio-group { display: flex; flex-wrap: wrap; row-gap: 6px; }
+#epic2080-review .mold-options .ant-radio-button-wrapper { height: auto; min-height: 32px; white-space: normal; }
+#epic2080-review .mold-options .ant-radio-button-wrapper-disabled {
+  background: var(--ui-bg-disabled); color: var(--ui-text-disabled); border-color: var(--ui-border);
+}
+#epic2080-review .mold-check { display: flex; align-items: center; gap: 8px; }
+#epic2080-review .mold-control .ant-select, #epic2080-review .mold-control .ant-input-number { width: 100%; }
+#epic2080-review .mold-state .ant-badge-status-text { margin-inline-start: 6px; color: var(--mold-text); }
+#epic2080-review .mold-table { width: 100%; border-collapse: collapse; text-align: left; table-layout: fixed; }
+#epic2080-review .mold-table th, #epic2080-review .mold-table td {
+  padding: 7px 7px; vertical-align: middle; border-bottom: 1px solid var(--mold-border); overflow-wrap: anywhere;
+}
+#epic2080-review .mold-table th { background: var(--mold-soft); color: var(--mold-muted); font-weight: 600; text-align: left; }
+#epic2080-review .mold-table small { display: block; margin-top: 2px; }
+#epic2080-review .mold-table td .ant-select-selection-item { padding-right: 10px; }
+#epic2080-review .mold-facts { margin: 0; display: grid; grid-template-columns: minmax(90px, auto) minmax(0, 1fr); gap: 6px 10px; }
+#epic2080-review .mold-facts dt { color: var(--mold-muted); }
+#epic2080-review .mold-facts dd { margin: 0; overflow-wrap: anywhere; }
+#epic2080-review .mold-footer {
+  display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap;
+  padding: 0;
+}
+#epic2080-review .mold-footer .ant-btn + .ant-btn { margin: 0; }
+#epic2080-review .mold-step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+#epic2080-review .mold-step-list li { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+#epic2080-review .mold-operation-footer { justify-content: flex-start; }
+#epic2080-review .mold-operation-progress { display: grid; gap: 2px; }
+#epic2080-review .mold-operation-confirm { display: grid; gap: 8px; }
+#epic2080-review .review-pair.is-event-review { grid-template-columns: minmax(0, 1fr); }
+#epic2080-review .mold-event-window { display: grid; grid-template-columns: 96px minmax(0, 1fr); min-height: 330px; }
+#epic2080-review .mold-event-right { display: flex; flex-direction: column; min-width: 0; }
+#epic2080-review .mold-event-nav {
+  display: grid; gap: 8px; align-content: start; padding: 10px 8px; background: var(--mold-bg); border-inline-end: 1px solid var(--mold-border);
+}
+#epic2080-review .mold-event-nav > .mold-brand { padding-inline: 6px; }
+#epic2080-review .mold-event-nav .ant-btn { color: var(--ui-focus); background: var(--ui-bg-hover); }
+#epic2080-review .mold-event-window .mold-chrome { align-items: center; }
+#epic2080-review .mold-event-notices { margin-left: auto; position: relative; }
+#epic2080-review .mold-event-notice-menu {
+  position: absolute; z-index: 2; right: 0; top: 100%; min-width: max-content; padding: 6px 10px;
+  background: var(--ui-bg-elevated); border: 1px solid var(--ui-border); border-radius: 4px;
+}
+@container epic2080 (max-width: 625px) {
+  #epic2080-review .mold-event-window { grid-template-columns: minmax(0, 1fr); }
+  #epic2080-review .mold-event-nav { grid-auto-flow: column; justify-content: start; align-items: center; padding-block: 4px; border-inline-end: 0; }
+}
+#epic2080-review .mold-event-link .ant-btn { padding-inline: 0; height: auto; white-space: normal; text-align: start; }
+#epic2080-review .mold-event-page { flex: 1; display: grid; align-content: start; gap: 10px; padding: 12px; min-width: 0; }
+#epic2080-review .mold-event-toolbar { max-width: 280px; }
+#epic2080-review .mold-event-tabs { display: flex; align-items: flex-end; gap: 4px; border-bottom: 1px solid var(--ui-border); }
+#epic2080-review .mold-event-tabs > button, #epic2080-review .mold-bottom-actions button {
+  appearance: none; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--ui-text-secondary);
+  font: inherit; font-weight: 600; min-height: 32px; padding-inline: 10px;
+}
+#epic2080-review .mold-event-tabs > button.is-active { color: var(--ui-focus); border-bottom-color: var(--ui-focus); }
+#epic2080-review .mold-event-details { padding: 8px 4px; }
+#epic2080-review .mold-event-status small { display: block; color: var(--ui-text-secondary); }
+#epic2080-review .mold-event-job { display: grid; gap: 10px; max-width: 780px; padding: 10px; border-inline-start: 2px solid var(--ui-focus); }
+#epic2080-review .mold-event-job-status { display: grid; gap: 7px; }
+#epic2080-review .mold-bottom-activity { position: relative; border-top: 1px solid var(--ui-border); min-width: 0; background: var(--ui-bg-surface); }
+#epic2080-review .mold-bottom-grip { position: absolute; top: 2px; left: calc(50% - 21px); width: 42px; height: 2px; background: var(--ui-border); }
+#epic2080-review .mold-bottom-activity > .mold-event-tabs { padding: 4px 8px 0; background: var(--ui-bg-elevated); }
+#epic2080-review .mold-bottom-activity > .mold-event-job { margin: 6px 10px; }
+#epic2080-review .mold-bottom-actions { display: flex; margin-left: auto; }
+#epic2080-review .mold-bottom-count { padding: 3px 12px; border-top: 1px solid var(--ui-border); color: var(--ui-text-secondary); font-size: 12px; }
+@container epic2080 (max-width: 625px) {
+  #epic2080-review .mold-bottom-activity .mold-table th:first-child,
+  #epic2080-review .mold-bottom-activity .mold-table td:first-child { width: 17%; }
+  #epic2080-review .mold-event-page .mold-table th, #epic2080-review .mold-event-page .mold-table td,
+  #epic2080-review .mold-bottom-activity .mold-table th, #epic2080-review .mold-bottom-activity .mold-table td {
+    padding-inline: 4px; font-size: 12px;
+  }
+}
+
+@container epic2080 (min-width: 390px) {
+  #epic2080-review .mold-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container epic2080 (min-width: 800px) {
+  #epic2080-review .review-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #epic2080-review .review-controls { grid-template-columns: auto minmax(0, 1.3fr) auto minmax(0, 1fr); }
+}
+@container epic2080 (max-width: 389px) {
+  #epic2080-review .review-preview { padding-inline: 0; }
+  #epic2080-review .mold-content, #epic2080-review .mold-dialog-embed .ant-modal-header { padding-inline: 11px; }
+  #epic2080-review .mold-table th, #epic2080-review .mold-table td { padding-inline: 4px; }
+}
+@media (pointer: coarse) {
+  #epic2080-review .ant-radio-button-wrapper, #epic2080-review .ant-btn,
+  #epic2080-review .review-controls select { min-height: 44px; }
+}
+</style>
+
+<!-- MOLD_RUNTIME -->
+<script>
+(() => {
+  'use strict';
+  const { Alert, Badge, BellOutlined, Button, ScheduleOutlined, Input, InputNumber, MoldDialog, Progress, Radio, Select, Switch, Table, h, mount } =
+    window.epic2080Mold;
+  const root = document.getElementById('epic2080-review');
+  const workstream = root.querySelector('#epic2080-workstream');
+  const scenarioSelect = root.querySelector('#epic2080-scenario');
+  const pairs = root.querySelector('.review-pair');
+  const state = { key: 'offering', scenario: 'create', fields: {}, feedback: '', closed: '' };
+  const widgets = [];
+  let mounts = [];
+  let renderVersion = 0;
+
+  function widget(component, props, children, className = '', tag = 'div') {
+    const index = widgets.push(h(component, props, children)) - 1;
+    return '<' + tag + ' class="' + className + '" data-mold-widget="' + index + '"></' + tag + '>';
+  }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, character => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
+  }
+
+  function optionsHtml(options, selected) {
+    return options.map(entry => {
+      const [value, label, disabled] = Array.isArray(entry) ? entry : [entry, entry, false];
+      return '<option value="' + escapeHtml(value) + '"' + (selected === value ? ' selected' : '') +
+        (disabled ? ' disabled' : '') + '>' + escapeHtml(label) + '</option>';
+    }).join('');
+  }
+
+  function selectControl(key, label, options, selected) {
+    return widget(Select, {
+      id: 'epic2080-' + key,
+      'aria-label': label,
+      value: state.fields[key] ?? selected,
+      virtual: false,
+      options: options.map(entry => {
+        const [value, label, disabled] = Array.isArray(entry) ? entry : [entry, entry, false];
+        return { value, label, disabled };
+      }),
+      'onUpdate:value': value => updateField(key, value, 'epic2080-' + key)
+    }, undefined, 'mold-control');
+  }
+
+  function selectField(key, label, options, selected) {
+    return '<div class="mold-field"><label for="epic2080-' + key + '">' + label + '</label>' +
+      selectControl(key, label, options, selected) + '</div>';
+  }
+
+  function inputField(key, label, value, type = 'text') {
+    return '<div class="mold-field"><label for="epic2080-' + key + '">' + label +
+      '</label>' + widget(type === 'number' ? InputNumber : Input, {
+        id: 'epic2080-' + key,
+        defaultValue: state.fields[key] ?? value,
+        ...(type === 'number' ? { min: 1, max: 50 } : {}),
+        'onUpdate:value': next => { state.fields[key] = next; }
+      }, undefined, 'mold-control') + '</div>';
+  }
+
+  function radioRow(key, label, options, selected) {
+    const radios = () => options.map(([value, description, disabled]) =>
+      h(Radio.Button, { value, disabled }, { default: () => description }));
+    return '<fieldset class="mold-field"><legend>' + label + '</legend>' +
+      widget(Radio.Group, { name: key, value: selected, 'onUpdate:value': value => updateField(key, value) },
+        { default: radios }, 'mold-options') + '</fieldset>';
+  }
+
+  function checkbox(key, label, checked) {
+    return '<div class="mold-check">' + widget(Switch, {
+      id: 'epic2080-' + key,
+      'aria-label': label,
+      checked: state.fields[key] ?? checked,
+      'onUpdate:checked': value => updateField(key, value, 'epic2080-' + key)
+    }, undefined, '', 'span') + '<span>' + label + '</span></div>';
+  }
+
+  function alert(tone, label, text) {
+    return widget(Alert, {
+      type: { ok: 'success', warn: 'warning' }[tone] || tone,
+      showIcon: true,
+      message: label,
+      description: text
+    });
+  }
+
+  function badge(tone, label) {
+    return widget(Badge, {
+      status: { ok: 'success', warn: 'warning', error: 'error', info: 'processing' }[tone] || 'default',
+      text: label
+    }, undefined, 'mold-state', 'span');
+  }
+
+  function table(headers, rows) {
+    return widget(Table, {
+      size: 'small',
+      pagination: false,
+      tableLayout: 'fixed',
+      rowKey: 'key',
+      dataSource: rows.map((cells, key) => ({ cells, key })),
+      columns: headers.map((title, index) => ({
+        title,
+        key: index,
+        customRender: ({ record }) => h('div', { innerHTML: record.cells[index] })
+      }))
+    }, undefined, 'mold-table');
+  }
+
+  function facts(rows) {
+    return '<dl class="mold-facts">' + rows.map(([label, value]) => '<dt>' + label + '</dt><dd>' + value + '</dd>').join('') + '</dl>';
+  }
+
+  function columns(...children) {
+    return '<div class="mold-columns">' + children.join('') + '</div>';
+  }
+
+  function section(heading, body) {
+    return '<div class="mold-section"><h4>' + heading + '</h4>' + body + '</div>';
+  }
+
+  function footer(action, label, disabled = false, secondary = '취소') {
+    return '<div class="mold-footer">' +
+      (secondary ? actionButton('cancel', secondary) : '') +
+      (label ? actionButton(action, label, disabled, 'primary') : '') + '</div>';
+  }
+
+  function actionButton(action, label, disabled = false, type = 'default', danger = false) {
+    return widget(Button, {
+      type,
+      disabled,
+      danger,
+      onClick: event => performAction(action, event.currentTarget.closest('[data-side]').dataset.side)
+    }, { default: () => label }, '', 'span');
+  }
+
+  function dialog(side, breadcrumb, title, summary, content, actions) {
+    const label = side === 'current' ? '현행 UI' : '개선 UI';
+    const feedback = state.feedback?.side === side
+      ? '<div role="status">' + alert('ok', '목업 결과', state.feedback.text) + '</div>' : '';
+    const panel = state.closed === side
+      ? '<div class="mold-content">' + actionButton('reopen', '다시 열기') + '</div>'
+      : widget(MoldDialog, {
+        visible: true,
+        width: '100%',
+        getContainer: () => pairs.querySelector('[data-side="' + side + '"] .mold-dialog-embed'),
+        mask: false,
+        closable: false,
+        keyboard: false,
+        transitionName: '',
+        maskTransitionName: ''
+      }, {
+        title: () => h('div', [h('h3', title), summary && h('p', summary)]),
+        default: () => h('div', { class: 'mold-content ant-form ant-form-vertical', innerHTML: content + feedback }),
+        footer: () => h('div', { innerHTML: actions })
+      }, 'mold-dialog-embed');
+    return '<section class="mold-side" data-side="' + side + '"><h2>' + label +
+      '</h2><article class="mold-window" aria-label="' + label + ' ' + title +
+      '"><div class="mold-chrome"><span class="mold-brand">Mold</span><span>' + breadcrumb +
+      '</span></div>' + panel + '</article></section>';
+  }
+
+  const offeringPath = '서비스 오퍼링 / 디스크 오퍼링';
+  const vmPath = '가상머신 / rocky-app-01 / 작업';
+  const validPolicy = format => format === 'QCOW2' ? 'metadata' : 'off';
+  const hostPoolOptions = [
+    ['local-kvm02', 'local-kvm02'],
+    ['gfs2-prod-b', 'gfs2-prod-b'],
+    ['local-kvm03', 'local-kvm03 · kvm-03 전용', true]
+  ];
+  const stateLabel = { done: '완료', active: '진행 중', checking: '확인 중', wait: '대기', fail: '실패' };
+  const stateTone = { done: 'ok', active: 'info', checking: 'warn', wait: '', fail: 'error' };
+
+  function stepList(items) {
+    return '<ol class="mold-step-list">' + items.map(([label, status]) => '<li><span>' + label + '</span>' +
+      badge(stateTone[status], stateLabel[status]) + '</li>').join('') + '</ol>';
+  }
+
+  function offering() {
+    const duplicate = state.scenario === 'duplicate';
+    const invalidSample = state.scenario === 'invalid';
+    const title = duplicate ? '디스크 오퍼링 복제' : '디스크 오퍼링 추가';
+    const name = duplicate ? 'local-europa-copy' : 'local-europa-100';
+    const legacy = state.fields['new-mode'] === 'legacy';
+    const type = state.fields['new-storage'] || 'local';
+    const format = state.fields['new-format'] || (duplicate ? 'QCOW2' : 'RAW');
+    const policy = state.fields['new-policy'] || (invalidSample ? 'metadata' : validPolicy(format));
+    const invalid = !legacy && format === 'RAW' && policy === 'metadata';
+    const modeItems = [['europa', 'Europa 방식 (기본)'], ['legacy', '기존 방식']];
+    const oldLegacy = state.fields['old-mode'] === 'legacy';
+    const oldFormat = state.fields['old-format'] || (duplicate ? 'QCOW2' : 'RAW');
+    const existing = inputField('old-offering-name', '이름', name) +
+      radioRow('old-mode', '볼륨 설정 방식', modeItems, state.fields['old-mode'] || 'europa') +
+      (oldLegacy ? selectField('old-provisioning', '프로비저닝 유형', ['thin', 'sparse', 'fat'], 'thin') :
+        columns(selectField('old-format', '이미지 형식', ['RAW', 'QCOW2'], oldFormat),
+          selectField('old-policy', '할당 정책', [validPolicy(oldFormat), 'falloc', 'full'], validPolicy(oldFormat)))) +
+      radioRow('old-storage', '스토리지 유형', [['shared', '공유 스토리지'], ['local', '로컬', !oldLegacy]],
+        oldLegacy ? state.fields['old-storage'] || 'shared' : 'shared') +
+      (oldLegacy ? '' : '<p class="mold-hint">Europa 방식의 지원 대상은 GFS2 및 RBD 공유 스토리지입니다.</p>');
+    const next = inputField('new-offering-name', '이름', name) +
+      radioRow('new-mode', '볼륨 설정 방식', modeItems, legacy ? 'legacy' : 'europa') +
+      radioRow('new-storage', '스토리지 유형', [['shared', '공유 스토리지'], ['local', '호스트 로컬']], type) +
+      (legacy ? radioRow('new-provisioning', '프로비저닝 유형', [['thin', 'thin'], ['sparse', 'sparse'], ['fat', 'fat']],
+        state.fields['new-provisioning'] || 'thin') :
+        columns(selectField('new-format', '이미지 형식', ['RAW', 'QCOW2'], format),
+          selectField('new-policy', '할당 정책', [['off', 'off', format === 'QCOW2'], ['metadata', 'metadata', format === 'RAW' && !invalid],
+            ['falloc', 'falloc · 풀 지원 확인'], ['full', 'full · 풀 지원 확인']], policy))) +
+      (invalid ? alert('error', 'RAW에서 metadata를 사용할 수 없습니다.', 'RAW에서는 off를 선택하거나 이미지 형식을 QCOW2로 변경하세요.') :
+        alert('info', type === 'local' ? '호스트 로컬 Primary Storage' : '공유 Primary Storage',
+          '오퍼링은 요청 정책을 저장합니다. 대상 풀에서의 실제 배포 가능 여부는 볼륨 생성 시 확인합니다.')) +
+      section('저장 후 목록 표시', table(['이름', '유형', '요청 정책'], [[escapeHtml(state.fields['new-offering-name'] || name),
+        type === 'local' ? '호스트 로컬' : '공유', legacy ? escapeHtml(state.fields['new-provisioning'] || 'thin') : format + ' · ' + policy]]));
+    return dialog('current', offeringPath, title, '', existing, footer('existing', duplicate ? '복제' : '추가')) +
+      dialog('future', offeringPath, title, '', next, footer('offering-submit', duplicate ? '복제' : '추가', invalid));
+  }
+
+  function placement() {
+    const rootDisk = state.scenario === 'root';
+    const completed = state.scenario === 'ready';
+    const issue = {
+      host: ['호스트 불일치', 'local-kvm02은 kvm-02 전용입니다. 이 VM은 kvm-01에서 실행 중입니다.'],
+      capacity: ['가용 용량 부족', '요청 100 GiB, 배치 가능 64 GiB입니다.'],
+      unknown: ['지원 확인 실패', 'kvm-01 Agent 응답을 확인할 수 없습니다.']
+    }[state.scenario];
+    const title = rootDisk ? '가상머신 생성 · 루트 디스크' : completed ? '볼륨 상세' : '생성 및 연결';
+    const crumb = rootDisk ? '가상머신 / 가상머신 생성' : '가상머신 / rocky-app-01 / 볼륨';
+    const existing = completed ? facts([['볼륨', 'data-01'], ['상태', badge('ok', 'Ready')], ['스토리지', 'gfs2-prod-a'], ['형식', 'QCOW2']]) :
+      inputField('old-volume-name', rootDisk ? '인스턴스 이름' : '이름', rootDisk ? 'rocky-root-02' : 'data-01') +
+      selectField('old-volume-offering', rootDisk ? '연결 디스크 오퍼링' : '디스크 오퍼링', ['gfs2-europa-100'], 'gfs2-europa-100') +
+      selectField('old-volume-pool', '스토리지', ['gfs2-prod-a · 공유', 'gfs2-prod-b · 공유'], 'gfs2-prod-a · 공유') +
+      '<p class="mold-hint">Europa 명시적 정책의 지원 풀만 표시됩니다.</p>';
+    const next = completed ? facts([['볼륨', 'data-01'], ['상태', badge('ok', 'Ready')], ['대상 풀', 'local-kvm01'],
+      ['소유 호스트', 'kvm-01'], ['요청 형식·정책', 'QCOW2 · metadata'], ['적용 증거', badge('ok', '검증 완료')], ['확인 형식', 'QCOW2']]) :
+      inputField('new-volume-name', rootDisk ? '인스턴스 이름' : '이름', rootDisk ? 'rocky-root-02' : 'data-01') +
+      selectField('new-volume-offering', rootDisk ? '연결 디스크 오퍼링' : '디스크 오퍼링', ['local-europa-100'], 'local-europa-100') +
+      facts([[rootDisk ? '배치 호스트 후보' : '실행 중인 VM 호스트', 'kvm-01'], ['형식·요청 정책', 'QCOW2 · metadata']]) +
+      section('호스트 로컬 풀', table(['스토리지 풀', '소유 호스트', '배치 확인'], [
+        ['local-kvm01', 'kvm-01', issue ? badge('warn', '확인 필요') : badge('ok', '가능 · 420 GiB')],
+        ['local-kvm02', 'kvm-02', rootDisk ? badge('info', '호스트 선택 필요') : badge('error', '현재 VM 접근 불가')]
+      ])) +
+      (issue ? alert('error', issue[0], issue[1]) :
+        alert('ok', 'local-kvm01에서 배치 가능', rootDisk ? '템플릿 복사와 ROOT 정책 지원을 확인했습니다.' : 'kvm-01의 로컬 풀에서 볼륨을 생성하고 연결합니다.'));
+    return dialog('current', crumb, title, completed ? '공유 풀 볼륨 예시' : '디스크 오퍼링과 스토리지 선택', existing,
+      footer('existing', completed ? '닫기' : '확인', false, completed ? '' : '취소')) +
+      dialog('future', crumb, title, completed ? '호스트 로컬 볼륨 예시' : '디스크 오퍼링과 스토리지 선택', next,
+        footer(completed ? 'cancel' : 'placement-submit', completed ? '닫기' : rootDisk ? '생성' : '생성 및 연결', !!issue, completed ? '' : '취소'));
+  }
+
+  function clone() {
+    const failure = state.scenario === 'retry';
+    const mismatchSample = state.scenario === 'offering-mismatch';
+    const type = state.fields['clone-target'] || 'kvm-02';
+    const sameSource = type === 'kvm-01';
+    const options = sameSource ? ['local-kvm01', 'gfs2-prod-b'] : hostPoolOptions;
+    const expected = sameSource ? 'local-kvm01' : 'local-kvm02';
+    const mappings = [
+      ['ROOT · 0', 'local-kvm01', state.fields['clone-root'] || expected, '80 GiB'],
+      ['DATA · 1', 'gfs2-prod-a', state.fields['clone-data1'] || 'gfs2-prod-b', '100 GiB'],
+      ['DATA · 2', 'gfs2-prod-a', state.fields['clone-data2'] || 'gfs2-prod-b', '120 GiB']
+    ];
+    const mismatchedOffering = state.fields['clone-offering-1'] ?? (mismatchSample ? 'raw-off' : 'meta');
+    const invalid = mismatchedOffering === 'raw-off';
+    const existing = inputField('old-clone-name', '복제 VM 이름', 'rocky-app-02') +
+      inputField('old-clone-count', '배포 수', 1, 'number') + checkbox('old-clone-start', '복제 후 시작', false);
+    const next = failure ? alert('warn', '2개 중 1개 완료', '완료된 복제본과 원본을 유지합니다.') +
+      table(['복제 VM', '결과', '대상 매핑'], [['rocky-app-02-1', badge('ok', '완료'), 'kvm-02 · 승인된 매핑'],
+        ['rocky-app-02-2', badge('error', '복사 실패'), 'kvm-02 · 재시도 가능']]) :
+      columns(inputField('new-clone-name', '복제 VM 이름', 'rocky-app-02'), inputField('new-clone-count', '배포 수', 1, 'number')) +
+      selectField('clone-target', '대상 호스트', ['kvm-02', 'kvm-01'], type) +
+      facts([['원본 상태', '정지'], ['복제 유형', '독립 Full'], ['형식·정책', 'QCOW2 · metadata']]) +
+      table(['디스크', '원본 풀', '대상 풀', '대상 오퍼링'], mappings.map(([disk, source, selected, size], index) => {
+        const prefix = selected.startsWith('local') ? 'local' : 'gfs2';
+        const offerings = [['meta', prefix + '-meta']];
+        if (index === 1 && mismatchSample) offerings.push(['raw-off', prefix + '-raw-off']);
+        return [disk + '<small>' + size + '</small>', source,
+          selectControl(['clone-root', 'clone-data1', 'clone-data2'][index], disk + ' 대상 풀', options, selected),
+          selectControl('clone-offering-' + index, disk + ' 대상 오퍼링', offerings, index === 1 ? mismatchedOffering : 'meta')];
+      })) +
+      checkbox('new-clone-start', '복제 후 시작', false) +
+      (invalid ? alert('error', '요청 정책 불일치', 'QCOW2 metadata와 동등한 대상 오퍼링을 선택하세요.') :
+        '<p class="mold-hint">모든 디스크를 독립 복사하고 대상 호스트에서 기동 가능 여부를 확인합니다.</p>');
+    return dialog('current', vmPath, '가상머신 복제', 'rocky-app-01 · 정지', existing, footer('existing', '확인')) +
+      dialog('future', vmPath, failure ? '복제 배치 결과' : '가상머신 복제', 'rocky-app-01 · 정지', next,
+        footer(failure ? 'clone-retry' : 'clone-submit', failure ? '실패 항목만 재시도' : '복제', invalid));
+  }
+
+  function preflight() {
+    const checked = state.fields['checked-preflight'];
+    const host = state.fields['new-migrate-host'] || 'kvm-02';
+    const otherHost = host === 'kvm-03' ? 'kvm-02' : 'kvm-03';
+    const pool = 'local-' + host.replace('-', '');
+    const wrongPool = 'local-' + otherHost.replace('-', '');
+    const needsRefresh = state.scenario === 'expired' || state.fields['preflight-changed'];
+    const blocked = {
+      wrong: ['다른 호스트의 로컬 풀', 'ROOT 풀은 ' + otherHost + ' 전용입니다. 대상 호스트가 접근할 수 있는 풀로 변경하세요.'],
+      expired: ['사전 검사 만료', '대상 상태를 다시 검사한 후 제출할 수 있습니다.'],
+      protected: ['보호 작업 진행 중', '현재 진행 중인 보호 작업이 끝난 뒤 다시 검사하세요.']
+    }[state.scenario] || (needsRefresh ? ['매핑 변경 확인 필요', '변경한 대상 풀과 호스트를 다시 검사하세요.'] : null);
+    const canRecheck = needsRefresh && !['wrong', 'protected'].includes(state.scenario);
+    const invalid = blocked && !(canRecheck && checked);
+    const existing = table(['호스트 이름', '적합', '스토리지 이동 필요'], [
+      ['kvm-02', badge('ok', '예'), '예'], ['kvm-03', badge('ok', '예'), '예']
+    ]) + selectField('old-migrate-host', '대상 호스트', ['kvm-02', 'kvm-03'], 'kvm-02') +
+      checkbox('old-migrate-storage', '스토리지와 함께 마이그레이션', true) +
+      radioRow('old-migrate-mode', '스토리지 선택 방식', [['single', '하나의 스토리지'], ['volumes', '볼륨별 지정']], 'volumes') +
+      selectField('old-migrate-pool', '대상 스토리지', ['local-kvm02', 'local-kvm03', 'gfs2-prod-a'], 'local-kvm02');
+    const next = selectField('new-migrate-host', '대상 호스트', ['kvm-02', 'kvm-03'], host) +
+      table(['볼륨 · 정책', '원본 풀', '대상 또는 유지', '검사 결과'], [
+        ['ROOT · 0<small>QCOW2 · metadata</small>', 'local-kvm01',
+          invalid && state.scenario === 'wrong' ? wrongPool :
+            selectControl('migrate-root', 'ROOT 대상 풀', [pool, 'gfs2-prod-b'], state.fields['migrate-root'] || pool),
+          invalid ? badge('warn', '확인 필요') : badge('ok', '이동 가능')],
+        ['DATA · 1<small>QCOW2 · metadata</small>', 'gfs2-prod-a', 'gfs2-prod-a', badge('info', '현재 풀 유지')]
+      ]) +
+      (invalid ? alert('error', blocked[0], blocked[1]) :
+        alert('ok', '사전 검사 통과', 'ROOT 1개를 이동하고 DATA 1개는 기존 공유 풀을 사용합니다.'));
+    const actions = invalid && canRecheck
+      ? footer('preflight-check', '다시 검사', false)
+      : footer('preflight-next', '이동 검토', !!invalid);
+    return dialog('current', vmPath, '가상머신 마이그레이션', 'rocky-app-01 · 실행 중', existing, footer('existing', '확인')) +
+      dialog('future', vmPath, '가상머신 마이그레이션', 'rocky-app-01 · 실행 중 · 원본 kvm-01', next, actions);
+  }
+
+  function live() {
+    const stages = {
+      transferring: ['전송 중', 'info', 'active', 'wait', 'wait', 62, 'kvm-01 · 원본 실행 중'],
+      unknown: ['응답 유실 · 재확인 중', 'warn', 'done', 'checking', 'wait', null, '원본·대상 실행 상태 확인 중'],
+      complete: ['이동 완료', 'ok', 'done', 'done', 'done', 100, 'kvm-02 · 대상 실행 중'],
+      failed: ['전환 전 실패', 'error', 'fail', 'wait', 'wait', null, 'kvm-01 · 원본 실행 중']
+    };
+    const [status, tone, copy, cutover, checkpoint, percent, running] = stages[state.scenario];
+    const existing = alert('error', '작업 실패', '명시적 할당 정책 볼륨의 VM 스토리지 마이그레이션을 지원하지 않습니다.') +
+      facts([['가상머신', 'rocky-app-01'], ['작업', '마이그레이션']]);
+    const copyStatus = copy === 'active' ? ['62%', '45%'] : copy === 'done' ? ['완료', '완료'] : ['중단', '중단'];
+    const next = facts([['작업 상태', badge(tone, status)], ['현재 운영 상태', running], ['호스트', 'kvm-01 → kvm-02']]) +
+      section('처리 단계', stepList([['대상 이미지 준비', 'done'], ['디스크 전송', copy], ['VM 전환', cutover], ['대상 검증', checkpoint]])) +
+      table(['볼륨', '대상 풀', '전송'], [
+        ['ROOT · 0', 'local-kvm02', copyStatus[0]], ['DATA · 1', 'local-kvm02', copyStatus[1]]
+      ]) + (percent === null ? '' : '<div role="progressbar" aria-label="ROOT 전송 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
+        percent + '">' + widget(Progress, { percent, showInfo: false }) + '</div>') +
+      (state.scenario === 'unknown' ? alert('warn', '원본 정리 보류', '도메인과 모든 볼륨을 확인할 때까지 재시도와 정리를 잠급니다.') :
+        state.scenario === 'complete' ? alert('ok', '대상 검증 완료', '공개 UUID와 장치 순서를 유지했습니다. 작업 소유 원본 정리를 시작할 수 있습니다.') :
+          state.scenario === 'failed' ? alert('error', '대상 전송 중단', '원본 VM은 계속 실행 중입니다. 실패 작업이 만든 대상만 정리합니다.') :
+            '<p class="mold-hint">승인된 대상의 형식과 할당 적용 결과는 전환 후 검증합니다.</p>');
+    return dialog('current', vmPath, '마이그레이션 알림', '비동기 작업 결과', existing, footer('cancel', '닫기', false, '')) +
+      dialog('future', vmPath, '마이그레이션 진행', 'rocky-app-01 · ROOT 및 DATA 이동', next,
+        footer('refresh', state.scenario === 'unknown' ? '상태 새로고침' : '업데이트', false, '닫기'));
+  }
+
+  function runningClone() {
+    const raw = state.scenario === 'raw';
+    const copied = state.scenario === 'copied';
+    const quiesceFailed = state.scenario === 'quiesce-failed';
+    const sourceStatus = copied ? badge('ok', '검증 완료') :
+      quiesceFailed ? badge('warn', '확보 실패') : badge('info', '시점 고정');
+    const existing = inputField('old-running-name', '복제 VM 이름', 'rocky-app-02') +
+      inputField('old-running-count', '배포 수', 1, 'number') +
+      (raw ? alert('warn', '정지 후 복제 필요', '명시적 GFS2 RAW 볼륨은 정지 상태에서 복제할 수 있습니다.') :
+        checkbox('old-running-start', '복제 후 시작', false));
+    const next = facts([['원본 전원', badge('ok', '실행 중')], ['복제 방식', '교차 풀 독립 Full'],
+      ['대상', 'kvm-02 / local-kvm02']]) +
+      table(['물리 디스크', '원본 형식·정책', '복제 입력 상태'], [
+        ['ROOT · 0', raw ? 'RAW · off' : 'QCOW2 · metadata', raw ? badge('warn', '정지 필요') :
+          sourceStatus],
+        ['DATA · 1', 'QCOW2 · metadata', raw ? badge('', '대기') : sourceStatus]
+      ]) +
+      (raw ? alert('warn', '실행 중 RAW 원본의 일관 시점 미지원', '원본 VM을 정지한 후 Full 복제를 실행하세요.') :
+        quiesceFailed ? alert('error', '일관 시점 확보 실패', '복사를 시작하지 않았습니다. 원본 실행과 쓰기 재개를 확인했습니다.') :
+          copied ? alert('ok', '복제 검증 완료', '두 디스크의 같은 시점 데이터를 검증했습니다. 원본 VM은 계속 실행 중입니다.') :
+            alert('info', '두 디스크의 동일 복제 시점 확보', '스냅샷을 읽어 대상에 복사 중입니다. 원본 VM은 계속 실행 중입니다.'));
+    return dialog('current', vmPath, '가상머신 복제', 'rocky-app-01 · 실행 중 · GFS2', existing,
+      footer('existing', '확인', raw)) + dialog('future', vmPath, '실행 중 VM Full 복제', 'rocky-app-01', next,
+      footer('refresh', '상태 새로고침', raw, '닫기'));
+  }
+
+  function rbd() {
+    const migration = state.scenario === 'rbd-migrate';
+    const qcow = state.scenario === 'qcow';
+    const full = state.scenario === 'full';
+    const title = migration ? '가상머신 마이그레이션' : '가상머신 복제';
+    const source = state.fields['rbd-source'] || (migration || qcow ? 'gfs2-prod-a' : 'rbd-prod-a');
+    const target = source === 'rbd-prod-a' ? 'local-kvm02' : 'rbd-prod-b';
+    const format = qcow ? 'QCOW2 · metadata' : full ? 'RAW · full' : 'RAW · off';
+    const blocked = qcow || full;
+    const existing = migration ? selectField('old-rbd-migrate-host', '대상 호스트', ['kvm-02'], 'kvm-02') +
+      selectField('old-rbd-migrate-pool', '대상 스토리지', ['rbd-prod-b'], 'rbd-prod-b') +
+      alert('error', '정책 검증 미지원', '명시적 정책 볼륨의 스토리지 이동을 시작할 수 없습니다.') :
+      (source === 'rbd-prod-a' ? selectField('old-rbd-clone-type', '복제 유형', ['Full', ['linked', 'Linked', full]], 'Full') : '') +
+      inputField('old-rbd-clone-name', '복제 VM 이름', 'rocky-app-02') +
+      (source === 'rbd-prod-a' ? '<p class="mold-hint">RBD 명시적 정책 복제는 원본 풀을 사용합니다.</p>' :
+        '<p class="mold-hint">대상 풀을 지정할 수 없습니다.</p>');
+    const next = selectField('rbd-source', '원본 풀 예시', qcow ? ['gfs2-prod-a', 'local-kvm01'] :
+      ['rbd-prod-a', 'gfs2-prod-a', 'local-kvm01'], source) +
+      facts([['원본 형식·정책', format], ['작업', migration ? '라이브 이동' : '독립 Full 복제']]) +
+      table(['대상 풀', '대상 계약', '검증 결과'], [
+        [qcow ? 'rbd-prod-b' : target, qcow ? 'RAW 필요' : format,
+          blocked ? badge('error', qcow ? '형식 불일치' : '물리 할당 미확인') : badge('ok', '지원 확인')],
+        [source === 'rbd-prod-a' ? 'rbd-prod-b' : 'rbd-backup', qcow ? 'RAW 필요' : format,
+          badge('warn', '풀 접근 확인 필요')]
+      ]) + (qcow ? alert('warn', '동일 형식 경로에서 QCOW2 → RBD를 선택할 수 없습니다.', '형식 변환 검토에서 대상 RAW 정책을 확인하세요.') :
+        full ? alert('warn', 'RAW full 적용 증거 필요', '이 조합의 물리 할당 확인이 끝나기 전에는 시작할 수 없습니다.') :
+          alert('ok', 'RAW off 교차 풀 조합 확인', '형식과 정책을 유지합니다. 이 화면은 검증 통과 시 표시되는 예시입니다.'));
+    return dialog('current', vmPath, title, '명시적 할당 정책', existing, footer('existing', '확인', migration)) +
+      dialog('future', vmPath, title, 'RBD 교차 풀 대상 확인', next, qcow ? footer('open-conversion', '형식 변환 검토') :
+        footer('rbd-submit', migration ? '이동 검토' : '복제', blocked));
+  }
+
+  function sameHost() {
+    const validated = state.scenario === 'validated';
+    const split = state.scenario === 'partial';
+    const existing = selectField('old-same-host', '대상 호스트', ['kvm-02', 'kvm-03'], 'kvm-02') +
+      checkbox('old-same-storage', '스토리지와 함께 마이그레이션', true) +
+      '<p class="mold-hint">현재 호스트 kvm-01은 대상 호스트 후보에서 제외됩니다.</p>';
+    const next = radioRow('same-mode', '이동 방식', [['host', '다른 호스트로 이동'], ['storage', '같은 호스트에서 스토리지 이동']],
+      state.fields['same-mode'] || 'storage') +
+      (state.fields['same-mode'] === 'host' ? selectField('same-other-host', '대상 호스트', ['kvm-02'], 'kvm-02') :
+        facts([['실행 호스트', 'kvm-01'], ['지원 상태', validated ? badge('ok', '검증 통과 예시') :
+          split ? badge('warn', '재확인 중') : badge('warn', '미검증')]]) +
+        table(['볼륨', '원본 → 대상', '전환 상태'], [
+          ['ROOT · 0', 'local-kvm01 → gfs2-prod-b', badge(split ? 'warn' : '', split ? '대상 경로 확인' : '전환 전')],
+          ['DATA · 1', 'local-kvm01 → gfs2-prod-b', badge(split ? 'warn' : '', split ? '원본 경로 확인' : '전환 전')]
+        ]) +
+        (split ? alert('warn', '일부 볼륨 전환 확인 중', '도메인 XML, 실제 쓰기 경로, DB 일치 여부를 확인할 때까지 자동 재시도와 정리를 보류합니다.') :
+          validated ? alert('ok', '두 대상의 접근 및 전환 조건 확인', '독립된 작업의 상태를 한 화면에서 확인합니다.') :
+            alert('warn', '동일 호스트 조합의 실행 조건 미확인', '다른 호스트로 이동하거나 검증 이후에 실행할 수 있습니다.')));
+    const alternative = state.fields['same-mode'] === 'host';
+    return dialog('current', vmPath, '가상머신 마이그레이션', 'rocky-app-01 · 실행 중 · kvm-01', existing, footer('existing', '확인')) +
+      dialog('future', vmPath, '가상머신 마이그레이션', 'rocky-app-01 · 실행 중', next,
+        footer(split && !alternative ? 'refresh' : 'same-submit', split && !alternative ? '상태 새로고침' : '이동 검토',
+          !validated && !split && !alternative));
+  }
+
+  function legacyOperations() {
+    const kind = state.scenario;
+    const flatten = kind === 'flatten';
+    const onlyHost = kind === 'host-only';
+    const offline = kind === 'offline';
+    const paused = !!state.fields['flatten-paused'];
+    const source = flatten ? 'GFS2 · QCOW2' : 'RBD · RAW off';
+    const cloneSummary = 'rocky-app-01 · ' + source;
+    if (flatten) {
+      const current = facts([['원본 VM', 'rocky-app-01'], ['상태', badge('info', 'flatten 진행 중')],
+        ['진행률', '38%']]) + inputField('old-flatten-rate', 'flatten 대역폭 (MiB/s)', '64');
+      const next = facts([['복제 VM', 'rocky-app-02'], ['유형', 'GFS2 빠른 복제'], ['볼륨', 'DATA · 1'],
+        ['상태', badge(paused ? 'warn' : 'info', paused ? '일시 정지' : 'flatten 진행 중')]]) +
+        widget(Progress, { percent: 38, status: paused ? 'normal' : 'active' }) +
+        alert('info', '원본 스냅샷 의존관계 유지', '지원 확인 후 flatten 일시 정지·재개를 제공합니다. 복제본과 원본 디스크는 유지합니다.');
+      return dialog('current', vmPath, '가상머신 상세', cloneSummary, current, footer('cancel', '닫기', false, '')) +
+        dialog('future', vmPath, '가상머신 상세', cloneSummary, next, footer('flatten-toggle', paused ? '다시 시작' : '일시 정지', false, '닫기'));
+    }
+    if (onlyHost || offline) {
+      const title = onlyHost ? '가상머신 마이그레이션' : '스토리지 마이그레이션';
+      const status = onlyHost ? 'rocky-app-01 · 실행 중' : 'rocky-app-01 · 정지';
+      const pool = state.fields['legacy-cold-pool'] || 'gfs2-prod-b';
+      const host = state.fields['legacy-host'] || 'kvm-02';
+      const coldMode = state.fields['legacy-cold-mode'] || 'all';
+      const modes = [['all', '하나의 스토리지'], ['map', '볼륨별 지정']];
+      const poolChoices = ['gfs2-prod-b', 'gfs2-prod-c'];
+      const current = onlyHost ?
+        selectField('old-legacy-host', '대상 호스트', ['kvm-02', 'kvm-03'], 'kvm-02') +
+          checkbox('old-legacy-storage', '스토리지와 함께 마이그레이션', false) :
+        radioRow('old-legacy-mode', '스토리지 선택 방식', modes, state.fields['old-legacy-mode'] || 'all') +
+          selectField('old-legacy-pool', '대상 스토리지', poolChoices, 'gfs2-prod-b');
+      const targets = ['ROOT · 0', 'DATA · 1'].map((disk, index) => [disk, 'gfs2-prod-a',
+        onlyHost ? 'gfs2-prod-a' : coldMode === 'all' ? pool : selectControl('legacy-cold-disk-' + index, disk + ' 대상 풀', poolChoices, pool)]);
+      const next = (onlyHost ? selectField('legacy-host', '대상 호스트', ['kvm-02', 'kvm-03'], host) :
+        radioRow('legacy-cold-mode', '스토리지 선택 방식', modes, coldMode) +
+        (coldMode === 'all' ? selectField('legacy-cold-pool', '전체 볼륨 대상 풀', poolChoices, pool) : '')) +
+        facts([['이동 방식', onlyHost ? '실행 중 · 호스트만 이동' : '정지 상태 · 스토리지 이동'],
+          ['호스트', onlyHost ? 'kvm-01 → ' + host : '대상 풀에서 다음 시작 시 배치']]) +
+        table(['볼륨', '원본 풀', '대상 풀'], targets) +
+        alert('ok', onlyHost ? '공유 스토리지 접근 확인' : '정지 VM 대상 풀 확인',
+          onlyHost ? 'ROOT와 DATA는 기존 풀에 유지됩니다.' : '대상 풀의 형식·용량을 확인했습니다. 작업 뒤에도 VM은 정지 상태를 유지합니다.');
+      return dialog('current', vmPath, title, status, current, footer('existing', '확인')) +
+        dialog('future', vmPath, title, status, next, footer('legacy-review', '이동 검토'));
+    }
+    const full = kind === 'same-pool-full';
+    const selection = state.fields['legacy-copy-kind'] || (full ? 'Full' : 'Linked');
+    const invalid = full && selection === 'Linked';
+    const choices = ['Full', ['Linked', 'Linked', full]];
+    const current = inputField('old-legacy-name', '복제 VM 이름', 'rocky-app-02') +
+      selectField('old-legacy-copy-kind', '복제 유형', choices, full ? 'Full' : 'Linked') +
+      inputField('old-legacy-count', '배포 수', 1, 'number');
+    const next = inputField('legacy-name', '복제 VM 이름', 'rocky-app-02') +
+      selectField('legacy-copy-kind', '복제 유형', choices, selection) +
+      columns(inputField('legacy-count', '배포 수', 1, 'number'), checkbox('legacy-boot', '복제 후 시작', false)) +
+      facts([['대상 배치', '원본 풀 유지'], ['ROOT / DATA', 'rbd-prod-a'], ['원본 할당 정책', full ? 'RAW · full' : 'RAW · off']]) +
+      (full ? alert('warn', 'Full 할당은 독립 복제가 필요합니다.', '동일 풀이라도 RAW full은 Linked를 선택할 수 없습니다.') :
+        selection === 'Linked' ? alert('info', 'Linked · 원본 스냅샷 의존', '복제본이 참조하는 동안 부모 스냅샷은 유지됩니다.') :
+          alert('info', 'Full · 독립 복제', '복제본은 원본 스냅샷을 참조하지 않습니다.'));
+    return dialog('current', vmPath, '가상머신 복제', cloneSummary, current, footer('existing', '확인', invalid)) +
+      dialog('future', vmPath, '가상머신 복제', cloneSummary, next, footer('legacy-review', '복제 검토', invalid));
+  }
+
+
+  function operationProgress(label, percent) {
+    return '<div class="mold-operation-progress"><span>' + label + '</span><div role="progressbar" aria-label="' +
+      label + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + percent + '">' +
+      widget(Progress, { percent }) + '</div></div>';
+  }
+
+  function eventLink(action, label, side) {
+    return widget(Button, { type: 'link', size: 'small', onClick: () => performAction(action, side) },
+      { default: () => label }, 'mold-event-link', 'span');
+  }
+
+  function operationEvents() {
+    const scenario = state.scenario;
+    const isClone = ['event-menu', 'clone', 'cancelled'].includes(scenario);
+    const isOffline = scenario === 'nometrics';
+    const unknown = scenario === 'unknown';
+    const cutover = scenario === 'cutover';
+    const readOnly = scenario === 'read-only';
+    const done = scenario === 'cancelled' || state.fields['operation-phase'] === 'cancelled';
+    const requested = state.fields['operation-phase'] === 'requested';
+    const canCancel = !done && !requested && !unknown && !cutover && !readOnly && !isOffline;
+    const kind = isClone ? 'VM.CLONE' : 'VM.MIGRATE';
+    const description = isClone ? '가상머신 복제 시작' : '가상머신 마이그레이션 시작';
+    const started = '09:26:11';
+    const updated = unknown ? '09:42:18' : '09:42:24';
+    const percent = isClone ? 42 : 62;
+    const phase = done ? '중단 완료' : requested ? '중단 요청됨' : unknown ? '응답 유실 · 재확인 중' :
+      cutover ? 'VM 전환·대상 검증 중' : isClone ? '복제본 2번 디스크 복사' :
+        isOffline ? '대상 스토리지 복사' : '전환 전 디스크 전송';
+    const tone = done ? 'ok' : unknown || cutover || requested ? 'warn' : 'info';
+    const jobKey = isClone ? 'clone-7c21' : 'migrate-64bf';
+    const compact = !done && !requested && !unknown && !cutover && !isOffline
+      ? '<small>' + percent + '% · ' + updated + '</small>' : '<small>' + updated + '</small>';
+    const status = '<div class="mold-event-status">' + badge(tone, phase) + compact + '</div>';
+    const progress = done ? alert('ok', '중단 완료', isClone
+      ? '완료된 1대와 원본 VM을 유지했습니다. 미완료 2대의 작업 소유 자원을 확인했습니다.'
+      : '원본 VM의 실행과 디스크 위치를 확인했습니다. 대상 준비 자원을 정리했습니다.')
+      : requested ? alert('warn', '중단 요청됨', 'Agent 중단 및 정리 결과를 확인하는 중입니다.')
+        : unknown ? alert('warn', '중단 보류', '원본과 대상의 실행 상태를 확인 중입니다.')
+          : cutover ? alert('warn', '전환 시작 후 중단 불가', '대상 VM과 모든 볼륨의 일치를 확인합니다.')
+            : isOffline ? alert('info', '진행률 미제공', '실행 단계와 마지막 갱신 시각을 확인할 수 있습니다.')
+              : operationProgress(isClone ? '복제본 2번 디스크' : '디스크 전송', percent) +
+                (readOnly ? alert('info', '조회 권한만 있음', '작업 중단 권한이 있는 운영자가 요청할 수 있습니다.') : '');
+    const confirming = state.fields['operation-confirm'];
+    function detail(where) {
+      const confirm = confirming === where && canCancel
+        ? '<div class="mold-operation-confirm">' + alert('warn', '작업 중단을 요청하시겠습니까?', isClone
+          ? '원본 VM과 완료된 복제본을 유지합니다. 미완료 대상만 중단합니다.'
+          : '전환 전에 요청합니다. 원본 VM의 실행과 디스크 위치를 확인한 뒤 대상 작업 자원을 정리합니다.') +
+          '<div class="mold-footer mold-operation-footer">' + actionButton('operation-dismiss', '계속 실행') +
+          actionButton('operation-submit', '중단 요청', false, 'primary', true) + '</div></div>'
+        : '';
+      const limited = isOffline ? '<p class="mold-hint">이 경로는 검증된 작업 중단을 제공하지 않습니다.</p>' : '';
+      return '<div class="mold-event-job" aria-label="연결 작업">' +
+        facts([['작업', jobKey], ['범위', isClone ? '3대 중 1대 완료' : 'ROOT 및 DATA'], ['최근 확인', updated]]) +
+        '<div class="mold-event-job-status" role="status">' + status + progress + '</div>' + limited + confirm +
+        '<div class="mold-footer mold-operation-footer">' + actionButton('operation-refresh', '상태 새로고침') +
+        actionButton('operation-confirm-' + where, '작업 중단', !canCancel || !!confirming, 'default', true) + '</div></div>';
+    }
+
+    return ['current', 'future'].map(side => {
+      const enhanced = side === 'future';
+      const pageKey = side + '-event-page';
+      const page = state.fields[pageKey] || (scenario === 'event-menu' ? 'details' : 'list');
+      const panelKey = side + '-event-panel';
+      const panel = state.fields[panelKey] || 'open';
+      const tabKey = side + '-event-panel-tab';
+      const panelTab = state.fields[tabKey] || (unknown ? 'alerts' : 'events');
+      const expanded = state.fields['operation-bottom'] ?? (scenario !== 'event-menu');
+      const eventStart = [kind, 'Started', eventLink('event-details', description, side), 'rocky-app-01', started];
+      const eventHeaders = ['유형', '상태', '설명', '리소스', '생성됨'];
+      const pageList = '<div class="mold-event-toolbar">' +
+        widget(Input, { placeholder: '이벤트 검색', 'aria-label': '이벤트 검색' }) + '</div>' +
+        table(enhanced ? [...eventHeaders, '작업 진행'] : eventHeaders,
+          [enhanced ? [...eventStart, status] : eventStart,
+            ['VM.START', 'Completed', '가상머신 시작', 'web-node-02', '09:41:04', ''].slice(0, enhanced ? 6 : 5)]);
+      const tabButtons = '<div class="mold-event-tabs">' + ['details', 'timeline'].map((key, index) =>
+        '<button type="button" class="' + (page === key ? 'is-active' : '') + '" data-event-page="' + key +
+        '" aria-pressed="' + (page === key) + '">' + ['상세', '이벤트 타임라인'][index] + '</button>').join('') + '</div>';
+      const pageDetails = tabButtons + (page === 'details'
+        ? '<div class="mold-event-details">' + facts([['설명', description], ['상태', 'Started'],
+          ['유형', kind], ['리소스', 'rocky-app-01'], ['생성됨', started]]) + '</div>' +
+          (enhanced ? detail('menu') : '')
+        : table(['시간', '상태', '설명'], [[started, 'Started', description],
+          ...(enhanced ? [[updated, status, '연결된 작업의 최신 상태']] : [])]));
+      let bottomRows;
+      if (panelTab === 'alerts') {
+        bottomRows = unknown ? [[
+          enhanced ? eventLink('operation-bottom', 'VM 이동 응답 유실', side) : 'VM 이동 응답 유실',
+          '대상 실행 상태 확인 필요', 'VM', updated
+        ]] : [];
+      } else {
+        const recent = ['INFO', kind, 'Started', enhanced ? eventLink('operation-bottom', description, side) : description, 'rocky-app-01', started];
+        const normal = ['INFO', 'VM.START', 'Completed', '가상머신 시작', 'web-node-02', '09:41:04'];
+        bottomRows = enhanced ? [[...recent, status], [...normal, '']] : [normal];
+      }
+      const bottomHeaders = panelTab === 'alerts' ? ['이름', '설명', '유형', '전송 시각'] :
+        ['레벨', '유형', '상태', '설명', '리소스', '생성됨', ...(enhanced ? ['작업 진행'] : [])];
+      const showDetail = enhanced && expanded && (panelTab === 'events' || unknown);
+      const bottomTabs = ['events', 'alerts'].map((key, index) => '<button type="button" class="' +
+        (panelTab === key ? 'is-active' : '') + '" aria-pressed="' + (panelTab === key) +
+        '" data-event-panel-tab="' + key + '">' + ['최근 이벤트', '경보'][index] + '</button>').join('');
+      const bottom = panel === 'closed' ? '' : '<section class="mold-bottom-activity" aria-label="화면 하단 최근 이벤트/경보">' +
+        '<div class="mold-bottom-grip" aria-hidden="true"></div><div class="mold-event-tabs">' + bottomTabs +
+        '<div class="mold-bottom-actions"><button type="button" data-event-panel="toggle" aria-label="' +
+        (panel === 'collapsed' ? '하단 패널 펼치기">⌃' : '하단 패널 접기">⌄') +
+        '</button><button type="button" data-event-panel="closed" aria-label="하단 패널 닫기">×</button></div></div>' +
+        (panel === 'collapsed' ? '' : table(bottomHeaders, bottomRows) +
+          (showDetail ? detail('bottom') : '') + '<div class="mold-bottom-count">' + bottomRows.length + '</div>') + '</section>';
+      const heading = page === 'list' ? '이벤트' : '이벤트 / 상세';
+      const notifications = state.fields[side + '-event-notifications'];
+      const noticeButton = widget(Button, { type: 'text', size: 'small', 'aria-label': '알림', 'aria-expanded': !!notifications,
+        onClick: () => performAction('event-notifications', side) }, { icon: () => h(BellOutlined) }, '', 'span');
+      const activityLink = notifications ? '<div class="mold-event-notice-menu">' +
+        eventLink('event-panel-open', '최근 이벤트 / 경보', side) + '</div>' : '';
+      const eventMenu = widget(Button, { type: 'text', size: 'small', onClick: () => performAction('event-list', side) },
+        { icon: () => h(ScheduleOutlined), default: () => '이벤트' });
+      return '<section class="mold-side mold-event-side" data-side="' + side + '"><h2>' + (enhanced ? '개선 UI' : '현행 UI') +
+        '</h2><article class="mold-window mold-event-window"><nav class="mold-event-nav" aria-label="메뉴">' +
+        '<span class="mold-brand">Mold</span>' + eventMenu + '</nav><div class="mold-event-right">' +
+        '<header class="mold-chrome"><span>이벤트</span><div class="mold-event-notices">' + noticeButton + activityLink + '</div></header>' +
+        '<section class="mold-event-page" aria-label="기존 이벤트 메뉴"><h3>' + heading + '</h3>' +
+        (page === 'list' ? pageList : pageDetails) + '</section>' + bottom + '</div></article></section>';
+    }).join('');
+  }
+
+  function convertRbdFormats() {
+    const scenario = state.scenario;
+    const reverse = ['clone-to-qcow2', 'live-to-qcow2'].includes(scenario);
+    const liveMove = ['live-qualification', 'live-to-rbd', 'live-to-qcow2'].includes(scenario);
+    const qualification = scenario === 'live-qualification';
+    const activeSnapshot = scenario === 'snapshot-block';
+    const sourcePool = reverse ? 'rbd-prod-a' : 'gfs2-prod-a';
+    const sourceIntent = reverse ? 'RAW · off' : 'QCOW2 · metadata';
+    const targetIntent = reverse ? 'QCOW2 · metadata' : 'RAW · off';
+    const targetPools = reverse ? ['gfs2-prod-b', 'local-kvm02'] : ['rbd-prod-b', 'rbd-prod-c'];
+    const targetPool = state.fields['convert-target-pool'] || targetPools[0];
+    const policy = state.fields['convert-policy'] || (reverse ? 'metadata' : 'off');
+    const offeringName = (reverse ? 'europa-qcow2-' : 'europa-rbd-') + policy;
+    const verified = !qualification && !activeSnapshot && policy !== 'full';
+    const acknowledged = !!state.fields['convert-confirmation'];
+    const title = liveMove ? '가상머신 라이브 마이그레이션' : '가상머신 복제';
+    const summary = 'rocky-app-01 · ' + (liveMove ? '실행 중' : '정지');
+    const current = liveMove ? selectField('old-convert-host', '대상 호스트', ['kvm-02'], 'kvm-02') +
+      alert('error', '형식 변환 경로 미지원', 'Europa 명시적 정책의 스토리지 간 라이브 이동은 형식 변환을 제공하지 않습니다.') :
+      inputField('old-convert-vm', '복제 VM 이름', 'rocky-app-02') +
+      facts([['현재 원본 풀', sourcePool], ['원본 형식·정책', sourceIntent]]) +
+      '<p class="mold-hint">복제 시 형식 변환과 대상 풀을 지정할 수 없습니다.</p>';
+    const next = facts([['전환 방향', reverse ? 'RBD RAW → QCOW2' : 'QCOW2 → RBD RAW'],
+      ['작업', liveMove ? '다른 호스트로 라이브 마이그레이션' : '독립 Full 복제'], ['대상 호스트', 'kvm-02']]) +
+      columns(selectField('convert-target-pool', '대상 풀', targetPools, targetPool),
+        selectField('convert-policy', '대상 할당 정책', [reverse ? 'metadata' : 'off', ['full', 'full · 별도 검증']], policy)) +
+      facts([['대상 디스크 오퍼링', offeringName]]) +
+      table(['볼륨', '원본 풀·형식', '대상 풀·형식'], ['ROOT · 0', 'DATA · 1'].map(disk => [
+        disk, sourcePool + '<small>' + sourceIntent + '</small>',
+        targetPool + '<small>' + (policy === 'full' ? (reverse ? 'QCOW2 · full' : 'RAW · full') : targetIntent) + '</small>'
+      ])) +
+      (qualification ? alert('warn', '라이브 변환 조합 검증 필요', '대상 이미지·게스트 쓰기 전송·전환 복구를 검증한 호스트에서만 실행할 수 있습니다.') :
+        activeSnapshot ? alert('error', '활성 스냅샷이 연결되어 있습니다.', '스냅샷 이력의 처리가 검증된 경로에서 변환할 수 있습니다.') :
+          policy === 'full' ? alert('warn', '대상 full 적용 증거 미확인', '물리 할당과 전송 이후 검증 조건을 확인해야 합니다.') :
+            alert('info', liveMove ? '검증 통과 시 표시 예시' : '대상 형식과 정책 확인',
+              '대상 디스크 오퍼링과 적용 정책을 새로 확정합니다. 원본 형식·정책은 작업 이력에 기록됩니다.')) +
+      (verified ? checkbox('convert-confirmation', '대상 디스크의 형식·할당 정책 변경 확인', acknowledged) : '');
+    return dialog('current', vmPath, title, summary, current, footer('existing', '확인', liveMove)) +
+      dialog('future', vmPath, title, summary, next,
+        footer('convert-review', liveMove ? '변환 및 이동 검토' : '변환 및 복제 검토', !verified || !acknowledged));
+  }
+
+  const work = {
+    offering: { render: offering, scenarios: [['create', 'Europa 오퍼링 추가'], ['duplicate', '로컬 오퍼링 복제'], ['invalid', 'RAW와 metadata 충돌']] },
+    placement: { render: placement, scenarios: [['data', '데이터 볼륨 생성 및 연결'], ['root', 'VM 루트 디스크'], ['host', '다른 호스트의 로컬 풀'],
+      ['capacity', '용량 부족'], ['unknown', 'Agent 조회 실패'], ['ready', '볼륨 상세의 적용 증거']] },
+    'legacy-ops': { render: legacyOperations, scenarios: [['same-pool-linked', '동일 풀 Full·Linked 복제'], ['same-pool-full', 'RAW full의 Linked 차단'],
+      ['flatten', 'GFS2 빠른 복제의 flatten'], ['host-only', '공유 풀을 유지하는 호스트 이동'], ['offline', '정지 VM 스토리지 이동']] },
+    clone: { render: clone, scenarios: [['select', '정지 VM의 대상 풀 지정'], ['offering-mismatch', '대상 오퍼링 불일치'], ['retry', '배치 일부 실패']] },
+    preflight: { render: preflight, scenarios: [['mapping', '이동 및 공유 풀 유지'], ['wrong', '접근 불가능한 로컬 풀'], ['expired', '사전 검사 만료'], ['protected', '보호 작업 진행 중']] },
+    live: { render: live, scenarios: [['transferring', '디스크 전송'], ['unknown', 'Agent 응답 유실'], ['complete', '전환 및 대상 검증 완료'], ['failed', '전환 전 실패']] },
+    'operation-events': { render: operationEvents, scenarios: [['clone', '하단 최근 이벤트의 복제 진행·중단'],
+      ['event-menu', '이벤트 메뉴의 복제 상세·타임라인'], ['migration', '하단 최근 이벤트의 라이브 이동'],
+      ['cutover', '전환 시작 후 중단 차단'], ['unknown', '하단 경보의 이동 응답 유실'],
+      ['nometrics', '정량 진행률 미제공'], ['cancelled', '복제 배치 중단 완료'], ['read-only', '조회 권한만 있음']] },
+    'running-clone': { render: runningClone, scenarios: [['qcow2', 'QCOW2 일관 시점 확보'], ['raw', '실행 중 RAW 원본'], ['quiesce-failed', '일관 시점 확보 실패'], ['copied', '대상 증거 검증 완료']] },
+    rbd: { render: rbd, scenarios: [['rbd-clone', 'RBD RAW off 교차 풀 복제'], ['rbd-migrate', '파일 → RBD RAW off 라이브 이동'], ['qcow', 'QCOW2 → RBD 요청'], ['full', 'RBD full 미검증']] },
+    'qcow2-rbd': { render: convertRbdFormats, scenarios: [['clone-to-rbd', '정지 VM QCOW2 → RBD RAW Full 복제'],
+      ['clone-to-qcow2', '정지 VM RBD RAW → QCOW2 Full 복제'], ['live-qualification', '라이브 변환 검증 전'],
+      ['live-to-rbd', '라이브 QCOW2 → RBD RAW 검증 통과 예시'], ['live-to-qcow2', '라이브 RBD RAW → QCOW2 검증 통과 예시'],
+      ['snapshot-block', '활성 스냅샷에 따른 차단']] },
+    'same-host': { render: sameHost, scenarios: [['pending', '지원 검증 전'], ['validated', '검증을 통과한 예시'], ['partial', '일부 디스크 전환 후 응답 유실']] }
+  };
+  const actions = {
+    'offering-submit': '오퍼링 요청값을 저장했습니다. 실제 배포 검증은 볼륨 작업에서 진행합니다.',
+    'placement-submit': '대상 호스트와 로컬 풀을 확인했습니다. 적용 확인 표시는 볼륨 상세에서 볼 수 있습니다.',
+    'clone-submit': 'ROOT와 DATA의 대상 매핑을 확인했습니다.',
+    'clone-retry': '완료 항목을 유지하고 실패한 두 번째 항목만 같은 매핑으로 다시 제출합니다.',
+    'preflight-next': '사전 검사에 통과한 매핑으로 이동을 검토합니다.',
+    'rbd-submit': '원본의 RAW off 형식과 정책을 유지하는 요청을 확인했습니다.',
+    'same-submit': '선택한 이동 방식과 대상 매핑을 확인했습니다.',
+    'legacy-review': '기존 작업 방식과 대상 배치를 확인했습니다.',
+    'convert-review': '디스크별 대상 형식·정책 변경을 확인했습니다.',
+    refresh: '작업 상태를 다시 조회했습니다.'
+  };
+
+  function render(focusId, focusField) {
+    const version = ++renderVersion;
+    root.removeAttribute('data-ready');
+    mounts.reverse().forEach(node => mount(null, node));
+    mounts = [];
+    widgets.length = 0;
+    const definition = work[state.key];
+    workstream.value = state.key;
+    scenarioSelect.innerHTML = optionsHtml(definition.scenarios, state.scenario);
+    pairs.classList.toggle('is-event-review', state.key === 'operation-events');
+    pairs.innerHTML = definition.render();
+
+    function mountVisible(pass) {
+      if (version !== renderVersion) return;
+      const nodes = [...pairs.querySelectorAll('[data-mold-widget]:not([data-mounted])')];
+      nodes.forEach(node => {
+        node.setAttribute('data-mounted', '');
+        mount(widgets[Number(node.dataset.moldWidget)], node);
+        mounts.push(node);
+      });
+      if (pass < 3) {
+        requestAnimationFrame(() => mountVisible(pass + 1));
+      } else {
+        root.setAttribute('data-ready', '');
+        if (focusId) document.getElementById(focusId)?.focus();
+        else if (focusField) [...pairs.querySelectorAll('input[type="radio"]:checked')].find(input => input.name === focusField)?.focus();
+      }
+    }
+    mountVisible(0);
+  }
+
+  function activate(key, scenario) {
+    if (!Object.hasOwn(work, key)) return;
+    state.key = key;
+    state.scenario = work[key].scenarios.some(option => option[0] === scenario) ? scenario : work[key].scenarios[0][0];
+    state.fields = {};
+    state.feedback = '';
+    state.closed = '';
+    render();
+  }
+
+  function remember() {
+    if (typeof window.openai?.setWidgetState !== 'function') return;
+    window.openai.setWidgetState({ modelContent: { workstream: state.key, scenario: state.scenario } }).catch(() => {});
+  }
+
+  function updateField(field, value, focusId) {
+    state.fields[field] = value;
+    if (field === 'new-format') state.fields['new-policy'] = validPolicy(value);
+    if (field === 'old-format') state.fields['old-policy'] = validPolicy(value);
+    if (field === 'clone-target') ['clone-root', 'clone-data1', 'clone-data2'].forEach(key => delete state.fields[key]);
+    if (field === 'new-migrate-host') delete state.fields['migrate-root'];
+    if (field === 'convert-target-pool' || field === 'convert-policy') state.fields['convert-confirmation'] = false;
+    if (field === 'new-migrate-host' || field === 'migrate-root') {
+      state.fields['preflight-changed'] = true;
+      state.fields['checked-preflight'] = false;
+    }
+    state.feedback = '';
+    render(focusId, field);
+  }
+
+  root.addEventListener('change', event => {
+    const input = event.target;
+    if (input !== workstream && input !== scenarioSelect) return;
+    activate(workstream.value, input === scenarioSelect ? scenarioSelect.value : '');
+    remember();
+  });
+
+
+  pairs.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const side = button?.closest('[data-side]')?.dataset.side;
+    if (!side) return;
+    const { eventPage, eventPanel, eventPanelTab } = button.dataset;
+    if (eventPage) state.fields[side + '-event-page'] = eventPage;
+    else if (eventPanel) state.fields[side + '-event-panel'] = eventPanel === 'toggle'
+      ? (state.fields[side + '-event-panel'] === 'collapsed' ? 'open' : 'collapsed')
+      : eventPanel;
+    else if (eventPanelTab) {
+      state.fields[side + '-event-panel-tab'] = eventPanelTab;
+      state.fields[side + '-event-panel'] = 'open';
+      if (side === 'future') {
+        state.fields['operation-bottom'] = false;
+        state.fields['operation-confirm'] = null;
+      }
+    } else return;
+    render();
+  });
+
+  function performAction(action, side) {
+    if (action === 'open-conversion') {
+      activate('qcow2-rbd', 'clone-to-rbd');
+      remember();
+      return;
+    }
+    if (action === 'cancel') state.closed = side;
+    else if (action === 'reopen') state.closed = '';
+    else if (action === 'preflight-check') state.fields['checked-preflight'] = true;
+    else if (action === 'flatten-toggle') state.fields['flatten-paused'] = !state.fields['flatten-paused'];
+    else if (action === 'event-list' || action === 'event-details') {
+      state.fields[side + '-event-page'] = action === 'event-list' ? 'list' : 'details';
+    } else if (action === 'event-notifications') {
+      state.fields[side + '-event-notifications'] = !state.fields[side + '-event-notifications'];
+    } else if (action === 'event-panel-open') {
+      state.fields[side + '-event-panel'] = 'open';
+      state.fields[side + '-event-notifications'] = false;
+    } else if (action === 'operation-bottom') {
+      state.fields['operation-bottom'] = !(state.fields['operation-bottom'] ?? (state.scenario !== 'event-menu'));
+      state.fields['operation-confirm'] = null;
+    } else if (action.startsWith('operation-confirm-')) {
+      state.fields['operation-confirm'] = action.slice('operation-confirm-'.length);
+    }
+    else if (action === 'operation-dismiss') state.fields['operation-confirm'] = false;
+    else if (action === 'operation-submit') {
+      state.fields['operation-confirm'] = false;
+      state.fields['operation-phase'] = 'requested';
+    } else if (action === 'operation-refresh' && state.fields['operation-phase'] === 'requested') {
+      state.fields['operation-phase'] = 'cancelled';
+    }
+    else if (action === 'existing') state.feedback = { side: 'current', text: '현행 화면의 입력 항목을 확인했습니다.' };
+    else if (actions[action]) state.feedback = { side: 'future', text: actions[action] };
+    render();
+  }
+
+  window.addEventListener('openai:set_globals', event => {
+    const saved = event.detail?.globals?.widgetState?.modelContent;
+    if (saved?.workstream) activate(saved.workstream, saved.scenario);
+  });
+
+  const saved = window.openai?.widgetState?.modelContent;
+  const query = new URLSearchParams(window.location.search);
+  activate(saved?.workstream || query.get('work') || 'operation-events', saved?.scenario || query.get('scenario'));
+})();
+</script>
+</main>
+</body>
+</html>

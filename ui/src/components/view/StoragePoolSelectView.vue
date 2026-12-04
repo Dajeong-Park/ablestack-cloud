@@ -26,7 +26,7 @@
       v-focus="true" />
     <a-table
       size="small"
-      style="overflow-y: auto"
+      :scroll="dialogLayout ? { x: 700 } : undefined"
       :loading="loading"
       :columns="columns"
       :dataSource="storagePools"
@@ -101,6 +101,7 @@ import { getAPI } from '@/api'
 export default {
   name: 'VolumeStoragePoolSelector',
   props: {
+    dialogLayout: Boolean,
     resource: {
       type: Object,
       required: true
@@ -108,6 +109,10 @@ export default {
     clusterId: {
       type: String,
       required: false,
+      default: null
+    },
+    hostId: {
+      type: String,
       default: null
     },
     suitabilityEnabled: {
@@ -207,6 +212,10 @@ export default {
         if (this.clusterId) {
           params.clusterid = this.clusterId
         }
+        if (this.hostId) {
+          params.hostid = this.hostId
+          params.status = 'Up'
+        }
         getAPI('listStoragePools', params).then(response => {
           this.storagePools = response.liststoragepoolsresponse.storagepool || []
           this.totalCount = response.liststoragepoolsresponse.count
@@ -268,6 +277,6 @@ export default {
     margin-top: 20px;
   }
   .table-tooltip-icon {
-    color: rgba(0,0,0,.45);
+    color: var(--ui-text-muted);
   }
 </style>

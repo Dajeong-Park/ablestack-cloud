@@ -116,6 +116,7 @@ import com.cloud.storage.StoragePool;
 import com.cloud.storage.StoragePoolHostVO;
 import com.cloud.storage.VMTemplateVO;
 import com.cloud.storage.Volume;
+import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.GuestOSCategoryDao;
@@ -123,6 +124,7 @@ import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VMTemplateDao;
 import com.cloud.storage.dao.VolumeDao;
+import com.cloud.storage.dao.VolumeDetailsDao;
 import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.user.AccountManager;
 import com.cloud.user.AccountVO;
@@ -235,6 +237,8 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
     @Inject
     protected VolumeDao _volsDao;
+    @Inject
+    private VolumeDetailsDao volumeDetailsDao;
     @Inject
     protected CapacityManager _capacityMgr;
     @Inject
@@ -1821,7 +1825,9 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                     !requiredPool.equals(toBeCreated.getPoolId())) {
                 throw new com.cloud.exception.InvalidParameterValueException("First-deployment volume was moved away from its selected storage");
             }
-            if ((plan.getPoolId() != null || (toBeCreated.getVolumeType() == Volume.Type.DATADISK && toBeCreated.getPoolId() != null && toBeCreated.getState() == Volume.State.Ready)) &&
+            boolean readyOnSelectedPool = requiredPool != null && toBeCreated.getState() == Volume.State.Ready;
+            if ((plan.getPoolId() != null || readyOnSelectedPool || canReuseVerifiedRoot(toBeCreated) ||
+                    (toBeCreated.getVolumeType() == Volume.Type.DATADISK && toBeCreated.getPoolId() != null && toBeCreated.getState() == Volume.State.Ready)) &&
                     checkIfPoolCanBeReused(vmProfile, plan, avoid, suitableVolumeStoragePools, readyAndReusedVolumes, toBeCreated)) {
                 continue;
             }
@@ -1907,6 +1913,13 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             }
         }
         return false;
+    }
+
+    private boolean canReuseVerifiedRoot(VolumeVO volume) {
+        return volume.getVolumeType() == Volume.Type.ROOT && volume.getState() == Volume.State.Ready &&
+                volume.getPoolId() != null && volume.getFormat() != null &&
+                "verified".equals(VolumeAllocationPolicy.describe(volumeDetailsDao.listDetailsKeyPairs(volume.getId()),
+                        null, volume.getFormat().name()).get("evidence"));
     }
 
     private boolean checkIfPoolCanBeReused(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoid,

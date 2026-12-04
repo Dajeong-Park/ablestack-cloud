@@ -1154,7 +1154,7 @@
     <template #submit>
       <deploy-buttons
         :loading="loading.deploy"
-        :disabled="diskPlanIncomplete || userDataSelectionBlocked || deploymentOwnerPending"
+        :disabled="diskPlanIncomplete || registeredUserDataBlocksDeployment || deploymentOwnerPending"
         :deploy-button-text="form.startvm ? $t('label.launch.vm') : $t('label.create.vm')"
         @handle-deploy="handleSubmit"
         :deploy-button-menu-options="deployMenuOptions"
@@ -1220,7 +1220,7 @@ import NetworkSelection from '@views/compute/wizard/NetworkSelection'
 import NetworkConfiguration from '@views/compute/wizard/NetworkConfiguration'
 import SshKeyPairSelection from '@views/compute/wizard/SshKeyPairSelection'
 import UserDataSelection from '@views/compute/wizard/UserDataSelection'
-import { applyUserDataSelection, userDataSelectionConsumer } from '@/utils/userDataSelection'
+import { applyUserDataSelection, NO_USER_DATA, userDataSelectionConsumer } from '@/utils/userDataSelection'
 import SecurityGroupSelection from '@views/compute/wizard/SecurityGroupSelection'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import InstanceNicsNetworkSelectListView from '@/components/view/InstanceNicsNetworkSelectListView'
@@ -1610,6 +1610,10 @@ export default {
       })
     },
     diskOfferingQueryScope () { return deploymentDiskOfferingScope(this.params.diskOfferings.options, this.$store) },
+    registeredUserDataBlocksDeployment () {
+      const id = this.form.userdataid || this.dataPreFill.userdataid
+      return Boolean(id && id !== NO_USER_DATA && this.userDataSelectionBlocked)
+    },
     diskPlanIncomplete () {
       return this.loading?.diskOfferings || !!this.diskOfferingsError || this.additionalIsoConfigDriveConflict ||
         this.rootDiskPlanIncomplete || this.dataDiskPlanIncomplete
@@ -2381,7 +2385,7 @@ export default {
         if (event?.preventDefault) event.preventDefault()
         return this.$refs.wizard.next()
       }
-      if (!(this.diskPlanIncomplete || this.userDataSelectionBlocked || this.deploymentOwnerPending)) return this.handleSubmit(event)
+      if (!(this.diskPlanIncomplete || this.registeredUserDataBlocksDeployment || this.deploymentOwnerPending)) return this.handleSubmit(event)
     },
     async validateWizardStep (step) {
       const fields = { 0: ['zoneid'], 16: ['name'] }[step]
@@ -3108,7 +3112,7 @@ export default {
       this.handleSubmit(e.domEvent)
     },
     handleSubmit (e) {
-      if (this.loading.deploy || this.userDataSelectionBlocked || this.deploymentOwnerPending) return
+      if (this.loading.deploy || this.registeredUserDataBlocksDeployment || this.deploymentOwnerPending) return
       const networkScope = this.deploymentNetworkScope
       this.formRef.value.validate().then(async () => {
         if (networkScope !== this.deploymentNetworkScope) return

@@ -108,8 +108,10 @@ import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.utils.mgmt.JmxUtil;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import com.cloud.vm.snapshot.VMSnapshot;
 import com.cloud.vm.snapshot.VMSnapshotService;
 import com.cloud.vm.snapshot.VMSnapshotVO;
@@ -152,6 +154,8 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
     private AsyncJobMonitor _jobMonitor;
     @Inject
     private VMInstanceDao _vmInstanceDao;
+    @Inject
+    private VMInstanceDetailsDao vmInstanceDetailsDao;
     @Inject
     private VmWorkJobDao _vmWorkJobDao;
     @Inject
@@ -1209,6 +1213,10 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         }
         if (vol.getState().isTransitional()) {
             if (Volume.State.Migrating.equals(vol.getState())) {
+                if (isLiveStorageMigrationPending(getMigratingVolumeOwner(vol))) {
+                    logger.debug("Leaving volume {} with its live storage migration for reconciliation", volumeId);
+                    return true;
+                }
                 if (ReconcileCommandService.ReconcileCommandsEnabled.value()) {
                     if (reconcileCommandService.isReconcileResourceNeeded(volumeId, ApiCommandResourceType.Volume)) {
                         logger.debug(String.format("Skipping cleaning up Migrating volume: %s, it will be reconciled", vol));
@@ -1234,6 +1242,19 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         return true;
     }
 
+    private boolean isLiveStorageMigrationPending(Long vmId) {
+        return vmId != null && vmInstanceDetailsDao.findDetail(vmId, VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null;
+    }
+
+    private Long getMigratingVolumeOwner(VolumeInfo volume) {
+        if (volume.getInstanceId() != null) {
+            return volume.getInstanceId();
+        }
+        VolumeVO staged = _volsDao.findById(volume.getId());
+        VolumeVO source = staged == null || staged.getLastId() <= 0 ? null : _volsDao.findById(staged.getLastId());
+        return source == null ? null : source.getInstanceId();
+    }
+
     private boolean cleanupVirtualMachine(final long vmId) throws Exception {
         VMInstanceVO vmInstanceVO = _vmInstanceDao.findById(vmId);
         if (vmInstanceVO == null) {
@@ -1242,6 +1263,10 @@ public class AsyncJobManagerImpl extends ManagerBase implements AsyncJobManager,
         }
         if (vmInstanceVO.getState().isTransitional()) {
             if (VirtualMachine.State.Migrating.equals(vmInstanceVO.getState())) {
+                if (isLiveStorageMigrationPending(vmId)) {
+                    logger.debug("Leaving VM {} and its volumes for live storage migration reconciliation", vmId);
+                    return true;
+                }
                 if (ReconcileCommandService.ReconcileCommandsEnabled.value()
                         && reconcileCommandService.isReconcileResourceNeeded(vmId, ApiCommandResourceType.VirtualMachine)) {
                     logger.debug(String.format("Skipping cleaning up Instance %s, it will be reconciled", vmInstanceVO));

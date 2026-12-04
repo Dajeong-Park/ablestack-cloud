@@ -30,6 +30,8 @@ import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.GetVolumeAllocationCapabilitiesCommand;
 import com.cloud.agent.api.GetVolumeAllocationCapabilitiesAnswer;
+import com.cloud.dc.DataCenterVO;
+import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -52,6 +54,7 @@ public class VolumeAllocationManagerImplTest {
     @Mock private HostDao hostDao;
     @Mock private PrimaryDataStoreDao poolDao;
     @Mock private StoragePoolHostDao poolHostDao;
+    @Mock private DataCenterDao zoneDao;
     @Mock private HostVO host;
     @Mock private StoragePoolVO pool;
     @Mock private GetVolumeAllocationCapabilitiesCmd cmd;
@@ -71,6 +74,25 @@ public class VolumeAllocationManagerImplTest {
     }
     @Test public void oldAgentIsNotQueriedAndNeverAssumedSupported() {
         reason("AGENT_CAPABILITY_NOT_ADVERTISED"); verifyNoInteractions(agentManager);
+    }
+    @Test public void localPoolUsesTheExistingZoneSettingAndRequiresAgentAdvertisement() {
+        DataCenterVO zone = mock(DataCenterVO.class);
+        StoragePoolHostVO owner = mock(StoragePoolHostVO.class);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.Filesystem);
+        when(pool.getScope()).thenReturn(ScopeType.HOST);
+        when(pool.getDataCenterId()).thenReturn(3L);
+        when(host.getDataCenterId()).thenReturn(3L);
+        when(zoneDao.findById(3L)).thenReturn(zone);
+        when(poolHostDao.listByPoolId(1L)).thenReturn(java.util.List.of(owner));
+        when(owner.getHostId()).thenReturn(2L);
+
+        reason("LOCAL_STORAGE_DISABLED");
+        org.junit.Assert.assertThrows(InvalidParameterValueException.class, () ->
+                manager.validateCreateForOffering(VolumeAllocationPolicy.request("off", "raw", null),
+                        Storage.ProvisioningType.THIN, 3L, 1L, null, true, 2L));
+        when(zone.isLocalStorageEnabled()).thenReturn(true);
+        reason("AGENT_CAPABILITY_NOT_ADVERTISED");
+        verifyNoInteractions(agentManager);
     }
     @Test public void futureAgentProtocolIsNotAssumedCompatible() {
         when(host.getDetail(VolumeAllocationPolicy.AGENT_VERSION)).thenReturn("2");

@@ -18,6 +18,7 @@ package com.cloud.vm;
 
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.Volume;
+import com.cloud.storage.StoragePool;
 import java.net.URI;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -179,6 +180,16 @@ public interface VirtualMachineManager extends Manager {
     void migrate(String vmUuid, long srcHostId, DeployDestination dest) throws ResourceUnavailableException, ConcurrentOperationException;
 
     void migrateWithStorage(String vmUuid, long srcId, long destId, Map<Long, Long> volumeToPool) throws ResourceUnavailableException, ConcurrentOperationException;
+
+    default void migrateWithStorage(String vmUuid, long srcId, long destId, Map<Long, Long> volumeToPool,
+            Map<Long, Long> conversionOfferings) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (!conversionOfferings.isEmpty()) {
+            throw new UnsupportedOperationException("Live storage format conversion is unavailable");
+        }
+        migrateWithStorage(vmUuid, srcId, destId, volumeToPool);
+    }
+
+    Map<Volume, StoragePool> planLiveStorageMigration(VirtualMachine vm, Host destinationHost, Map<Long, Long> volumeToPool);
 
     void reboot(String vmUuid, Map<VirtualMachineProfile.Param, Object> params) throws InsufficientCapacityException, ResourceUnavailableException;
 

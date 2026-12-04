@@ -74,6 +74,28 @@ class ApiDocumentationCategoriesTest(unittest.TestCase):
             for command in commands + backup_commands:
                 self.assertIn('allCommandNames.add("' + command + '");', java)
 
+    def test_vm_storage_commands_generate_virtual_machine_indexes(self):
+        commands = [
+            "cancelVmStorageOperation", "listVmStorageOperations",
+            "getLiveVmStorageMigrationPlan", "getSameHostVmStorageMigrationPlan",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = self.generate(root, commands)
+            self.assertEqual(0, result.returncode, result.stderr)
+            toc = ElementTree.fromstring(
+                '<root xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+                + (root / "generatetoc_include.xsl").read_text() + "</root>"
+            )
+            categories = {}
+            for box in toc.findall(".//div[@class='apismallbullet_box']"):
+                for link in box.findall(".//a"):
+                    categories[Path(link.attrib["href"]).stem] = box.findtext("h5")
+            java = (root / "XmlToHtmlConverterData.java").read_text()
+            for command in commands:
+                self.assertEqual("Virtual Machine", categories[command], command)
+                self.assertIn('allCommandNames.add("' + command + '");', java)
+
     def test_unknown_command_still_requires_an_explicit_category(self):
         with tempfile.TemporaryDirectory() as directory:
             result = self.generate(Path(directory), ["unclassifiedCommand"])

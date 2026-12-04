@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <a-form class="form" v-ctrl-enter="handleSubmit">
+  <a-form class="form vm-action-form" v-ctrl-enter="handleSubmit">
     <p v-html="getMessage()"></p>
     <div v-if="loading" class="loading">
       <loading-outlined style="color: #1890ff;" />
@@ -28,6 +28,8 @@
       :rowCount="total"
       :value="resource.serviceofferingid"
       size="small"
+      dialog-layout
+      hide-inheritance-note
       @select-compute-item="($event) => updateComputeOffering($event)"
       @handle-search-filter="($event) => fetchData($event)" />
 
@@ -72,15 +74,16 @@
         @change="val => { autoMigrate = val }"/>
     </a-form-item>
 
-    <div :span="24" class="action-button">
+    <mold-dialog-actions>
       <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
       <a-button :loading="loading" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-    </div>
+    </mold-dialog-actions>
   </a-form>
 </template>
 
 <script>
 import { getAPI, postAPI } from '@/api'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import ComputeOfferingSelection from '@views/compute/wizard/ComputeOfferingSelection'
 import ComputeSelection from '@views/compute/wizard/ComputeSelection'
 import DiskSizeSelection from '@views/compute/wizard/DiskSizeSelection'
@@ -91,6 +94,7 @@ import { vmDisplayName } from '@/utils/vmIdentity'
 export default {
   name: 'ScaleVM',
   components: {
+    MoldDialogActions,
     ComputeOfferingSelection,
     ComputeSelection,
     DiskSizeSelection,
