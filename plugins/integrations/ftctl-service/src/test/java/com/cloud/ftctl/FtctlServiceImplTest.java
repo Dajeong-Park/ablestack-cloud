@@ -635,6 +635,45 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testCloudManagedFtReleaseRetainsRowsWithoutMatchingHostConfirmation() throws Exception {
+        UserVO caller = new UserVO();
+        AccountVO account = new AccountVO("admin", 1L, "ROOT", Account.Type.ADMIN, "account-uuid");
+        CallContext.register(caller, account);
+        try {
+            FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+            setField(protection, "id", 801L);
+            protection.setMode("ft");
+            protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+            protection.setBackendMode("remote-nbd");
+            protection.setActiveSide("primary");
+            protection.setFencingState("clear");
+            protection.setSecondaryVmId(202L);
+            Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+
+            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.UNPROTECT, "vm-name");
+            FtctlActionAnswer answer = new FtctlActionAnswer(command, true, "OK",
+                    FtctlActionCommand.Action.UNPROTECT, "ok", 0,
+                    "{\"result\":\"ok\",\"vm\":\"other-vm\",\"remote_nbd_required\":true,"
+                            + "\"remote_nbd_released\":true,\"runtime_release_confirmed\":true}");
+            FtctlStatusAnswer status = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, "OK", "ok", "vm-name",
+                    "ft", "colo_running", "mirroring", "primary", "active", "clear", "", null, 0, 0);
+            Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class)))
+                    .thenReturn(answer).thenReturn(status);
+            try {
+                ftctlService.releaseFtctlProtection(101L, false);
+                Assert.fail("Expected a host confirmation for the actual primary VM");
+            } catch (CloudRuntimeException e) {
+                Assert.assertTrue(e.getMessage().contains("ft_runtime_release_unverified"));
+            }
+            Mockito.verify(userVmService, Mockito.never()).destroyVm(202L, true);
+            Mockito.verify(ftctlProtectionDao, Mockito.never()).remove(801L);
+            Assert.assertTrue(protection.getLastError().contains("ft_runtime_release_unverified"));
+        } finally {
+            CallContext.unregister();
+        }
+    }
+
+    @Test
     public void testReleaseFtctlProtectionExpungesStandbyVolumesAndRemovesRows() throws Exception {
         UserVO caller = new UserVO();
         AccountVO account = new AccountVO("admin", 1L, "ROOT", Account.Type.ADMIN, "account-uuid");

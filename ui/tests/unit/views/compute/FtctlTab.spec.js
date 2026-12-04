@@ -524,6 +524,37 @@ describe('Views > compute > FtctlTab.vue', () => {
     wrapper.unmount()
   })
 
+  it('lets Mold verify normal FT release after a partial cleanup', async () => {
+    const protection = {
+      enabled: 'true',
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      protectionstate: 'error',
+      transportstate: 'unknown',
+      activeside: 'unknown',
+      fencingstate: 'unknown',
+      primaryvirtualmachinestate: 'Unknown'
+    }
+    getAPI.mockImplementation((command) => Promise.resolve(command === 'getFtctlProtection'
+      ? { getftctlprotectionresponse: { ftctlprotection: protection } }
+      : {}))
+    const wrapper = createWrapper({ releaseFtctlProtection: true })
+    await wrapper.setProps({ resource: { ...wrapper.props('resource'), state: 'Running' } })
+    await flushPromises()
+    expect(wrapper.vm.isProtectionReleaseReady()).toBe(true)
+    expect(wrapper.vm.canSubmitReleaseProtection).toBe(true)
+
+    wrapper.vm.protection.activeside = 'secondary'
+    expect(wrapper.vm.managedFtReleaseBlocker()).toBe('message.ftctl.release.primary.authority')
+    expect(wrapper.vm.canSubmitReleaseProtection).toBe(false)
+
+    wrapper.vm.protection.activeside = 'primary'
+    wrapper.vm.protection.fencingstate = 'required'
+    expect(wrapper.vm.managedFtReleaseBlocker()).toBe('message.ftctl.release.operation.pending')
+    expect(wrapper.vm.canSubmitReleaseProtection).toBe(false)
+    wrapper.unmount()
+  })
+
   it('allows FT fence release and failback after X-COLO promotes the secondary', async () => {
     const protection = {
       enabled: 'true',

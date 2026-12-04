@@ -452,7 +452,7 @@
             v-if="releaseCommandName === 'releaseFtctlProtection' && !isProtectionReleaseReady()"
             type="error"
             show-icon
-            :message="$t('message.ftctl.release.normal.unavailable')"
+            :message="$t(managedFtReleaseBlocker() || 'message.ftctl.release.normal.unavailable')"
             class="ftctl-tab__alert ftctl-tab__release-alert" />
           <a-checkbox
             v-model:checked="releaseForceSelected"
@@ -806,6 +806,9 @@ export default {
       return this.$t('label.ftctl.release.protection')
     },
     releaseModalDescription () {
+      if (this.releaseCommandName === 'releaseFtctlProtection' && this.isManagedFtRelease()) {
+        return this.$t('message.ftctl.release.verify.runtime')
+      }
       if (this.releaseCommandName === 'adoptFtctlDrReplica') {
         return this.$t('message.ftctl.adopt.replica.modal.desc')
       }
@@ -1255,7 +1258,31 @@ export default {
         state.protection === 'failed_over' &&
         state.transport === 'failed_over'
     },
+    isManagedFtRelease () {
+      return this.normalizeState(this.protection.mode) === 'ft' &&
+        this.normalizeState(this.protection.provisioningbackend) === 'cloud-managed'
+    },
+    managedFtReleaseBlocker () {
+      if (!this.isManagedFtRelease()) {
+        return null
+      }
+      const state = this.ftctlActionState
+      if (!['', 'primary', 'unknown'].includes(state.activeSide)) {
+        return 'message.ftctl.release.primary.authority'
+      }
+      if (this.normalizeState(this.resource.state || this.primaryVmStateDisplay) !== 'running') {
+        return 'message.ftctl.release.primary.running'
+      }
+      if (['pairing', 'failover_required', 'failing_over', 'failed_over', 'failing_back'].includes(state.protection) ||
+          !['', 'unknown', 'clear', 'cleared'].includes(state.fencing)) {
+        return 'message.ftctl.release.operation.pending'
+      }
+      return null
+    },
     isProtectionReleaseReady () {
+      if (this.isManagedFtRelease()) {
+        return !this.managedFtReleaseBlocker()
+      }
       const state = this.ftctlActionState
       return this.isStablePrimaryProtected() &&
         this.isAdminActiveState() &&

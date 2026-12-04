@@ -2132,6 +2132,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             response = executeFtctlAgentAction(primaryVm, FtctlActionCommand.Action.UNPROTECT, force);
         } catch (CloudRuntimeException e) {
             if (!force) {
+                if (isCloudManagedFtRuntime(protection)) {
+                    markProtectionReleaseFailed(primaryVm, protection, e.getMessage());
+                }
                 throw e;
             }
             addForcedReleaseWarning(primaryVm, forceWarnings,
@@ -2152,6 +2155,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             releaseCloudManagedStandbyResources(primaryVm, protection);
         } catch (CloudRuntimeException e) {
             if (!force) {
+                if (isCloudManagedFtRuntime(protection)) {
+                    markProtectionReleaseFailed(primaryVm, protection, e.getMessage());
+                }
                 throw e;
             }
             addForcedReleaseWarning(primaryVm, forceWarnings,
@@ -2471,36 +2477,55 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private void validateReleaseProtectionState(UserVmVO primaryVm, FtctlProtectionVO protection, boolean force) {
+        if (force) {
+            return;
+        }
         String activeSide = StringUtils.trimToEmpty(protection.getActiveSide()).toLowerCase(Locale.ROOT);
-        if (!force && StringUtils.isNotBlank(activeSide) && !"primary".equals(activeSide)) {
+        if (isCloudManagedFtRuntime(protection)) {
+            String current = StringUtils.trimToEmpty(protection.getProtectionState()).toLowerCase(Locale.ROOT);
+            String fence = StringUtils.trimToEmpty(protection.getFencingState()).toLowerCase(Locale.ROOT);
+            if (!Set.of("", "primary", "unknown").contains(activeSide)) {
+                throw new CloudRuntimeException("FT protection release requires the original VM to be authoritative. Fail back first.");
+            }
+            if (primaryVm.getState() != VirtualMachine.State.Running) {
+                throw new CloudRuntimeException("FT protection release requires the original VM to be running.");
+            }
+            if (Set.of("pairing", "failover_required", "failing_over", "failed_over", "failing_back").contains(current)
+                    || !Set.of("", "unknown", "clear", "cleared").contains(fence)) {
+                throw new CloudRuntimeException("Finish the pending FT operation and clear fencing before releasing protection.");
+            }
+            return;
+        }
+        if (StringUtils.isNotBlank(activeSide) && !"primary".equals(activeSide)) {
             throw new CloudRuntimeException(String.format("FTCTL protection release for VM %s requires active side primary, current active side is %s. Fail back first.",
                     primaryVm.getUuid(), protection.getActiveSide()));
         }
     }
 
     private void validateUnprotectRuntimeRelease(UserVmVO primaryVm, FtctlProtectionVO protection, FtctlActionResponse response) {
-        if (!"remote-nbd".equalsIgnoreCase(StringUtils.trimToEmpty(protection.getBackendMode()))) {
+        boolean managedFt = isCloudManagedFtRuntime(protection);
+        boolean remoteNbd = "remote-nbd".equalsIgnoreCase(StringUtils.trimToEmpty(protection.getBackendMode()));
+        if (!managedFt && !remoteNbd) {
             return;
         }
         String output = StringUtils.trimToEmpty(response.getOutput());
+        String reason = managedFt ? "ft_runtime_release_unverified" : "remote_nbd_release_unverified";
         try {
             JsonObject object = JsonParser.parseString(output).getAsJsonObject();
-            boolean remoteNbdRequired = object.has("remote_nbd_required") && object.get("remote_nbd_required").getAsBoolean();
-            boolean remoteNbdReleased = object.has("remote_nbd_released") && object.get("remote_nbd_released").getAsBoolean();
-            if (remoteNbdRequired && remoteNbdReleased) {
-                return;
+            if (managedFt && (!"ok".equals(getJsonString(object, "result"))
+                    || !Objects.equals(primaryVm.getInstanceName(), getJsonString(object, "vm"))
+                    || !Boolean.TRUE.equals(getJsonBoolean(object, "runtime_release_confirmed")))) {
+                throw new IllegalArgumentException("Host confirmation for the original VM is missing");
+            }
+            if (remoteNbd && (!Boolean.TRUE.equals(getJsonBoolean(object, "remote_nbd_required"))
+                    || !Boolean.TRUE.equals(getJsonBoolean(object, "remote_nbd_released")))) {
+                throw new IllegalArgumentException("Remote NBD teardown was not confirmed");
             }
         } catch (RuntimeException e) {
-            markProtectionReleaseFailed(primaryVm, protection,
-                    String.format("remote_nbd_release_unverified: invalid unprotect output: %s", output));
-            throw new CloudRuntimeException(String.format("Unable to verify remote-NBD cleanup for FTCTL protection release of VM %s: %s",
-                    primaryVm.getUuid(), output), e);
+            String message = String.format("%s for VM %s: %s", reason, primaryVm.getUuid(), e.getMessage());
+            markProtectionReleaseFailed(primaryVm, protection, message);
+            throw new CloudRuntimeException(message, e);
         }
-
-        markProtectionReleaseFailed(primaryVm, protection,
-                String.format("remote_nbd_release_unverified: %s", output));
-        throw new CloudRuntimeException(String.format("FTCTL remote-NBD cleanup was not confirmed for protection release of VM %s: %s",
-                primaryVm.getUuid(), output));
     }
 
     private void markProtectionReleaseFailed(UserVmVO primaryVm, FtctlProtectionVO protection, String lastError) {
