@@ -102,6 +102,7 @@ public class FtctlServiceAgentIntegrationTest {
 
     @Before
     public void setup() throws Exception {
+        Mockito.lenient().when(ftctlProtectionDao.update(Mockito.anyLong(), Mockito.any(FtctlProtectionVO.class))).thenReturn(true);
         userVm = Mockito.mock(UserVmVO.class);
         Mockito.when(userVm.getId()).thenReturn(101L);
         Mockito.when(userVm.getUuid()).thenReturn("vm-uuid");

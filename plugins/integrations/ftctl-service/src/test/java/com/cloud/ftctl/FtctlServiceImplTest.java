@@ -52,6 +52,7 @@ import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountVO;
 import com.cloud.user.UserVO;
+import com.cloud.utils.db.DbUtil;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.VMInstanceDetailVO;
@@ -86,6 +87,14 @@ import org.apache.cloudstack.outofbandmanagement.OutOfBandManagement;
 import org.apache.cloudstack.api.response.OutOfBandManagementResponse;
 import org.apache.cloudstack.outofbandmanagement.OutOfBandManagementService;
 import org.apache.cloudstack.outofbandmanagement.dao.OutOfBandManagementDao;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.mockito.MockedStatic;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -100,6 +109,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -157,6 +167,7 @@ public class FtctlServiceImplTest {
 
     @Before
     public void setup() throws Exception {
+        Mockito.lenient().when(ftctlProtectionDao.update(Mockito.anyLong(), Mockito.any(FtctlProtectionVO.class))).thenReturn(true);
         userVm = Mockito.mock(UserVmVO.class);
         Mockito.when(userVm.getId()).thenReturn(101L);
         Mockito.when(userVm.getUuid()).thenReturn("vm-uuid");
@@ -218,6 +229,71 @@ public class FtctlServiceImplTest {
                     request.getSecondaryVmName(),
                     null);
         });
+    }
+
+    @Test
+    public void testAutomaticXcoloReservationsWaitForPersistedOwner() throws Exception {
+        Map<Long, Integer> slots = new ConcurrentHashMap<>();
+        slots.put(100L, 0);
+        CountDownLatch firstPersisting = new CountDownLatch(1);
+        CountDownLatch allowFirstCommit = new CountDownLatch(1);
+        CountDownLatch secondStarted = new CountDownLatch(1);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(Mockito.anyLong()))
+                .thenAnswer(call -> new FtctlProtectionVO(call.<Long>getArgument(0)));
+        Mockito.when(ftctlProtectionDao.listActive()).thenAnswer(call -> {
+            List<FtctlProtectionVO> protections = new ArrayList<>();
+            slots.forEach((vmId, slot) -> {
+                FtctlProtectionVO protection = new FtctlProtectionVO(vmId);
+                protection.setXcoloPortSlot(slot);
+                protections.add(protection);
+            });
+            return protections;
+        });
+        Mockito.when(ftctlProtectionDao.update(Mockito.anyLong(), Mockito.any(FtctlProtectionVO.class))).thenAnswer(call -> {
+            FtctlProtectionVO protection = call.getArgument(1);
+            if (protection.getPrimaryVmId() == 101L) {
+                firstPersisting.countDown();
+                Assert.assertTrue(allowFirstCommit.await(5, TimeUnit.SECONDS));
+            }
+            slots.put(protection.getPrimaryVmId(), protection.getXcoloPortSlot());
+            return true;
+        });
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> first = executor.submit(() -> reserveXcoloPortsWithDatabaseLock(101L));
+            Assert.assertTrue(firstPersisting.await(5, TimeUnit.SECONDS));
+            Future<?> second = executor.submit(() -> {
+                secondStarted.countDown();
+                reserveXcoloPortsWithDatabaseLock(102L);
+            });
+            Assert.assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            Assert.assertThrows(TimeoutException.class, () -> second.get(150, TimeUnit.MILLISECONDS));
+            allowFirstCommit.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            second.get(5, TimeUnit.SECONDS);
+            Assert.assertEquals(Map.of(100L, 0, 101L, 1, 102L, 2), slots);
+        } finally {
+            allowFirstCommit.countDown();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testAutomaticXcoloReservationRejectsFailedWrite() {
+        FtctlProtectionVO pending = new FtctlProtectionVO(101L);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(pending);
+        Mockito.when(ftctlProtectionDao.update(Mockito.anyLong(), Mockito.eq(pending))).thenReturn(false);
+        Assert.assertThrows(CloudRuntimeException.class, () -> reserveXcoloPortsWithDatabaseLock(101L));
+    }
+
+    private void reserveXcoloPortsWithDatabaseLock(long vmId) {
+        String lockName = "ftctl-xcolo-port-allocation";
+        try (MockedStatic<DbUtil> locks = Mockito.mockStatic(DbUtil.class)) {
+            locks.when(() -> DbUtil.getGlobalLock(Mockito.eq(lockName), Mockito.anyInt())).thenReturn(true);
+            locks.when(() -> DbUtil.releaseGlobalLock(lockName)).thenReturn(true);
+            ftctlService.reserveAutomaticXcoloPorts(vmId, "10.0.0.12");
+        }
     }
 
     @Test

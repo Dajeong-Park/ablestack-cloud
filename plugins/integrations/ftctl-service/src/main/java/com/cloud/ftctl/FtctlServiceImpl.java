@@ -62,6 +62,7 @@ import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
+import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
 import com.cloud.vm.UserVmManager;
@@ -286,6 +287,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private static final String DEFAULT_REMOTE_PEER_SSH_USER = "root";
     private static final String DEFAULT_REMOTE_PEER_SSH_PORT = "22";
     private static final String FTCTL_DEFAULT_XCOLO_MACHINE_TYPE = "pc-i440fx-9.2";
+    private static final String FTCTL_XCOLO_PORT_LOCK = "ftctl-xcolo-port-allocation";
     private static final int FTCTL_XCOLO_AUTO_SLOT_COUNT = 16;
     private static final int FTCTL_XCOLO_AUTO_PROXY_BASE = 9100;
     private static final int FTCTL_XCOLO_AUTO_COMPARE_LOCAL_BASE = 9101;
@@ -451,9 +453,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         String provisioningBackend = resolveProvisioningBackend(cmd);
         String secondaryTargetDir = resolveSecondaryTargetDir(cmd, targetStoragePool, backendMode);
         String remoteNbdExportAddr = resolveRemoteNbdExportAddr(cmd, backendMode);
-        XcoloPortAllocation xcoloPortAllocation = resolveXcoloPortAllocation(cmd, userVm, backendMode, remoteNbdExportAddr);
+        String portAllocationMode = resolveXcoloPortAllocationMode(cmd, backendMode);
+        String automaticXcoloPeer = "auto".equals(portAllocationMode) ? resolveXcoloPeerAddress(cmd) : null;
+        XcoloPortAllocation xcoloPortAllocation = "manual".equals(portAllocationMode)
+                ? resolveManualXcoloPortAllocation(cmd, remoteNbdExportAddr) : XcoloPortAllocation.disabled(remoteNbdExportAddr);
         remoteNbdExportAddr = xcoloPortAllocation.remoteNbdExportAddr;
-        validateResolvedRegisterRequest(cmd, backendMode, targetStorageScope, secondaryTargetDir, remoteNbdExportAddr);
+        validateResolvedRegisterRequest(cmd, backendMode, targetStorageScope, secondaryTargetDir, remoteNbdExportAddr, automaticXcoloPeer != null);
         validateDrCloudManagedTargetNetworks(cmd, provisioningBackend);
         validateFtMachineTypeContractBeforeProvisioning(userVm, cmd);
         if ("ft".equalsIgnoreCase(cmd.getMode())) {
@@ -475,6 +480,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         FtctlProtectionProvisioningContext provisioningContext;
         try {
             provisioningContext = prepareProtection(userVm, cmd, targetStoragePool, backendMode, provisioningBackend);
+            if (automaticXcoloPeer != null) {
+                xcoloPortAllocation = reserveAutomaticXcoloPorts(userVm.getId(), automaticXcoloPeer);
+                remoteNbdExportAddr = xcoloPortAllocation.remoteNbdExportAddr;
+            } else {
+                persistXcoloPortAllocation(userVm.getId(), xcoloPortAllocation);
+            }
         } catch (RuntimeException failure) {
             if (!(failure instanceof CloudRuntimeException) && !"ft".equalsIgnoreCase(cmd.getMode())) {
                 throw failure;
@@ -482,10 +493,17 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             CloudRuntimeException e = failure instanceof CloudRuntimeException ?
                     (CloudRuntimeException) failure : new CloudRuntimeException("Unable to provision FT standby resources", failure);
             persistProvisioningFailure(cmd.getVirtualMachineId(), provisioningBackend, e);
-            if ("ft".equalsIgnoreCase(cmd.getMode()) &&
-                    FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED.equalsIgnoreCase(provisioningBackend)) {
+            if ("ft".equalsIgnoreCase(cmd.getMode())) {
                 try {
-                    reconcileFailedFtProvisioningBeforeRegistration(userVm);
+                    if (FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED.equalsIgnoreCase(provisioningBackend)) {
+                        reconcileFailedFtProvisioningBeforeRegistration(userVm);
+                    } else {
+                        // No runtime command has been sent for this registration.
+                        FtctlProtectionVO pending = ftctlProtectionDao.findActiveByPrimaryVmId(userVm.getId());
+                        if (pending != null) {
+                            markProtectionRowsRemoved(pending);
+                        }
+                    }
                 } catch (RuntimeException cleanupFailure) {
                     e.addSuppressed(cleanupFailure);
                     logger.warn("Unable to clean up partial FT protection of VM {}", userVm.getUuid(), cleanupFailure);
@@ -539,12 +557,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (remoteNbdExportAddr != null) {
             putVmDetail(cmd.getVirtualMachineId(), DETAIL_REMOTE_NBD_EXPORT_ADDR, remoteNbdExportAddr);
         }
-        persistXcoloPortAllocation(userVm.getId(), xcoloPortAllocation);
         persistCloudManagedNicIdentities(userVm);
 
         Long hostId = getExecutionHostId(userVm);
         if (hostId != null) {
             boolean lifecycleGuardApplied = false;
+            boolean protectStartDispatched = false;
             try {
                 applyCloudManagedFtLifecycleGuard(userVm, provisioningContext);
                 lifecycleGuardApplied = true;
@@ -567,6 +585,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 if (cmd.getFencingPolicy() != null) {
                     actionCommand.setContextParam("ftctl.fencing.policy", cmd.getFencingPolicy());
                 }
+                protectStartDispatched = true;
                 Answer answer = agentManager.send(hostId, actionCommand);
                 if (!(answer instanceof FtctlActionAnswer) || !answer.getResult()) {
                     throw new CloudRuntimeException(String.format("Unable to start FTCTL protection job for VM %s: %s",
@@ -576,7 +595,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 if (lifecycleGuardApplied) {
                     releaseCloudManagedFtLifecycleGuard(userVm);
                 }
-                persistRegistrationFailure(userVm, e);
+                persistRegistrationFailure(userVm, e, protectStartDispatched ? null : xcoloPortAllocation);
                 throw e;
             } catch (AgentUnavailableException | OperationTimedoutException e) {
                 CloudRuntimeException failure = new CloudRuntimeException(String.format("Unable to execute FTCTL protection on host %s for VM %s",
@@ -584,7 +603,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 if (lifecycleGuardApplied) {
                     releaseCloudManagedFtLifecycleGuard(userVm);
                 }
-                persistRegistrationFailure(userVm, failure);
+                persistRegistrationFailure(userVm, failure, protectStartDispatched ? null : xcoloPortAllocation);
                 throw failure;
             }
         }
@@ -1062,7 +1081,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private void validateResolvedRegisterRequest(RegisterFtctlProtectionCmd cmd, String backendMode, String targetStorageScope,
-                                                String secondaryTargetDir, String remoteNbdExportAddr) {
+                                                String secondaryTargetDir, String remoteNbdExportAddr, boolean automaticXcolo) {
         if (isRemoteMoldDr(cmd) && !"remote-nbd".equalsIgnoreCase(backendMode)) {
             throw new CloudRuntimeException("FTCTL DR remote Mold requires remote-nbd backend mode");
         }
@@ -1072,7 +1091,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if ("shared-blockcopy".equalsIgnoreCase(backendMode) && !"shared".equalsIgnoreCase(targetStorageScope)) {
             throw new CloudRuntimeException("FTCTL shared-blockcopy requires target storage scope shared");
         }
-        if ("remote-nbd".equalsIgnoreCase(backendMode) && (isBlank(secondaryTargetDir) || isBlank(remoteNbdExportAddr))) {
+        if ("remote-nbd".equalsIgnoreCase(backendMode) && (isBlank(secondaryTargetDir) || (!automaticXcolo && isBlank(remoteNbdExportAddr)))) {
             throw new CloudRuntimeException("FTCTL remote-nbd requires secondary target directory and export address");
         }
         if ("ft".equalsIgnoreCase(cmd.getMode()) && cmd.getTargetStoragePoolId() == null) {
@@ -1542,7 +1561,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         protection.setXcoloPortAllocationMode(allocation.mode);
         protection.setXcoloPortSlot(allocation.slot);
         protection.markUpdated();
-        ftctlProtectionDao.update(protection.getId(), protection);
+        if (!ftctlProtectionDao.update(protection.getId(), protection)) {
+            throw new CloudRuntimeException(String.format("Unable to persist FTCTL x-colo port allocation for VM %s", primaryVmId));
+        }
     }
 
     private void persistRemoteReplicaVolumeMappings(UserVmVO userVm, FtctlProtectionVO protection, RemoteReplicaResources resources) {
@@ -1641,7 +1662,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         putVmDetailIfNotBlank(virtualMachineId, DETAIL_REMOTE_TARGET_STORAGE_POOL_TYPE, cmd.getRemoteTargetStoragePoolType());
     }
 
-    private void persistRegistrationFailure(UserVmVO userVm, CloudRuntimeException e) {
+    private void persistRegistrationFailure(UserVmVO userVm, CloudRuntimeException e, XcoloPortAllocation unusedAllocation) {
         if (userVm == null) {
             return;
         }
@@ -1656,6 +1677,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
 
         FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(virtualMachineId);
         if (protection != null) {
+            // Keep a dispatched slot reserved until the host has confirmed runtime cleanup.
+            if (unusedAllocation != null && unusedAllocation.slot != null &&
+                    Objects.equals(unusedAllocation.slot, protection.getXcoloPortSlot())) {
+                protection.setXcoloPortAllocationMode(null);
+                protection.setXcoloPortSlot(null);
+            }
             protection.setProtectionState("error");
             protection.setTransportState("failed");
             protection.setActiveSide("primary");
@@ -1878,22 +1905,18 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         return "manual".equalsIgnoreCase(StringUtils.trimToEmpty(cmd != null ? cmd.getXcoloPortAllocationMode() : null));
     }
 
-    private XcoloPortAllocation resolveXcoloPortAllocation(RegisterFtctlProtectionCmd cmd, UserVmVO userVm, String backendMode, String remoteNbdExportAddr) {
+    private String resolveXcoloPortAllocationMode(RegisterFtctlProtectionCmd cmd, String backendMode) {
         if (!"ft".equalsIgnoreCase(cmd.getMode())) {
-            return XcoloPortAllocation.disabled(remoteNbdExportAddr);
+            return null;
         }
         if (!"remote-nbd".equalsIgnoreCase(backendMode)) {
             throw new CloudRuntimeException("FTCTL FT mode requires remote-nbd backend mode");
         }
         String mode = StringUtils.defaultIfBlank(StringUtils.trimToNull(cmd.getXcoloPortAllocationMode()), "auto").toLowerCase(Locale.ROOT);
-        switch (mode) {
-            case "manual":
-                return resolveManualXcoloPortAllocation(cmd, remoteNbdExportAddr);
-            case "auto":
-                return resolveAutomaticXcoloPortAllocation(cmd, userVm);
-            default:
-                throw new CloudRuntimeException(String.format("Unsupported FTCTL x-colo port allocation mode: %s", mode));
+        if (!"auto".equals(mode) && !"manual".equals(mode)) {
+            throw new CloudRuntimeException(String.format("Unsupported FTCTL x-colo port allocation mode: %s", mode));
         }
+        return mode;
     }
 
     private XcoloPortAllocation resolveManualXcoloPortAllocation(RegisterFtctlProtectionCmd cmd, String remoteNbdExportAddr) {
@@ -1910,16 +1933,31 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 cmd.getXcoloMigrateUri(), 9003, 9004, 9001, 9005, migrate.port, proxy.port, true);
     }
 
-    private XcoloPortAllocation resolveAutomaticXcoloPortAllocation(RegisterFtctlProtectionCmd cmd, UserVmVO userVm) {
-        String peerAddress = resolveXcoloPeerAddress(cmd);
-        Set<Integer> usedSlots = collectActiveXcoloPortSlots(userVm != null ? userVm.getId() : null);
-        for (int slot = 0; slot < FTCTL_XCOLO_AUTO_SLOT_COUNT; slot++) {
-            if (!usedSlots.contains(slot)) {
-                return buildAutomaticXcoloPortAllocation(peerAddress, slot);
+    XcoloPortAllocation reserveAutomaticXcoloPorts(long primaryVmId, String peerAddress) {
+        // Every management server uses the same lock and durable protection rows.
+        // Hold it only until the slot is persisted, before sending any host commands.
+        GlobalLock lock = GlobalLock.getInternLock(FTCTL_XCOLO_PORT_LOCK);
+        try {
+            if (!lock.lock(30)) {
+                throw new CloudRuntimeException("FTCTL x-colo port reservation is busy, retry registration");
             }
+            try {
+                Set<Integer> usedSlots = collectActiveXcoloPortSlots(primaryVmId);
+                for (int slot = 0; slot < FTCTL_XCOLO_AUTO_SLOT_COUNT; slot++) {
+                    if (!usedSlots.contains(slot)) {
+                        XcoloPortAllocation allocation = buildAutomaticXcoloPortAllocation(peerAddress, slot);
+                        persistXcoloPortAllocation(primaryVmId, allocation);
+                        return allocation;
+                    }
+                }
+                throw new CloudRuntimeException(String.format("Unable to allocate FTCTL x-colo ports: all %s automatic slots are in use",
+                        FTCTL_XCOLO_AUTO_SLOT_COUNT));
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            lock.releaseRef();
         }
-        throw new CloudRuntimeException(String.format("Unable to allocate FTCTL x-colo ports: all %s automatic slots are in use",
-                FTCTL_XCOLO_AUTO_SLOT_COUNT));
     }
 
     private XcoloPortAllocation buildAutomaticXcoloPortAllocation(String peerAddress, int slot) {
