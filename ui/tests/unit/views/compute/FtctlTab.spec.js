@@ -524,6 +524,62 @@ describe('Views > compute > FtctlTab.vue', () => {
     wrapper.unmount()
   })
 
+  it('lets Mold verify normal FT release after a partial cleanup', async () => {
+    const protection = {
+      enabled: 'true',
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      protectionstate: 'error',
+      transportstate: 'unknown',
+      activeside: 'unknown',
+      fencingstate: 'unknown',
+      primaryvirtualmachinestate: 'Unknown'
+    }
+    getAPI.mockImplementation((command) => Promise.resolve(command === 'getFtctlProtection'
+      ? { getftctlprotectionresponse: { ftctlprotection: protection } }
+      : {}))
+    const wrapper = createWrapper({ releaseFtctlProtection: true })
+    await wrapper.setProps({ resource: { ...wrapper.props('resource'), state: 'Running' } })
+    await flushPromises()
+    expect(wrapper.vm.isProtectionReleaseReady()).toBe(true)
+    expect(wrapper.vm.canSubmitReleaseProtection).toBe(true)
+
+    wrapper.vm.protection.activeside = 'secondary'
+    expect(wrapper.vm.managedFtReleaseBlocker()).toBe('message.ftctl.release.primary.authority')
+    expect(wrapper.vm.canSubmitReleaseProtection).toBe(false)
+
+    wrapper.vm.protection.activeside = 'primary'
+    wrapper.vm.protection.fencingstate = 'required'
+    expect(wrapper.vm.managedFtReleaseBlocker()).toBe('message.ftctl.release.operation.pending')
+    expect(wrapper.vm.canSubmitReleaseProtection).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('allows FT fence release and failback after X-COLO promotes the secondary', async () => {
+    const protection = {
+      enabled: 'true',
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      protectionstate: 'failed_over',
+      transportstate: 'colo_failover',
+      activeside: 'secondary',
+      adminstate: 'active',
+      fencingstate: 'manual-fenced'
+    }
+    getAPI.mockResolvedValue({ getftctlprotectionresponse: { ftctlprotection: protection } })
+    const wrapper = createWrapper({ getFtctlProtection: true, clearFtctlFence: true, failbackFtctlProtection: true })
+
+    await flushPromises()
+    expect(wrapper.vm.isActionDisabled('clearFtctlFence')).toBe(false)
+    expect(wrapper.vm.isActionDisabled('failbackFtctlProtection')).toBe(true)
+
+    wrapper.vm.protection = { ...protection, fencingstate: 'clear' }
+    expect(wrapper.vm.isActionDisabled('failbackFtctlProtection')).toBe(false)
+    wrapper.vm.protection = { ...protection, mode: 'dr', fencingstate: 'clear' }
+    expect(wrapper.vm.isActionDisabled('failbackFtctlProtection')).toBe(true)
+    wrapper.unmount()
+  })
+
   it('submits remote Mold fence confirmation when a refresh race starts after the modal opens', async () => {
     getAPI.mockImplementation((command) => {
       switch (command) {
@@ -757,6 +813,70 @@ describe('Views > compute > FtctlTab.vue', () => {
       remotemoldapikey: 'api-key',
       remotemoldsecretkey: 'secret-key'
     })
+  })
+
+  it('allows failback for an automatically promoted FT replica while the original VM state is stale', async () => {
+    getAPI.mockResolvedValue({
+      getftctlprotectionresponse: {
+        ftctlprotection: {
+          enabled: 'true',
+          mode: 'ft',
+          provisioningbackend: 'cloud-managed',
+          protectionstate: 'failed_over',
+          transportstate: 'colo_failover',
+          activeside: 'secondary',
+          adminstate: 'active',
+          fencingstate: 'ipmi-fenced',
+          primaryvirtualmachinestate: 'Running',
+          secondaryvirtualmachinestate: 'Running'
+        }
+      }
+    })
+    const wrapper = createWrapper({ failbackFtctlProtection: true })
+    await flushPromises()
+
+    expect(wrapper.vm.actionDisabledReason('failbackFtctlProtection')).toBeNull()
+    wrapper.vm.protection.secondaryvirtualmachinestate = 'Stopped'
+    expect(wrapper.vm.isFailbackStartReady()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the failback button busy until completion and offers only reprotection when the original is serving', async () => {
+    const protection = {
+      enabled: 'true',
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      protectionstate: 'failed_over',
+      transportstate: 'colo_failover',
+      activeside: 'secondary',
+      adminstate: 'active',
+      fencingstate: 'clear'
+    }
+    getAPI.mockResolvedValue({ getftctlprotectionresponse: { ftctlprotection: protection } })
+    postAPI.mockResolvedValue({ failbackftctlprotectionresponse: { jobid: 'ft-failback-job' } })
+    const wrapper = createWrapper({ failbackFtctlProtection: true })
+    await flushPromises()
+
+    await wrapper.vm.runAction('failbackFtctlProtection')
+    expect(wrapper.vm.actionLoading.failbackFtctlProtection).toBe(true)
+    expect(await wrapper.vm.runAction('failbackFtctlProtection')).toBe(false)
+    expect(postAPI).toHaveBeenCalledTimes(1)
+
+    Object.assign(protection, {
+      protectionstate: 'error',
+      transportstate: 'ft_reprotect_required',
+      activeside: 'primary',
+      failbackstage: 'reprotect-failed',
+      failbackretry: 'reprotect'
+    })
+    await wrapper.vm.$pollJob.mock.calls[0][0].errorMethod({ jobresult: { errortext: 'reprotect failed' } })
+    expect(wrapper.vm.actionLoading.failbackFtctlProtection).toBe(false)
+    expect(wrapper.vm.failbackActionLabel).toBe('label.ftctl.retry.reprotect')
+    expect(wrapper.vm.ftFailbackStageLabel).toBe('reprotect-failed')
+    expect(wrapper.vm.isFailbackActionReady()).toBe(true)
+    wrapper.vm.protection.failbackretry = 'operator'
+    expect(wrapper.vm.isFailbackActionReady()).toBe(false)
+    wrapper.unmount()
   })
 
   it('updates sync progress silently without full tab loading', async () => {

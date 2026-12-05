@@ -126,6 +126,33 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
     expect(wrapper.vm.form.peerhostid).toBe('host-2')
   })
 
+  it('ignores a stale storage pool response from the previously selected peer', async () => {
+    mockGetApi({
+      hosts: [
+        { id: 'host-2', hypervisor: 'KVM', name: 'peer-two', clusterid: 'cluster-1' },
+        { id: 'host-3', hypervisor: 'KVM', name: 'peer-three', clusterid: 'cluster-1' }
+      ]
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const responses = {}
+    getAPI.mockImplementation((command, params) => {
+      if (command !== 'listStoragePools') return Promise.resolve({})
+      return new Promise(resolve => { responses[params.hostid] = resolve })
+    })
+    wrapper.vm.form.peerhostid = 'host-2'
+    wrapper.vm.fetchStoragePools('host-2')
+    wrapper.vm.form.peerhostid = 'host-3'
+    wrapper.vm.fetchStoragePools('host-3')
+    responses['host-3']({ liststoragepoolsresponse: { storagepool: [{ id: 'pool-3', state: 'Up' }] } })
+    await flushPromises()
+    responses['host-2']({ liststoragepoolsresponse: { storagepool: [{ id: 'pool-2', state: 'Up' }] } })
+    await flushPromises()
+
+    expect(wrapper.vm.storagePools.map(pool => pool.id)).toEqual(['pool-3'])
+    expect(wrapper.vm.storagePoolsLoading).toBe(false)
+  })
+
   it('updates storage pools while keeping FT endpoints automatically allocated', async () => {
     mockGetApi({
       hosts: [
@@ -434,6 +461,7 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
 
     wrapper.vm.form.mode = 'ft'
     wrapper.vm.handleModeChange('ft')
+    await flushPromises()
     wrapper.vm.form.targetstoragepoolid = 'pool-1'
     wrapper.vm.form.targetstoragescope = 'secondary-local'
     wrapper.vm.form.peerhostid = 'host-2'

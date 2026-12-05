@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class FtctlActionCommand extends Command {
+    public static final String FT_TARGET_PROMOTION_REQUEST = "ftctl.xcolo.target.promotion.request";
 
     public enum Action {
         PROTECT("protect"),

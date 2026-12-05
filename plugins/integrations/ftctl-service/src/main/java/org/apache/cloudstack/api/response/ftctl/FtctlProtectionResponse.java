@@ -200,6 +200,14 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the current FTCTL fencing state")
     private String fencingState;
 
+    @SerializedName("failbackstage")
+    @Param(description = "the last observed FT failback stage")
+    private String failbackStage;
+
+    @SerializedName("failbackretry")
+    @Param(description = "the supported FT failback recovery action")
+    private String failbackRetry;
+
     @SerializedName("fencingresult")
     @Param(description = "the current FTCTL fencing result classification")
     private String fencingResult;
@@ -414,6 +422,14 @@ public class FtctlProtectionResponse extends BaseResponse {
 
     public void setFencingState(String fencingState) {
         this.fencingState = fencingState;
+    }
+
+    public void setFailbackStage(String failbackStage) {
+        this.failbackStage = failbackStage;
+    }
+
+    public void setFailbackRetry(String failbackRetry) {
+        this.failbackRetry = failbackRetry;
     }
 
     public void setFencingResult(String fencingResult) {

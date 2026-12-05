@@ -43,6 +43,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 import com.cloud.hypervisor.kvm.resource.LibvirtConnection;
 import com.cloud.hypervisor.kvm.resource.LibvirtStoragePoolDef;
 import com.cloud.storage.Storage;
+import com.cloud.storage.StorageLayer;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
@@ -81,6 +82,45 @@ public class LibvirtStorageAdaptorTest {
             mockScriptConstruction.close();
         }
         closeable.close();
+    }
+
+    @Test
+    public void testLocalFilesystemRestoresPersistentPoolWithSameUuidAndPath() throws Exception {
+        String uuid = "bef71734-fb52-4dc9-bb40-2afc73d16341";
+        String target = "/var/lib/libvirt/images/reconnect-pool";
+        StorageLayer layer = Mockito.mock(StorageLayer.class);
+        Mockito.when(layer.exists(target)).thenReturn(true);
+        LibvirtStorageAdaptor adaptor = Mockito.spy(new LibvirtStorageAdaptor(layer));
+        Connect connection = Mockito.mock(Connect.class);
+        StoragePool pool = Mockito.mock(StoragePool.class);
+        Mockito.when(LibvirtConnection.getConnection()).thenReturn(connection);
+        Mockito.when(connection.storagePoolDefineXML(Mockito.contains("<uuid>" + uuid + "</uuid>"), Mockito.eq(0))).thenReturn(pool);
+        Mockito.doReturn(mockPool).when(adaptor).getStoragePool(uuid);
+
+        org.junit.Assert.assertSame(mockPool, adaptor.attachPrimaryFilesystemPool(uuid, null, target));
+
+        Mockito.verify(pool).setAutostart(1);
+        Mockito.verify(pool).create(0);
+        Mockito.verify(connection, Mockito.never()).storagePoolCreateXML(Mockito.anyString(), Mockito.anyInt());
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void testLocalFilesystemRefusesExistingPoolWithDifferentPath() throws Exception {
+        String uuid = "0e9956bf-a82b-42ef-a90f-2350c2914621";
+        String target = "/var/lib/libvirt/images/reconnect-pool";
+        StorageLayer layer = Mockito.mock(StorageLayer.class);
+        Mockito.when(layer.exists(target)).thenReturn(true);
+        LibvirtStorageAdaptor adaptor = Mockito.spy(new LibvirtStorageAdaptor(layer));
+        Connect connection = Mockito.mock(Connect.class);
+        StoragePool pool = Mockito.mock(StoragePool.class);
+        Mockito.when(LibvirtConnection.getConnection()).thenReturn(connection);
+        Mockito.when(connection.storagePoolLookupByUUIDString(uuid)).thenReturn(pool);
+        String otherPath = "/var/lib/libvirt/images/other";
+        LibvirtStoragePoolDef definition = new LibvirtStoragePoolDef(LibvirtStoragePoolDef.PoolType.DIR, uuid, uuid,
+                "localhost", otherPath, otherPath);
+        Mockito.doReturn(definition).when(adaptor).getStoragePoolDef(connection, pool);
+
+        adaptor.attachPrimaryFilesystemPool(uuid, null, target);
     }
 
     @Test(expected = CloudRuntimeException.class)
