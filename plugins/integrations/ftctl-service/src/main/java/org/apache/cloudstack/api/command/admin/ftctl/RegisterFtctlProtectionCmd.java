@@ -134,6 +134,14 @@ public class RegisterFtctlProtectionCmd extends BaseAsyncCmd {
             description = "the FTCTL standby VM and volume provisioning backend")
     private String provisioningBackend;
 
+    @Parameter(name = "servicemonitorport", type = CommandType.INTEGER,
+            description = "optional MySQL classic protocol service health port on the FT workload NIC")
+    private Integer serviceMonitorPort;
+
+    public Integer getServiceMonitorPort() {
+        return serviceMonitorPort;
+    }
+
     @Parameter(name = "fencingpolicy", type = CommandType.STRING, description = "the FTCTL fencing policy")
     private String fencingPolicy;
 

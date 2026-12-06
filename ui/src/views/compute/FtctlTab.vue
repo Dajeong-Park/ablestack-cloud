@@ -209,6 +209,13 @@
             </a-descriptions-item>
           </a-descriptions>
 
+          <a-descriptions v-if="protection.servicemonitorport" size="small" :column="1">
+            <a-descriptions-item :label="$t('label.ftctl.service.mysql.health')">
+              {{ $t('message.ftctl.service.' + (protection.servicehealth || 'unmeasured')) }}
+              <span v-if="protection.serviceobservedat"> · {{ protection.serviceobservedat }}</span>
+            </a-descriptions-item>
+          </a-descriptions>
+
           <div v-if="syncProgressVisible" class="ftctl-tab__progress">
             <div class="ftctl-tab__progress-head">
               <div>
@@ -1140,6 +1147,18 @@ export default {
         ]
       }
       return [
+        ...(this.isCloudManagedFtProtection() && this.protection.fencingstate === 'vm-fenced'
+          ? [{
+            api: 'coldRecoverFtctlGuest',
+            label: this.$t('label.ftctl.replica.cold.boot'),
+            icon: 'UndoOutlined',
+            danger: true,
+            confirm: true,
+            confirmMessage: this.$t('message.ftctl.replica.cold.boot.confirm'),
+            disabled: this.isActionDisabled('coldRecoverFtctlGuest'),
+            reason: this.actionDisabledReason('coldRecoverFtctlGuest')
+          }]
+          : []),
         ...(this.isCloudManagedFtProtection() && ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
           ? [{
             api: 'recoverFtctlGuest',
@@ -1368,6 +1387,10 @@ export default {
       }
       const state = this.ftctlActionState
       switch (apiName) {
+        case 'coldRecoverFtctlGuest':
+          return this.isCloudManagedFtProtection() && this.isAdminActiveState() && state.activeSide === 'secondary' &&
+            state.protection === 'failed_over' && state.fencing === 'vm-fenced'
+            ? null : this.$t('message.ftctl.replica.cold.boot.blocked')
         case 'recoverFtctlGuest':
           return this.isCloudManagedFtProtection() && state.activeSide === 'primary' &&
             this.isAdminActiveState() && this.isFenceClearState(state.fencing) &&

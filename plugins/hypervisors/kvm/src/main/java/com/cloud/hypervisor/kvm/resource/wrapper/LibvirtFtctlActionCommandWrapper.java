@@ -58,7 +58,8 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         String incidentRequest = command.getContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST);
         if (incidentRequest != null) {
             if ((command.getAction() != FtctlActionCommand.Action.INCIDENT_OBSERVE &&
-                    command.getAction() != FtctlActionCommand.Action.INCIDENT_RESET_GUEST) ||
+                    command.getAction() != FtctlActionCommand.Action.INCIDENT_RESET_GUEST &&
+                    command.getAction() != FtctlActionCommand.Action.INCIDENT_COLD_BOOT) ||
                     !"ft".equalsIgnoreCase(command.getMode())) {
                 return new FtctlActionAnswer(command, false, "Invalid FT incident action");
             }

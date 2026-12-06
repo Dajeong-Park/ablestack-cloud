@@ -31,6 +31,7 @@ public class FtctlActionCommand extends Command {
         RESUME_PROTECTION("resume-protection"),
         INCIDENT_OBSERVE("incident-observe"),
         INCIDENT_RESET_GUEST("incident-reset-guest"),
+        INCIDENT_COLD_BOOT("incident-cold-boot"),
         FAILOVER("failover"),
         FAILOVER_PREPARE("failover-prepare"),
         FAILBACK("failback"),

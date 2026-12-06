@@ -208,6 +208,25 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the supported FT failback recovery action")
     private String failbackRetry;
 
+    @SerializedName("servicemonitorport")
+    private Integer serviceMonitorPort;
+
+    @SerializedName("servicehealth")
+    private String serviceHealth;
+
+    @SerializedName("serviceobservedat")
+    private String serviceObservedAt;
+
+    @SerializedName("serviceobservedside")
+    private String serviceObservedSide;
+
+    public void setServiceHealth(Integer port, String state, String observedAt, String side) {
+        serviceMonitorPort = port;
+        serviceHealth = state;
+        serviceObservedAt = observedAt;
+        serviceObservedSide = side;
+    }
+
     @SerializedName("faultkind")
     private String faultKind;
 
