@@ -238,6 +238,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private static final String DETAIL_FT_RUNTIME_OBSERVATION = "ftctl.last.runtime.observation";
     private static final String DETAIL_FT_FAILBACK_STAGE = "ftctl.failback.stage";
     private static final String DETAIL_FT_FAILBACK_RETRY = "ftctl.failback.retry";
+    private static final String DETAIL_FT_SOURCE_INCIDENT = "ftctl.source.incident";
     private static final String DETAIL_FT_PROTECTED_GENERATION = "ftctl.last.protected.generation";
     private static final String DETAIL_FT_PROMOTED_GENERATION = "ftctl.auto.promoted.generation";
     private static final String DETAIL_FT_PROMOTION_BLOCKER = "ftctl.auto.promotion.blocker";
@@ -2137,6 +2138,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     public FtctlActionResponse executeFtctlAction(Long virtualMachineId, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException {
         UserVmVO userVm = validateVirtualMachineExists(virtualMachineId);
         validatePrimaryProtectionTarget(userVm);
+        if (action == FtctlActionCommand.Action.INCIDENT_RESET_GUEST) {
+            return recoverFtGuest(userVm);
+        }
+        if (action == FtctlActionCommand.Action.INCIDENT_COLD_BOOT) {
+            return coldRecoverFtGuest(userVm);
+        }
         if (action == FtctlActionCommand.Action.FAILBACK) {
             FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(userVm.getId());
             if (isCloudManagedProvisioning(protection) && isCloudManagedFailbackMode(protection)) {
@@ -2758,7 +2765,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private void validateAutomaticallyFencedFtFailback(UserVmVO primary, Long hostId)
             throws AgentUnavailableException, OperationTimedoutException {
         FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
-        if (!isCloudManagedFtRuntime(protection) || !"ipmi-fenced".equals(protection.getFencingState())) {
+        if (!isCloudManagedFtRuntime(protection) ||
+                !Set.of("ipmi-fenced", "vm-fenced").contains(StringUtils.trimToEmpty(protection.getFencingState()))) {
             return;
         }
         HostVO host = hostDao.findById(hostId);
@@ -2770,12 +2778,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         if (!originalHostReady || !"secondary".equals(protection.getActiveSide())
                 || !"failed_over".equals(protection.getProtectionState()) || !"colo_failover".equals(protection.getTransportState())) {
-            throw new CloudRuntimeException("FT failback requires the original host online and the original VM stopped after IPMI fencing.");
+            throw new CloudRuntimeException("FT failback requires the original host online and the original VM stopped after fencing.");
         }
         Answer answer = agentManager.send(hostId, new CheckVirtualMachineCommand(primary.getInstanceName()));
         if (!(answer instanceof CheckVirtualMachineAnswer) || !answer.getResult()
                 || ((CheckVirtualMachineAnswer) answer).getState() != VirtualMachine.PowerState.PowerOff) {
-            throw new CloudRuntimeException("FT failback could not verify that the original VM is stopped after IPMI fencing.");
+            throw new CloudRuntimeException("FT failback could not verify that the original VM is stopped after fencing.");
         }
     }
 
@@ -3419,7 +3427,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 sourceController.getPowerState() == OutOfBandManagement.PowerState.Off;
         if (!sourceUnavailable && !reportedPowerOff) {
             clearCloudManagedFailoverCandidate(primary.getId());
-            removeVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER);
+            if (source.getStatus() == Status.Up) {
+                reconcileFtSourceIncident(protection, primary, source, generation);
+            }
             return;
         }
         UserVmVO secondary = protection.getSecondaryVmId() == null ? null : userVmDao.findById(protection.getSecondaryVmId());
@@ -3449,7 +3459,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 putVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER, "xcolo_source_fence_unconfirmed");
                 return;
             }
-            promoteFtSecondary(primary, secondary, source, target, protection, generation);
+            JsonObject witness = new JsonObject();
+            witness.addProperty("state", "confirmed_off");
+            witness.addProperty("method", "out_of_band");
+            witness.addProperty("source_host_uuid", source.getUuid());
+            witness.addProperty("observed_at", Instant.now().getEpochSecond());
+            promoteFtSecondary(primary, secondary, source, target, protection, generation, witness);
         } catch (AgentUnavailableException | OperationTimedoutException | RuntimeException e) {
             putVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER, "xcolo_promotion_unconfirmed");
             logger.warn("Unable to verify FT secondary promotion for VM {}", primary.getUuid(), e);
@@ -3459,12 +3474,178 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private boolean isFtProtectionGeneration(UserVmVO primary, String generation) {
-        return generation != null && generation.startsWith("protect-" + primary.getInstanceName() + "-") &&
+        return primary != null && generation != null && generation.startsWith("protect-" + primary.getInstanceName() + "-") &&
                 generation.matches("[A-Za-z0-9_.-]{1,170}");
     }
 
+    private void reconcileFtSourceIncident(FtctlProtectionVO protection, UserVmVO primary, HostVO source, String generation) {
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
+            return;
+        }
+        try {
+            JsonObject observation = requestFtSourceIncident(primary, source, generation, FtctlActionCommand.Action.INCIDENT_OBSERVE);
+            if (observation == null || !generation.equals(getJsonString(observation, "generation"))) {
+                return;
+            }
+            saveFtSourceIncident(primary, observation);
+            String kind = getJsonString(observation, "fault");
+            if (!"qemu_crashed".equals(kind) || !observation.has("fence") || !observation.get("fence").isJsonObject()) {
+                return;
+            }
+            FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+            if (current == null || !Objects.equals(protection.getId(), current.getId()) ||
+                    !"primary".equals(current.getActiveSide()) || !"active".equals(current.getAdminState()) ||
+                    Set.of("failing_over", "failing_back", "disabled").contains(StringUtils.trimToEmpty(current.getProtectionState())) ||
+                    !generation.equals(getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION))) {
+                return;
+            }
+            JsonObject fence = observation.getAsJsonObject("fence");
+            if (!"vm_stopped_fenced".equals(getJsonString(fence, "state")) ||
+                    !source.getUuid().equals(getJsonString(fence, "source_host_uuid")) ||
+                    !primary.getUuid().equals(getJsonString(fence, "source_vm_uuid")) ||
+                    !generation.equals(getJsonString(fence, "generation"))) {
+                return;
+            }
+            UserVmVO secondary = current.getSecondaryVmId() == null ? null : userVmDao.findById(current.getSecondaryVmId());
+            HostVO target = current.getPeerHostId() == null ? null : hostDao.findById(current.getPeerHostId());
+            if (secondary == null || secondary.getRemoved() != null || target == null || target.getStatus() != Status.Up ||
+                    source.getId() == target.getId() || !Objects.equals(getExecutionHostId(secondary), target.getId())) {
+                putVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER, "xcolo_promotion_target_unavailable");
+                return;
+            }
+            promoteFtSecondary(primary, secondary, source, target, current, generation, fence);
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            logger.debug("Unable to reconcile FT VM incident for {}", primary.getUuid(), e);
+        } finally {
+            cloudManagedFailoverLocks.remove(protection.getId(), lock);
+        }
+    }
+
+    private JsonObject requestFtSourceIncident(UserVmVO primary, HostVO source, String generation, FtctlActionCommand.Action action)
+            throws AgentUnavailableException, OperationTimedoutException {
+        JsonObject request = new JsonObject();
+        request.addProperty("source_vm_uuid", primary.getUuid());
+        request.addProperty("source_host_uuid", source.getUuid());
+        request.addProperty("generation", generation);
+        FtctlActionCommand command = new FtctlActionCommand(action, primary.getInstanceName());
+        command.setMode("ft");
+        command.setWait(20);
+        command.setContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST, request.toString());
+        if (action == FtctlActionCommand.Action.INCIDENT_RESET_GUEST) {
+            FtctlActionAnswer answer = sendFtctlActionWithLockRetry(source.getId(), command, primary);
+            return parseJsonObject(answer.getOutput());
+        }
+        Answer answer = agentManager.send(source.getId(), command);
+        return answer instanceof FtctlActionAnswer && answer.getResult()
+                ? parseJsonObject(((FtctlActionAnswer) answer).getOutput()) : null;
+    }
+
+    private FtctlActionResponse recoverFtGuest(UserVmVO primary) {
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        String generation = getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION);
+        if (!isCloudManagedFtRuntime(protection) || !isFtProtectionGeneration(primary, generation)) {
+            throw new CloudRuntimeException("FT guest recovery requires an active managed FT protection generation");
+        }
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
+            throw new CloudRuntimeException("An FT action is already running");
+        }
+        try {
+            FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+            Long hostId = getExecutionHostId(primary);
+            HostVO source = hostId == null ? null : hostDao.findById(hostId);
+            if (current == null || !Objects.equals(current.getId(), protection.getId()) || source == null ||
+                    source.getStatus() != Status.Up || !"primary".equals(current.getActiveSide()) ||
+                    !"active".equals(current.getAdminState()) || !"clear".equals(current.getFencingState()) ||
+                    !generation.equals(getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION))) {
+                throw new CloudRuntimeException("FT guest recovery requires an unfenced active primary on an available host");
+            }
+            JsonObject result = requestFtSourceIncident(primary, source, generation, FtctlActionCommand.Action.INCIDENT_RESET_GUEST);
+            if (!"ok".equals(getJsonString(result, "result"))) {
+                throw new CloudRuntimeException("FT guest reset was not accepted: " +
+                        StringUtils.defaultIfBlank(getJsonString(result, "reason"), "unconfirmed guest or host state"));
+            }
+            publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                    String.format("FT guest reset accepted by the source host for VM %s", primary.getUuid()));
+            return buildActionResponseFromProtection(primary, FtctlActionCommand.Action.INCIDENT_RESET_GUEST,
+                    current, "Guest reset accepted. Guest health remains pending until observed.");
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            throw new CloudRuntimeException("Unable to confirm FT guest reset with the original host", e);
+        } finally {
+            cloudManagedFailoverLocks.remove(protection.getId(), lock);
+        }
+    }
+
+    private FtctlActionResponse coldRecoverFtGuest(UserVmVO primary) {
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        if (!isCloudManagedFtRuntime(protection)) {
+            throw new CloudRuntimeException("Cold recovery requires a managed FT replica");
+        }
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
+            throw new CloudRuntimeException("An FT action is already running");
+        }
+        try {
+            FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+            String generation = getDetailValue(primary.getId(), DETAIL_FT_PROMOTED_GENERATION);
+            String originalHostId = getDetailValue(primary.getId(), DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID);
+            HostVO source = StringUtils.isNumeric(originalHostId) ? hostDao.findById(Long.valueOf(originalHostId)) : null;
+            HostVO target = current == null || current.getPeerHostId() == null ? null : hostDao.findById(current.getPeerHostId());
+            if (current == null || !Objects.equals(protection.getId(), current.getId()) ||
+                    !"secondary".equals(current.getActiveSide()) || !"active".equals(current.getAdminState()) ||
+                    !"failed_over".equals(current.getProtectionState()) || !"vm-fenced".equals(current.getFencingState()) ||
+                    !isFtProtectionGeneration(primary, generation) || source == null || source.getStatus() != Status.Up ||
+                    target == null || target.getStatus() != Status.Up || source.getId() == target.getId() ||
+                    StringUtils.isBlank(current.getSecondaryVmName())) {
+                throw new CloudRuntimeException("Cold recovery requires an active VM-fenced replica and both hosts available");
+            }
+            JsonObject request = new JsonObject();
+            request.addProperty("source_vm_uuid", primary.getUuid());
+            request.addProperty("source_host_uuid", source.getUuid());
+            request.addProperty("secondary_vm", current.getSecondaryVmName());
+            request.addProperty("generation", generation);
+            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_COLD_BOOT, primary.getInstanceName());
+            command.setMode("ft");
+            command.setWait(180);
+            command.setContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST, request.toString());
+            FtctlActionAnswer answer = sendFtctlActionWithLockRetry(source.getId(), command, primary);
+            if (!"ok".equals(getJsonString(parseJsonObject(answer.getOutput()), "result"))) {
+                throw new CloudRuntimeException("Unable to confirm a fresh boot of the committed FT replica");
+            }
+            publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                    String.format("Cold-booted FT replica %s from verified volumes", current.getSecondaryVmName()));
+            return buildActionResponseFromProtection(primary, FtctlActionCommand.Action.INCIDENT_COLD_BOOT,
+                    current, "Replica has booted. Verify service health.");
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            throw new CloudRuntimeException("Unable to confirm cold recovery with the original host", e);
+        } finally {
+            cloudManagedFailoverLocks.remove(protection.getId(), lock);
+        }
+    }
+
+    private void saveFtSourceIncident(UserVmVO primary, JsonObject observation) {
+        String kind = getJsonString(observation, "fault");
+        String guest = getJsonString(observation, "guest");
+        JsonObject previous = parseJsonObject(getDetailValue(primary.getId(), DETAIL_FT_SOURCE_INCIDENT));
+        if (StringUtils.equals(getJsonString(observation, "generation"), getJsonString(previous, "generation")) &&
+                StringUtils.equals(kind, getJsonString(previous, "kind")) && StringUtils.equals(guest, getJsonString(previous, "guest"))) {
+            return;
+        }
+        JsonObject incident = new JsonObject();
+        incident.addProperty("kind", kind);
+        incident.addProperty("guest", guest);
+        incident.addProperty("generation", getJsonString(observation, "generation"));
+        incident.addProperty("observedAt", Instant.now().toString());
+        putVmDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT, incident.toString());
+        if (Set.of("qemu_crashed", "guest_panicked", "guest_unresponsive", "vm_stop_unconfirmed").contains(StringUtils.trimToEmpty(kind))) {
+            publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                    String.format("FT source incident %s for VM %s", kind, primary.getUuid()));
+        }
+    }
+
     private void promoteFtSecondary(UserVmVO primary, UserVmVO secondary, HostVO source, HostVO target,
-                                    FtctlProtectionVO protection, String generation)
+                                    FtctlProtectionVO protection, String generation, JsonObject witness)
             throws AgentUnavailableException, OperationTimedoutException {
         String operation = UUID.nameUUIDFromBytes(("ft:" + protection.getId() + ":" + generation).getBytes(StandardCharsets.UTF_8)).toString();
         JsonObject request = new JsonObject();
@@ -3474,11 +3655,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         request.addProperty("source_host_uuid", source.getUuid());
         request.addProperty("generation", generation);
         request.addProperty("operation_id", operation);
-        JsonObject witness = new JsonObject();
-        witness.addProperty("state", "confirmed_off");
-        witness.addProperty("method", "out_of_band");
-        witness.addProperty("source_host_uuid", source.getUuid());
-        witness.addProperty("observed_at", Instant.now().getEpochSecond());
+        boolean vmFenced = "vm_stopped_fenced".equals(getJsonString(witness, "state"));
         request.add("fence", witness);
         FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.FAILOVER, secondary.getInstanceName());
         command.setMode("ft");
@@ -3494,8 +3671,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return;
         }
         putVmDetail(primary.getId(), DETAIL_FT_PROMOTED_GENERATION, generation);
-        putVmDetail(primary.getId(), DETAIL_FENCING_RESULT, FENCING_RESULT_IPMI_CONFIRMED);
-        putVmDetail(primary.getId(), DETAIL_FENCING_REASON, "source_power_confirmed_off");
+        putVmDetail(primary.getId(), DETAIL_FENCING_RESULT, vmFenced ? "vm-stopped-fenced" : FENCING_RESULT_IPMI_CONFIRMED);
+        putVmDetail(primary.getId(), DETAIL_FENCING_REASON, vmFenced ? "source_qemu_crashed" : "source_power_confirmed_off");
         removeVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER);
         JsonObject observation = new JsonObject();
         observation.addProperty("xcolo_observed_at", Instant.now().toString());
@@ -3503,10 +3680,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         observation.addProperty("xcolo_observed_secondary_domain_state", "running");
         persistRuntimeState(primary, new FtctlStatusAnswer(new FtctlStatusCommand(primary.getInstanceName()), true,
                 observation.toString(), "ok", primary.getInstanceName(), "ft", "failed_over", "colo_failover", "secondary",
-                "active", "ipmi-fenced", "", null, null, null));
+                "active", vmFenced ? "vm-fenced" : "ipmi-fenced", "", null, null, null));
         clearCloudManagedFailoverCandidate(primary.getId());
         publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
-                String.format("FT secondary promoted after confirming power off on source host %s, operation %s", source.getName(), operation));
+                String.format("FT secondary promoted after verifying %s on host %s, operation %s",
+                        vmFenced ? "source VM fence" : "source power off", source.getName(), operation));
     }
 
     private boolean isCloudManagedAutomaticFailoverProtection(FtctlProtectionVO protection) {
@@ -4513,6 +4691,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         response.setFencingReason(getDetailValue(sourceVmId, DETAIL_FENCING_REASON));
         response.setLastError(getDetailValue(sourceVmId, DETAIL_LAST_ERROR));
         applyFtRuntimeObservation(protection, response);
+        JsonObject incident = parseJsonObject(getDetailValue(sourceVmId, DETAIL_FT_SOURCE_INCIDENT));
+        if (isCloudManagedFtRuntime(protection) && isFtProtectionGeneration(userVmDao.findById(sourceVmId),
+                getJsonString(incident, "generation"))) {
+            response.setIncident(getJsonString(incident, "kind"), getJsonString(incident, "guest"),
+                    getJsonString(incident, "observedAt"));
+        }
         purgeLegacyProgressDetails(sourceVmId);
         return response;
     }
@@ -5198,7 +5382,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             String stage = getJsonString(runtime, "xcolo_failback_stage");
             String promotedGeneration = getDetailValue(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
             String failbackGeneration = getJsonString(runtime, "xcolo_failback_from_generation");
-            boolean recordedPromotion = "ipmi-fenced".equals(statusAnswer.getFencingState()) &&
+            boolean recordedPromotion = Set.of("ipmi-fenced", "vm-fenced").contains(StringUtils.trimToEmpty(statusAnswer.getFencingState())) &&
                     "secondary".equals(statusAnswer.getActiveSide()) && "failed_over".equals(statusAnswer.getProtectionState()) &&
                     "not-found".equals(getJsonString(runtime, "xcolo_observed_primary_domain_state"));
             if (StringUtils.isNotBlank(promotedGeneration) && !recordedPromotion &&
@@ -6123,6 +6307,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PauseFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ResumeFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.FailoverFtctlProtectionCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.RecoverFtctlGuestCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ColdRecoverFtctlGuestCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.FailbackFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ConfirmFtctlFenceCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ClearFtctlFenceCmd.class);
