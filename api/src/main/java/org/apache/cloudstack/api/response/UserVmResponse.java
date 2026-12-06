@@ -243,6 +243,10 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @Param(description = "Whether the VM is an FT primary or secondary")
     private Boolean ftctlProtected;
 
+    public boolean isFtctlProtected() {
+        return Boolean.TRUE.equals(ftctlProtected);
+    }
+
     public void setFtctlProtected(boolean ftctlProtected) {
         this.ftctlProtected = ftctlProtected;
     }

@@ -47,6 +47,10 @@ public class HostResponse extends BaseResponseWithAnnotations {
     @Param(description = "Whether the host is used by an FT pair")
     private Boolean ftctlProtected;
 
+    public boolean isFtctlProtected() {
+        return Boolean.TRUE.equals(ftctlProtected);
+    }
+
     public void setFtctlProtected(boolean ftctlProtected) {
         this.ftctlProtected = ftctlProtected;
     }
