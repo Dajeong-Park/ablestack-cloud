@@ -4213,6 +4213,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_START, eventDescription = "starting Vm", async = true)
     public UserVm startVirtualMachine(StartVMCmd cmd) throws ExecutionException, ConcurrentOperationException, ResourceUnavailableException, InsufficientCapacityException, ResourceAllocationException {
+        ftctlLifecyclePolicy.checkVmOperation(cmd.getId(), "start");
         Map<VirtualMachineProfile.Param, Object> additonalParams = new HashMap<>();
         if (cmd.getBootIntoSetup() != null) {
             if (logger.isTraceEnabled()) {
@@ -4249,6 +4250,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     public void startVirtualMachineForHA(VirtualMachine vm, Map<VirtualMachineProfile.Param, Object> params,
            DeploymentPlanner planner) throws InsufficientCapacityException, ResourceUnavailableException,
             ConcurrentOperationException, OperationTimedoutException {
+        ftctlLifecyclePolicy.checkVmOperation(vm.getId(), "restart");
         _itMgr.advanceStart(vm.getUuid(), params, planner);
     }
 

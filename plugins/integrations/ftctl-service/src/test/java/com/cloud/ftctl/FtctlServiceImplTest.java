@@ -1522,7 +1522,26 @@ public class FtctlServiceImplTest {
     }
 
     @Test
-    public void testCloudManagedFtFailbackUsesXcoloAction() throws Exception {
+    public void testStandbyResumeDoesNotPromoteThePreviousGeneration() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("pairing");
+        protection.setActiveSide("primary");
+        protection.setAdminState("active");
+        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-previous");
+        vmDetails.put("101:" + FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL, "peer:202:protect-vm-name-previous");
+
+        java.lang.reflect.Method method = FtctlServiceImpl.class.getDeclaredMethod(
+                "reconcileCloudManagedFtPromotion", FtctlProtectionVO.class);
+        method.setAccessible(true);
+        method.invoke(ftctlService, protection);
+
+        Mockito.verifyNoInteractions(hostDao, agentManager);
+    }
+
+    @Test
+    public void testCloudManagedFtFailbackRequiresLiveXcoloAction() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         setField(protection, "id", 804L);
         protection.setMode("ft");
@@ -1536,7 +1555,7 @@ public class FtctlServiceImplTest {
             Command command = invocation.getArgument(1);
             if (command instanceof FtctlActionCommand) {
                 FtctlActionCommand action = (FtctlActionCommand) command;
-                Assert.assertEquals(FtctlActionCommand.Action.FAILBACK, action.getAction());
+                Assert.assertEquals(FtctlActionCommand.Action.FAILBACK_LIVE, action.getAction());
                 return new FtctlActionAnswer(action, true, "OK", action.getAction(), "ok", 0, "xcolo-failback");
             }
             return null;

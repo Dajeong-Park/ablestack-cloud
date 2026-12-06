@@ -2861,10 +2861,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             if (managedFtFailback) {
                 validateAutomaticallyFencedFtFailback(userVm, hostId);
             }
-            FtctlActionCommand actionCommand = new FtctlActionCommand(action, userVm.getInstanceName());
-            if (action == FtctlActionCommand.Action.PROTECT_START) {
-                actionCommand.setMode("ft");
-            }
+            // A host without the live operation must fail instead of using the
+            // legacy stop-and-restart path for a managed FT failback.
+            FtctlActionCommand.Action agentAction = managedFtFailback ? FtctlActionCommand.Action.FAILBACK_LIVE : action;
+            FtctlActionCommand actionCommand = new FtctlActionCommand(agentAction, userVm.getInstanceName());
             actionCommand.setForce(force || action == FtctlActionCommand.Action.FAILOVER || action == FtctlActionCommand.Action.FAILOVER_PREPARE ||
                     action == FtctlActionCommand.Action.FAILBACK ||
                     action == FtctlActionCommand.Action.FAILBACK_SYNC || action == FtctlActionCommand.Action.FAILBACK_FINALIZE ||
@@ -3561,7 +3561,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return;
         }
         UserVmVO primary = userVmDao.findById(protection.getPrimaryVmId());
-        if (primary == null || primary.getRemoved() != null) {
+        if (primary == null || primary.getRemoved() != null ||
+                StringUtils.isNotBlank(getDetailValue(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL))) {
+            // Until the new mirror is verified, an old standby generation cannot be promoted.
             return;
         }
         String generation = getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION);
@@ -3769,7 +3771,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 }
             }
             if ("standby_maintenance".equals(runtime.getTransportState())) {
-                executeFtctlAgentAction(primary, FtctlActionCommand.Action.PROTECT_START, false);
+                executeFtctlAgentAction(primary, FtctlActionCommand.Action.RESUME_STANDBY_LIVE, false);
             }
             FtctlStatusAnswer ready = awaitFtMirroring(primary, protection, protection.getPeerHostId(), suspendedGeneration);
             removeVmDetail(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);

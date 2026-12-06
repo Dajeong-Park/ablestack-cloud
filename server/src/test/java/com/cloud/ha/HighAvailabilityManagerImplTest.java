@@ -55,6 +55,7 @@ import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.HostPodVO;
 import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dc.dao.HostPodDao;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.ha.HighAvailabilityManager.Step;
 import com.cloud.ha.HighAvailabilityManager.WorkType;
 import com.cloud.ha.dao.HighAvailabilityDao;
@@ -89,6 +90,8 @@ public class HighAvailabilityManagerImplTest {
     VMInstanceDao _instanceDao;
     @Mock
     VMInstanceDetailsDao _instanceDetailsDao;
+    @Mock
+    FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Mock
     HostDao _hostDao;
     @Mock
@@ -248,6 +251,22 @@ public class HighAvailabilityManagerImplTest {
         Mockito.when(highAvailabilityManager.VmHaEnabled.valueIn(1L)).thenReturn(true);
 
         highAvailabilityManager.scheduleRestartForVmsOnHost(hostVO, true, HighAvailabilityManager.ReasonType.HostDown);
+    }
+
+    @Test
+    public void queuedHaWorkCannotRestartAnFtStandby() {
+        VMInstanceVO standby = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(standby.getId()).thenReturn(210L);
+        Mockito.when(standby.getType()).thenReturn(VirtualMachine.Type.User);
+        Mockito.when(_itMgr.findById(210L)).thenReturn(standby);
+        Mockito.when(ftctlLifecyclePolicy.isProtectedVm(210L)).thenReturn(true);
+        HaWorkVO work = Mockito.mock(HaWorkVO.class);
+        Mockito.when(work.getInstanceId()).thenReturn(210L);
+
+        assertNull(highAvailabilityManager.restart(work));
+
+        Mockito.verify(_itMgr).findById(210L);
+        Mockito.verifyNoMoreInteractions(_itMgr);
     }
 
     @Test
