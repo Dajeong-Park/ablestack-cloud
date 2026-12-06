@@ -59,7 +59,10 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         if (incidentRequest != null) {
             if ((command.getAction() != FtctlActionCommand.Action.INCIDENT_OBSERVE &&
                     command.getAction() != FtctlActionCommand.Action.INCIDENT_RESET_GUEST &&
-                    command.getAction() != FtctlActionCommand.Action.INCIDENT_COLD_BOOT) ||
+                    command.getAction() != FtctlActionCommand.Action.INCIDENT_COLD_BOOT &&
+                    command.getAction() != FtctlActionCommand.Action.PLAN_BEGIN &&
+                    command.getAction() != FtctlActionCommand.Action.PLAN_FENCE &&
+                    command.getAction() != FtctlActionCommand.Action.PLAN_COMPLETE) ||
                     !"ft".equalsIgnoreCase(command.getMode())) {
                 return new FtctlActionAnswer(command, false, "Invalid FT incident action");
             }

@@ -1,0 +1,148 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+package com.cloud.ftctl;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
+import javax.inject.Inject;
+
+import com.cloud.ftctl.dao.FtctlProtectionDao;
+import com.cloud.host.Status;
+import com.cloud.host.dao.HostDao;
+import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.VMInstanceDetailVO;
+import com.cloud.utils.exception.CloudRuntimeException;
+import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
+
+/** Protects Mold-managed FT pairs from ordinary VM and host operations. */
+public class FtctlLifecyclePolicy {
+    public static final String REGISTERED_PRIMARY_HOST_DETAIL = "ftctl.lifecycle.guard.primary.host.id";
+
+    @Inject
+    private FtctlProtectionDao protectionDao;
+    @Inject
+    private VMInstanceDao vmDao;
+    @Inject
+    private VMInstanceDetailsDao vmDetailsDao;
+    @Inject
+    private HostDao hostDao;
+
+    public static final String PLANNED_STANDBY_DETAIL = "ftctl.planned.maintenance.peer";
+    public static final String FT_FENCING_REASON_DETAIL = "ftctl.fencing.reason";
+
+    public boolean isProtectedVm(long vmId) {
+        return isFt(protectionDao.findActiveByPrimaryVmId(vmId))
+                || isFt(protectionDao.findActiveBySecondaryVmId(vmId));
+    }
+
+    public boolean isProtectedHost(long hostId) {
+        if (protectionDao.listActiveByPeerHostId(hostId).stream().anyMatch(FtctlLifecyclePolicy::isFt)
+                || vmDao.listByHostId(hostId).stream().anyMatch(vm -> isProtectedVm(vm.getId()))) {
+            return true;
+        }
+        return vmDetailsDao.findResourceIdsByNameAndValueIn(REGISTERED_PRIMARY_HOST_DETAIL, new Object[] {String.valueOf(hostId)})
+                .stream().anyMatch(vmId -> isFt(protectionDao.findActiveByPrimaryVmId(vmId)));
+    }
+
+    public void checkVmOperation(long vmId, String operation) {
+        if (isProtectedVm(vmId)) {
+            throw blockedVmOperation(operation);
+        }
+    }
+
+    /** Internal FT cleanup may stop a secondary, but never a VM registered as an FT primary. */
+    public void checkSecondaryCleanup(long vmId) {
+        if (isFt(protectionDao.findActiveByPrimaryVmId(vmId))) {
+            throw blockedVmOperation("stop");
+        }
+    }
+
+    public void checkHostMaintenance(long hostId) {
+        if (isProtectedHost(hostId)) {
+            throw new CloudRuntimeException("FT_PROTECTED_HOST: A fault protection pair uses this host. "
+                    + "Release protection before starting host maintenance.");
+        }
+    }
+
+    public void checkPlannedHostMaintenance(long hostId) {
+        Map<Long, FtctlProtectionVO> affected = new LinkedHashMap<>();
+        protectionDao.listActiveByPeerHostId(hostId).forEach(pair -> addFtPair(affected, pair));
+        vmDetailsDao.findResourceIdsByNameAndValueIn(REGISTERED_PRIMARY_HOST_DETAIL, new Object[] {String.valueOf(hostId)})
+                .forEach(vmId -> addFtPair(affected, protectionDao.findActiveByPrimaryVmId(vmId)));
+        vmDao.listByHostId(hostId).forEach(vm -> {
+            addFtPair(affected, protectionDao.findActiveByPrimaryVmId(vm.getId()));
+            addFtPair(affected, protectionDao.findActiveBySecondaryVmId(vm.getId()));
+        });
+        if (affected.isEmpty() || affected.values().stream().anyMatch(pair -> !isReadyForPlannedMaintenance(pair, hostId))) {
+            throw new CloudRuntimeException("FT_MAINTENANCE_NOT_READY: Make every affected FT pair safe before putting this host into maintenance.");
+        }
+    }
+
+    private void addFtPair(Map<Long, FtctlProtectionVO> affected, FtctlProtectionVO pair) {
+        if (isFt(pair)) {
+            affected.put(pair.getId(), pair);
+        }
+    }
+
+    private boolean isReadyForPlannedMaintenance(FtctlProtectionVO pair, long hostId) {
+        if (pair.getSecondaryVmId() == null || pair.getPeerHostId() == null) {
+            return false;
+        }
+        var primary = vmDao.findById(pair.getPrimaryVmId());
+        var secondary = vmDao.findById(pair.getSecondaryVmId());
+        if (primary == null || secondary == null) {
+            return false;
+        }
+        if (Objects.equals(pair.getPeerHostId(), hostId)) {
+            return "primary".equals(pair.getActiveSide()) && "paused".equals(pair.getAdminState())
+                    && ("peer:" + hostId + ":" + detailValue(primary.getId(), "ftctl.last.protected.generation"))
+                        .equals(detailValue(primary.getId(), PLANNED_STANDBY_DETAIL))
+                    && secondary.getState() == State.Stopped && isRunningOnAnotherUpHost(primary, hostId);
+        }
+        return String.valueOf(hostId).equals(detailValue(primary.getId(), REGISTERED_PRIMARY_HOST_DETAIL))
+                && "secondary".equals(pair.getActiveSide()) && "failed_over".equals(pair.getProtectionState())
+                && "vm-fenced".equals(pair.getFencingState())
+                && "planned_switchover".equals(detailValue(primary.getId(), FT_FENCING_REASON_DETAIL))
+                && primary.getState() == State.Stopped && Objects.equals(pair.getPeerHostId(), secondary.getHostId())
+                && isRunningOnAnotherUpHost(secondary, hostId);
+    }
+
+    private boolean isRunningOnAnotherUpHost(com.cloud.vm.VMInstanceVO vm, long excludedHostId) {
+        if (vm.getState() != State.Running || vm.getHostId() == null || Objects.equals(vm.getHostId(), excludedHostId)) {
+            return false;
+        }
+        var host = hostDao.findById(vm.getHostId());
+        return host != null && host.getStatus() == Status.Up && !host.isInMaintenanceStates();
+    }
+
+    private String detailValue(long vmId, String key) {
+        VMInstanceDetailVO detail = vmDetailsDao.findDetail(vmId, key);
+        return detail == null ? null : detail.getValue();
+    }
+
+    private static CloudRuntimeException blockedVmOperation(String operation) {
+        return new CloudRuntimeException("FT_PROTECTED_VM: Cannot " + operation
+                + " a primary or secondary VM while fault protection is configured. Release protection first.");
+    }
+
+    private static boolean isFt(FtctlProtectionVO protection) {
+        return protection != null && "ft".equalsIgnoreCase(protection.getMode());
+    }
+}

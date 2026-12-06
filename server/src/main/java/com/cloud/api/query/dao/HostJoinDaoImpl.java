@@ -51,6 +51,7 @@ import com.cloud.cluster.ManagementServerHostVO;
 import com.cloud.cluster.dao.ManagementServerHostDao;
 import com.cloud.gpu.HostGpuGroupsVO;
 import com.cloud.gpu.VGPUTypesVO;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.HostStats;
 import com.cloud.host.dao.HostDetailsDao;
@@ -80,6 +81,8 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
     private ManagementServerHostDao managementServerHostDao;
     @Inject
     private VMInstanceDao virtualMachineDao;
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Inject
     private AnnotationDao annotationDao;
     @Inject
@@ -360,6 +363,8 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
     @Override
     public HostResponse newHostResponse(HostJoinVO host, EnumSet<HostDetails> details) {
         HostResponse hostResponse = new HostResponse();
+        hostResponse.setFtctlProtected(host.getHypervisorType() == Hypervisor.HypervisorType.KVM
+                && ftctlLifecyclePolicy.isProtectedHost(host.getId()));
         setNewHostResponseBase(host, details, hostResponse);
         return hostResponse;
     }

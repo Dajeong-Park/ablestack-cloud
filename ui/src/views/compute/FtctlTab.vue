@@ -332,6 +332,22 @@
       </MoldDialog>
 
       <MoldDialog
+        v-if="showRelocationModal"
+        :visible="showRelocationModal"
+        :title="$t('label.ftctl.relocation')"
+        size="md"
+        focus-guard
+        form-actions
+        @cancel="showRelocationModal = false">
+        <RegisterFtctlProtection
+          :resource="resource"
+          :protection="protection"
+          relocating
+          @close-action="showRelocationModal = false"
+          @refresh-data="handleProtectionSaved" />
+      </MoldDialog>
+
+      <MoldDialog
         :visible="showReleaseModal"
         :title="releaseModalTitle"
         :closable="!actionLoading[releaseCommandName]"
@@ -598,6 +614,7 @@ export default {
       confirmationApi: null,
       syncProgressState: {},
       showProtectionModal: false,
+      showRelocationModal: false,
       showReleaseModal: false,
       showRemoteFenceModal: false,
       showFailbackModal: false,
@@ -896,7 +913,7 @@ export default {
     canRunActions () {
       const apis = this.replicaRecoveryActionView
         ? ['failbackFtctlDrReplica', 'adoptFtctlDrReplica']
-        : ['pauseFtctlProtection', 'resumeFtctlProtection', 'failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'clearFtctlFence', 'releaseFtctlProtection', 'recoverFtctlGuest', 'coldRecoverFtctlGuest']
+        : ['pauseFtctlProtection', 'resumeFtctlProtection', 'failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'clearFtctlFence', 'releaseFtctlProtection', 'recoverFtctlGuest', 'coldRecoverFtctlGuest', 'plannedStopFtctlProtection', 'plannedSwitchoverFtctlProtection', 'plannedStandbyFtctlMaintenance']
       return apis.some(api => api in this.$store.getters.apis) &&
         this.supportedVm &&
         (!this.standbyProtectionView || this.replicaRecoveryActionView)
@@ -1143,6 +1160,45 @@ export default {
             reason: this.actionDisabledReason('recoverFtctlGuest')
           }]
           : []),
+        ...(this.isCloudManagedFtProtection()
+          ? [
+            {
+              api: 'relocateFtctlProtection',
+              label: this.$t('label.ftctl.relocation'),
+              icon: 'UndoOutlined',
+              disabled: this.isActionDisabled('relocateFtctlProtection'),
+              reason: this.actionDisabledReason('relocateFtctlProtection')
+            },
+            {
+              api: 'plannedSwitchoverFtctlProtection',
+              label: this.$t('label.ftctl.planned.switchover'),
+              icon: 'ThunderboltOutlined',
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.planned.switchover.confirm'),
+              disabled: this.isActionDisabled('plannedSwitchoverFtctlProtection'),
+              reason: this.actionDisabledReason('plannedSwitchoverFtctlProtection')
+            },
+            {
+              api: 'plannedStandbyFtctlMaintenance',
+              label: this.$t('label.ftctl.planned.standby'),
+              icon: 'PauseCircleOutlined',
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.planned.standby.confirm'),
+              disabled: this.isActionDisabled('plannedStandbyFtctlMaintenance'),
+              reason: this.actionDisabledReason('plannedStandbyFtctlMaintenance')
+            },
+            {
+              api: 'plannedStopFtctlProtection',
+              label: this.$t('label.ftctl.planned.stop'),
+              icon: 'PauseCircleOutlined',
+              danger: true,
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.planned.stop.confirm'),
+              disabled: this.isActionDisabled('plannedStopFtctlProtection'),
+              reason: this.actionDisabledReason('plannedStopFtctlProtection')
+            }
+          ]
+          : []),
         {
           api: 'pauseFtctlProtection',
           label: this.$t('label.ftctl.pause'),
@@ -1368,6 +1424,14 @@ export default {
             this.isAdminActiveState() && this.isFenceClearState(state.fencing) &&
             ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
             ? null : this.$t('message.ftctl.incident.reset.blocked')
+        case 'plannedStandbyFtctlMaintenance':
+          return state.activeSide === 'primary' && (this.isStablePrimaryProtected() || state.admin === 'paused')
+            ? null : this.$t('message.ftctl.planned.blocked')
+        case 'relocateFtctlProtection':
+        case 'plannedStopFtctlProtection':
+        case 'plannedSwitchoverFtctlProtection':
+          return this.isStablePrimaryProtected() && state.admin === 'active'
+            ? null : this.$t('message.ftctl.planned.blocked')
         case 'pauseFtctlProtection':
           if (!this.isStablePrimaryProtected()) {
             return 'Pause is available only in stable primary protected state.'
@@ -1404,7 +1468,9 @@ export default {
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
-      if (action.releaseModal) {
+      if (apiName === 'relocateFtctlProtection') {
+        this.showRelocationModal = true
+      } else if (action.releaseModal) {
         this.openReleaseModal(apiName)
       } else if (action.remoteFenceModal) {
         this.openRemoteFenceModal()
@@ -2242,7 +2308,7 @@ export default {
       }
     },
     shouldRefreshParentVm (commandName) {
-      return ['failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'releaseFtctlProtection', 'releaseFtctlDrReplicaProtection', 'adoptFtctlDrReplica', 'failbackFtctlDrReplica'].includes(commandName)
+      return ['failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'releaseFtctlProtection', 'releaseFtctlDrReplicaProtection', 'adoptFtctlDrReplica', 'failbackFtctlDrReplica', 'plannedStopFtctlProtection', 'plannedSwitchoverFtctlProtection', 'plannedStandbyFtctlMaintenance'].includes(commandName)
     },
     startPostRegisterAutoRefresh () {
       this.stopPostRegisterAutoRefresh()
