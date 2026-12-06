@@ -8302,6 +8302,7 @@
   "label.ftctl.provisioning.state": "Provisioning State",
   "label.ftctl.primary.vm": "Primary VM",
   "label.ftctl.protection.configure": "Protection",
+  "label.ftctl.protection.configure.dialog": "Configure Fault Protection",
   "label.ftctl.events.all": "All events",
   "label.ftctl.event.scan": "Scan ID",
   "label.ftctl.copy.progress": "Block copy progress",

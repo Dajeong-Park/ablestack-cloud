@@ -25,16 +25,6 @@
         :rules="rules"
         layout="vertical"
         @finish="handleSubmit">
-        <a-form-item name="mode">
-          <template #label>
-            <tooltip-label :title="$t('label.mode')" :tooltip="$t('placeholder.ftctl.mode')" />
-          </template>
-          <a-select v-model:value="form.mode" v-focus="true" @change="handleModeChange">
-            <a-select-option value="ha">HA</a-select-option>
-            <a-select-option value="dr">DR</a-select-option>
-            <a-select-option value="ft">FT</a-select-option>
-          </a-select>
-        </a-form-item>
         <a-form-item name="drpeersitetype" v-if="showDrPeerSiteType">
           <template #label>
             <tooltip-label :title="$t('label.ftctl.dr.peer.site.type')" :tooltip="$t('placeholder.ftctl.dr.peer.site.type')" />
@@ -50,6 +40,7 @@
           </template>
           <a-select
             v-model:value="form.peerhostid"
+            v-focus="true"
             :loading="hostsLoading"
             :placeholder="$t('placeholder.ftctl.peer.host.id')"
             showSearch
@@ -509,9 +500,9 @@ export default {
     initForm () {
       this.formRef = ref()
       this.form = reactive({
-        mode: 'ha',
+        mode: 'ft',
         drpeersitetype: 'local-mold',
-        backendmode: 'shared-blockcopy',
+        backendmode: null,
         targetstoragescope: 'shared',
         targetstoragepoolid: null,
         networkids: [],
@@ -540,7 +531,6 @@ export default {
         xcolomigrateuri: null
       })
       this.rules = reactive({
-        mode: [{ required: true, message: `${this.$t('label.required')}` }],
         targetstoragepoolid: [{ validator: this.validateLocalStorageRule, trigger: 'change' }],
         peerhostid: [{ validator: this.validateLocalPeerHostRule, trigger: 'change' }]
       })
@@ -557,47 +547,6 @@ export default {
         return Promise.reject(new Error(this.$t('label.required')))
       }
       return Promise.resolve()
-    },
-    handleModeChange (mode) {
-      if (mode === 'ft') {
-        this.form.drpeersitetype = 'local-mold'
-        this.form.backendmode = null
-        this.form.secondarytargetdir = null
-        this.form.remotenbdexportaddr = null
-        this.form.networkids = []
-        if (this.form.targetstoragepoolid) {
-          this.applySelectedStoragePool(this.form.targetstoragepoolid)
-        } else if (this.storagePools.length === 1) {
-          this.form.targetstoragepoolid = this.storagePools[0].id
-          this.applySelectedStoragePool(this.storagePools[0].id)
-        }
-        this.fetchStoragePools(this.form.peerhostid)
-        this.applyPeerHostDefaults(this.form.peerhostid)
-      } else {
-        if (mode !== 'dr') {
-          this.form.drpeersitetype = 'local-mold'
-          this.form.networkids = []
-          this.clearRemoteMoldSelection()
-        }
-        if (!this.form.backendmode) {
-          this.form.backendmode = 'shared-blockcopy'
-        }
-        if (this.form.targetstoragepoolid) {
-          this.applySelectedStoragePool(this.form.targetstoragepoolid)
-        } else if (this.storagePools.length === 1) {
-          this.form.targetstoragepoolid = this.storagePools[0].id
-          this.applySelectedStoragePool(this.storagePools[0].id)
-        }
-        this.fetchStoragePools(this.form.peerhostid)
-        if (mode === 'dr' && !this.isDrRemoteMold) {
-          this.fetchTargetNetworks(this.form.peerhostid)
-        }
-        this.form.xcoloproxyendpoint = null
-        this.form.xcolonbdendpoint = null
-        this.form.xcolomigrateuri = null
-      }
-      this.refreshSecondaryVmNameSuggestion()
-      this.fetchHosts()
     },
     handleDrPeerSiteTypeChange () {
       if (this.isDrRemoteMold) {

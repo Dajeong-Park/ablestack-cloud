@@ -8335,6 +8335,7 @@
   "label.ftctl.provisioning.state": "프로비저닝 상태",
   "label.ftctl.primary.vm": "기본 가상머신",
   "label.ftctl.protection.configure": "보호 설정",
+  "label.ftctl.protection.configure.dialog": "장애 보호 설정",
   "label.ftctl.events.all": "전체 이벤트 보기",
   "label.ftctl.event.scan": "스캔 ID",
   "label.ftctl.copy.progress": "블록 복제 진행률",

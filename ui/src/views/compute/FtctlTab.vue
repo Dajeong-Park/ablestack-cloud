@@ -319,7 +319,7 @@
 
       <MoldDialog
         :visible="showProtectionModal"
-        :title="$t('label.ftctl.protection.configure')"
+        :title="$t('label.ftctl.protection.configure.dialog')"
         size="md"
         focus-guard
         form-actions
