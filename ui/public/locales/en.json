@@ -8301,7 +8301,7 @@
   "label.ftctl.planned.host": "Start planned FT host maintenance",
   "message.ftctl.planned.host.confirm": "Check the readiness of every FT pair on this host before starting maintenance.",
   "label.ftctl.relocation": "Relocate fault protection",
-  "message.ftctl.relocation.impact": "Protection is temporarily released and the VM may be interrupted while the new pair is built.",
+  "message.ftctl.relocation.impact": "Protection is temporarily released. Moving the primary stops it cleanly and starts it on the destination host.",
   "label.ftctl.relocation.primary.host": "New primary host",
   "placeholder.ftctl.relocation.primary.host": "Leave this empty to change only standby placement.",
   "label.ftctl.relocation.primary.pool": "New primary storage pool",

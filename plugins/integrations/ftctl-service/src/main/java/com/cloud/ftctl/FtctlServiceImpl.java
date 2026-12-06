@@ -471,14 +471,19 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (cloudManagedFailoverLocks.putIfAbsent(previous.getId(), lock) != null) {
             throw new CloudRuntimeException("Another FT operation is already in progress");
         }
+        Long originalHostId = primary.getHostId();
         try {
             releaseFtctlProtection(primary.getId(), false);
             if (newPrimary != null) {
-                if (volumePlacement.isEmpty()) {
-                    userVmService.migrateVirtualMachine(primary.getId(), newPrimary);
-                } else {
-                    userVmService.migrateVirtualMachineWithVolume(primary.getId(), newPrimary, volumePlacement);
+                var stopped = userVmService.stopVirtualMachine(primary.getId(), false);
+                if (stopped == null || stopped.getState() != VirtualMachine.State.Stopped) {
+                    throw new CloudRuntimeException("The primary VM must be stopped before planned relocation");
                 }
+                // A live QEMU process may still have a host-local COLO graph after unprotect.
+                if (!volumePlacement.isEmpty()) {
+                    userVmService.vmStorageMigration(primary.getId(), volumePlacement);
+                }
+                userVmManager.startVirtualMachine(primary.getId(), newPrimary.getId(), new HashMap<>(), null);
                 UserVmVO migrated = validateVirtualMachineExists(primary.getId());
                 if (migrated.getState() != VirtualMachine.State.Running || !Objects.equals(migrated.getHostId(), newPrimary.getId())) {
                     throw new CloudRuntimeException("Primary relocation was not confirmed on the requested host");
@@ -486,7 +491,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             }
             return registerFtctlProtection(cmd);
         } catch (Exception failure) {
-            boolean restored = recoverFtRelocationProtection(primary.getId(), previous);
+            boolean restored = recoverFtRelocationProtection(primary.getId(), previous, originalHostId);
             String result = restored ? "Previous FT placement was submitted for reprotection."
                     : "Verify the active VM and protection state before retrying.";
             throw new CloudRuntimeException("FT relocation did not complete. " + result, failure);
@@ -532,14 +537,26 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         return placement;
     }
 
-    private boolean recoverFtRelocationProtection(long vmId, FtctlProtectionVO previous) {
+    private boolean recoverFtRelocationProtection(long vmId, FtctlProtectionVO previous, Long originalHostId) {
         UserVmVO vm = userVmDao.findById(vmId);
-        if (vm == null || vm.getState() != VirtualMachine.State.Running || vm.getHostId() == null
-                || Objects.equals(vm.getHostId(), previous.getPeerHostId())
-                || ftctlProtectionDao.findActiveByPrimaryVmId(vmId) != null) {
+        if (vm == null || ftctlProtectionDao.findActiveByPrimaryVmId(vmId) != null) {
             return false;
         }
         try {
+            if (vm.getState() == VirtualMachine.State.Stopped && originalHostId != null) {
+                HostVO original = validateFtRelocationHost(originalHostId, vm);
+                for (VolumeVO volume : volumeDao.findByInstance(vm.getId())) {
+                    if (volume.getVolumeType() == Volume.Type.ROOT || volume.getVolumeType() == Volume.Type.DATADISK) {
+                        validateFtPoolConnection(primaryDataStoreDao.findById(volume.getPoolId()), original, "original");
+                    }
+                }
+                userVmManager.startVirtualMachine(vmId, originalHostId, new HashMap<>(), null);
+                vm = validateVirtualMachineExists(vmId);
+            }
+            if (vm.getState() != VirtualMachine.State.Running || vm.getHostId() == null
+                    || Objects.equals(vm.getHostId(), previous.getPeerHostId())) {
+                return false;
+            }
             registerFtctlProtection(new RegisterFtctlProtectionCmd() {
                 @Override public Long getVirtualMachineId() { return vmId; }
                 @Override public String getMode() { return "ft"; }
@@ -551,7 +568,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 @Override public String getXcoloPortAllocationMode() { return "auto"; }
             });
             return true;
-        } catch (RuntimeException recoveryFailure) {
+        } catch (Exception recoveryFailure) {
             logger.warn("Unable to restore the previous FT placement for VM {}", vmId, recoveryFailure);
             return false;
         }

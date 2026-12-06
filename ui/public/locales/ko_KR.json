@@ -8334,7 +8334,7 @@
   "label.ftctl.planned.host": "FT 계획 유지보수 시작",
   "message.ftctl.planned.host.confirm": "이 호스트를 사용하는 모든 FT 보호 쌍의 준비 상태를 확인한 뒤 유지보수를 시작합니다.",
   "label.ftctl.relocation": "장애 보호 재배치",
-  "message.ftctl.relocation.impact": "재배치 중 보호가 일시적으로 해제되며 새 보호를 구성하는 동안 VM이 중단될 수 있습니다.",
+  "message.ftctl.relocation.impact": "재배치 중 보호가 일시 해제됩니다. 원본 호스트를 변경하면 VM을 정상 정지한 뒤 대상 호스트에서 다시 시작합니다.",
   "label.ftctl.relocation.primary.host": "원본의 새 호스트",
   "placeholder.ftctl.relocation.primary.host": "비워 두면 보조 배치만 변경합니다.",
   "label.ftctl.relocation.primary.pool": "원본의 새 스토리지 풀",
