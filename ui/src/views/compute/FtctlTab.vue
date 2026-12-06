@@ -197,6 +197,18 @@
             </div>
           </div>
 
+          <a-alert
+            v-if="protection.faultkind && protection.faultkind !== 'none'"
+            show-icon
+            :type="protection.faultkind === 'expected_stop' ? 'info' : 'warning'"
+            :message="$t('message.ftctl.incident.' + protection.faultkind)"
+            :description="protection.faultobservedat" />
+          <a-descriptions v-if="protection.guesthealth" size="small" :column="1">
+            <a-descriptions-item :label="$t('label.ftctl.incident.guesthealth')">
+              {{ $t('message.ftctl.guesthealth.' + protection.guesthealth) }}
+            </a-descriptions-item>
+          </a-descriptions>
+
           <div v-if="syncProgressVisible" class="ftctl-tab__progress">
             <div class="ftctl-tab__progress-head">
               <div>
@@ -1128,6 +1140,18 @@ export default {
         ]
       }
       return [
+        ...(this.isCloudManagedFtProtection() && ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
+          ? [{
+              api: 'recoverFtctlGuest',
+              label: this.$t('label.ftctl.incident.reset'),
+              icon: 'UndoOutlined',
+              danger: true,
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.incident.reset.confirm'),
+              disabled: this.isActionDisabled('recoverFtctlGuest'),
+              reason: this.actionDisabledReason('recoverFtctlGuest')
+            }]
+          : []),
         {
           api: 'pauseFtctlProtection',
           label: this.$t('label.ftctl.pause'),
@@ -1254,12 +1278,12 @@ export default {
     },
     isFailbackStartReady () {
       const state = this.ftctlActionState
-      const ipmiFenced = this.isCloudManagedFtProtection() && state.fencing === 'ipmi-fenced' &&
+      const confirmedFence = this.isCloudManagedFtProtection() && ['ipmi-fenced', 'vm-fenced'].includes(state.fencing) &&
         state.secondaryVm === 'running'
       return state.activeSide === 'secondary' &&
         state.protection === 'failed_over' &&
         this.isFailedOverTransport(state.transport) &&
-        (this.isFenceClearState(state.fencing) || ipmiFenced) &&
+        (this.isFenceClearState(state.fencing) || confirmedFence) &&
         this.isAdminActiveState()
     },
     isFailbackContinueReady () {
@@ -1344,6 +1368,11 @@ export default {
       }
       const state = this.ftctlActionState
       switch (apiName) {
+        case 'recoverFtctlGuest':
+          return this.isCloudManagedFtProtection() && state.activeSide === 'primary' &&
+            this.isAdminActiveState() && this.isFenceClearState(state.fencing) &&
+            ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
+            ? null : this.$t('message.ftctl.incident.reset.blocked')
         case 'pauseFtctlProtection':
           if (!this.isStablePrimaryProtected()) {
             return 'Pause is available only in stable primary protected state.'

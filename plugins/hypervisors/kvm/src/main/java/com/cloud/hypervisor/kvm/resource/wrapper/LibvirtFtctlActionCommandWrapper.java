@@ -50,7 +50,19 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         final long timeout = (long) (command.getWait() > 0 ? command.getWait() : DEFAULT_TIMEOUT_SECONDS) * 1000;
         String promotionRequest = command.getContextParam(FtctlActionCommand.FT_TARGET_PROMOTION_REQUEST);
         if (promotionRequest != null) {
-            return executeSecondaryPromotion(command, promotionRequest, timeout);
+            if (command.getAction() != FtctlActionCommand.Action.FAILOVER || !"ft".equalsIgnoreCase(command.getMode())) {
+                return new FtctlActionAnswer(command, false, "Invalid FT secondary promotion action");
+            }
+            return executeWithRequest(command, "promote-secondary", promotionRequest, timeout);
+        }
+        String incidentRequest = command.getContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST);
+        if (incidentRequest != null) {
+            if ((command.getAction() != FtctlActionCommand.Action.INCIDENT_OBSERVE &&
+                    command.getAction() != FtctlActionCommand.Action.INCIDENT_RESET_GUEST) ||
+                    !"ft".equalsIgnoreCase(command.getMode())) {
+                return new FtctlActionAnswer(command, false, "Invalid FT incident action");
+            }
+            return executeWithRequest(command, command.getAction().getCliCommand(), incidentRequest, timeout);
         }
         Script script = new Script("ablestack_vm_ftctl", timeout, logger);
         script.add(command.getAction().getCliCommand());
@@ -74,17 +86,14 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         return executeFtctlScript(command, script);
     }
 
-    private FtctlActionAnswer executeSecondaryPromotion(FtctlActionCommand command, String request, long timeout) {
-        if (command.getAction() != FtctlActionCommand.Action.FAILOVER || !"ft".equalsIgnoreCase(command.getMode())) {
-            return new FtctlActionAnswer(command, false, "Invalid FT secondary promotion action");
-        }
+    private FtctlActionAnswer executeWithRequest(FtctlActionCommand command, String cliCommand, String request, long timeout) {
         Path proof = null;
         try {
             proof = Files.createTempFile("mold-ft-promotion-", ".json",
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             Files.write(proof, request.getBytes(StandardCharsets.UTF_8));
             Script script = new Script("ablestack_vm_ftctl", timeout, logger);
-            script.add("promote-secondary");
+            script.add(cliCommand);
             script.add("--vm", command.getVmName());
             script.add("--promotion-request", proof.toString());
             script.add("--json");

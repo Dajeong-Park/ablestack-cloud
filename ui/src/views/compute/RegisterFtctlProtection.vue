@@ -299,6 +299,13 @@
           :showIcon="true"
           :message="$t(ftMachineCompatible ? 'message.ftctl.ft.machine.compatible' : 'message.ftctl.ft.machine.incompatible')"
           :description="ftMachineCompatibilityMessage" />
+        <a-alert
+          v-if="showFtFields"
+          class="ftctl-auto-fields"
+          type="info"
+          show-icon
+          :message="$t('label.ftctl.incident.detection')"
+          :description="$t('message.ftctl.incident.detection')" />
         <a-form-item v-if="showFtFields" name="manualxcoloendpoints">
           <a-checkbox v-model:checked="manualXcoloEndpoints" @change="handleManualXcoloEndpointsChange">
             {{ $t('label.ftctl.xcolo.manual.endpoints') }}

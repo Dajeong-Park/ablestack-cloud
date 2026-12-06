@@ -208,6 +208,21 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the supported FT failback recovery action")
     private String failbackRetry;
 
+    @SerializedName("faultkind")
+    private String faultKind;
+
+    @SerializedName("guesthealth")
+    private String guestHealth;
+
+    @SerializedName("faultobservedat")
+    private String faultObservedAt;
+
+    public void setIncident(String faultKind, String guestHealth, String observedAt) {
+        this.faultKind = faultKind;
+        this.guestHealth = guestHealth;
+        this.faultObservedAt = observedAt;
+    }
+
     @SerializedName("fencingresult")
     @Param(description = "the current FTCTL fencing result classification")
     private String fencingResult;
