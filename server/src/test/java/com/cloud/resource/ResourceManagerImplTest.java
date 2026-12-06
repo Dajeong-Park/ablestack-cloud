@@ -31,6 +31,7 @@ import com.cloud.dc.dao.HostPodDao;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.ha.HighAvailabilityManager;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -131,6 +132,9 @@ public class ResourceManagerImplTest {
     private StoragePoolHostDao storagePoolHostDao;
 
     @Spy
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
     @InjectMocks
     private ResourceManagerImpl resourceManager = new ResourceManagerImpl();
 

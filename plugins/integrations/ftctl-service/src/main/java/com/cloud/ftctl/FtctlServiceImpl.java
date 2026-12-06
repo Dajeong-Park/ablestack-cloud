@@ -2670,7 +2670,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
 
     private void stopSecondaryVmForProtectionRelease(UserVmVO primaryVm, UserVmVO secondaryVm) {
         try {
-            userVmService.stopVirtualMachine(secondaryVm.getId(), true);
+            userVmService.stopFtctlSecondaryVm(secondaryVm.getId());
             publishFtctlEvent(primaryVm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
                     String.format("Stopped FTCTL secondary VM %s during protection release for primary VM %s",
                             secondaryVm.getUuid(), primaryVm.getUuid()));
@@ -3306,7 +3306,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return;
         }
         try {
-            userVmService.stopVirtualMachine(currentSecondaryVm.getId(), true);
+            userVmService.stopFtctlSecondaryVm(currentSecondaryVm.getId());
             publishFtctlEvent(primaryVm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
                     String.format("Stopped FTCTL secondary VM %s during cloud-managed failback for primary VM %s",
                             currentSecondaryVm.getUuid(), primaryVm.getUuid()));
@@ -4313,7 +4313,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return;
         }
         try {
-            userVmService.stopVirtualMachine(refreshedSecondaryVm.getId(), true);
+            userVmService.stopFtctlSecondaryVm(refreshedSecondaryVm.getId());
             publishFtctlEvent(primaryVm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
                     String.format("Stopped FTCTL secondary VM %s after failed Cloud-managed manual failover start reconciliation",
                             refreshedSecondaryVm.getUuid()));

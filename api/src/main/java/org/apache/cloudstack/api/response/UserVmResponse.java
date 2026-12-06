@@ -239,6 +239,14 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @Param(description = "Reason why disk topology changes are blocked by backup protection")
     private String volumeMutationBlockedReason = "";
 
+    @SerializedName("ftctlprotected")
+    @Param(description = "Whether the VM is an FT primary or secondary")
+    private Boolean ftctlProtected;
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
+
     @SerializedName("drvmoperationrestrictions")
     @Param(description = "ordinary virtual machine operations blocked by local disaster recovery, with reasons")
     private Map<String, String> drVmOperationRestrictions;

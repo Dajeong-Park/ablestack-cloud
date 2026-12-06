@@ -43,6 +43,14 @@ public class HostResponse extends BaseResponseWithAnnotations {
     @Param(description = "The name of the host")
     private String name;
 
+    @SerializedName("ftctlprotected")
+    @Param(description = "Whether the host is used by an FT pair")
+    private Boolean ftctlProtected;
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
+
     @SerializedName(ApiConstants.STATE)
     @Param(description = "The state of the host")
     private Status state;

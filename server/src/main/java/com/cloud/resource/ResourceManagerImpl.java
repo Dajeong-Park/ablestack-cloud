@@ -162,6 +162,7 @@ import com.cloud.ha.HighAvailabilityManager;
 import com.cloud.ha.HighAvailabilityManager.WorkType;
 import com.cloud.ha.HighAvailabilityManagerImpl;
 import com.cloud.host.DetailVO;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.Host.Type;
 import com.cloud.host.HostStats;
@@ -299,6 +300,8 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
     private VirtualMachineManager _vmMgr;
     @Inject
     private VMInstanceDao _vmDao;
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Inject
     private HighAvailabilityManager _haMgr;
     @Inject
@@ -1502,6 +1505,7 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
     }
 
     private boolean doMaintain(final long hostId) {
+        ftctlLifecyclePolicy.checkHostMaintenance(hostId);
         final HostVO host = _hostDao.findById(hostId);
         logger.info("Maintenance: attempting maintenance of host {}", host);
         ResourceState hostState = host.getResourceState();
@@ -1668,6 +1672,7 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
             throw new InvalidParameterValueException("Unable to find host with ID: " + hostId + ". Please specify a valid host ID.");
         }
 
+        ftctlLifecyclePolicy.checkHostMaintenance(hostId);
         List<VMInstanceVO> activeVMs =  _vmDao.listByHostId(hostId);
         for (VMInstanceVO vm : activeVMs) {
             List<VolumeVO> volumesForVm = volumeDao.findUsableVolumesForInstance(vm.getId());
