@@ -1142,15 +1142,15 @@ export default {
       return [
         ...(this.isCloudManagedFtProtection() && ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
           ? [{
-              api: 'recoverFtctlGuest',
-              label: this.$t('label.ftctl.incident.reset'),
-              icon: 'UndoOutlined',
-              danger: true,
-              confirm: true,
-              confirmMessage: this.$t('message.ftctl.incident.reset.confirm'),
-              disabled: this.isActionDisabled('recoverFtctlGuest'),
-              reason: this.actionDisabledReason('recoverFtctlGuest')
-            }]
+            api: 'recoverFtctlGuest',
+            label: this.$t('label.ftctl.incident.reset'),
+            icon: 'UndoOutlined',
+            danger: true,
+            confirm: true,
+            confirmMessage: this.$t('message.ftctl.incident.reset.confirm'),
+            disabled: this.isActionDisabled('recoverFtctlGuest'),
+            reason: this.actionDisabledReason('recoverFtctlGuest')
+          }]
           : []),
         {
           api: 'pauseFtctlProtection',
