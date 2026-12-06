@@ -489,7 +489,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     throw new CloudRuntimeException("Primary relocation was not confirmed on the requested host");
                 }
             }
-            return registerFtctlProtection(cmd);
+            registerFtctlProtection(cmd);
+            UserVmVO relocated = validateVirtualMachineExists(primary.getId());
+            FtctlProtectionVO replacement = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+            awaitFtMirroring(relocated, replacement, newPeer.getId(), null);
+            return buildProtectionResponse(relocated);
         } catch (Exception failure) {
             boolean restored = recoverFtRelocationProtection(primary.getId(), previous, originalHostId);
             String result = restored ? "Previous FT placement was submitted for reprotection."
@@ -2293,11 +2297,13 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 return executeCloudManagedFailback(userVm, protection, null);
             }
         }
-        FtctlActionResponse response = executeFtctlAgentAction(userVm, action, force);
         if (action == FtctlActionCommand.Action.RESUME_PROTECTION) {
-            removeVmDetail(userVm.getId(), "ftctl.planned.maintenance.peer");
+            String maintenance = getDetailValue(userVm.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+            if (StringUtils.isNotBlank(maintenance)) {
+                return resumePlannedFtctlStandbyMaintenance(userVm, maintenance);
+            }
         }
-        return response;
+        return executeFtctlAgentAction(userVm, action, force);
     }
 
     @Override
@@ -2856,6 +2862,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 validateAutomaticallyFencedFtFailback(userVm, hostId);
             }
             FtctlActionCommand actionCommand = new FtctlActionCommand(action, userVm.getInstanceName());
+            if (action == FtctlActionCommand.Action.PROTECT_START) {
+                actionCommand.setMode("ft");
+            }
             actionCommand.setForce(force || action == FtctlActionCommand.Action.FAILOVER || action == FtctlActionCommand.Action.FAILOVER_PREPARE ||
                     action == FtctlActionCommand.Action.FAILBACK ||
                     action == FtctlActionCommand.Action.FAILBACK_SYNC || action == FtctlActionCommand.Action.FAILBACK_FINALIZE ||
@@ -2865,7 +2874,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             if (action == FtctlActionCommand.Action.FAILBACK ||
                     action == FtctlActionCommand.Action.FAILBACK_FINALIZE || action == FtctlActionCommand.Action.FAILBACK_REPROTECT) {
                 actionCommand.setWait(FAILBACK_ACTION_WAIT_SECONDS);
-            } else if (action == FtctlActionCommand.Action.UNPROTECT) {
+            } else if (action == FtctlActionCommand.Action.UNPROTECT || action == FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE) {
                 actionCommand.setWait(UNPROTECT_ACTION_WAIT_SECONDS);
             }
             FtctlActionAnswer actionAnswer = managedFtFailback
@@ -3707,11 +3716,14 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     && !Objects.equals(secondary.getHostId(), protection.getPeerHostId()))) {
                 throw new CloudRuntimeException("The running FT VMs must be on separate registered hosts");
             }
-            if (!"paused".equals(protection.getAdminState())) {
-                if (!"mirroring".equals(protection.getTransportState())) {
-                    throw new CloudRuntimeException("The FT replica must be mirroring before standby maintenance");
-                }
-                executeFtctlAgentAction(primary, FtctlActionCommand.Action.PAUSE_PROTECTION, false);
+            if (!"mirroring".equals(protection.getTransportState()) && !"standby_maintenance".equals(protection.getTransportState())) {
+                throw new CloudRuntimeException("The FT replica must be mirroring before standby maintenance");
+            }
+            FtctlActionResponse response = executeFtctlAgentAction(primary, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false);
+            FtctlStatusAnswer detached = fetchRuntimeStatus(primary);
+            if (detached == null || !"paused".equals(detached.getAdminState())
+                    || !"standby_maintenance".equals(detached.getTransportState()) || !"primary".equals(detached.getActiveSide())) {
+                throw new CloudRuntimeException("The FT engine did not confirm standalone execution of the primary");
             }
             if (secondary.getState() != VirtualMachine.State.Stopped) {
                 var stopped = userVmService.stopFtctlSecondaryVm(secondary.getId());
@@ -3719,17 +3731,121 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     throw new CloudRuntimeException("The FT standby stop could not be confirmed");
                 }
             }
-            putVmDetail(primary.getId(), "ftctl.planned.maintenance.peer",
+            putVmDetail(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL,
                     "peer:" + protection.getPeerHostId() + ":" + generation);
-            FtctlActionResponse response = new FtctlActionResponse();
-            response.setAction("planned-standby-maintenance");
-            response.setResult("ok");
-            response.setAdminState("paused");
             return response;
         } catch (ConcurrentOperationException e) {
             throw new CloudRuntimeException("The FT standby maintenance operation must be retried", e);
         } finally {
             cloudManagedFailoverLocks.remove(protection.getId(), lock);
+        }
+    }
+
+    private FtctlActionResponse resumePlannedFtctlStandbyMaintenance(UserVmVO primary, String maintenance) {
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        String prefix = isCloudManagedFtRuntime(protection) ? "peer:" + protection.getPeerHostId() + ":" : "";
+        String suspendedGeneration = maintenance.startsWith(prefix) ? maintenance.substring(prefix.length()) : null;
+        if (prefix.isEmpty() || !isFtProtectionGeneration(primary, suspendedGeneration)
+                || protection.getPeerHostId() == null || protection.getSecondaryVmId() == null
+                || !"primary".equals(protection.getActiveSide()) || primary.getState() != VirtualMachine.State.Running
+                || Objects.equals(primary.getHostId(), protection.getPeerHostId())) {
+            throw new CloudRuntimeException("Planned FT resume requires the registered primary and standby");
+        }
+        validateFtRelocationHost(protection.getPeerHostId(), primary);
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
+            throw new CloudRuntimeException("Another FT operation is already in progress");
+        }
+        try {
+            FtctlStatusAnswer runtime = fetchRuntimeStatus(primary);
+            if (runtime == null) {
+                throw new CloudRuntimeException("Unable to verify FT runtime before resuming standby");
+            }
+            if ("failed".equals(runtime.getTransportState())) {
+                executeFtctlAgentAction(primary, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false);
+                runtime = fetchRuntimeStatus(primary);
+                if (runtime == null || !"standby_maintenance".equals(runtime.getTransportState())) {
+                    throw new CloudRuntimeException("Unable to confirm safe FT runtime before retrying standby resume");
+                }
+            }
+            if ("standby_maintenance".equals(runtime.getTransportState())) {
+                executeFtctlAgentAction(primary, FtctlActionCommand.Action.PROTECT_START, false);
+            }
+            FtctlStatusAnswer ready = awaitFtMirroring(primary, protection, protection.getPeerHostId(), suspendedGeneration);
+            removeVmDetail(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+            FtctlActionResponse response = new FtctlActionResponse();
+            response.setAction("planned-standby-resume");
+            response.setResult("ok");
+            response.setProtectionState(ready.getProtectionState());
+            response.setTransportState(ready.getTransportState());
+            response.setActiveSide(ready.getActiveSide());
+            response.setAdminState(ready.getAdminState());
+            return response;
+        } finally {
+            cloudManagedFailoverLocks.remove(protection.getId(), lock);
+        }
+    }
+
+    private FtctlStatusAnswer awaitFtMirroring(UserVmVO primary, FtctlProtectionVO protection, long peerHostId, String suspendedGeneration) {
+        if (!isCloudManagedFtRuntime(protection) || !Objects.equals(protection.getPeerHostId(), peerHostId)
+                || protection.getSecondaryVmId() == null) {
+            throw new CloudRuntimeException("The expected standby registration is missing");
+        }
+        UserVmVO secondary = validateVirtualMachineExists(protection.getSecondaryVmId());
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(420);
+        long nextReconcile = System.nanoTime();
+        do {
+            FtctlStatusAnswer ready = fetchRuntimeStatus(primary);
+            if (ready != null) {
+                persistRuntimeState(primary, ready);
+                JsonObject runtime = parseJsonObject(ready.getDetails());
+                String generation = getJsonString(runtime, "xcolo_overlay_generation");
+                if ("colo_running".equals(ready.getProtectionState()) && "mirroring".equals(ready.getTransportState())
+                        && "primary".equals(ready.getActiveSide()) && "active".equals(ready.getAdminState())
+                        && "clear".equals(ready.getFencingState()) && isFtProtectionGeneration(primary, generation)
+                        && !Objects.equals(suspendedGeneration, generation)
+                        && secondary.getInstanceName().equals(getJsonString(runtime, "secondary_vm_name"))
+                        && verifyRunningFtStandby(secondary.getId(), peerHostId)) {
+                    return ready;
+                }
+                if ("failed".equals(getJsonString(runtime, "protect_job_state")) || "failed".equals(ready.getTransportState())) {
+                    throw new CloudRuntimeException("FT standby protection failed: " + StringUtils.defaultIfBlank(ready.getLastError(), "runtime error"));
+                }
+                if ("done".equals(getJsonString(runtime, "protect_job_state")) && System.nanoTime() >= nextReconcile) {
+                    nextReconcile = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+                    try {
+                        executeFtctlAgentAction(primary, FtctlActionCommand.Action.RECONCILE_FT_RUNTIME, false);
+                    } catch (CloudRuntimeException e) {
+                        logger.debug("FT runtime is still converging for VM {}", primary.getUuid(), e);
+                    }
+                }
+            }
+            try {
+                Thread.sleep(3000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CloudRuntimeException("Interrupted while verifying FT standby mirroring", e);
+            }
+        } while (System.nanoTime() < deadline);
+        throw new CloudRuntimeException("Timed out waiting for verified FT standby mirroring. Check the protection state before retrying.");
+    }
+
+    private boolean verifyRunningFtStandby(long vmId, long peerHostId) {
+        UserVmVO vm = validateVirtualMachineExists(vmId);
+        try {
+            Answer answer = agentManager.send(peerHostId, new CheckVirtualMachineCommand(vm.getInstanceName()));
+            if (!(answer instanceof CheckVirtualMachineAnswer) || !answer.getResult()
+                    || ((CheckVirtualMachineAnswer) answer).getState() != VirtualMachine.PowerState.PowerOn) {
+                return false;
+            }
+            if (vm.getState() == VirtualMachine.State.Stopped) {
+                virtualMachineManager.stateTransitTo(vm, VirtualMachine.Event.FollowAgentPowerOnReport, peerHostId);
+                vm = validateVirtualMachineExists(vmId);
+            }
+            return vm.getState() == VirtualMachine.State.Running && Objects.equals(peerHostId, vm.getHostId());
+        } catch (AgentUnavailableException | OperationTimedoutException | NoTransitionException e) {
+            logger.debug("Unable to verify running FT standby {}", vm.getUuid(), e);
+            return false;
         }
     }
 
@@ -4959,6 +5075,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         response.setSecondaryVirtualMachineHostId(resolveVmHostId(secondaryVmId));
         response.setSecondaryVirtualMachineHostName(resolveVmHostName(secondaryVmId));
         response.setEnabled(getDetailValue(sourceVmId, DETAIL_ENABLED));
+        response.setPlannedStandbyMaintenance(isCloudManagedFtRuntime(protection)
+                && StringUtils.isNotBlank(getDetailValue(sourceVmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
         response.setMode(getDetailValue(sourceVmId, DETAIL_MODE));
         response.setBackendMode(getDetailValue(sourceVmId, DETAIL_BACKEND_MODE));
         response.setProvisioningBackend(getDetailValue(sourceVmId, DETAIL_PROVISIONING_BACKEND));

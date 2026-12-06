@@ -1096,7 +1096,7 @@ export default {
       let preferred = 'failoverFtctlProtection'
       if (this.replicaRecoveryActionView) {
         preferred = 'failbackFtctlDrReplica'
-      } else if (admin === 'paused') {
+      } else if (admin === 'paused' || this.protection.plannedstandbymaintenance) {
         preferred = 'resumeFtctlProtection'
       } else if (activeSide === 'secondary') {
         preferred = 'failbackFtctlProtection'
@@ -1441,7 +1441,8 @@ export default {
           }
           return null
         case 'resumeFtctlProtection':
-          return state.admin === 'paused' ? null : 'Resume is available only while protection is paused.'
+          return state.admin === 'paused' || this.protection.plannedstandbymaintenance
+            ? null : 'Resume is available only while protection is paused.'
         case 'failoverFtctlProtection':
           return this.isForwardFailoverReady() ? null : 'Failover requires primary active side, clear fencing, and ready mirroring.'
         case 'confirmFtctlFence':

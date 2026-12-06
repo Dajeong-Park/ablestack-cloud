@@ -136,6 +136,9 @@ public class FtctlLifecyclePolicyTest {
         when(planned.getValue()).thenReturn("peer:8:protect-gen");
         when(generation.getValue()).thenReturn("protect-gen");
 
+        pair.setTransportState("mirroring");
+        assertThrows(CloudRuntimeException.class, () -> policy.checkPlannedHostMaintenance(8L));
+        pair.setTransportState("standby_maintenance");
         policy.checkPlannedHostMaintenance(8L);
         assertThrows(CloudRuntimeException.class, () -> policy.checkHostMaintenance(8L));
         when(generation.getValue()).thenReturn("different-gen");

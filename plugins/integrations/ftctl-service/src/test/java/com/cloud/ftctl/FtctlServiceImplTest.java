@@ -768,6 +768,34 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testStandbyMaintenanceDoesNotStopPeerWhenPrimaryDetachFails() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend("cloud-managed");
+        protection.setActiveSide("primary");
+        protection.setTransportState("mirroring");
+        protection.setSecondaryVmId(102L);
+        protection.setPeerHostId(202L);
+        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-current");
+        UserVmVO standby = Mockito.mock(UserVmVO.class);
+        Mockito.when(standby.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(standby.getHostId()).thenReturn(202L);
+        Mockito.when(userVmDao.findById(102L)).thenReturn(standby);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class))).thenAnswer(invocation -> {
+            FtctlActionCommand command = invocation.getArgument(1);
+            Assert.assertEquals(FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, command.getAction());
+            return new FtctlActionAnswer(command, false, "primary detach unconfirmed");
+        });
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
+                101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false));
+
+        Mockito.verify(userVmService, Mockito.never()).stopFtctlSecondaryVm(102L);
+        Assert.assertNull(vmDetails.get("101:" + FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL));
+    }
+
+    @Test
     public void testExecuteFtctlActionRetriesLockedAction() throws Exception {
         FtctlActionCommand actionCommand = new FtctlActionCommand(FtctlActionCommand.Action.PAUSE_PROTECTION, "vm-name");
         FtctlActionAnswer lockedAnswer = new FtctlActionAnswer(actionCommand, false,

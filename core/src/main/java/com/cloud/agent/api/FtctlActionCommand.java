@@ -27,6 +27,7 @@ public class FtctlActionCommand extends Command {
     public enum Action {
         PROTECT("protect"),
         PROTECT_START("protect-start"),
+        RECONCILE_FT_RUNTIME("reconcile"),
         PAUSE_PROTECTION("pause-protection"),
         RESUME_PROTECTION("resume-protection"),
         INCIDENT_OBSERVE("incident-observe"),
