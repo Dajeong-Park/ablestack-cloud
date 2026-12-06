@@ -28,85 +28,40 @@
           <template #icon><SafetyCertificateOutlined /></template>
           {{ $t('label.ftctl.protection.configure') }}
         </a-button>
+        <a-button
+          v-if="primaryProtectionAction"
+          class="ftctl-tab__primary-action"
+          type="primary"
+          :danger="primaryProtectionAction.danger"
+          :disabled="primaryProtectionAction.disabled"
+          :title="primaryProtectionAction.disabled ? primaryProtectionAction.reason : null"
+          :loading="actionLoading[primaryProtectionAction.api]"
+          @click="selectProtectionAction(primaryProtectionAction.api)">
+          <template #icon><component :is="primaryProtectionAction.icon" /></template>
+          {{ primaryProtectionAction.label }}
+        </a-button>
         <a-button :loading="loadingState" @click="fetchAll">
           <template #icon><reload-outlined /></template>
           {{ $t('label.refresh') }}
         </a-button>
-        <div v-if="protectionConfigured && canRunActions" class="ftctl-tab__operations">
-          <template v-for="action in actionDefinitions" :key="action.api">
-            <a-button
-              v-if="action.releaseModal"
-              :danger="action.danger"
-              :disabled="action.disabled"
-              :title="action.disabled ? action.reason : null"
-              :loading="actionLoading[action.api]"
-              @click="openReleaseModal(action.api)">
-              <template #icon><component :is="action.icon" /></template>
-              {{ action.label }}
-            </a-button>
-            <a-button
-              v-else-if="action.remoteFenceModal"
-              :danger="action.danger"
-              :disabled="action.disabled"
-              :title="action.disabled ? action.reason : null"
-              :loading="actionLoading[action.api]"
-              @click="openRemoteFenceModal">
-              <template #icon><component :is="action.icon" /></template>
-              {{ action.label }}
-            </a-button>
-            <a-button
-              v-else-if="action.replicaFailbackModal"
-              :danger="action.danger"
-              :disabled="action.disabled"
-              :title="action.disabled ? action.reason : null"
-              :loading="actionLoading[action.api]"
-              @click="openReplicaFailbackModal">
-              <template #icon><component :is="action.icon" /></template>
-              {{ action.label }}
-            </a-button>
-            <a-button
-              v-else-if="action.failbackModal"
-              :danger="action.danger"
-              :disabled="action.disabled"
-              :title="action.disabled ? action.reason : null"
-              :loading="actionLoading[action.api]"
-              @click="openFailbackModal">
-              <template #icon><component :is="action.icon" /></template>
-              {{ action.label }}
-            </a-button>
-            <a-popconfirm
-              v-else-if="action.confirm"
-              placement="topRight"
-              :title="action.confirmMessage"
-              :ok-text="$t('label.yes')"
-              :cancel-text="$t('label.no')"
-              @confirm="runAction(action.api)">
-              <a-button
+        <a-dropdown v-if="otherProtectionActions.length" :trigger="['click']" placement="bottomRight">
+          <a-button class="ftctl-tab__actions-menu" :disabled="actionInProgress">
+            {{ $t('label.actions') }} <down-outlined />
+          </a-button>
+          <template #overlay>
+            <a-menu @click="({ key }) => selectProtectionAction(key)">
+              <a-menu-item
+                v-for="action in otherProtectionActions"
+                :key="action.api"
                 :danger="action.danger"
                 :disabled="action.disabled"
-                :title="action.disabled ? action.reason : null"
-                :loading="actionLoading[action.api]">
-                <template #icon><component :is="action.icon" /></template>
+                :title="action.disabled ? action.reason : null">
+                <component :is="action.icon" />
                 {{ action.label }}
-              </a-button>
-            </a-popconfirm>
-            <a-button
-              v-else
-              :disabled="action.disabled"
-              :title="action.disabled ? action.reason : null"
-              :loading="actionLoading[action.api]"
-              @click="runAction(action.api)">
-              <template #icon><component :is="action.icon" /></template>
-              {{ action.label }}
-            </a-button>
+              </a-menu-item>
+            </a-menu>
           </template>
-        </div>
-        <a-button
-          v-if="protectionConfigured && canLoadEvents"
-          class="ftctl-tab__all-events"
-          @click="showEventsModal = true">
-          {{ $t('label.ftctl.events.all') }}
-        </a-button>
+        </a-dropdown>
       </div>
 
       <div class="ftctl-tab__content">
@@ -171,20 +126,24 @@
           </a-alert>
 
           <div class="ftctl-tab__summary" :aria-label="$t('label.summary')">
-            <a-card v-for="item in protectionSummary" :key="item.key" size="small" class="ftctl-tab__summary-card">
-              <div class="ftctl-tab__summary-label">{{ $t(item.label) }}</div>
-              <a-tag v-if="item.value" :color="item.color">{{ item.value }}</a-tag>
-              <span v-else>-</span>
-            </a-card>
-            <a-card v-if="protection.guesthealth" size="small" class="ftctl-tab__summary-card">
-              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.incident.guesthealth') }}</div>
-              <a-tag :color="protection.guesthealth === 'responsive' ? 'green' : protection.guesthealth === 'unresponsive' ? 'orange' : 'default'">{{ $t('message.ftctl.guesthealth.' + protection.guesthealth) }}</a-tag>
-            </a-card>
-            <a-card v-if="protection.servicemonitorport" size="small" class="ftctl-tab__summary-card">
-              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.service.mysql.health') }}</div>
-              <a-tag :color="protection.servicehealth === 'responding' ? 'green' : protection.servicehealth === 'unreachable' ? 'red' : 'default'">{{ $t('message.ftctl.service.' + (protection.servicehealth || 'unmeasured')) }}</a-tag>
-              <div v-if="protection.serviceobservedat" class="ftctl-tab__meta">{{ protection.serviceobservedat }}</div>
-            </a-card>
+            <div v-for="group in protectionStatusGroups" :key="group.key" class="ftctl-tab__status-row">
+              <a-card v-for="item in group.items" :key="item.label" size="small" class="ftctl-tab__summary-card">
+                <div class="ftctl-tab__summary-label">{{ $t(item.label) }}</div>
+                <a-tag v-if="item.value" :color="item.color">{{ item.value }}</a-tag>
+                <span v-else>-</span>
+              </a-card>
+            </div>
+            <div class="ftctl-tab__status-row">
+              <a-card v-for="vm in protectionPeers" :key="vm.label" size="small" class="ftctl-tab__summary-card">
+                <div class="ftctl-tab__summary-label">{{ $t(vm.label) }}</div>
+                <router-link v-if="vm.id" :to="{ path: '/vm/' + vm.id }">{{ vm.name }}</router-link>
+                <span v-else>{{ vm.name }}</span>
+                <div class="ftctl-tab__peer-state">
+                  <a-tag :color="stateTagColor(vm.state)">{{ vm.state }}</a-tag>
+                  <span v-if="vm.host !== '-'">{{ vm.host }}</span>
+                </div>
+              </a-card>
+            </div>
           </div>
 
           <a-alert
@@ -199,18 +158,6 @@
             :type="ftFailbackRetryMessage ? 'warning' : 'info'"
             :message="ftFailbackStageLabel || $t('label.ftctl.failback.recovery')"
             :description="ftFailbackRetryMessage" />
-
-          <div class="ftctl-tab__summary">
-            <a-card v-for="vm in protectionPeers" :key="vm.label" size="small" class="ftctl-tab__summary-card">
-              <div class="ftctl-tab__summary-label">{{ $t(vm.label) }}</div>
-              <router-link v-if="vm.id" :to="{ path: '/vm/' + vm.id }">{{ vm.name }}</router-link>
-              <span v-else>{{ vm.name }}</span>
-              <div class="ftctl-tab__peer-state">
-                <a-tag :color="stateTagColor(vm.state)">{{ vm.state }}</a-tag>
-                <span v-if="vm.host !== '-'">{{ vm.host }}</span>
-              </div>
-            </a-card>
-          </div>
 
           <div v-if="syncProgressVisible" class="ftctl-tab__progress">
             <div class="ftctl-tab__progress-head">
@@ -249,7 +196,12 @@
             </div>
           </div>
 
-          <a-card v-if="canLoadEvents" size="small" :title="$t('label.recent.events')" class="ftctl-tab__section">
+          <a-card v-if="canLoadEvents" size="small" :title="$t('label.recent.events')" class="ftctl-tab__section ftctl-tab__events">
+            <template #extra>
+              <a-button size="small" class="ftctl-tab__all-events" @click="showEventsModal = true">
+                {{ $t('label.ftctl.events.all') }}
+              </a-button>
+            </template>
             <FtctlEventTable :events="recentEvents" :result-color="stateTagColor" />
           </a-card>
 
@@ -572,6 +524,29 @@
       </MoldDialog>
 
       <MoldDialog
+        v-if="confirmationAction"
+        :visible="true"
+        :title="confirmationAction.label"
+        :closable="!actionLoading[confirmationApi]"
+        :keyboard="!actionLoading[confirmationApi]"
+        size="sm"
+        focus-guard
+        @cancel="confirmationApi = null">
+        <a-alert type="warning" show-icon :message="confirmationAction.confirmMessage" />
+        <template #footer>
+          <a-button :disabled="actionLoading[confirmationApi]" @click="confirmationApi = null">{{ $t('label.cancel') }}</a-button>
+          <a-button
+            type="primary"
+            :danger="confirmationAction.danger"
+            :loading="actionLoading[confirmationApi]"
+            :disabled="!!actionDisabledReason(confirmationApi, { ignoreRefreshLoading: true })"
+            @click="confirmProtectionAction">
+            {{ confirmationAction.label }}
+          </a-button>
+        </template>
+      </MoldDialog>
+
+      <MoldDialog
         :visible="showEventsModal"
         :title="$t('label.ftctl.events.all')"
         size="lg"
@@ -620,6 +595,7 @@ export default {
       healthResult: {},
       events: [],
       showEventsModal: false,
+      confirmationApi: null,
       syncProgressState: {},
       showProtectionModal: false,
       showReleaseModal: false,
@@ -678,12 +654,28 @@ export default {
     recentEvents () {
       return this.events.slice(0, RECENT_EVENT_COUNT)
     },
-    protectionSummary () {
+    protectionStatusGroups () {
+      const { protectionstate, transportstate, fencingstate, activeside, guesthealth } = this.protection
       return [
-        { key: 'state', label: 'label.ftctl.protection.state', value: this.protection.protectionstate, color: this.stateTagColor(this.protection.protectionstate) },
-        { key: 'active', label: 'label.ftctl.active.side', value: this.protection.activeside, color: this.sideTagColor(this.protection.activeside) },
-        { key: 'transport', label: 'label.ftctl.transport.state', value: this.protection.transportstate, color: this.stateTagColor(this.protection.transportstate) },
-        { key: 'fencing', label: 'label.ftctl.fencing.state', value: this.protection.fencingstate, color: this.stateTagColor(this.protection.fencingstate) }
+        {
+          key: 'protection',
+          items: [
+            { label: 'label.ftctl.protection.state', value: protectionstate, color: this.stateTagColor(protectionstate) },
+            { label: 'label.ftctl.transport.state', value: transportstate, color: this.stateTagColor(transportstate) },
+            { label: 'label.ftctl.fencing.state', value: fencingstate, color: this.stateTagColor(fencingstate) }
+          ]
+        },
+        {
+          key: 'guest',
+          items: [
+            { label: 'label.ftctl.active.side', value: activeside, color: this.sideTagColor(activeside) },
+            {
+              label: 'label.ftctl.incident.guesthealth',
+              value: guesthealth ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
+              color: guesthealth === 'responsive' ? 'green' : guesthealth === 'unresponsive' ? 'orange' : 'default'
+            }
+          ]
+        }
       ]
     },
     protectionPeers () {
@@ -1078,6 +1070,31 @@ export default {
         secondaryVm: this.normalizeState(this.secondaryVmStateDisplay)
       }
     },
+    protectionActions () {
+      if (!this.protectionConfigured || !this.canRunActions) return []
+      return this.actionDefinitions.filter(action => action.api in this.$store.getters.apis)
+    },
+    primaryProtectionAction () {
+      const { activeSide, admin } = this.ftctlActionState
+      let preferred = 'failoverFtctlProtection'
+      if (this.replicaRecoveryActionView) {
+        preferred = 'failbackFtctlDrReplica'
+      } else if (admin === 'paused') {
+        preferred = 'resumeFtctlProtection'
+      } else if (activeSide === 'secondary') {
+        preferred = 'failbackFtctlProtection'
+      }
+      const candidates = ['recoverFtctlGuest', 'confirmFtctlFence', preferred, 'clearFtctlFence']
+        .map(api => this.protectionActions.find(action => action.api === api))
+      return candidates.find(action => action && !action.disabled) ||
+        this.protectionActions.find(action => action.api === preferred)
+    },
+    otherProtectionActions () {
+      return this.protectionActions.filter(action => action.api !== this.primaryProtectionAction?.api)
+    },
+    confirmationAction () {
+      return this.protectionActions.find(action => action.api === this.confirmationApi)
+    },
     actionDefinitions () {
       if (this.replicaRecoveryActionView) {
         return [
@@ -1383,6 +1400,29 @@ export default {
     },
     isActionDisabled (apiName) {
       return Boolean(this.actionDisabledReason(apiName))
+    },
+    selectProtectionAction (apiName) {
+      const action = this.protectionActions.find(item => item.api === apiName)
+      if (!action || action.disabled) return
+      if (action.releaseModal) {
+        this.openReleaseModal(apiName)
+      } else if (action.remoteFenceModal) {
+        this.openRemoteFenceModal()
+      } else if (action.replicaFailbackModal) {
+        this.openReplicaFailbackModal()
+      } else if (action.failbackModal) {
+        this.openFailbackModal()
+      } else if (action.confirm) {
+        this.confirmationApi = apiName
+      } else {
+        this.runAction(apiName)
+      }
+    },
+    async confirmProtectionAction () {
+      const apiName = this.confirmationApi
+      if (!this.confirmationAction || this.actionDisabledReason(apiName, { ignoreRefreshLoading: true })) return
+      await this.runAction(apiName, {}, { ignoreRefreshLoading: true })
+      if (this.confirmationApi === apiName) this.confirmationApi = null
     },
     openProtectionModal () {
       this.showProtectionModal = true
@@ -2283,6 +2323,7 @@ export default {
         if (value && value !== oldValue) {
           this.initialLoadComplete = false
           this.showEventsModal = false
+          this.confirmationApi = null
           this.events = []
           this.syncProgressState = {}
           this.fetchAll()
@@ -2313,22 +2354,25 @@ export default {
     min-width: 0;
   }
 
-  &__operations {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+  &__events :deep(.ant-card-head-wrapper) {
     gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__events :deep(.ant-card-extra) {
+    padding: 8px 0;
+  }
+
+  &__summary,
+  &__status-row {
+    display: grid;
+    gap: 12px;
     min-width: 0;
   }
 
-  &__all-events {
-    margin-inline-start: auto;
-  }
-
-  &__summary {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
-    gap: 12px;
+  &__status-row {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
   }
 
   &__section,
@@ -2355,6 +2399,13 @@ export default {
     font-size: 12px;
     font-weight: 600;
     color: var(--ui-text-secondary);
+  }
+
+  &__summary-card :deep(.ant-tag) {
+    max-width: 100%;
+    margin-inline-end: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   &__peer-state {
@@ -2522,7 +2573,8 @@ export default {
 }
 
 @media (max-width: 576px) {
-  .ftctl-tab__all-events { margin-inline-start: 0; }
+  .ftctl-tab__status-row { gap: 6px; }
+  .ftctl-tab__summary-card :deep(.ant-card-body) { padding: 8px; }
   .ftctl-tab__empty-state { padding: 16px; gap: 12px; }
 }
 </style>

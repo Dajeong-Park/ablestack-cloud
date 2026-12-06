@@ -238,10 +238,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private static final String DETAIL_FT_RUNTIME_OBSERVATION = "ftctl.last.runtime.observation";
     private static final String DETAIL_FT_FAILBACK_STAGE = "ftctl.failback.stage";
     private static final String DETAIL_FT_FAILBACK_RETRY = "ftctl.failback.retry";
-    private static final String DETAIL_FT_SERVICE_PORT = "ftctl.service.mysql.port";
-    private static final String DETAIL_FT_SERVICE_STATUS = "ftctl.service.observation";
-    private static final long FT_SERVICE_INTERVAL_MILLIS = 10000;
-    private static final long FT_SERVICE_MAX_AGE_MILLIS = 30000;
     private static final String DETAIL_FT_SOURCE_INCIDENT = "ftctl.source.incident";
     private static final String DETAIL_FT_PROTECTED_GENERATION = "ftctl.last.protected.generation";
     private static final String DETAIL_FT_PROMOTED_GENERATION = "ftctl.auto.promoted.generation";
@@ -331,7 +327,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private Timer cloudManagedFailbackMonitorTimer;
     private Timer cloudManagedFailoverMonitorTimer;
     private Timer runtimeStateSyncTimer;
-    private Timer ftServiceHealthTimer;
 
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
@@ -416,24 +411,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             cloudManagedFailoverMonitorTimer = new Timer("FtctlCloudManagedFailoverMonitor", true);
             cloudManagedFailoverMonitorTimer.schedule(monitorTask, CLOUD_MANAGED_FAILOVER_MONITOR_DELAY_MILLIS, intervalMillis);
         }
-        if (ftServiceHealthTimer == null) {
-            ftServiceHealthTimer = new Timer("FtctlServiceHealthMonitor", true);
-            ftServiceHealthTimer.schedule(new ManagedContextTimerTask() {
-                @Override
-                protected void runInContext() {
-                    checkFtServiceHealth();
-                }
-            }, FT_SERVICE_INTERVAL_MILLIS, FT_SERVICE_INTERVAL_MILLIS);
-        }
         return true;
     }
 
     @Override
     public boolean stop() {
-        if (ftServiceHealthTimer != null) {
-            ftServiceHealthTimer.cancel();
-            ftServiceHealthTimer = null;
-        }
         if (cloudManagedFailbackMonitorTimer != null) {
             cloudManagedFailbackMonitorTimer.cancel();
             cloudManagedFailbackMonitorTimer = null;
@@ -538,13 +520,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         putVmDetail(cmd.getVirtualMachineId(), DETAIL_ENABLED, String.valueOf(true));
         putVmDetail(cmd.getVirtualMachineId(), DETAIL_MODE, cmd.getMode());
-        if (cmd.getServiceMonitorPort() != null) {
-            putVmDetail(userVm.getId(), DETAIL_FT_SERVICE_PORT, cmd.getServiceMonitorPort().toString());
-            removeVmDetail(userVm.getId(), DETAIL_FT_SERVICE_STATUS);
-        } else if ("ft".equalsIgnoreCase(cmd.getMode())) {
-            removeVmDetail(userVm.getId(), DETAIL_FT_SERVICE_PORT);
-            removeVmDetail(userVm.getId(), DETAIL_FT_SERVICE_STATUS);
-        }
         if (backendMode != null) {
             putVmDetail(cmd.getVirtualMachineId(), DETAIL_BACKEND_MODE, backendMode);
         }
@@ -1081,10 +1056,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private void validateRegisterRequest(RegisterFtctlProtectionCmd cmd) {
         if (cmd.getMode() == null || cmd.getMode().isBlank()) {
             throw new CloudRuntimeException("FTCTL mode is required");
-        }
-        Integer servicePort = cmd.getServiceMonitorPort();
-        if (servicePort != null && (!"ft".equalsIgnoreCase(cmd.getMode()) || servicePort < 1 || servicePort > 65535)) {
-            throw new CloudRuntimeException("MySQL service health requires FT mode and a port from 1 to 65535");
         }
         if (hasRemoteMoldParameters(cmd) && !"dr".equalsIgnoreCase(cmd.getMode())) {
             throw new CloudRuntimeException("FTCTL remote Mold parameters are allowed only for DR mode");
@@ -3381,70 +3352,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
     }
 
-    private void checkFtServiceHealth() {
-        if (!FtctlServiceEnabled.value()) {
-            return;
-        }
-        try {
-            for (FtctlProtectionVO protection : ftctlProtectionDao.listActive()) {
-                if (!isCloudManagedFtRuntime(protection) || !"active".equals(protection.getAdminState()) ||
-                        Set.of("pairing", "failing_over", "failing_back", "disabled").contains(
-                                StringUtils.trimToEmpty(protection.getProtectionState()))) {
-                    continue;
-                }
-                checkFtServiceHealth(protection);
-            }
-        } catch (RuntimeException e) {
-            logger.warn("Unable to check FT service health", e);
-        }
-    }
-
-    private void checkFtServiceHealth(FtctlProtectionVO protection) {
-        Long vmId = protection.getPrimaryVmId();
-        String port = getDetailValue(vmId, DETAIL_FT_SERVICE_PORT);
-        String side = protection.getActiveSide();
-        if (!StringUtils.isNumeric(port) || !Set.of("primary", "secondary").contains(StringUtils.trimToEmpty(side))) {
-            return;
-        }
-        // The workload retains its original IP across FT; the secondary inventory NIC can have a different IP.
-        List<NicVO> nics = nicDao.listByVmIdOrderByDeviceId(vmId);
-        String address = nics.stream().filter(NicVO::isDefaultNic).map(NicVO::getIPv4Address)
-                .filter(Objects::nonNull).findFirst().orElse(null);
-        String health = FtctlMysqlServiceProbe.check(address, Integer.parseInt(port));
-        FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
-        if (current == null || !Objects.equals(protection.getId(), current.getId()) ||
-                !side.equals(current.getActiveSide()) || !"active".equals(current.getAdminState()) ||
-                !port.equals(getDetailValue(vmId, DETAIL_FT_SERVICE_PORT))) {
-            return;
-        }
-        JsonObject observation = new JsonObject();
-        observation.addProperty("protection", current.getId());
-        observation.addProperty("port", port);
-        observation.addProperty("side", side);
-        observation.addProperty("health", health);
-        observation.addProperty("at", Instant.now().toString());
-        putVmDetail(vmId, DETAIL_FT_SERVICE_STATUS, observation.toString());
-    }
-
-    private void exposeFtServiceHealth(FtctlProtectionVO protection, Long vmId, FtctlProtectionResponse response) {
-        if (!isCloudManagedFtRuntime(protection)) {
-            return;
-        }
-        String port = getDetailValue(vmId, DETAIL_FT_SERVICE_PORT);
-        if (!StringUtils.isNumeric(port)) {
-            return;
-        }
-        JsonObject state = parseJsonObject(getDetailValue(vmId, DETAIL_FT_SERVICE_STATUS));
-        String at = getJsonString(state, "at");
-        String side = getJsonString(state, "side");
-        boolean current = port.equals(getJsonString(state, "port")) &&
-                String.valueOf(protection.getId()).equals(getJsonString(state, "protection")) &&
-                StringUtils.equals(protection.getActiveSide(), side) && StringUtils.isNotBlank(at) &&
-                Instant.parse(at).isAfter(Instant.now().minusMillis(FT_SERVICE_MAX_AGE_MILLIS));
-        response.setServiceHealth(Integer.valueOf(port), current ? getJsonString(state, "health") : "unmeasured",
-                current ? at : null, current ? side : null);
-    }
-
     private void reconcileCloudManagedFailover(FtctlProtectionVO protection) {
         if (isCloudManagedFtRuntime(protection)) {
             reconcileCloudManagedFtPromotion(protection);
@@ -4784,7 +4691,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         response.setFencingReason(getDetailValue(sourceVmId, DETAIL_FENCING_REASON));
         response.setLastError(getDetailValue(sourceVmId, DETAIL_LAST_ERROR));
         applyFtRuntimeObservation(protection, response);
-        exposeFtServiceHealth(protection, sourceVmId, response);
         JsonObject incident = parseJsonObject(getDetailValue(sourceVmId, DETAIL_FT_SOURCE_INCIDENT));
         if (isCloudManagedFtRuntime(protection) && isFtProtectionGeneration(userVmDao.findById(sourceVmId),
                 getJsonString(incident, "generation"))) {

@@ -70,7 +70,7 @@ const createWrapper = (apis = {}) => {
         MoldDialog: { template: '<div><slot /></div>' },
         'a-button': { template: '<button><slot /></button>' },
         'a-alert': { template: '<div><slot name="message" /></div>' },
-        'a-card': { template: '<div><slot /></div>' },
+        'a-card': { template: '<div><slot name="extra" /><slot /></div>' },
         'a-tag': { template: '<span><slot /></span>' },
         'a-descriptions': { template: '<div><slot /></div>' },
         'a-descriptions-item': { template: '<div><slot /></div>' },
@@ -287,6 +287,48 @@ describe('Views > compute > FtctlTab.vue', () => {
     expect(wrapper.vm.events[0].event).toBe('failover.precheck')
     expect(wrapper.vm.operationalSummary.type).toBe('info')
     expect(wrapper.vm.stateTagColor('failed_over')).toBe('blue')
+  })
+
+  it('promotes the relevant FT action and keeps the remaining permitted actions in the menu', async () => {
+    const wrapper = createWrapper({
+      failoverFtctlProtection: true,
+      failbackFtctlProtection: true,
+      clearFtctlFence: true,
+      releaseFtctlProtection: true
+    })
+    await flushPromises()
+    wrapper.vm.protection = { enabled: true, mode: 'ft', protectionstate: 'colo_running', transportstate: 'mirroring', activeside: 'primary' }
+    expect(wrapper.vm.primaryProtectionAction.api).toBe('failoverFtctlProtection')
+    expect(wrapper.vm.otherProtectionActions.map(action => action.api)).toEqual([
+      'failbackFtctlProtection', 'clearFtctlFence', 'releaseFtctlProtection'
+    ])
+    wrapper.vm.selectProtectionAction('failoverFtctlProtection')
+    expect(wrapper.vm.confirmationApi).toBe('failoverFtctlProtection')
+    expect(postAPI).not.toHaveBeenCalled()
+
+    wrapper.vm.confirmationApi = null
+    wrapper.vm.selectProtectionAction('releaseFtctlProtection')
+    expect(wrapper.vm.showReleaseModal).toBe(true)
+
+    wrapper.vm.protection = { enabled: true, mode: 'ft', protectionstate: 'failed_over', transportstate: 'colo_failover', activeside: 'secondary' }
+    expect(wrapper.vm.primaryProtectionAction.api).toBe('failbackFtctlProtection')
+    wrapper.unmount()
+  })
+
+  it('renders the protection, guest and VM cards in three ordered rows', async () => {
+    getAPI.mockResolvedValue({ ftctlprotection: { enabled: true, mode: 'ft', servicemonitorport: 3306 } })
+    const wrapper = createWrapper({ getFtctlProtection: true })
+    await flushPromises()
+
+    const labelsByRow = wrapper.findAll('.ftctl-tab__status-row').map(row =>
+      row.findAll('.ftctl-tab__summary-label').map(label => label.text()))
+    expect(labelsByRow).toEqual([
+      ['label.ftctl.protection.state', 'label.ftctl.transport.state', 'label.ftctl.fencing.state'],
+      ['label.ftctl.active.side', 'label.ftctl.incident.guesthealth'],
+      ['label.ftctl.primary.vm', 'label.ftctl.secondary.vm.name']
+    ])
+    expect(wrapper.text()).not.toContain('label.ftctl.service.mysql.health')
+    wrapper.unmount()
   })
 
   it('shows five recent events while the dialog retains every fetched event and its details', async () => {

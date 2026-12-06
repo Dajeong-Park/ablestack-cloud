@@ -306,12 +306,6 @@
           show-icon
           :message="$t('label.ftctl.incident.detection')"
           :description="$t('message.ftctl.incident.detection')" />
-        <a-form-item v-if="showFtFields" name="servicemonitorport">
-          <template #label>
-            <tooltip-label :title="$t('label.ftctl.service.mysql.port')" :tooltip="$t('message.ftctl.service.mysql.port')" />
-          </template>
-          <a-input-number v-model:value="form.servicemonitorport" :min="1" :max="65535" placeholder="3306" />
-        </a-form-item>
         <a-form-item v-if="showFtFields" name="manualxcoloendpoints">
           <a-checkbox v-model:checked="manualXcoloEndpoints" @change="handleManualXcoloEndpointsChange">
             {{ $t('label.ftctl.xcolo.manual.endpoints') }}
@@ -516,7 +510,6 @@ export default {
       this.formRef = ref()
       this.form = reactive({
         mode: 'ha',
-        servicemonitorport: null,
         drpeersitetype: 'local-mold',
         backendmode: 'shared-blockcopy',
         targetstoragescope: 'shared',
@@ -1192,9 +1185,6 @@ export default {
           mode: values.mode,
           provisioningbackend: 'cloud-managed',
           fencingpolicy: values.fencingpolicy
-        }
-        if (this.showFtFields && values.servicemonitorport != null) {
-          params.servicemonitorport = values.servicemonitorport
         }
         if (this.showDrPeerSiteType) {
           params.drpeersitetype = values.drpeersitetype || 'local-mold'
