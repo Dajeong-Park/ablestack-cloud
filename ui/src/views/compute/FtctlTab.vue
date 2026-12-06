@@ -332,6 +332,22 @@
       </MoldDialog>
 
       <MoldDialog
+        v-if="showRelocationModal"
+        :visible="showRelocationModal"
+        :title="$t('label.ftctl.relocation')"
+        size="md"
+        focus-guard
+        form-actions
+        @cancel="showRelocationModal = false">
+        <RegisterFtctlProtection
+          :resource="resource"
+          :protection="protection"
+          relocating
+          @close-action="showRelocationModal = false"
+          @refresh-data="handleProtectionSaved" />
+      </MoldDialog>
+
+      <MoldDialog
         :visible="showReleaseModal"
         :title="releaseModalTitle"
         :closable="!actionLoading[releaseCommandName]"
@@ -598,6 +614,7 @@ export default {
       confirmationApi: null,
       syncProgressState: {},
       showProtectionModal: false,
+      showRelocationModal: false,
       showReleaseModal: false,
       showRemoteFenceModal: false,
       showFailbackModal: false,
@@ -1146,6 +1163,13 @@ export default {
         ...(this.isCloudManagedFtProtection()
           ? [
             {
+              api: 'relocateFtctlProtection',
+              label: this.$t('label.ftctl.relocation'),
+              icon: 'UndoOutlined',
+              disabled: this.isActionDisabled('relocateFtctlProtection'),
+              reason: this.actionDisabledReason('relocateFtctlProtection')
+            },
+            {
               api: 'plannedSwitchoverFtctlProtection',
               label: this.$t('label.ftctl.planned.switchover'),
               icon: 'ThunderboltOutlined',
@@ -1403,6 +1427,7 @@ export default {
         case 'plannedStandbyFtctlMaintenance':
           return state.activeSide === 'primary' && (this.isStablePrimaryProtected() || state.admin === 'paused')
             ? null : this.$t('message.ftctl.planned.blocked')
+        case 'relocateFtctlProtection':
         case 'plannedStopFtctlProtection':
         case 'plannedSwitchoverFtctlProtection':
           return this.isStablePrimaryProtected() && state.admin === 'active'
@@ -1443,7 +1468,9 @@ export default {
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
-      if (action.releaseModal) {
+      if (apiName === 'relocateFtctlProtection') {
+        this.showRelocationModal = true
+      } else if (action.releaseModal) {
         this.openReleaseModal(apiName)
       } else if (action.remoteFenceModal) {
         this.openRemoteFenceModal()

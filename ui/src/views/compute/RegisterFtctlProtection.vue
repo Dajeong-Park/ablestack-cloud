@@ -25,6 +25,32 @@
         :rules="rules"
         layout="vertical"
         @finish="handleSubmit">
+        <template v-if="relocating">
+          <a-alert type="warning" show-icon :message="$t('message.ftctl.relocation.impact')" class="ftctl-auto-fields" />
+          <a-form-item name="destinationhostid" :label="$t('label.ftctl.relocation.primary.host')">
+            <a-select
+v-model:value="form.destinationhostid"
+allow-clear
+:loading="hostsLoading"
+              :placeholder="$t('placeholder.ftctl.relocation.primary.host')"
+@change="fetchRelocationPools">
+              <a-select-option v-for="host in hosts" :key="host.id" :value="host.id">
+                {{ formatHostLabel(host) }}
+              </a-select-option>
+            </a-select>
+          </a-form-item>
+          <a-form-item v-if="form.destinationhostid" name="destinationstoragepoolid" :label="$t('label.ftctl.relocation.primary.pool')">
+            <a-select
+v-model:value="form.destinationstoragepoolid"
+allow-clear
+:loading="relocationPoolsLoading"
+              :placeholder="$t('placeholder.ftctl.relocation.primary.pool')">
+              <a-select-option v-for="pool in relocationPools" :key="pool.id" :value="pool.id">
+                {{ formatStoragePoolLabel(pool) }}
+              </a-select-option>
+            </a-select>
+          </a-form-item>
+        </template>
         <a-form-item name="drpeersitetype" v-if="showDrPeerSiteType">
           <template #label>
             <tooltip-label :title="$t('label.ftctl.dr.peer.site.type')" :tooltip="$t('placeholder.ftctl.dr.peer.site.type')" />
@@ -349,6 +375,10 @@ export default {
     protection: {
       type: Object,
       default: () => ({})
+    },
+    relocating: {
+      type: Boolean,
+      default: false
     }
   },
   data () {
@@ -356,6 +386,8 @@ export default {
       loading: false,
       hostsLoading: false,
       hosts: [],
+      relocationPools: [],
+      relocationPoolsLoading: false,
       storagePoolsLoading: false,
       storagePoolRequestVersion: 0,
       storagePools: [],
@@ -501,6 +533,8 @@ export default {
       this.formRef = ref()
       this.form = reactive({
         mode: 'ft',
+        destinationhostid: null,
+        destinationstoragepoolid: null,
         drpeersitetype: 'local-mold',
         backendmode: null,
         targetstoragescope: 'shared',
@@ -664,6 +698,22 @@ export default {
         return peerHost.zoneid
       }
       return this.resource.zoneid
+    },
+    async fetchRelocationPools (hostId) {
+      this.form.destinationstoragepoolid = null
+      this.relocationPools = []
+      this.relocationPoolsLoading = !!hostId
+      if (!hostId) return
+      try {
+        const response = await getAPI('listStoragePools', { zoneid: this.resource.zoneid, hostid: hostId, listall: true })
+        if (this.form.destinationhostid === hostId) {
+          this.relocationPools = (response.liststoragepoolsresponse?.storagepool || []).filter(pool => pool.state === 'Up')
+        }
+      } catch (error) {
+        if (this.form.destinationhostid === hostId) this.$notifyError(error)
+      } finally {
+        if (this.form.destinationhostid === hostId) this.relocationPoolsLoading = false
+      }
     },
     handleStoragePoolChange (poolId) {
       this.applySelectedStoragePool(poolId)
@@ -1135,6 +1185,10 @@ export default {
           provisioningbackend: 'cloud-managed',
           fencingpolicy: values.fencingpolicy
         }
+        if (this.relocating && values.destinationhostid) {
+          params.destinationhostid = values.destinationhostid
+          if (values.destinationstoragepoolid) params.destinationstoragepoolid = values.destinationstoragepoolid
+        }
         if (this.showDrPeerSiteType) {
           params.drpeersitetype = values.drpeersitetype || 'local-mold'
         }
@@ -1208,7 +1262,8 @@ export default {
             remotenbdexportaddr: values.remotenbdexportaddr
           })
         }
-        prepareRemoteSshAccess().then(() => postAPI('registerFtctlProtection', params)).then((json) => {
+        const api = this.relocating ? 'relocateFtctlProtection' : 'registerFtctlProtection'
+        prepareRemoteSshAccess().then(() => postAPI(api, params)).then((json) => {
           const payload = this.extractRegisterPayload(json)
           const jobId = this.extractJobId(payload)
           if (jobId) {
@@ -1229,7 +1284,7 @@ export default {
       })
     },
     extractRegisterPayload (response) {
-      return response?.registerftctlprotectionresponse || response || {}
+      return (this.relocating ? response?.relocateftctlprotectionresponse : response?.registerftctlprotectionresponse) || response || {}
     },
     extractJobId (payload) {
       return payload?.jobid || payload?.jobId || null

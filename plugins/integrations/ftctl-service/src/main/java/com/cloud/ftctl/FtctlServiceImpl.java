@@ -92,6 +92,7 @@ import org.apache.cloudstack.api.command.admin.ftctl.ListFtctlRemoteMoldStorageP
 import org.apache.cloudstack.api.command.admin.ftctl.PrepareFtctlDrReplicaResourcesCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.PrepareFtctlDrRemoteSshAccessCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.RegisterFtctlProtectionCmd;
+import org.apache.cloudstack.api.command.admin.ftctl.RelocateFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ReleaseFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.AdoptFtctlDrReplicaCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ReleaseFtctlDrReplicaProtectionCmd;
@@ -146,6 +147,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -438,6 +440,121 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         FtctlProtectionResponse response = buildProtectionResponse(userVm);
         response.setObjectName("ftctlprotection");
         return response;
+    }
+
+    @Override
+    public FtctlProtectionResponse relocateFtctlProtection(RelocateFtctlProtectionCmd cmd) {
+        UserVmVO primary = validateVirtualMachineExists(cmd.getVirtualMachineId());
+        validatePrimaryProtectionTarget(primary);
+        FtctlProtectionVO previous = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        if (!"ft".equalsIgnoreCase(cmd.getMode()) || !isCloudManagedFtRuntime(previous)
+                || !"primary".equals(previous.getActiveSide()) || !"active".equals(previous.getAdminState())
+                || !"mirroring".equals(previous.getTransportState()) || primary.getState() != VirtualMachine.State.Running) {
+            throw new CloudRuntimeException("FT relocation requires a running, healthy protected primary");
+        }
+        validateRegisterRequest(cmd);
+        StoragePoolVO targetPool = validateTargetStoragePool(cmd, primary);
+        validateFtStoragePlacement(cmd, primary, targetPool);
+        HostVO newPeer = validateFtRelocationHost(cmd.getPeerHostId(), primary);
+        HostVO newPrimary = cmd.getDestinationHostId() == null
+                ? null : validateFtRelocationHost(cmd.getDestinationHostId(), primary);
+        if (newPrimary == null && Objects.equals(previous.getPeerHostId(), newPeer.getId())
+                && Objects.equals(previous.getTargetStoragePoolId(), targetPool.getId())) {
+            throw new CloudRuntimeException("Select a different standby host or storage pool");
+        }
+        if (newPrimary != null && (newPrimary.getId() == newPeer.getId()
+                || Objects.equals(primary.getHostId(), newPrimary.getId()))) {
+            throw new CloudRuntimeException("FT relocation requires a different host for each VM");
+        }
+        Map<String, String> volumePlacement = planPrimaryFtRelocation(cmd, primary, newPrimary);
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(previous.getId(), lock) != null) {
+            throw new CloudRuntimeException("Another FT operation is already in progress");
+        }
+        try {
+            releaseFtctlProtection(primary.getId(), false);
+            if (newPrimary != null) {
+                if (volumePlacement.isEmpty()) {
+                    userVmService.migrateVirtualMachine(primary.getId(), newPrimary);
+                } else {
+                    userVmService.migrateVirtualMachineWithVolume(primary.getId(), newPrimary, volumePlacement);
+                }
+                UserVmVO migrated = validateVirtualMachineExists(primary.getId());
+                if (migrated.getState() != VirtualMachine.State.Running || !Objects.equals(migrated.getHostId(), newPrimary.getId())) {
+                    throw new CloudRuntimeException("Primary relocation was not confirmed on the requested host");
+                }
+            }
+            return registerFtctlProtection(cmd);
+        } catch (Exception failure) {
+            boolean restored = recoverFtRelocationProtection(primary.getId(), previous);
+            String result = restored ? "Previous FT placement was submitted for reprotection."
+                    : "Verify the active VM and protection state before retrying.";
+            throw new CloudRuntimeException("FT relocation did not complete. " + result, failure);
+        } finally {
+            cloudManagedFailoverLocks.remove(previous.getId(), lock);
+        }
+    }
+
+    private HostVO validateFtRelocationHost(Long hostId, UserVmVO primary) {
+        HostVO host = hostDao.findById(hostId);
+        if (host == null || host.getStatus() != Status.Up || host.isInMaintenanceStates()
+                || host.getDataCenterId() != primary.getDataCenterId() || host.getType() != Host.Type.Routing
+                || host.getHypervisorType() != HypervisorType.KVM) {
+            throw new CloudRuntimeException("The FT relocation host must be an available KVM host in the VM zone");
+        }
+        return host;
+    }
+
+    private Map<String, String> planPrimaryFtRelocation(RelocateFtctlProtectionCmd cmd, UserVmVO primary, HostVO destination) {
+        if (destination == null) {
+            if (cmd.getDestinationStoragePoolId() != null) {
+                throw new CloudRuntimeException("Moving primary volumes requires a destination host");
+            }
+            return Collections.emptyMap();
+        }
+        List<VolumeVO> volumes = volumeDao.findByInstance(primary.getId());
+        if (cmd.getDestinationStoragePoolId() == null) {
+            for (VolumeVO volume : volumes) {
+                if (volume.getVolumeType() == Volume.Type.ROOT || volume.getVolumeType() == Volume.Type.DATADISK) {
+                    validateFtPoolConnection(primaryDataStoreDao.findById(volume.getPoolId()), destination, "primary destination");
+                }
+            }
+            return Collections.emptyMap();
+        }
+        StoragePoolVO pool = primaryDataStoreDao.findById(cmd.getDestinationStoragePoolId());
+        validateFtPoolConnection(pool, destination, "primary destination");
+        Map<String, String> placement = new LinkedHashMap<>();
+        for (VolumeVO volume : volumes) {
+            if (volume.getVolumeType() == Volume.Type.ROOT || volume.getVolumeType() == Volume.Type.DATADISK) {
+                placement.put(volume.getUuid(), pool.getUuid());
+            }
+        }
+        return placement;
+    }
+
+    private boolean recoverFtRelocationProtection(long vmId, FtctlProtectionVO previous) {
+        UserVmVO vm = userVmDao.findById(vmId);
+        if (vm == null || vm.getState() != VirtualMachine.State.Running || vm.getHostId() == null
+                || Objects.equals(vm.getHostId(), previous.getPeerHostId())
+                || ftctlProtectionDao.findActiveByPrimaryVmId(vmId) != null) {
+            return false;
+        }
+        try {
+            registerFtctlProtection(new RegisterFtctlProtectionCmd() {
+                @Override public Long getVirtualMachineId() { return vmId; }
+                @Override public String getMode() { return "ft"; }
+                @Override public Long getPeerHostId() { return previous.getPeerHostId(); }
+                @Override public Long getTargetStoragePoolId() { return previous.getTargetStoragePoolId(); }
+                @Override public String getProvisioningBackend() { return previous.getProvisioningBackend(); }
+                @Override public String getSecondaryVmName() { return previous.getSecondaryVmName(); }
+                @Override public String getFencingPolicy() { return previous.getFencingPolicy(); }
+                @Override public String getXcoloPortAllocationMode() { return "auto"; }
+            });
+            return true;
+        } catch (RuntimeException recoveryFailure) {
+            logger.warn("Unable to restore the previous FT placement for VM {}", vmId, recoveryFailure);
+            return false;
+        }
     }
 
     @Override
@@ -6480,6 +6597,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.RecoverFtctlGuestCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ColdRecoverFtctlGuestCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PlannedStopFtctlProtectionCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.RelocateFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PlannedSwitchoverFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PlannedStandbyFtctlMaintenanceCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.host.PrepareForFtctlHostMaintenanceCmd.class);
