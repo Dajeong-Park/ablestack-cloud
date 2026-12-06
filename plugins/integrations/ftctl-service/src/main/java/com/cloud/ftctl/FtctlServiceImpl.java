@@ -2780,7 +2780,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         Answer answer = agentManager.send(hostId, new CheckVirtualMachineCommand(primary.getInstanceName()));
         if (!(answer instanceof CheckVirtualMachineAnswer) || !answer.getResult()
                 || ((CheckVirtualMachineAnswer) answer).getState() != VirtualMachine.PowerState.PowerOff) {
-            throw new CloudRuntimeException("FT failback could not verify that the original VM is stopped after IPMI fencing.");
+            throw new CloudRuntimeException("FT failback could not verify that the original VM is stopped after fencing.");
         }
     }
 
@@ -3529,6 +3529,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         command.setMode("ft");
         command.setWait(20);
         command.setContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST, request.toString());
+        if (action == FtctlActionCommand.Action.INCIDENT_RESET_GUEST) {
+            FtctlActionAnswer answer = sendFtctlActionWithLockRetry(source.getId(), command, primary);
+            return parseJsonObject(answer.getOutput());
+        }
         Answer answer = agentManager.send(source.getId(), command);
         return answer instanceof FtctlActionAnswer && answer.getResult()
                 ? parseJsonObject(((FtctlActionAnswer) answer).getOutput()) : null;
