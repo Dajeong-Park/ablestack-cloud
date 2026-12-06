@@ -16,9 +16,17 @@
 // under the License.
 package com.cloud.ftctl;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+
 import javax.inject.Inject;
 
 import com.cloud.ftctl.dao.FtctlProtectionDao;
+import com.cloud.host.Status;
+import com.cloud.host.dao.HostDao;
+import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
@@ -33,6 +41,11 @@ public class FtctlLifecyclePolicy {
     private VMInstanceDao vmDao;
     @Inject
     private VMInstanceDetailsDao vmDetailsDao;
+    @Inject
+    private HostDao hostDao;
+
+    public static final String PLANNED_STANDBY_DETAIL = "ftctl.planned.maintenance.peer";
+    public static final String FT_FENCING_REASON_DETAIL = "ftctl.fencing.reason";
 
     public boolean isProtectedVm(long vmId) {
         return isFt(protectionDao.findActiveByPrimaryVmId(vmId))
@@ -66,6 +79,62 @@ public class FtctlLifecyclePolicy {
             throw new CloudRuntimeException("FT_PROTECTED_HOST: A fault protection pair uses this host. "
                     + "Release protection before starting host maintenance.");
         }
+    }
+
+    public void checkPlannedHostMaintenance(long hostId) {
+        Map<Long, FtctlProtectionVO> affected = new LinkedHashMap<>();
+        protectionDao.listActiveByPeerHostId(hostId).forEach(pair -> addFtPair(affected, pair));
+        vmDetailsDao.findResourceIdsByNameAndValueIn(REGISTERED_PRIMARY_HOST_DETAIL, new Object[] {String.valueOf(hostId)})
+                .forEach(vmId -> addFtPair(affected, protectionDao.findActiveByPrimaryVmId(vmId)));
+        vmDao.listByHostId(hostId).forEach(vm -> {
+            addFtPair(affected, protectionDao.findActiveByPrimaryVmId(vm.getId()));
+            addFtPair(affected, protectionDao.findActiveBySecondaryVmId(vm.getId()));
+        });
+        if (affected.isEmpty() || affected.values().stream().anyMatch(pair -> !isReadyForPlannedMaintenance(pair, hostId))) {
+            throw new CloudRuntimeException("FT_MAINTENANCE_NOT_READY: Make every affected FT pair safe before putting this host into maintenance.");
+        }
+    }
+
+    private void addFtPair(Map<Long, FtctlProtectionVO> affected, FtctlProtectionVO pair) {
+        if (isFt(pair)) {
+            affected.put(pair.getId(), pair);
+        }
+    }
+
+    private boolean isReadyForPlannedMaintenance(FtctlProtectionVO pair, long hostId) {
+        if (pair.getSecondaryVmId() == null || pair.getPeerHostId() == null) {
+            return false;
+        }
+        var primary = vmDao.findById(pair.getPrimaryVmId());
+        var secondary = vmDao.findById(pair.getSecondaryVmId());
+        if (primary == null || secondary == null) {
+            return false;
+        }
+        if (Objects.equals(pair.getPeerHostId(), hostId)) {
+            return "primary".equals(pair.getActiveSide()) && "paused".equals(pair.getAdminState())
+                    && ("peer:" + hostId + ":" + detailValue(primary.getId(), "ftctl.last.protected.generation"))
+                        .equals(detailValue(primary.getId(), PLANNED_STANDBY_DETAIL))
+                    && secondary.getState() == State.Stopped && isRunningOnAnotherUpHost(primary, hostId);
+        }
+        return String.valueOf(hostId).equals(detailValue(primary.getId(), REGISTERED_PRIMARY_HOST_DETAIL))
+                && "secondary".equals(pair.getActiveSide()) && "failed_over".equals(pair.getProtectionState())
+                && "vm-fenced".equals(pair.getFencingState())
+                && "planned_switchover".equals(detailValue(primary.getId(), FT_FENCING_REASON_DETAIL))
+                && primary.getState() == State.Stopped && Objects.equals(pair.getPeerHostId(), secondary.getHostId())
+                && isRunningOnAnotherUpHost(secondary, hostId);
+    }
+
+    private boolean isRunningOnAnotherUpHost(com.cloud.vm.VMInstanceVO vm, long excludedHostId) {
+        if (vm.getState() != State.Running || vm.getHostId() == null || Objects.equals(vm.getHostId(), excludedHostId)) {
+            return false;
+        }
+        var host = hostDao.findById(vm.getHostId());
+        return host != null && host.getStatus() == Status.Up && !host.isInMaintenanceStates();
+    }
+
+    private String detailValue(long vmId, String key) {
+        VMInstanceDetailVO detail = vmDetailsDao.findDetail(vmId, key);
+        return detail == null ? null : detail.getValue();
     }
 
     private static CloudRuntimeException blockedVmOperation(String operation) {

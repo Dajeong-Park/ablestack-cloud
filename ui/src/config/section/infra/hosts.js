@@ -182,6 +182,14 @@ export default {
       tooltip: (record) => record.ftctlprotected === true ? 'message.ftctl.host.maintenance.blocked' : 'label.action.enable.maintenance.mode'
     },
     {
+      api: 'prepareFtctlHostForMaintenance',
+      icon: 'SafetyCertificateOutlined',
+      label: 'label.ftctl.planned.host',
+      message: 'message.ftctl.planned.host.confirm',
+      dataView: true,
+      show: (record) => record.ftctlprotected === true && record.resourcestate === 'Enabled'
+    },
+    {
       api: 'cancelHostMaintenance',
       icon: 'minus-square-outlined',
       label: 'label.action.cancel.maintenance.mode',

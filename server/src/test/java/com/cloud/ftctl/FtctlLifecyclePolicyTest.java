@@ -28,6 +28,11 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 
 import com.cloud.ftctl.dao.FtctlProtectionDao;
+import com.cloud.host.HostVO;
+import com.cloud.host.Status;
+import com.cloud.host.dao.HostDao;
+import com.cloud.vm.VMInstanceDetailVO;
+import com.cloud.vm.VirtualMachine.State;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -46,6 +51,8 @@ public class FtctlLifecyclePolicyTest {
     private VMInstanceDao vmDao;
     @Mock
     private VMInstanceDetailsDao vmDetailsDao;
+    @Mock
+    private HostDao hostDao;
     @InjectMocks
     private FtctlLifecyclePolicy policy;
 
@@ -101,6 +108,38 @@ public class FtctlLifecyclePolicyTest {
 
         assertTrue(policy.isProtectedHost(7L));
         policy.checkHostMaintenance(9L);
+    }
+
+    @Test
+    public void allowsOnlyAPreparedStandbyHostWithThePrimaryStillRunning() {
+        FtctlProtectionVO pair = ftProtection();
+        pair.setPeerHostId(8L);
+        pair.setSecondaryVmId(2L);
+        pair.setActiveSide("primary");
+        pair.setAdminState("paused");
+        VMInstanceVO primary = mock(VMInstanceVO.class);
+        VMInstanceVO secondary = mock(VMInstanceVO.class);
+        HostVO source = mock(HostVO.class);
+        VMInstanceDetailVO planned = mock(VMInstanceDetailVO.class);
+        VMInstanceDetailVO generation = mock(VMInstanceDetailVO.class);
+        when(protectionDao.listActiveByPeerHostId(8L)).thenReturn(List.of(pair));
+        when(vmDao.findById(1L)).thenReturn(primary);
+        when(vmDao.findById(2L)).thenReturn(secondary);
+        when(primary.getId()).thenReturn(1L);
+        when(primary.getState()).thenReturn(State.Running);
+        when(primary.getHostId()).thenReturn(7L);
+        when(secondary.getState()).thenReturn(State.Stopped);
+        when(hostDao.findById(7L)).thenReturn(source);
+        when(source.getStatus()).thenReturn(Status.Up);
+        when(vmDetailsDao.findDetail(1L, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)).thenReturn(planned);
+        when(vmDetailsDao.findDetail(1L, "ftctl.last.protected.generation")).thenReturn(generation);
+        when(planned.getValue()).thenReturn("peer:8:protect-gen");
+        when(generation.getValue()).thenReturn("protect-gen");
+
+        policy.checkPlannedHostMaintenance(8L);
+        assertThrows(CloudRuntimeException.class, () -> policy.checkHostMaintenance(8L));
+        when(generation.getValue()).thenReturn("different-gen");
+        assertThrows(CloudRuntimeException.class, () -> policy.checkPlannedHostMaintenance(8L));
     }
 
     private static FtctlProtectionVO ftProtection() {

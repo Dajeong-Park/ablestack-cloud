@@ -896,7 +896,7 @@ export default {
     canRunActions () {
       const apis = this.replicaRecoveryActionView
         ? ['failbackFtctlDrReplica', 'adoptFtctlDrReplica']
-        : ['pauseFtctlProtection', 'resumeFtctlProtection', 'failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'clearFtctlFence', 'releaseFtctlProtection', 'recoverFtctlGuest', 'coldRecoverFtctlGuest']
+        : ['pauseFtctlProtection', 'resumeFtctlProtection', 'failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'clearFtctlFence', 'releaseFtctlProtection', 'recoverFtctlGuest', 'coldRecoverFtctlGuest', 'plannedStopFtctlProtection', 'plannedSwitchoverFtctlProtection', 'plannedStandbyFtctlMaintenance']
       return apis.some(api => api in this.$store.getters.apis) &&
         this.supportedVm &&
         (!this.standbyProtectionView || this.replicaRecoveryActionView)
@@ -1143,6 +1143,38 @@ export default {
             reason: this.actionDisabledReason('recoverFtctlGuest')
           }]
           : []),
+        ...(this.isCloudManagedFtProtection()
+          ? [
+            {
+              api: 'plannedSwitchoverFtctlProtection',
+              label: this.$t('label.ftctl.planned.switchover'),
+              icon: 'ThunderboltOutlined',
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.planned.switchover.confirm'),
+              disabled: this.isActionDisabled('plannedSwitchoverFtctlProtection'),
+              reason: this.actionDisabledReason('plannedSwitchoverFtctlProtection')
+            },
+            {
+              api: 'plannedStandbyFtctlMaintenance',
+              label: this.$t('label.ftctl.planned.standby'),
+              icon: 'PauseCircleOutlined',
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.planned.standby.confirm'),
+              disabled: this.isActionDisabled('plannedStandbyFtctlMaintenance'),
+              reason: this.actionDisabledReason('plannedStandbyFtctlMaintenance')
+            },
+            {
+              api: 'plannedStopFtctlProtection',
+              label: this.$t('label.ftctl.planned.stop'),
+              icon: 'PauseCircleOutlined',
+              danger: true,
+              confirm: true,
+              confirmMessage: this.$t('message.ftctl.planned.stop.confirm'),
+              disabled: this.isActionDisabled('plannedStopFtctlProtection'),
+              reason: this.actionDisabledReason('plannedStopFtctlProtection')
+            }
+          ]
+          : []),
         {
           api: 'pauseFtctlProtection',
           label: this.$t('label.ftctl.pause'),
@@ -1368,6 +1400,13 @@ export default {
             this.isAdminActiveState() && this.isFenceClearState(state.fencing) &&
             ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
             ? null : this.$t('message.ftctl.incident.reset.blocked')
+        case 'plannedStandbyFtctlMaintenance':
+          return state.activeSide === 'primary' && (this.isStablePrimaryProtected() || state.admin === 'paused')
+            ? null : this.$t('message.ftctl.planned.blocked')
+        case 'plannedStopFtctlProtection':
+        case 'plannedSwitchoverFtctlProtection':
+          return this.isStablePrimaryProtected() && state.admin === 'active'
+            ? null : this.$t('message.ftctl.planned.blocked')
         case 'pauseFtctlProtection':
           if (!this.isStablePrimaryProtected()) {
             return 'Pause is available only in stable primary protected state.'
@@ -2242,7 +2281,7 @@ export default {
       }
     },
     shouldRefreshParentVm (commandName) {
-      return ['failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'releaseFtctlProtection', 'releaseFtctlDrReplicaProtection', 'adoptFtctlDrReplica', 'failbackFtctlDrReplica'].includes(commandName)
+      return ['failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'releaseFtctlProtection', 'releaseFtctlDrReplicaProtection', 'adoptFtctlDrReplica', 'failbackFtctlDrReplica', 'plannedStopFtctlProtection', 'plannedSwitchoverFtctlProtection', 'plannedStandbyFtctlMaintenance'].includes(commandName)
     },
     startPostRegisterAutoRefresh () {
       this.stopPostRegisterAutoRefresh()

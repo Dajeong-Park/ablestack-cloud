@@ -1505,7 +1505,15 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
     }
 
     private boolean doMaintain(final long hostId) {
-        ftctlLifecyclePolicy.checkHostMaintenance(hostId);
+        return doMaintain(hostId, false);
+    }
+
+    private boolean doMaintain(final long hostId, boolean plannedFtMaintenance) {
+        if (plannedFtMaintenance) {
+            ftctlLifecyclePolicy.checkPlannedHostMaintenance(hostId);
+        } else {
+            ftctlLifecyclePolicy.checkHostMaintenance(hostId);
+        }
         final HostVO host = _hostDao.findById(hostId);
         logger.info("Maintenance: attempting maintenance of host {}", host);
         ResourceState hostState = host.getResourceState();
@@ -1672,7 +1680,12 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
             throw new InvalidParameterValueException("Unable to find host with ID: " + hostId + ". Please specify a valid host ID.");
         }
 
-        ftctlLifecyclePolicy.checkHostMaintenance(hostId);
+        boolean plannedFtMaintenance = cmd instanceof org.apache.cloudstack.api.command.admin.host.PrepareForFtctlHostMaintenanceCmd;
+        if (plannedFtMaintenance) {
+            ftctlLifecyclePolicy.checkPlannedHostMaintenance(hostId);
+        } else {
+            ftctlLifecyclePolicy.checkHostMaintenance(hostId);
+        }
         List<VMInstanceVO> activeVMs =  _vmDao.listByHostId(hostId);
         for (VMInstanceVO vm : activeVMs) {
             List<VolumeVO> volumesForVm = volumeDao.findUsableVolumesForInstance(vm.getId());
@@ -1728,7 +1741,7 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
 
         try {
             processResourceEvent(ResourceListener.EVENT_PREPARE_MAINTENANCE_BEFORE, hostId);
-            if (maintain(hostId)) {
+            if (plannedFtMaintenance ? doMaintain(hostId, true) : maintain(hostId)) {
                 processResourceEvent(ResourceListener.EVENT_PREPARE_MAINTENANCE_AFTER, hostId);
                 return _hostDao.findById(hostId);
             } else {
