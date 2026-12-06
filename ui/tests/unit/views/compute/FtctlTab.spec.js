@@ -17,6 +17,7 @@
 
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import FtctlTab from '@/views/compute/FtctlTab'
+import FtctlEventTable from '@/views/compute/FtctlEventTable'
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 
@@ -66,6 +67,7 @@ const createWrapper = (apis = {}) => {
         'a-space': { template: '<div><slot /></div>' },
         'a-popconfirm': { template: '<div><slot /></div>' },
         'a-modal': { template: '<div><slot /></div>' },
+        MoldDialog: { template: '<div><slot /></div>' },
         'a-button': { template: '<button><slot /></button>' },
         'a-alert': { template: '<div><slot name="message" /></div>' },
         'a-card': { template: '<div><slot /></div>' },
@@ -285,6 +287,30 @@ describe('Views > compute > FtctlTab.vue', () => {
     expect(wrapper.vm.events[0].event).toBe('failover.precheck')
     expect(wrapper.vm.operationalSummary.type).toBe('info')
     expect(wrapper.vm.stateTagColor('failed_over')).toBe('blue')
+  })
+
+  it('shows five recent events while the dialog retains every fetched event and its details', async () => {
+    const items = Array.from({ length: 8 }, (_, index) => ({
+      ts: '2026-12-06T09:00:0' + index + 'Z',
+      event: 'failover.precheck',
+      stage: 'failover',
+      result: 'ok',
+      details: JSON.stringify({ attempt: index })
+    }))
+    getAPI.mockImplementation((command) => Promise.resolve(command === 'getFtctlEvents'
+      ? { ftctlevents: { events: items } }
+      : { ftctlprotection: { enabled: true, mode: 'ft' } }))
+    const wrapper = createWrapper({ getFtctlProtection: true, getFtctlEvents: true })
+    await flushPromises()
+    expect(wrapper.findComponent(FtctlEventTable).props('events')).toHaveLength(5)
+    expect(wrapper.vm.recentEvents[0].details).toBe('{"attempt":7}')
+
+    await wrapper.get('.ftctl-tab__all-events').trigger('click')
+    const tables = wrapper.findAllComponents(FtctlEventTable)
+    expect(tables[1].props('full')).toBe(true)
+    expect(tables[1].props('events')).toHaveLength(8)
+    expect(tables[1].props('events')[7].details).toBe('{"attempt":0}')
+    wrapper.unmount()
   })
 
   it('shows distinct replica recovery actions without duplicate release button', async () => {

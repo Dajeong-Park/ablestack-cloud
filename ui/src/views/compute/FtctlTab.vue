@@ -19,25 +19,97 @@
 <template>
   <a-spin :spinning="blockingLoadingState">
     <div class="ftctl-tab">
-      <a-card size="small" :bordered="true" class="ftctl-tab__section">
-        <template #title>{{ $t('label.ftctl.fault.protection') }}</template>
-        <template #extra>
-          <a-space wrap>
+      <div class="detail-tab-toolbar ftctl-tab__toolbar">
+        <a-button
+          v-if="canShowConfigureProtection && !protectionConfigured"
+          type="primary"
+          :disabled="protectionConfigureDisabled"
+          @click="openProtectionModal">
+          <template #icon><SafetyCertificateOutlined /></template>
+          {{ $t('label.ftctl.protection.configure') }}
+        </a-button>
+        <a-button :loading="loadingState" @click="fetchAll">
+          <template #icon><reload-outlined /></template>
+          {{ $t('label.refresh') }}
+        </a-button>
+        <div v-if="protectionConfigured && canRunActions" class="ftctl-tab__operations">
+          <template v-for="action in actionDefinitions" :key="action.api">
             <a-button
-              v-if="canShowConfigureProtection && !protectionConfigured"
-              type="primary"
-              @click="openProtectionModal"
-              :disabled="protectionConfigureDisabled">
-              <template #icon><SafetyCertificateOutlined /></template>
-              {{ $t('label.ftctl.protection.configure') }}
+              v-if="action.releaseModal"
+              :danger="action.danger"
+              :disabled="action.disabled"
+              :title="action.disabled ? action.reason : null"
+              :loading="actionLoading[action.api]"
+              @click="openReleaseModal(action.api)">
+              <template #icon><component :is="action.icon" /></template>
+              {{ action.label }}
             </a-button>
-            <a-button @click="fetchAll" :loading="loadingState">
-              <template #icon><reload-outlined /></template>
-              {{ $t('label.refresh') }}
+            <a-button
+              v-else-if="action.remoteFenceModal"
+              :danger="action.danger"
+              :disabled="action.disabled"
+              :title="action.disabled ? action.reason : null"
+              :loading="actionLoading[action.api]"
+              @click="openRemoteFenceModal">
+              <template #icon><component :is="action.icon" /></template>
+              {{ action.label }}
             </a-button>
-          </a-space>
-        </template>
+            <a-button
+              v-else-if="action.replicaFailbackModal"
+              :danger="action.danger"
+              :disabled="action.disabled"
+              :title="action.disabled ? action.reason : null"
+              :loading="actionLoading[action.api]"
+              @click="openReplicaFailbackModal">
+              <template #icon><component :is="action.icon" /></template>
+              {{ action.label }}
+            </a-button>
+            <a-button
+              v-else-if="action.failbackModal"
+              :danger="action.danger"
+              :disabled="action.disabled"
+              :title="action.disabled ? action.reason : null"
+              :loading="actionLoading[action.api]"
+              @click="openFailbackModal">
+              <template #icon><component :is="action.icon" /></template>
+              {{ action.label }}
+            </a-button>
+            <a-popconfirm
+              v-else-if="action.confirm"
+              placement="topRight"
+              :title="action.confirmMessage"
+              :ok-text="$t('label.yes')"
+              :cancel-text="$t('label.no')"
+              @confirm="runAction(action.api)">
+              <a-button
+                :danger="action.danger"
+                :disabled="action.disabled"
+                :title="action.disabled ? action.reason : null"
+                :loading="actionLoading[action.api]">
+                <template #icon><component :is="action.icon" /></template>
+                {{ action.label }}
+              </a-button>
+            </a-popconfirm>
+            <a-button
+              v-else
+              :disabled="action.disabled"
+              :title="action.disabled ? action.reason : null"
+              :loading="actionLoading[action.api]"
+              @click="runAction(action.api)">
+              <template #icon><component :is="action.icon" /></template>
+              {{ action.label }}
+            </a-button>
+          </template>
+        </div>
+        <a-button
+          v-if="protectionConfigured && canLoadEvents"
+          class="ftctl-tab__all-events"
+          @click="showEventsModal = true">
+          {{ $t('label.ftctl.events.all') }}
+        </a-button>
+      </div>
 
+      <div class="ftctl-tab__content">
         <a-alert
           v-if="!protectionConfigured && vmProtectionBlockedMessage"
           type="info"
@@ -84,7 +156,7 @@
 
         <template v-if="protectionConfigured">
           <a-alert
-            v-if="operationalSummary.message"
+            v-if="operationalSummary.message && operationalSummary.type !== 'info'"
             :type="operationalSummary.type"
             show-icon
             class="ftctl-tab__alert">
@@ -98,103 +170,21 @@
             </template>
           </a-alert>
 
-          <a-space v-if="canRunActions" wrap class="ftctl-tab__operations">
-            <template v-for="action in actionDefinitions" :key="action.api">
-              <a-button
-                v-if="action.releaseModal"
-                size="small"
-                :danger="action.danger"
-                :disabled="action.disabled"
-                :title="action.disabled ? action.reason : null"
-                :loading="actionLoading[action.api]"
-                @click="openReleaseModal(action.api)">
-                <template #icon><component :is="action.icon" /></template>
-                {{ action.label }}
-              </a-button>
-              <a-button
-                v-else-if="action.remoteFenceModal"
-                size="small"
-                :danger="action.danger"
-                :disabled="action.disabled"
-                :title="action.disabled ? action.reason : null"
-                :loading="actionLoading[action.api]"
-                @click="openRemoteFenceModal">
-                <template #icon><component :is="action.icon" /></template>
-                {{ action.label }}
-              </a-button>
-              <a-button
-                v-else-if="action.replicaFailbackModal"
-                size="small"
-                :danger="action.danger"
-                :disabled="action.disabled"
-                :title="action.disabled ? action.reason : null"
-                :loading="actionLoading[action.api]"
-                @click="openReplicaFailbackModal">
-                <template #icon><component :is="action.icon" /></template>
-                {{ action.label }}
-              </a-button>
-              <a-button
-                v-else-if="action.failbackModal"
-                size="small"
-                :danger="action.danger"
-                :disabled="action.disabled"
-                :title="action.disabled ? action.reason : null"
-                :loading="actionLoading[action.api]"
-                @click="openFailbackModal">
-                <template #icon><component :is="action.icon" /></template>
-                {{ action.label }}
-              </a-button>
-              <a-popconfirm
-                v-else-if="action.confirm"
-                placement="topRight"
-                :title="action.confirmMessage"
-                :ok-text="$t('label.yes')"
-                :cancel-text="$t('label.no')"
-                @confirm="runAction(action.api)">
-                <a-button
-                  size="small"
-                  :danger="action.danger"
-                  :disabled="action.disabled"
-                  :title="action.disabled ? action.reason : null"
-                  :loading="actionLoading[action.api]">
-                  <template #icon><component :is="action.icon" /></template>
-                  {{ action.label }}
-                </a-button>
-              </a-popconfirm>
-              <a-button
-                v-else
-                size="small"
-                :disabled="action.disabled"
-                :title="action.disabled ? action.reason : null"
-                :loading="actionLoading[action.api]"
-                @click="runAction(action.api)">
-                <template #icon><component :is="action.icon" /></template>
-                {{ action.label }}
-              </a-button>
-            </template>
-          </a-space>
-
-          <div class="ftctl-tab__summary">
-            <div class="ftctl-tab__summary-item">
-              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.protection.state') }}</div>
-              <a-tag v-if="protection.protectionstate" :color="stateTagColor(protection.protectionstate)">{{ protection.protectionstate }}</a-tag>
+          <div class="ftctl-tab__summary" :aria-label="$t('label.summary')">
+            <a-card v-for="item in protectionSummary" :key="item.key" size="small" class="ftctl-tab__summary-card">
+              <div class="ftctl-tab__summary-label">{{ $t(item.label) }}</div>
+              <a-tag v-if="item.value" :color="item.color">{{ item.value }}</a-tag>
               <span v-else>-</span>
-            </div>
-            <div class="ftctl-tab__summary-item">
-              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.transport.state') }}</div>
-              <a-tag v-if="protection.transportstate" :color="stateTagColor(protection.transportstate)">{{ protection.transportstate }}</a-tag>
-              <span v-else>-</span>
-            </div>
-            <div class="ftctl-tab__summary-item">
-              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.active.side') }}</div>
-              <a-tag v-if="protection.activeside" :color="sideTagColor(protection.activeside)">{{ protection.activeside }}</a-tag>
-              <span v-else>-</span>
-            </div>
-            <div class="ftctl-tab__summary-item">
-              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.fencing.state') }}</div>
-              <a-tag v-if="protection.fencingstate" :color="stateTagColor(protection.fencingstate)">{{ protection.fencingstate }}</a-tag>
-              <span v-else>-</span>
-            </div>
+            </a-card>
+            <a-card v-if="protection.guesthealth" size="small" class="ftctl-tab__summary-card">
+              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.incident.guesthealth') }}</div>
+              <a-tag :color="protection.guesthealth === 'responsive' ? 'green' : protection.guesthealth === 'unresponsive' ? 'orange' : 'default'">{{ $t('message.ftctl.guesthealth.' + protection.guesthealth) }}</a-tag>
+            </a-card>
+            <a-card v-if="protection.servicemonitorport" size="small" class="ftctl-tab__summary-card">
+              <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.service.mysql.health') }}</div>
+              <a-tag :color="protection.servicehealth === 'responding' ? 'green' : protection.servicehealth === 'unreachable' ? 'red' : 'default'">{{ $t('message.ftctl.service.' + (protection.servicehealth || 'unmeasured')) }}</a-tag>
+              <div v-if="protection.serviceobservedat" class="ftctl-tab__meta">{{ protection.serviceobservedat }}</div>
+            </a-card>
           </div>
 
           <a-alert
@@ -203,23 +193,29 @@
             :type="protection.faultkind === 'expected_stop' ? 'info' : 'warning'"
             :message="$t('message.ftctl.incident.' + protection.faultkind)"
             :description="protection.faultobservedat" />
-          <a-descriptions v-if="protection.guesthealth" size="small" :column="1">
-            <a-descriptions-item :label="$t('label.ftctl.incident.guesthealth')">
-              {{ $t('message.ftctl.guesthealth.' + protection.guesthealth) }}
-            </a-descriptions-item>
-          </a-descriptions>
+          <a-alert
+            v-if="protection.failbackstage || ftFailbackRetryMessage"
+            show-icon
+            :type="ftFailbackRetryMessage ? 'warning' : 'info'"
+            :message="ftFailbackStageLabel || $t('label.ftctl.failback.recovery')"
+            :description="ftFailbackRetryMessage" />
 
-          <a-descriptions v-if="protection.servicemonitorport" size="small" :column="1">
-            <a-descriptions-item :label="$t('label.ftctl.service.mysql.health')">
-              {{ $t('message.ftctl.service.' + (protection.servicehealth || 'unmeasured')) }}
-              <span v-if="protection.serviceobservedat"> · {{ protection.serviceobservedat }}</span>
-            </a-descriptions-item>
-          </a-descriptions>
+          <div class="ftctl-tab__summary">
+            <a-card v-for="vm in protectionPeers" :key="vm.label" size="small" class="ftctl-tab__summary-card">
+              <div class="ftctl-tab__summary-label">{{ $t(vm.label) }}</div>
+              <router-link v-if="vm.id" :to="{ path: '/vm/' + vm.id }">{{ vm.name }}</router-link>
+              <span v-else>{{ vm.name }}</span>
+              <div class="ftctl-tab__peer-state">
+                <a-tag :color="stateTagColor(vm.state)">{{ vm.state }}</a-tag>
+                <span v-if="vm.host !== '-'">{{ vm.host }}</span>
+              </div>
+            </a-card>
+          </div>
 
           <div v-if="syncProgressVisible" class="ftctl-tab__progress">
             <div class="ftctl-tab__progress-head">
               <div>
-                <div class="ftctl-tab__summary-label">Block Copy Progress</div>
+                <div class="ftctl-tab__summary-label">{{ $t('label.ftctl.copy.progress') }}</div>
                 <div class="ftctl-tab__progress-meta">
                   {{ syncProgressDirection }} | {{ formatBytes(syncCopiedBytes) }} / {{ formatBytes(syncTotalBytes) }}
                   <span v-if="syncProgressUpdated"> | {{ syncProgressUpdated }}</span>
@@ -252,6 +248,111 @@
               </div>
             </div>
           </div>
+
+          <a-card v-if="canLoadEvents" size="small" :title="$t('label.recent.events')" class="ftctl-tab__section">
+            <FtctlEventTable :events="recentEvents" :result-color="stateTagColor" />
+          </a-card>
+
+          <a-collapse class="ftctl-tab__additional">
+            <a-collapse-panel key="configuration" :header="$t('label.ftctl.protection.details')">
+              <a-descriptions bordered :column="descriptionColumn" size="small">
+                <a-descriptions-item :label="$t('label.ftctl.protection.role')">
+                  <a-tag v-if="protection.protectionrole" :color="protectionRoleColor">{{ protectionRoleLabel }}</a-tag>
+                  <span v-else>-</span>
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.enabled')">
+                  <a-tag :color="booleanTagColor(protection.enabled)">{{ formatBoolean(protection.enabled) }}</a-tag>
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.mode')">
+                  <a-tag v-if="protection.mode" color="blue">{{ protection.mode }}</a-tag>
+                  <span v-else>-</span>
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.backend.mode')">{{ protection.backendmode || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.provisioning.backend')">{{ protection.provisioningbackend || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.provisioning.state')">
+                  <a-tag v-if="protection.provisioningstate" :color="stateTagColor(protection.provisioningstate)">{{ protection.provisioningstate }}</a-tag>
+                  <span v-else>-</span>
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.target.storage.scope')">{{ protection.targetstoragescope || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.target.storage.pool')">{{ protection.targetstoragepoolname || protection.targetstoragepoolid || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.fencing.policy')">{{ protection.fencingpolicy || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.peer.host')">{{ peerHostDisplay }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.secondary.target.disk')">
+                  <div v-if="secondaryVolumeItems.length" class="ftctl-tab__link-list">
+                    <div v-for="volume in secondaryVolumeItems" :key="volume.id || volume.name || volume.path" class="ftctl-tab__link-list-item">
+                      <router-link
+                        v-if="volume.id"
+                        :to="{ path: '/volume/' + volume.id }">
+                        {{ volume.name }}
+                      </router-link>
+                      <span v-else>{{ volume.name }}</span>
+                    </div>
+                  </div>
+                  <span v-else>{{ secondaryTargetDiskDisplay }}</span>
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.remote.nbd.export.address')">{{ protection.remotenbdexportaddr || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.xcolo.proxy.endpoint')">{{ protection.xcoloproxyendpoint || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.xcolo.nbd.endpoint')">{{ protection.xcolonbdendpoint || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.xcolo.migrate.uri')">{{ protection.xcolomigrateuri || '-' }}</a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ft.machine.compatibility')">
+                  <a-tag :color="protection.ftmachinecompatible ? 'green' : 'orange'">
+                    {{ protection.ftmachinetype || '-' }}
+                  </a-tag>
+                  <span v-if="protection.ftmachinecompatibilitymessage" class="ftctl-tab__inline-meta">
+                    / {{ protection.ftmachinecompatibilitymessage }}
+                  </span>
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.admin.state')">
+                  <a-tag v-if="protection.adminstate" :color="stateTagColor(protection.adminstate)">{{ protection.adminstate }}</a-tag>
+                  <span v-else>-</span>
+                </a-descriptions-item>
+                <a-descriptions-item v-if="protection.failbackstage" :label="$t('label.ftctl.failback.stage')">
+                  {{ ftFailbackStageLabel }}
+                </a-descriptions-item>
+                <a-descriptions-item v-if="ftFailbackRetryMessage" :label="$t('label.ftctl.failback.recovery')">
+                  {{ ftFailbackRetryMessage }}
+                </a-descriptions-item>
+                <a-descriptions-item :label="$t('label.ftctl.last.error')">{{ protection.lasterror || '-' }}</a-descriptions-item>
+              </a-descriptions>
+            </a-collapse-panel>
+            <a-collapse-panel key="inventory" :header="$t('label.ftctl.check')">
+            <a-descriptions bordered :column="descriptionColumn" size="small">
+              <a-descriptions-item :label="$t('label.ftctl.check.result')">
+                <a-tag v-if="checkResult.result" :color="stateTagColor(checkResult.result)">{{ formatStatusValue(checkResult.result) }}</a-tag>
+                <span v-else>-</span>
+              </a-descriptions-item>
+              <a-descriptions-item :label="$t('label.ftctl.inventory.result')">
+                <a-tag v-if="checkResult.inventoryresult" :color="stateTagColor(checkResult.inventoryresult)">{{ formatStatusValue(checkResult.inventoryresult) }}</a-tag>
+                <span v-else>-</span>
+              </a-descriptions-item>
+              <a-descriptions-item :label="$t('label.ftctl.primary.rc')">
+                <a-tag v-if="primaryExecutionState !== '-'" :color="executionStateTagColor(primaryExecutionState)">{{ primaryExecutionState }}</a-tag>
+                <span v-else>-</span>
+                <span v-if="primaryDomainStateDisplay !== '-'" class="ftctl-tab__inline-meta"> / {{ primaryDomainStateDisplay }}</span>
+              </a-descriptions-item>
+              <a-descriptions-item :label="$t('label.ftctl.peer.rc')">
+                <a-tag v-if="peerExecutionState !== '-'" :color="executionStateTagColor(peerExecutionState)">{{ peerExecutionState }}</a-tag>
+                <span v-else>-</span>
+                <span v-if="peerDomainStateDisplay !== '-'" class="ftctl-tab__inline-meta"> / {{ peerDomainStateDisplay }}</span>
+              </a-descriptions-item>
+            </a-descriptions>
+            </a-collapse-panel>
+
+            <a-collapse-panel key="health" :header="$t('label.ftctl.health')">
+            <a-descriptions bordered :column="descriptionColumn" size="small">
+              <a-descriptions-item :label="$t('label.ftctl.health.result')">
+                <a-tag v-if="healthResult.result" :color="stateTagColor(healthResult.result)">{{ formatStatusValue(healthResult.result) }}</a-tag>
+                <span v-else>-</span>
+              </a-descriptions-item>
+              <a-descriptions-item :label="$t('label.ftctl.host.id')">{{ healthHostDisplay }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.ftctl.uri')">{{ healthResult.uri || '-' }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.ftctl.rc')">
+                <a-tag v-if="healthResult.rc !== undefined && healthResult.rc !== null && healthResult.rc !== ''" :color="executionStateTagColor(healthExecutionState)">{{ healthExecutionState }}</a-tag>
+                <span v-else>-</span>
+              </a-descriptions-item>
+            </a-descriptions>
+            </a-collapse-panel>
+          </a-collapse>
         </template>
 
         <div v-else class="ftctl-tab__empty-state">
@@ -262,210 +363,29 @@
             <div class="ftctl-tab__meta">VM: {{ currentVmStateDisplay }}<span v-if="currentVmHostDisplay"> / {{ currentVmHostDisplay }}</span></div>
           </div>
         </div>
-      </a-card>
+      </div>
 
-      <template v-if="protectionConfigured">
-        <a-card size="small" :bordered="true" class="ftctl-tab__section" :title="$t('label.ftctl.protection.details')">
-          <a-descriptions bordered :column="descriptionColumn" size="small">
-            <a-descriptions-item :label="$t('label.ftctl.protection.role')">
-              <a-tag v-if="protection.protectionrole" :color="protectionRoleColor">{{ protectionRoleLabel }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.primary.vm')">
-              <router-link
-                v-if="protection.primaryvirtualmachineid"
-                :to="{ path: '/vm/' + primaryVmRouteId }">
-                {{ primaryVmDisplay }}
-              </router-link>
-              <span v-else>{{ primaryVmDisplay }}</span>
-            </a-descriptions-item>
-            <a-descriptions-item label="Primary VM State">
-              <a-tag :color="stateTagColor(primaryVmStateDisplay)">{{ primaryVmStateDisplay }}</a-tag>
-              <span v-if="primaryVmHostDisplay !== '-'" class="ftctl-tab__inline-meta"> / {{ primaryVmHostDisplay }}</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.enabled')">
-              <a-tag :color="booleanTagColor(protection.enabled)">{{ formatBoolean(protection.enabled) }}</a-tag>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.mode')">
-              <a-tag v-if="protection.mode" color="blue">{{ protection.mode }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.backend.mode')">{{ protection.backendmode || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.provisioning.backend')">{{ protection.provisioningbackend || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.provisioning.state')">
-              <a-tag v-if="protection.provisioningstate" :color="stateTagColor(protection.provisioningstate)">{{ protection.provisioningstate }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.target.storage.scope')">{{ protection.targetstoragescope || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.target.storage.pool')">{{ protection.targetstoragepoolname || protection.targetstoragepoolid || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.fencing.policy')">{{ protection.fencingpolicy || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.peer.host')">{{ peerHostDisplay }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.secondary.vm.name')">
-              <router-link
-                v-if="secondaryVmRouteId"
-                :to="{ path: '/vm/' + secondaryVmRouteId }">
-                {{ secondaryVmDisplay }}
-              </router-link>
-              <span v-else>{{ secondaryVmDisplay }}</span>
-            </a-descriptions-item>
-            <a-descriptions-item label="Secondary VM State">
-              <a-tag v-if="secondaryVmStateDisplay !== '-'" :color="stateTagColor(secondaryVmStateDisplay)">{{ secondaryVmStateDisplay }}</a-tag>
-              <span v-else>-</span>
-              <span v-if="secondaryVmHostDisplay !== '-'" class="ftctl-tab__inline-meta"> / {{ secondaryVmHostDisplay }}</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.secondary.target.disk')">
-              <div v-if="secondaryVolumeItems.length" class="ftctl-tab__link-list">
-                <div v-for="volume in secondaryVolumeItems" :key="volume.id || volume.name || volume.path" class="ftctl-tab__link-list-item">
-                  <router-link
-                    v-if="volume.id"
-                    :to="{ path: '/volume/' + volume.id }">
-                    {{ volume.name }}
-                  </router-link>
-                  <span v-else>{{ volume.name }}</span>
-                </div>
-              </div>
-              <span v-else>{{ secondaryTargetDiskDisplay }}</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.remote.nbd.export.address')">{{ protection.remotenbdexportaddr || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.xcolo.proxy.endpoint')">{{ protection.xcoloproxyendpoint || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.xcolo.nbd.endpoint')">{{ protection.xcolonbdendpoint || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.xcolo.migrate.uri')">{{ protection.xcolomigrateuri || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ft.machine.compatibility')">
-              <a-tag :color="protection.ftmachinecompatible ? 'green' : 'orange'">
-                {{ protection.ftmachinetype || '-' }}
-              </a-tag>
-              <span v-if="protection.ftmachinecompatibilitymessage" class="ftctl-tab__inline-meta">
-                / {{ protection.ftmachinecompatibilitymessage }}
-              </span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.protection.state')">
-              <a-tag v-if="protection.protectionstate" :color="stateTagColor(protection.protectionstate)">{{ protection.protectionstate }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.transport.state')">
-              <a-tag v-if="protection.transportstate" :color="stateTagColor(protection.transportstate)">{{ protection.transportstate }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item label="Block Copy Progress">
-              <span v-if="syncProgressVisible">{{ syncProgressPercent }}% ({{ formatBytes(syncCopiedBytes) }} / {{ formatBytes(syncTotalBytes) }})</span>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.active.side')">
-              <a-tag v-if="protection.activeside" :color="sideTagColor(protection.activeside)">{{ protection.activeside }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.admin.state')">
-              <a-tag v-if="protection.adminstate" :color="stateTagColor(protection.adminstate)">{{ protection.adminstate }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.fencing.state')">
-              <a-tag v-if="protection.fencingstate" :color="stateTagColor(protection.fencingstate)">{{ protection.fencingstate }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item v-if="protection.failbackstage" :label="$t('label.ftctl.failback.stage')">
-              {{ ftFailbackStageLabel }}
-            </a-descriptions-item>
-            <a-descriptions-item v-if="ftFailbackRetryMessage" :label="$t('label.ftctl.failback.recovery')">
-              {{ ftFailbackRetryMessage }}
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.last.error')">{{ protection.lasterror || '-' }}</a-descriptions-item>
-          </a-descriptions>
-        </a-card>
-
-        <a-card size="small" :bordered="true" class="ftctl-tab__section" :title="$t('label.ftctl.check')">
-          <a-descriptions bordered :column="descriptionColumn" size="small">
-            <a-descriptions-item :label="$t('label.ftctl.check.result')">
-              <a-tag v-if="checkResult.result" :color="stateTagColor(checkResult.result)">{{ formatStatusValue(checkResult.result) }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.inventory.result')">
-              <a-tag v-if="checkResult.inventoryresult" :color="stateTagColor(checkResult.inventoryresult)">{{ formatStatusValue(checkResult.inventoryresult) }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.primary.rc')">
-              <a-tag v-if="primaryExecutionState !== '-'" :color="executionStateTagColor(primaryExecutionState)">{{ primaryExecutionState }}</a-tag>
-              <span v-else>-</span>
-              <span v-if="primaryDomainStateDisplay !== '-'" class="ftctl-tab__inline-meta"> / {{ primaryDomainStateDisplay }}</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.peer.rc')">
-              <a-tag v-if="peerExecutionState !== '-'" :color="executionStateTagColor(peerExecutionState)">{{ peerExecutionState }}</a-tag>
-              <span v-else>-</span>
-              <span v-if="peerDomainStateDisplay !== '-'" class="ftctl-tab__inline-meta"> / {{ peerDomainStateDisplay }}</span>
-            </a-descriptions-item>
-          </a-descriptions>
-        </a-card>
-
-        <a-card size="small" :bordered="true" class="ftctl-tab__section" :title="$t('label.ftctl.health')">
-          <a-descriptions bordered :column="descriptionColumn" size="small">
-            <a-descriptions-item :label="$t('label.ftctl.health.result')">
-              <a-tag v-if="healthResult.result" :color="stateTagColor(healthResult.result)">{{ formatStatusValue(healthResult.result) }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.host.id')">{{ healthHostDisplay }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.uri')">{{ healthResult.uri || '-' }}</a-descriptions-item>
-            <a-descriptions-item :label="$t('label.ftctl.rc')">
-              <a-tag v-if="healthResult.rc !== undefined && healthResult.rc !== null && healthResult.rc !== ''" :color="executionStateTagColor(healthExecutionState)">{{ healthExecutionState }}</a-tag>
-              <span v-else>-</span>
-            </a-descriptions-item>
-          </a-descriptions>
-        </a-card>
-
-        <a-card size="small" :bordered="true" class="ftctl-tab__section" :title="$t('label.events')">
-          <a-table
-            size="small"
-            :columns="eventColumns"
-            :dataSource="events"
-            :pagination="false"
-            :rowKey="record => `${record.timestamp || record.ts || 'na'}-${record.event || 'na'}-${record.stage || 'na'}`"
-            :expandable="{ rowExpandable: (record) => hasEventDetails(record) }">
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.key === 'result'">
-                <a-tag v-if="record.result" :color="stateTagColor(record.result)">{{ record.result }}</a-tag>
-                <span v-else>-</span>
-              </template>
-              <template v-else-if="column.key === 'timestamp'">
-                <span>{{ record.timestamp || record.ts || '-' }}</span>
-              </template>
-              <template v-else-if="column.key === 'details'">
-                <span>{{ summarizeEventDetails(record.details) }}</span>
-              </template>
-              <template v-else>
-                <span>{{ record[column.key] || '-' }}</span>
-              </template>
-            </template>
-            <template #expandedRowRender="{ record }">
-              <pre class="ftctl-tab__details">{{ formatEventDetails(record.details) }}</pre>
-            </template>
-          </a-table>
-        </a-card>
-      </template>
-
-      <a-modal
+      <MoldDialog
         :visible="showProtectionModal"
         :title="$t('label.ftctl.protection.configure')"
-        :maskClosable="false"
-        :closable="true"
-        :footer="null"
-        width="720px"
+        size="md"
+        focus-guard
+        form-actions
         @cancel="closeProtectionModal">
         <RegisterFtctlProtection
           :resource="resource"
           :protection="protection"
           @close-action="closeProtectionModal"
           @refresh-data="handleProtectionSaved" />
-      </a-modal>
+      </MoldDialog>
 
-      <a-modal
+      <MoldDialog
         :visible="showReleaseModal"
         :title="releaseModalTitle"
-        :ok-text="releaseModalTitle"
-        :cancel-text="$t('label.cancel')"
-        :confirmLoading="actionLoading[releaseCommandName]"
-        :ok-button-props="{ danger: true, disabled: !canSubmitReleaseProtection }"
-        :maskClosable="false"
-        wrapClassName="ftctl-tab-release-modal"
-        width="640px"
-        @ok="confirmReleaseProtection"
+        :closable="!actionLoading[releaseCommandName]"
+        :keyboard="!actionLoading[releaseCommandName]"
+        size="md"
+        focus-guard
         @cancel="closeReleaseModal">
         <div class="ftctl-tab__release-modal-body">
           <a-alert
@@ -498,18 +418,19 @@
             {{ releaseForceAckMessage }}
           </a-checkbox>
         </div>
-      </a-modal>
+        <template #footer>
+          <a-button :disabled="actionLoading[releaseCommandName]" @click="closeReleaseModal">{{ $t('label.cancel') }}</a-button>
+          <a-button type="primary" danger :loading="actionLoading[releaseCommandName]" :disabled="!canSubmitReleaseProtection" @click="confirmReleaseProtection">{{ releaseModalTitle }}</a-button>
+        </template>
+      </MoldDialog>
 
-      <a-modal
+      <MoldDialog
         :visible="showRemoteFenceModal"
         :title="$t('label.ftctl.confirm.fence')"
-        :ok-text="$t('label.ftctl.confirm.fence')"
-        :cancel-text="$t('label.cancel')"
-        :confirmLoading="actionLoading.confirmFtctlFence"
-        :ok-button-props="{ disabled: !canSubmitRemoteFenceConfirm }"
-        :maskClosable="false"
-        width="640px"
-        @ok="confirmRemoteFence"
+        :closable="!actionLoading.confirmFtctlFence"
+        :keyboard="!actionLoading.confirmFtctlFence"
+        size="md"
+        focus-guard
         @cancel="closeRemoteFenceModal">
         <div class="ftctl-tab__remote-fence-modal-body">
           <a-alert
@@ -535,18 +456,19 @@
             </a-form-item>
           </a-form>
         </div>
-      </a-modal>
+        <template #footer>
+          <a-button :disabled="actionLoading.confirmFtctlFence" @click="closeRemoteFenceModal">{{ $t('label.cancel') }}</a-button>
+          <a-button type="primary" :loading="actionLoading.confirmFtctlFence" :disabled="!canSubmitRemoteFenceConfirm" @click="confirmRemoteFence">{{ $t('label.ftctl.confirm.fence') }}</a-button>
+        </template>
+      </MoldDialog>
 
-      <a-modal
+      <MoldDialog
         :visible="showFailbackModal"
         :title="failbackActionLabel"
-        :ok-text="failbackActionLabel"
-        :cancel-text="$t('label.cancel')"
-        :confirmLoading="actionLoading.failbackFtctlProtection"
-        :ok-button-props="{ danger: true, disabled: !canSubmitFailbackProtection }"
-        :maskClosable="false"
-        width="680px"
-        @ok="confirmFailbackProtection"
+        :closable="!actionLoading.failbackFtctlProtection"
+        :keyboard="!actionLoading.failbackFtctlProtection"
+        size="md"
+        focus-guard
         @cancel="closeFailbackModal">
         <div class="ftctl-tab__failback-modal-body">
           <a-alert
@@ -579,18 +501,19 @@
             </template>
           </a-form>
         </div>
-      </a-modal>
+        <template #footer>
+          <a-button :disabled="actionLoading.failbackFtctlProtection" @click="closeFailbackModal">{{ $t('label.cancel') }}</a-button>
+          <a-button type="primary" danger :loading="actionLoading.failbackFtctlProtection" :disabled="!canSubmitFailbackProtection" @click="confirmFailbackProtection">{{ failbackActionLabel }}</a-button>
+        </template>
+      </MoldDialog>
 
-      <a-modal
+      <MoldDialog
         :visible="showReplicaFailbackModal"
         :title="$t('label.ftctl.failback')"
-        :ok-text="$t('label.ftctl.failback')"
-        :cancel-text="$t('label.cancel')"
-        :confirmLoading="actionLoading.failbackFtctlDrReplica"
-        :ok-button-props="{ danger: true, disabled: !canSubmitReplicaFailbackProtection }"
-        :maskClosable="false"
-        width="720px"
-        @ok="confirmReplicaFailbackProtection"
+        :closable="!actionLoading.failbackFtctlDrReplica"
+        :keyboard="!actionLoading.failbackFtctlDrReplica"
+        size="md"
+        focus-guard
         @cancel="closeReplicaFailbackModal">
         <div class="ftctl-tab__failback-modal-body">
           <a-alert
@@ -642,19 +565,39 @@
             </a-form-item>
           </a-form>
         </div>
-      </a-modal>
+        <template #footer>
+          <a-button :disabled="actionLoading.failbackFtctlDrReplica" @click="closeReplicaFailbackModal">{{ $t('label.cancel') }}</a-button>
+          <a-button type="primary" danger :loading="actionLoading.failbackFtctlDrReplica" :disabled="!canSubmitReplicaFailbackProtection" @click="confirmReplicaFailbackProtection">{{ $t('label.ftctl.failback') }}</a-button>
+        </template>
+      </MoldDialog>
+
+      <MoldDialog
+        :visible="showEventsModal"
+        :title="$t('label.ftctl.events.all')"
+        size="lg"
+        focus-guard
+        @cancel="showEventsModal = false">
+        <p v-if="events.length >= eventFetchLimit" class="ftctl-tab__meta">{{ $t('message.ftctl.events.limit', { count: eventFetchLimit }) }}</p>
+        <FtctlEventTable v-if="showEventsModal" :events="events" :result-color="stateTagColor" full />
+      </MoldDialog>
     </div>
   </a-spin>
 </template>
-
 <script>
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
+import MoldDialog from '@/components/view/MoldDialog'
+import FtctlEventTable from '@/views/compute/FtctlEventTable.vue'
 import RegisterFtctlProtection from '@/views/compute/RegisterFtctlProtection.vue'
+
+const EVENT_FETCH_LIMIT = 100
+const RECENT_EVENT_COUNT = 5
 
 export default {
   name: 'FtctlTab',
   components: {
+    FtctlEventTable,
+    MoldDialog,
     RegisterFtctlProtection
   },
   props: {
@@ -676,6 +619,7 @@ export default {
       checkResult: {},
       healthResult: {},
       events: [],
+      showEventsModal: false,
       syncProgressState: {},
       showProtectionModal: false,
       showReleaseModal: false,
@@ -728,13 +672,24 @@ export default {
     blockingLoadingState () {
       return this.loadingState && !this.initialLoadComplete
     },
-    eventColumns () {
+    eventFetchLimit () {
+      return EVENT_FETCH_LIMIT
+    },
+    recentEvents () {
+      return this.events.slice(0, RECENT_EVENT_COUNT)
+    },
+    protectionSummary () {
       return [
-        { title: this.$t('label.ftctl.timestamp'), key: 'timestamp', dataIndex: 'timestamp', width: 220 },
-        { title: this.$t('label.ftctl.stage'), key: 'stage', dataIndex: 'stage', width: 120 },
-        { title: this.$t('label.event'), key: 'event', dataIndex: 'event', width: 220 },
-        { title: this.$t('label.ftctl.result'), key: 'result', dataIndex: 'result', width: 120 },
-        { title: this.$t('label.details'), key: 'details', dataIndex: 'details' }
+        { key: 'state', label: 'label.ftctl.protection.state', value: this.protection.protectionstate, color: this.stateTagColor(this.protection.protectionstate) },
+        { key: 'active', label: 'label.ftctl.active.side', value: this.protection.activeside, color: this.sideTagColor(this.protection.activeside) },
+        { key: 'transport', label: 'label.ftctl.transport.state', value: this.protection.transportstate, color: this.stateTagColor(this.protection.transportstate) },
+        { key: 'fencing', label: 'label.ftctl.fencing.state', value: this.protection.fencingstate, color: this.stateTagColor(this.protection.fencingstate) }
+      ]
+    },
+    protectionPeers () {
+      return [
+        { label: 'label.ftctl.primary.vm', id: this.primaryVmRouteId, name: this.primaryVmDisplay, state: this.primaryVmStateDisplay, host: this.primaryVmHostDisplay },
+        { label: 'label.ftctl.secondary.vm.name', id: this.secondaryVmRouteId, name: this.secondaryVmDisplay, state: this.secondaryVmStateDisplay, host: this.secondaryVmHostDisplay }
       ]
     },
     descriptionColumn () {
@@ -949,7 +904,7 @@ export default {
     canRunActions () {
       const apis = this.replicaRecoveryActionView
         ? ['failbackFtctlDrReplica', 'adoptFtctlDrReplica']
-        : ['pauseFtctlProtection', 'resumeFtctlProtection', 'failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'clearFtctlFence', 'releaseFtctlProtection']
+        : ['pauseFtctlProtection', 'resumeFtctlProtection', 'failoverFtctlProtection', 'failbackFtctlProtection', 'confirmFtctlFence', 'clearFtctlFence', 'releaseFtctlProtection', 'recoverFtctlGuest', 'coldRecoverFtctlGuest']
       return apis.some(api => api in this.$store.getters.apis) &&
         this.supportedVm &&
         (!this.standbyProtectionView || this.replicaRecoveryActionView)
@@ -1823,9 +1778,6 @@ export default {
     extractJobId (payload) {
       return payload?.jobid || payload?.jobId || null
     },
-    hasEventDetails (record) {
-      return !!(record && record.details)
-    },
     parseEventDetails (details) {
       if (!details) {
         return {}
@@ -1980,28 +1932,6 @@ export default {
       })
       this.applyProgress(progress)
     },
-    summarizeEventDetails (details) {
-      if (!details) {
-        return '-'
-      }
-      try {
-        const parsed = JSON.parse(details)
-        const summary = Object.entries(parsed).slice(0, 2).map(([key, value]) => `${key}=${value}`).join(', ')
-        return summary || '{}'
-      } catch (e) {
-        return String(details).length > 80 ? `${String(details).slice(0, 77)}...` : String(details)
-      }
-    },
-    formatEventDetails (details) {
-      if (!details) {
-        return '-'
-      }
-      try {
-        return JSON.stringify(JSON.parse(details), null, 2)
-      } catch (e) {
-        return String(details)
-      }
-    },
     extractNestedPayload (response, responseKey, objectKey) {
       const payload = response?.[responseKey] || response || {}
       const value = payload?.[objectKey] || payload
@@ -2100,21 +2030,21 @@ export default {
       if (!this.resource?.id || !this.canLoadEvents) {
         return
       }
+      const vmId = this.resource.id
       try {
-        const response = await getAPI('getFtctlEvents', { virtualmachineid: this.resource.id, limit: 100 })
+        const response = await getAPI('getFtctlEvents', { virtualmachineid: vmId, limit: EVENT_FETCH_LIMIT })
+        if (vmId !== this.resource.id) return
         const payload = this.extractNestedPayload(response, 'getftctleventsresponse', 'ftctlevents')
-        this.events = (payload.events || []).map(event => {
-          return Object.assign({}, event, {
-            timestamp: event.timestamp || event.ts
-          })
-        }).sort((a, b) => {
-          return String(b.timestamp || '').localeCompare(String(a.timestamp || ''))
-        })
+        this.events = (payload.events || []).map((event, index) => ({
+          ...event,
+          timestamp: event.timestamp || event.ts,
+          displayKey: [event.scanid, event.timestamp || event.ts, event.event, index].join(':')
+        })).sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')))
         if (!this.applyProgressFromPayload(payload)) {
           this.applyProgressFromEvents()
         }
       } catch (error) {
-        if (!options.silent) {
+        if (!options.silent && vmId === this.resource.id) {
           this.events = []
           this.errorMessage = this.extractErrorMessage(error, 'getFtctlEvents')
         }
@@ -2352,6 +2282,8 @@ export default {
       handler (value, oldValue) {
         if (value && value !== oldValue) {
           this.initialLoadComplete = false
+          this.showEventsModal = false
+          this.events = []
           this.syncProgressState = {}
           this.fetchAll()
         }
@@ -2371,25 +2303,211 @@ export default {
 
 <style lang="scss" scoped>
 .ftctl-tab {
-  &__section {
-    margin-bottom: 12px;
+  min-width: 0;
+  color: var(--ui-text-primary);
+
+  &__content {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
   }
 
-  &__alert,
   &__operations {
-    margin-bottom: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
 
-  &__operations {
-    padding-bottom: 12px;
-    border-bottom: 1px solid rgba(127, 127, 127, 0.18);
+  &__all-events {
+    margin-inline-start: auto;
+  }
+
+  &__summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+    gap: 12px;
+  }
+
+  &__section,
+  &__summary-card {
+    min-width: 0;
+    background: var(--ui-bg-surface);
+    border-color: var(--ui-border);
+    color: var(--ui-text-primary);
+  }
+
+  &__section :deep(.ant-card-head) {
+    border-color: var(--ui-border);
+    color: var(--ui-text-primary);
+  }
+
+  &__summary-card :deep(.ant-card-body) {
+    min-width: 0;
+    padding: 12px 14px;
+    overflow-wrap: anywhere;
+  }
+
+  &__summary-label {
+    margin-bottom: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ui-text-secondary);
+  }
+
+  &__peer-state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin-top: 6px;
+  }
+
+  &__meta,
+  &__inline-meta,
+  &__peer-state > span:not(.ant-tag) {
+    font-size: 12px;
+    color: var(--ui-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  &__meta { margin-top: 4px; }
+
+  &__progress {
+    padding: 14px 16px;
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    background: var(--ui-bg-surface);
+  }
+
+  &__progress-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin-bottom: 8px;
+  }
+
+  &__progress-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    font-size: 12px;
+    color: var(--ui-text-secondary);
+  }
+
+  &__progress-refreshing { color: var(--ui-link); }
+
+  &__progress-disks {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    gap: 10px 14px;
+    margin-top: 10px;
+  }
+
+  &__progress-disk-label {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+  }
+
+  &__progress-disk-runtime {
+    display: grid;
+    gap: 3px;
+    margin-top: 6px;
+    font-size: 12px;
+  }
+
+  &__progress-disk-runtime-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: 8px;
+    overflow-wrap: anywhere;
+  }
+
+  &__progress-disk-runtime-key { color: var(--ui-text-secondary); }
+  &__progress-disk-runtime-value { font-family: monospace; }
+
+  &__empty-state {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-height: 112px;
+    padding: 20px;
+    border: 1px solid var(--ui-border);
+    border-radius: 6px;
+    background: var(--ui-bg-surface);
+    overflow-wrap: anywhere;
+  }
+
+  &__empty-icon {
+    flex: 0 0 auto;
+    font-size: 28px;
+    color: var(--ui-link);
+  }
+
+  &__empty-title { font-weight: 600; }
+  &__empty-description { color: var(--ui-text-secondary); }
+
+  &__link-list {
+    display: grid;
+    gap: 4px;
+  }
+
+  &__additional {
+    background: var(--ui-bg-surface);
+    border-color: var(--ui-border);
+  }
+
+  &__additional :deep(.ant-collapse-item),
+  &__additional :deep(.ant-collapse-content),
+  &__additional :deep(.ant-descriptions-view),
+  &__additional :deep(.ant-descriptions-row),
+  &__additional :deep(.ant-descriptions-item-label),
+  &__additional :deep(.ant-descriptions-item-content) {
+    border-color: var(--ui-border);
+  }
+
+  &__additional :deep(.ant-collapse-header),
+  &__additional :deep(.ant-collapse-content) {
+    background: var(--ui-bg-surface);
+    color: var(--ui-text-primary);
+  }
+
+  &__additional :deep(.ant-descriptions-view table) {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  &__additional :deep(.ant-descriptions-item-label) {
+    width: 28%;
+    background: var(--ui-bg-page);
+    color: var(--ui-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  &__additional :deep(.ant-descriptions-item-content) {
+    color: var(--ui-text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  &__release-modal-body,
+  &__remote-fence-modal-body,
+  &__failback-modal-body {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
   }
 
   &__release-check {
     display: flex;
     align-items: flex-start;
-    margin: 12px 0;
-    line-height: 1.5;
+    margin: 4px 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   &__release-check :deep(.ant-checkbox) {
@@ -2399,422 +2517,12 @@ export default {
 
   &__release-check :deep(.ant-checkbox + span) {
     min-width: 0;
-    padding-right: 0;
-    overflow-wrap: anywhere;
-  }
-
-  &__release-modal-body {
-    display: flex;
-    flex-direction: column;
-  }
-
-  &__meta {
-    margin-top: 4px;
-    font-size: 12px;
-    opacity: 0.8;
-  }
-
-  &__inline-meta,
-  &__summary-host {
-    font-size: 12px;
-    opacity: 0.72;
-  }
-
-  &__summary {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 12px;
-    margin-top: 14px;
-    padding: 14px 16px;
-    border: 1px solid rgba(127, 127, 127, 0.18);
-    border-radius: 6px;
-    background: rgba(127, 127, 127, 0.035);
-  }
-
-  &__summary-item {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  &__summary-label {
-    font-size: 12px;
-    font-weight: 600;
-    color: rgba(0, 0, 0, 0.62);
-  }
-
-  &__progress {
-    margin-top: 12px;
-    padding: 14px 16px;
-    border: 1px solid rgba(127, 127, 127, 0.18);
-    border-radius: 6px;
-    background: rgba(24, 144, 255, 0.045);
-  }
-
-  &__progress-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 8px;
-  }
-
-  &__progress-meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-    margin-top: 3px;
-    font-size: 12px;
-    color: rgba(0, 0, 0, 0.62);
-  }
-
-  &__progress-refreshing {
-    display: inline-flex;
-    align-items: center;
-    margin-left: 6px;
-    color: #1890ff;
-  }
-
-  &__progress-disks {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px 14px;
-    margin-top: 10px;
-  }
-
-  &__progress-disk-label {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 2px;
-    font-size: 12px;
-  }
-
-  &__progress-disk-runtime {
-    margin-top: 6px;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    font-size: 12px;
-  }
-
-  &__progress-disk-runtime-row {
-    display: grid;
-    grid-template-columns: minmax(82px, 0.32fr) minmax(0, 1fr);
-    gap: 8px;
-    align-items: baseline;
-  }
-
-  &__progress-disk-runtime-key {
-    font-weight: 600;
-    color: rgba(0, 0, 0, 0.58);
-  }
-
-  &__progress-disk-runtime-value {
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-family: monospace;
-    color: rgba(0, 0, 0, 0.72);
-  }
-
-  &__empty-state {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    min-height: 112px;
-    padding: 22px 24px;
-    border: 1px dashed rgba(127, 127, 127, 0.35);
-    border-radius: 6px;
-    background: rgba(127, 127, 127, 0.04);
-  }
-
-  &__empty-icon {
-    font-size: 34px;
-    color: #1890ff;
-  }
-
-  &__empty-title {
-    font-size: 15px;
-    font-weight: 600;
-  }
-
-  &__empty-description {
-    margin-top: 4px;
-    opacity: 0.75;
-  }
-
-  &__details {
-    margin: 0;
-    padding: 8px;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 12px;
-    background: transparent;
-  }
-
-  &__link-list {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  &__link-list-item {
-    line-height: 1.45;
-  }
-
-  :deep(.ant-descriptions-bordered .ant-descriptions-item-label),
-  :deep(.ant-table-thead > tr > th) {
-    background: rgba(127, 127, 127, 0.06);
-  }
-
-  :deep(.ant-descriptions-view table) {
-    width: 100%;
-    table-layout: fixed;
-  }
-
-  :deep(.ant-descriptions-bordered .ant-descriptions-item-label) {
-    width: 28%;
-    min-width: 180px;
-    font-weight: 600;
-  }
-
-  :deep(.ant-descriptions-bordered .ant-descriptions-item-content) {
-    width: 22%;
-    word-break: break-word;
-  }
-
-  :deep(.ant-descriptions-bordered .ant-descriptions-item-content),
-  :deep(.ant-table-tbody > tr > td) {
-    background: transparent;
-  }
-
-  :deep(.ant-descriptions-bordered .ant-descriptions-view),
-  :deep(.ant-descriptions-bordered .ant-descriptions-row),
-  :deep(.ant-descriptions-bordered .ant-descriptions-item-label),
-  :deep(.ant-descriptions-bordered .ant-descriptions-item-content),
-  :deep(.ant-table-thead > tr > th),
-  :deep(.ant-table-tbody > tr > td) {
-    border-color: rgba(127, 127, 127, 0.22);
-  }
-}
-</style>
-
-<style lang="scss">
-.ftctl-tab-release-modal {
-  .ftctl-tab__release-alert {
-    margin-bottom: 12px;
-  }
-
-  .ftctl-tab__release-check.ant-checkbox-wrapper {
-    display: flex;
-    align-items: flex-start;
-    margin: 12px 0;
-    line-height: 1.5;
-    white-space: normal;
-  }
-
-  .ftctl-tab__release-check .ant-checkbox {
-    flex: 0 0 auto;
-    margin-top: 3px;
-  }
-
-  .ftctl-tab__release-check .ant-checkbox + span {
-    min-width: 0;
-    padding-right: 0;
-    overflow-wrap: anywhere;
+    padding-inline-end: 0;
   }
 }
 
-body.dark-mode .ftctl-tab {
-  color: rgba(255, 255, 255, 0.82);
-
-  .ant-card {
-    color: rgba(255, 255, 255, 0.82);
-  }
-
-  .ant-card-head {
-    color: rgba(255, 255, 255, 0.88);
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-
-  .ant-card-head-title {
-    color: rgba(255, 255, 255, 0.88);
-  }
-
-  .ant-alert-info {
-    background: rgba(24, 144, 255, 0.12);
-    border-color: rgba(64, 169, 255, 0.32);
-  }
-
-  .ant-alert-warning {
-    background: rgba(250, 173, 20, 0.16);
-    border-color: rgba(250, 173, 20, 0.46);
-  }
-
-  .ant-alert-warning .ant-alert-icon {
-    color: #ffc53d;
-  }
-
-  .ant-alert-success {
-    background: rgba(82, 196, 26, 0.14);
-    border-color: rgba(82, 196, 26, 0.38);
-  }
-
-  .ant-alert-error {
-    background: rgba(255, 77, 79, 0.16);
-    border-color: rgba(255, 77, 79, 0.42);
-  }
-
-  .ant-alert-message,
-  .ant-alert-description {
-    color: rgba(255, 255, 255, 0.9);
-  }
-
-  .ant-alert .ftctl-tab__meta {
-    color: rgba(255, 255, 255, 0.68);
-    opacity: 1;
-  }
-
-  .ant-ribbon-color-gold,
-  .ant-ribbon-color-yellow,
-  .ant-ribbon-color-orange,
-  .ant-ribbon-color-gold .ant-ribbon-text,
-  .ant-ribbon-color-yellow .ant-ribbon-text,
-  .ant-ribbon-color-orange .ant-ribbon-text {
-    color: #1f1600;
-  }
-
-  .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not([disabled]) {
-    color: rgba(255, 255, 255, 0.82);
-    border-color: rgba(255, 255, 255, 0.28);
-    background: rgba(255, 255, 255, 0.055);
-  }
-
-  .ant-btn:not(.ant-btn-primary):not(.ant-btn-dangerous):not([disabled]):hover {
-    color: #69c0ff;
-    border-color: #69c0ff;
-    background: rgba(24, 144, 255, 0.12);
-  }
-
-  .ant-btn-dangerous:not([disabled]) {
-    color: #ff7875;
-    border-color: #ff7875;
-    background: rgba(255, 77, 79, 0.12);
-  }
-
-  .ant-btn[disabled] {
-    color: rgba(255, 255, 255, 0.42);
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.045);
-  }
-
-  .ftctl-tab__operations {
-    border-bottom-color: rgba(255, 255, 255, 0.12);
-  }
-
-  .ftctl-tab__summary {
-    border-color: rgba(64, 169, 255, 0.18);
-    background: linear-gradient(180deg, rgba(64, 169, 255, 0.075), rgba(255, 255, 255, 0.035));
-  }
-
-  .ftctl-tab__summary-label {
-    color: rgba(255, 255, 255, 0.68);
-  }
-
-  .ftctl-tab__progress {
-    border-color: rgba(64, 169, 255, 0.18);
-    background: rgba(24, 144, 255, 0.09);
-  }
-
-  .ftctl-tab__progress-meta,
-  .ftctl-tab__progress-refreshing,
-  .ftctl-tab__progress-disk-label,
-  .ftctl-tab__progress-disk-runtime-key {
-    color: rgba(255, 255, 255, 0.68);
-  }
-
-  .ftctl-tab__progress-disk-runtime-value {
-    color: rgba(255, 255, 255, 0.78);
-  }
-
-  .ftctl-tab__summary .ant-tag,
-  .ant-descriptions-item-content .ant-tag {
-    border-color: rgba(255, 255, 255, 0.18);
-  }
-
-  .ant-descriptions-bordered .ant-descriptions-item-label,
-  .ant-table-thead > tr > th {
-    color: rgba(255, 255, 255, 0.86);
-    background: rgba(255, 255, 255, 0.065);
-  }
-
-  .ant-descriptions-bordered .ant-descriptions-item-content,
-  .ant-table-tbody > tr > td {
-    color: rgba(255, 255, 255, 0.78);
-    background: rgba(255, 255, 255, 0.02);
-  }
-
-  .ant-descriptions-bordered .ant-descriptions-view,
-  .ant-descriptions-bordered .ant-descriptions-row,
-  .ant-descriptions-bordered .ant-descriptions-item-label,
-  .ant-descriptions-bordered .ant-descriptions-item-content,
-  .ant-table-thead > tr > th,
-  .ant-table-tbody > tr > td {
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-
-  .ant-empty-description {
-    color: rgba(255, 255, 255, 0.62);
-  }
-}
-
-body.dark-mode .ftctl-tab-release-modal {
-  .ant-modal-content,
-  .ant-modal-header,
-  .ant-modal-body,
-  .ant-modal-footer {
-    background: #1f272f;
-    color: rgba(255, 255, 255, 0.86);
-  }
-
-  .ant-modal-header,
-  .ant-modal-footer {
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-
-  .ant-modal-title,
-  .ant-modal-close {
-    color: rgba(255, 255, 255, 0.86);
-  }
-
-  .ftctl-tab__release-alert.ant-alert-warning {
-    background: #3b2d0d;
-    border-color: #d89614;
-  }
-
-  .ftctl-tab__release-alert.ant-alert-warning .ant-alert-icon {
-    color: #ffc53d;
-  }
-
-  .ftctl-tab__release-alert.ant-alert-warning .ant-alert-message {
-    color: #fff1b8;
-  }
-
-  .ftctl-tab__release-alert.ant-alert-error {
-    background: #3a1719;
-    border-color: #ff7875;
-  }
-
-  .ftctl-tab__release-alert.ant-alert-error .ant-alert-icon {
-    color: #ff4d4f;
-  }
-
-  .ftctl-tab__release-alert.ant-alert-error .ant-alert-message {
-    color: #ffd6d6;
-  }
-
-  .ftctl-tab__release-check.ant-checkbox-wrapper {
-    color: rgba(255, 255, 255, 0.82);
-  }
+@media (max-width: 576px) {
+  .ftctl-tab__all-events { margin-inline-start: 0; }
+  .ftctl-tab__empty-state { padding: 16px; gap: 12px; }
 }
 </style>

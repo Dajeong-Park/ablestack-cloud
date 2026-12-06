@@ -336,10 +336,10 @@
           <a-input v-model:value="form.xcolomigrateuri" placeholder="tcp:10.10.20.21:9998" />
         </a-form-item>
       </a-form>
-      <div class="action-button">
+      <MoldDialogActions :busy="loading">
         <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
         <a-button :loading="loading" :disabled="submitDisabled" type="primary" @click="handleSubmit" ref="submit">{{ $t('label.ok') }}</a-button>
-      </div>
+      </MoldDialogActions>
     </a-spin>
   </div>
 </template>
@@ -348,10 +348,12 @@
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 export default {
   name: 'RegisterFtctlProtection',
   components: {
+    MoldDialogActions,
     TooltipLabel
   },
   props: {
