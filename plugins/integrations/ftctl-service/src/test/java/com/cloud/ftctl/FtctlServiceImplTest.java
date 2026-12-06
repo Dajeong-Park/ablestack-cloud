@@ -657,6 +657,55 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testFtVmIncidentPromotesOnlyAfterMatchingVmFenceWithSourceUp() throws Exception {
+        FtctlProtectionVO protection = prepareAutomaticFtPromotion();
+        Mockito.when(hostDao.findById(201L).getStatus()).thenReturn(Status.Up);
+        Mockito.when(outOfBandManagementDao.findByHost(201L).getPowerState()).thenReturn(OutOfBandManagement.PowerState.On);
+        String generation = vmDetails.get("101:ftctl.last.protected.generation");
+        com.google.gson.JsonObject observation = new com.google.gson.JsonObject();
+        observation.addProperty("generation", generation);
+        observation.addProperty("fault", "guest_unresponsive");
+        observation.addProperty("guest", "unresponsive");
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class))).thenAnswer(invocation -> {
+            FtctlActionCommand command = invocation.getArgument(1);
+            Assert.assertEquals(FtctlActionCommand.Action.INCIDENT_OBSERVE, command.getAction());
+            return new FtctlActionAnswer(command, true, "OK", command.getAction(), "ok", 0, observation.toString());
+        });
+
+        ftctlService.reconcileCloudManagedFailovers();
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(202L), Mockito.any(Command.class));
+        Assert.assertEquals("primary", protection.getActiveSide());
+
+        com.google.gson.JsonObject fence = new com.google.gson.JsonObject();
+        fence.addProperty("state", "vm_stopped_fenced");
+        fence.addProperty("method", "libvirt_hook");
+        fence.addProperty("generation", generation);
+        fence.addProperty("source_host_uuid", "source-host-uuid");
+        fence.addProperty("source_vm_uuid", "other-vm");
+        observation.addProperty("fault", "qemu_crashed");
+        observation.add("fence", fence);
+        ftctlService.reconcileCloudManagedFailovers();
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.eq(202L), Mockito.any(Command.class));
+
+        fence.addProperty("source_vm_uuid", "vm-uuid");
+        Mockito.when(agentManager.send(Mockito.eq(202L), Mockito.any(Command.class))).thenAnswer(invocation -> {
+            FtctlActionCommand command = invocation.getArgument(1);
+            com.google.gson.JsonObject reply = JsonParser.parseString(
+                    command.getContextParam(FtctlActionCommand.FT_TARGET_PROMOTION_REQUEST)).getAsJsonObject();
+            Assert.assertEquals(fence, reply.getAsJsonObject("fence"));
+            reply.addProperty("result", "ok");
+            reply.addProperty("active_side", "secondary");
+            reply.addProperty("transport_state", "colo_failover");
+            return new FtctlActionAnswer(command, true, "OK", command.getAction(), "ok", 0, reply.toString());
+        });
+        ftctlService.reconcileCloudManagedFailovers();
+        ftctlService.reconcileCloudManagedFailovers();
+        Mockito.verify(agentManager, Mockito.times(1)).send(Mockito.eq(202L), Mockito.any(Command.class));
+        Assert.assertEquals("secondary", protection.getActiveSide());
+        Assert.assertEquals("vm-fenced", protection.getFencingState());
+    }
+
+    @Test
     public void testCloudManagedFailoverMonitorConvertsRepeatedCandidateToManualRequired() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         setField(protection, "id", 801L);
