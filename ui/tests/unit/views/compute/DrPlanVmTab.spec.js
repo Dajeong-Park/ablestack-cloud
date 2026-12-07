@@ -82,7 +82,7 @@ test('groups VM and volume restrictions by the API reason', () => {
     configured: true,
     association: [{ planid: 'plan-uuid', relationshiprole: 'RECOVERY_TARGET' }],
     vmoperationrestrictions: { start: 'PROTECTED_STANDBY', stop: 'PROTECTED_STANDBY', reboot: '' },
-    volumeoperationrestrictions: { attach: 'PROTECTED_REPLICA_VOLUME', plan: 'plan-uuid' }
+    volumeoperationrestrictions: { attach: 'PROTECTED_REPLICA_VOLUME', vm_snapshot_export: 'PROTECTED_REPLICA_VOLUME', plan: 'plan-uuid' }
   })
   const sections = wrapper.findAll('.cross-dr-vm-restrictions details')
   expect(sections).toHaveLength(2)
@@ -90,6 +90,7 @@ test('groups VM and volume restrictions by the API reason', () => {
   expect(sections[0].get('dt').text()).toBe('label.action.start.instance · label.action.stop.instance')
   expect(sections[0].get('dd').text()).toBe('The plan protects this standby VM')
   expect(sections[1].get('summary').text()).toBe('Restricted volume actions')
+  expect(sections[1].get('dt').text()).toBe('label.action.attach.disk · label.action.create.snapshot.from.vmsnapshot')
   expect(sections[1].get('dd').text()).toBe('The plan protects this replica volume')
   expect(sections[1].text()).not.toContain('plan-uuid')
 })

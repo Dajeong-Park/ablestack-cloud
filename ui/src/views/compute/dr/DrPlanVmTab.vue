@@ -177,6 +177,7 @@ const VOLUME_OPERATIONS = {
   snapshot_delete: 'label.action.delete.snapshot',
   snapshot_force_delete: 'label.vmsnapshot.force.delete',
   snapshot_policy: 'label.action.create.recurring.snapshot',
+  vm_snapshot_export: 'label.action.create.snapshot.from.vmsnapshot',
   revert: 'label.action.revert.snapshot',
   replace_root: 'label.reinstall.vm'
 }
