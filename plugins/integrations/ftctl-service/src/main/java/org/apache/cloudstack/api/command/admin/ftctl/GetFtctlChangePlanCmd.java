@@ -38,9 +38,13 @@ public class GetFtctlChangePlanCmd extends BaseCmd {
             required = true, description = "the primary virtual machine ID")
     private Long virtualMachineId;
 
+    @Parameter(name = "shape", type = CommandType.BOOLEAN, description = "read the cold hardware change plan")
+    private Boolean shape;
+
     @Override
     public void execute() {
-        FtctlChangePlanResponse result = ftctlService.getFtctlChangePlan(virtualMachineId);
+        FtctlChangePlanResponse result = Boolean.TRUE.equals(shape) ? ftctlService.getFtctlShapePlan(virtualMachineId)
+                : ftctlService.getFtctlChangePlan(virtualMachineId);
         result.setResponseName(getCommandName());
         setResponseObject(result);
     }

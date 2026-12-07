@@ -43,6 +43,63 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 public class FtctlLifecyclePolicy {
     public static final String PLANNED_SNAPSHOT_COMMAND = "org.apache.cloudstack.api.command.admin.ftctl.ExecuteFtctlChangePlanCmd";
     public static final String SNAPSHOT_POLICY_APPROVAL = "ftctl.snapshot.approved.";
+    public static final String SHAPE_PLAN_DETAIL = "ftctl.planned.shape";
+    private final ThreadLocal<ShapeStep> shapeStep = new ThreadLocal<>();
+
+    private static final class ShapeStep {
+        final long vmId;
+        final String operationId;
+        final Long volumeId;
+        final String action;
+        boolean checkedVolume;
+
+        ShapeStep(long vmId, String operationId, Long volumeId, String action) {
+            this.vmId = vmId;
+            this.operationId = operationId;
+            this.volumeId = volumeId;
+            this.action = action;
+        }
+    }
+
+    public boolean hasActiveShapePlan(long vmId) {
+        VMInstanceDetailVO detail = vmDetailsDao.findDetail(vmId, SHAPE_PLAN_DETAIL);
+        if (detail == null) {
+            return false;
+        }
+        try {
+            return !"completed".equals(com.google.gson.JsonParser.parseString(detail.getValue()).getAsJsonObject()
+                    .get("phase").getAsString());
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    public AutoCloseable authorizeShapeStep(long vmId, String operationId, Long volumeId, String action) {
+        VMInstanceDetailVO detail = vmDetailsDao.findDetail(vmId, SHAPE_PLAN_DETAIL);
+        if (detail == null || shapeStep.get() != null) {
+            throw new CloudRuntimeException("The FT shape change is not authorised");
+        }
+        com.google.gson.JsonObject plan = com.google.gson.JsonParser.parseString(detail.getValue()).getAsJsonObject();
+        String phase = plan.get("phase").getAsString();
+        boolean allowed = ("released".equals(phase) && "stop".equals(action) && volumeId == null)
+                || ("stopped".equals(phase) && ("scale".equals(action) && plan.has("offer")
+                    || "attach".equals(action) && volumeId != null && plan.has("attach") && plan.get("attach").getAsLong() == volumeId
+                    || "detach".equals(action) && volumeId != null && plan.has("detach") && plan.get("detach").getAsLong() == volumeId))
+                || ("changed".equals(phase) && "start".equals(action) && volumeId == null)
+                || ("reprotecting".equals(phase) && "reprotect".equals(action) && volumeId == null);
+        if (!operationId.equals(plan.get("operation_id").getAsString()) || !allowed) {
+            throw new CloudRuntimeException("The FT shape change no longer owns this VM and action");
+        }
+        shapeStep.set(new ShapeStep(vmId, operationId, volumeId, action));
+        return shapeStep::remove;
+    }
+
+
+    public String approvedVolumeWork(long vmId, long volumeId, String action) {
+        ShapeStep approved = shapeStep.get();
+        return approved != null && approved.vmId == vmId && Objects.equals(approved.volumeId, volumeId)
+                && approved.action.equals(action) ? approved.operationId : null;
+    }
 
     public static final String REGISTERED_PRIMARY_HOST_DETAIL = "ftctl.lifecycle.guard.primary.host.id";
 
@@ -64,7 +121,14 @@ public class FtctlLifecyclePolicy {
 
     public boolean isProtectedVm(long vmId) {
         return isFt(protectionDao.findActiveByPrimaryVmId(vmId))
-                || isFt(protectionDao.findActiveBySecondaryVmId(vmId));
+                || isFt(protectionDao.findActiveBySecondaryVmId(vmId)) || hasActiveShapePlan(vmId);
+    }
+
+    public void checkShapeRegistration(long vmId) {
+        ShapeStep approved = shapeStep.get();
+        if (hasActiveShapePlan(vmId) && (approved == null || approved.vmId != vmId || !"reprotect".equals(approved.action))) {
+            throw new CloudRuntimeException("The approved FT shape operation must resume protection");
+        }
     }
 
     public boolean isScheduledSnapshotApproved(long vmId, long policyId, long volumeId) {
@@ -93,6 +157,12 @@ public class FtctlLifecyclePolicy {
     }
 
     public void checkVolumeOperation(long volumeId, Long targetVmId, String operation) {
+        ShapeStep approved = shapeStep.get();
+        if (approved != null && Objects.equals(approved.volumeId, volumeId)
+                && approved.action.equals(operation) && (targetVmId == null || targetVmId == approved.vmId)) {
+            approved.checkedVolume = true;
+            return;
+        }
         if (targetVmId != null) {
             checkVmOperation(targetVmId, operation);
         }
@@ -184,6 +254,11 @@ public class FtctlLifecyclePolicy {
     }
 
     public void checkVmOperation(long vmId, String operation) {
+        ShapeStep approved = shapeStep.get();
+        if (approved != null && approved.vmId == vmId && (approved.volumeId == null || approved.checkedVolume)
+                && approved.action.equals(operation)) {
+            return;
+        }
         if (isProtectedVm(vmId)) {
             throw blockedVmOperation(operation);
         }

@@ -62,9 +62,14 @@ public class ExecuteFtctlChangePlanCmd extends BaseAsyncCmd {
             description = "acknowledge the protection gap during the planned operation")
     private Boolean confirm;
 
+    @Parameter(name = "includememory", type = CommandType.BOOLEAN,
+            description = "capture the guest memory and device state with all VM disks")
+    private Boolean includeMemory;
+
     @Override
     public void execute() {
-        FtctlChangePlanResponse result = ftctlService.executeFtctlChangePlan(virtualMachineId, volumeId, snapshotPolicyId, operationId, generation, Boolean.TRUE.equals(confirm));
+        FtctlChangePlanResponse result = ftctlService.executeFtctlChangePlan(virtualMachineId, volumeId, snapshotPolicyId, operationId, generation,
+                Boolean.TRUE.equals(confirm), Boolean.TRUE.equals(includeMemory));
         result.setResponseName(getCommandName());
         setResponseObject(result);
     }

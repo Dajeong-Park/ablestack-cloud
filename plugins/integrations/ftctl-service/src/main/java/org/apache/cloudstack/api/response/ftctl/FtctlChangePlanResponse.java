@@ -36,6 +36,14 @@ public class FtctlChangePlanResponse extends BaseResponse {
     @Param(description = "whether the protection pair can accept a new change plan")
     private final boolean available;
 
+    @SerializedName("memoryavailable")
+    @Param(description = "whether all protected disks and volatile guest state can be captured")
+    private final boolean memoryAvailable;
+
+    @SerializedName("memoryreason")
+    @Param(description = "why the current host cannot capture volatile guest state")
+    private final String memoryReason;
+
     @SerializedName("plan")
     @Param(description = "the durable plan phase, results and retry status")
     private final Map<String, Object> plan;
@@ -49,14 +57,16 @@ public class FtctlChangePlanResponse extends BaseResponse {
     private final List<RecoveryCopy> copies;
 
     public FtctlChangePlanResponse() {
-        this(null, null, false, Map.of(), List.of(), List.of());
+        this(null, null, false, false, null, Map.of(), List.of(), List.of());
     }
 
     public FtctlChangePlanResponse(String virtualMachineId, String generation, boolean available,
-            Map<String, Object> plan, List<Map<String, String>> volumes, List<RecoveryCopy> copies) {
+            boolean memoryAvailable, String memoryReason, Map<String, Object> plan, List<Map<String, String>> volumes, List<RecoveryCopy> copies) {
         this.virtualMachineId = virtualMachineId;
         this.generation = generation;
         this.available = available;
+        this.memoryAvailable = memoryAvailable;
+        this.memoryReason = memoryReason;
         this.plan = plan;
         this.volumes = volumes;
         this.copies = copies;
@@ -76,11 +86,15 @@ public class FtctlChangePlanResponse extends BaseResponse {
         @SerializedName("scope")
         private final String scope;
 
-        public RecoveryCopy(String id, long created, List<RecoveryDisk> disks, String scope) {
+        @SerializedName("memory")
+        private final boolean memory;
+
+        public RecoveryCopy(String id, long created, List<RecoveryDisk> disks, String scope, boolean memory) {
             this.id = id;
             this.created = created;
             this.disks = disks;
             this.scope = scope;
+            this.memory = memory;
         }
     }
 

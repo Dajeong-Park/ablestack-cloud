@@ -21,7 +21,7 @@
     <div class="ftctl-tab">
       <div class="detail-tab-toolbar ftctl-tab__toolbar">
         <a-button
-          v-if="canShowConfigureProtection && !protectionConfigured"
+          v-if="canShowConfigureProtection && !protectionConfigured && !protection.shapeplanactive"
           type="primary"
           :disabled="protectionConfigureDisabled"
           @click="openProtectionModal">
@@ -39,6 +39,9 @@
           @click="selectProtectionAction(primaryProtectionAction.api)">
           <template #icon><component :is="primaryProtectionAction.icon" /></template>
           {{ primaryProtectionAction.label }}
+        </a-button>
+        <a-button v-if="protection.shapeplanactive && !protectionConfigured" type="primary" @click="showShapePlan = true">
+          {{ $t('label.ftctl.shape.retry') }}
         </a-button>
         <a-button :loading="loadingState" @click="fetchAll">
           <template #icon><reload-outlined /></template>
@@ -571,6 +574,11 @@
         <p v-if="events.length >= eventFetchLimit" class="ftctl-tab__meta">{{ $t('message.ftctl.events.limit', { count: eventFetchLimit }) }}</p>
         <FtctlEventTable v-if="showEventsModal" :events="events" :result-color="stateTagColor" full />
       </MoldDialog>
+      <FtctlShapePlanDialog
+        v-if="showShapePlan"
+        :resource="resource"
+        @closed="showShapePlan = false"
+        @updated="fetchAll" />
       <FtctlChangePlanDialog
         v-if="showChangePlan"
         :vm-id="resource.id"
@@ -585,6 +593,7 @@
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
+import FtctlShapePlanDialog from '@/views/compute/FtctlShapePlanDialog.vue'
 import FtctlChangePlanDialog from '@/views/compute/FtctlChangePlanDialog.vue'
 import FtctlEventTable from '@/views/compute/FtctlEventTable.vue'
 import RegisterFtctlProtection from '@/views/compute/RegisterFtctlProtection.vue'
@@ -596,6 +605,7 @@ export default {
   name: 'FtctlTab',
   components: {
     FtctlChangePlanDialog,
+    FtctlShapePlanDialog,
     FtctlEventTable,
     MoldDialog,
     RegisterFtctlProtection
@@ -625,6 +635,7 @@ export default {
       showProtectionModal: false,
       showRelocationModal: false,
       showChangePlan: false,
+      showShapePlan: false,
       showReleaseModal: false,
       showRemoteFenceModal: false,
       showFailbackModal: false,
@@ -1172,6 +1183,12 @@ export default {
           : []),
         ...(this.isCloudManagedFtProtection()
           ? [
+            {
+              api: 'executeFtctlShapePlan',
+              label: this.$t('label.ftctl.shape.change'),
+              icon: 'SafetyCertificateOutlined',
+              disabled: this.actionInProgress
+            },
             ...(this.$store.getters.apis?.getFtctlChangePlan ? [{
               api: 'executeFtctlChangePlan',
               label: this.$t('label.ftctl.change.snapshot'),
@@ -1492,6 +1509,8 @@ export default {
         this.showRelocationModal = true
       } else if (apiName === 'executeFtctlChangePlan') {
         this.showChangePlan = true
+      } else if (apiName === 'executeFtctlShapePlan') {
+        this.showShapePlan = true
       } else if (action.releaseModal) {
         this.openReleaseModal(apiName)
       } else if (action.remoteFenceModal) {

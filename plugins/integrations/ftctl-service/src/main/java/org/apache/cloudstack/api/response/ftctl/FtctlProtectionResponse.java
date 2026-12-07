@@ -80,6 +80,22 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the FTCTL secondary virtual machine host name from Cloud DB")
     private String secondaryVirtualMachineHostName;
 
+    @SerializedName("secondaryserviceofferingid")
+    @Param(description = "the selected compute offering for the FT standby")
+    private String secondaryServiceOfferingId;
+
+    public void setSecondaryServiceOfferingId(String secondaryServiceOfferingId) {
+        this.secondaryServiceOfferingId = secondaryServiceOfferingId;
+    }
+
+    @SerializedName("shapeplanactive")
+    @Param(description = "a cold FT hardware change still owns the original")
+    private boolean shapePlanActive;
+
+    public void setShapePlanActive(boolean shapePlanActive) {
+        this.shapePlanActive = shapePlanActive;
+    }
+
     @SerializedName("changeplanactive")
     @Param(description = "whether a planned fault protection change still owns this VM")
     private boolean changePlanActive;

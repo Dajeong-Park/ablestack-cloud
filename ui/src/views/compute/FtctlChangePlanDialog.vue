@@ -23,9 +23,10 @@
     size="md"
     focus-guard
     @cancel="$emit('closed')">
-    <a-radio-group v-if="canRestore || canSchedule" v-model:value="view" class="ft-change-view">
+    <a-radio-group v-if="canRestore || canRestoreMemory || canSchedule" v-model:value="view" class="ft-change-view">
       <a-radio-button value="capture">{{ $t('label.ftctl.change.snapshot') }}</a-radio-button>
       <a-radio-button v-if="canRestore" value="restore">{{ $t('label.ftctl.change.restore') }}</a-radio-button>
+      <a-radio-button v-if="canRestoreMemory" value="memory">{{ $t('label.ftctl.change.memory.restore') }}</a-radio-button>
       <a-radio-button v-if="canSchedule" value="schedule">{{ $t('label.ftctl.change.schedule') }}</a-radio-button>
     </a-radio-group>
     <a-spin v-if="view === 'capture'" :spinning="loading">
@@ -34,6 +35,9 @@
         <a-descriptions-item v-if="plan.operation_id" :label="$t('label.ftctl.change.operation')">{{ plan.operation_id }}</a-descriptions-item>
         <a-descriptions-item v-if="plan.phase" :label="$t('label.state')">
           {{ $t('label.ftctl.change.phase.' + plan.phase) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="plan.memory_pause_ms !== undefined" :label="$t('label.ftctl.change.memory.pause')">
+          {{ plan.memory_pause_ms }} ms
         </a-descriptions-item>
         <a-descriptions-item v-if="plan.captureddisks" :label="$t('label.ftctl.change.disks')">
           {{ plan.captureddisks }}
@@ -54,6 +58,13 @@
       <a-form-item v-if="!active && info.available" :label="$t('label.ftctl.change.snapshot.scope')" class="ft-change-approval">
         <a-select v-model:value="target" :options="snapshotTargets" />
       </a-form-item>
+      <a-form-item v-if="!active && info.available && target === 'all'" class="ft-change-approval">
+        <a-checkbox v-model:checked="includeMemory" :disabled="!info.memoryavailable">
+          {{ $t('label.ftctl.change.memory.include') }}
+        </a-checkbox>
+        <div v-if="!info.memoryavailable">{{ info.memoryreason || $t('message.ftctl.change.memory.unavailable') }}</div>
+        <div v-else-if="includeMemory">{{ $t('message.ftctl.change.memory.pause') }}</div>
+      </a-form-item>
       <a-checkbox v-if="!active && info.available" v-model:checked="acknowledged" class="ft-change-approval">
         {{ $t('message.ftctl.change.approve') }}
       </a-checkbox>
@@ -65,6 +76,16 @@
       :zone-id="zoneId"
       :copies="info.copies || []"
       @status="restoreStatus = $event" />
+    <div v-else-if="view === 'memory'">
+      <a-alert type="info" show-icon :message="$t('message.ftctl.change.memory.isolated')" />
+      <a-form-item :label="$t('label.ftctl.change.restore')" class="ft-change-approval">
+        <a-select v-model:value="memoryCopy" :options="memoryCopies" :disabled="submitting" />
+      </a-form-item>
+      <a-alert v-if="error" type="error" show-icon :message="error" />
+      <a-alert v-if="memoryResult" type="success" show-icon :message="$t('message.ftctl.change.memory.restored')">
+        <template #description>{{ memoryResult.name }} · {{ memoryResult.host }}</template>
+      </a-alert>
+    </div>
     <FtctlSnapshotPolicyApproval v-else :vm-id="vmId" :volumes="info.volumes || []" :eligible="info.available === true" />
     <template #footer>
       <a-button :loading="loading" @click="refresh()">{{ $t('label.refresh') }}</a-button>
@@ -76,6 +97,14 @@
         :disabled="loading || (!active && !acknowledged)"
         @click="submit">
         {{ $t(active ? 'label.ftctl.change.retry' : 'label.ftctl.change.snapshot') }}
+      </a-button>
+      <a-button
+        v-if="view === 'memory'"
+        type="primary"
+        :loading="submitting"
+        :disabled="!memoryCopy || !!memoryResult"
+        @click="restoreMemory">
+        {{ $t('label.ftctl.change.memory.restore') }}
       </a-button>
       <a-button
         v-if="view === 'restore'"
@@ -106,7 +135,24 @@ export default {
   },
   emits: ['closed', 'updated'],
   data () {
-    return { info: {}, loading: false, submitting: false, acknowledged: false, target: 'all', error: '', disposed: false, timer: null, submittedId: null, fetchVersion: 0, view: 'capture', restoreStatus: {} }
+    return {
+      info: {},
+      loading: false,
+      submitting: false,
+      acknowledged: false,
+      includeMemory: false,
+      memoryCopy: null,
+      memoryRequest: null,
+      memoryResult: null,
+      target: 'all',
+      error: '',
+      disposed: false,
+      timer: null,
+      submittedId: null,
+      fetchVersion: 0,
+      view: 'capture',
+      restoreStatus: {}
+    }
   },
   computed: {
     plan () { return this.info.plan || {} },
@@ -119,9 +165,25 @@ export default {
       const apis = this.$store.getters.apis
       return !!(apis?.approveFtctlSnapshotPolicy && apis?.listSnapshotPolicies && this.info.volumes?.length)
     },
+    memoryCopies () {
+      return (this.info.copies || []).filter(copy => copy.memory).map(copy => ({
+        label: new Date(copy.created).toLocaleString() + ' · ' + copy.id,
+        value: copy.id
+      }))
+    },
+    canRestoreMemory () {
+      return !!(this.$store.getters.apis?.restoreFtctlMemorySnapshot && this.memoryCopies.length)
+    },
     canRestore () {
       const apis = this.$store.getters.apis
       return !!(apis?.restoreFtctlSnapshotVolume && apis?.listStoragePools && apis?.listDiskOfferings && this.info.copies?.length)
+    }
+  },
+  watch: {
+    memoryCopy () {
+      this.memoryRequest = null
+      this.memoryResult = null
+      this.error = ''
     }
   },
   mounted () {
@@ -164,6 +226,7 @@ export default {
           ...(volumeid ? { volumeid } : {}),
           virtualmachineid: this.vmId,
           operationid: this.submittedId,
+          includememory: this.active ? this.plan.include_memory === true : !volumeid && this.info.memoryavailable && this.includeMemory,
           generation: this.active ? this.plan.generation : this.info.generation,
           confirm: true
         })
@@ -179,17 +242,39 @@ export default {
           this.submitting = false
           if (this.plan.phase === 'completed') {
             this.acknowledged = false
+            this.includeMemory = false
             this.submittedId = null
           }
           this.$emit('updated')
         }
       }
     },
+    async restoreMemory () {
+      if (this.submitting || !this.memoryCopy) return
+      this.submitting = true
+      this.error = ''
+      this.memoryRequest = this.memoryRequest || uuid()
+      try {
+        const result = await postAPI('restoreFtctlMemorySnapshot', {
+          virtualmachineid: this.vmId,
+          snapshotid: this.memoryCopy,
+          requestid: this.memoryRequest
+        })
+        const jobId = result.restoreftctlmemorysnapshotresponse?.jobid
+        if (!jobId) throw new Error(this.$t('message.ftctl.change.job.missing'))
+        const output = await this.waitForJob(jobId)
+        if (!this.disposed) this.memoryResult = output?.ftctlmemoryrecovery || output
+      } catch (exception) {
+        if (!this.disposed) this.error = this.reason(exception)
+      } finally {
+        if (!this.disposed) this.submitting = false
+      }
+    },
     async waitForJob (jobId) {
       while (!this.disposed) {
         const result = await getAPI('queryAsyncJobResult', { jobid: jobId })
         const job = result.queryasyncjobresultresponse
-        if (Number(job?.jobstatus) === 1) return
+        if (Number(job?.jobstatus) === 1) return job.jobresult
         if (Number(job?.jobstatus) === 2) throw new Error(job.jobresult?.errortext || this.$t('message.error'))
         await new Promise(resolve => setTimeout(resolve, 3500))
       }
