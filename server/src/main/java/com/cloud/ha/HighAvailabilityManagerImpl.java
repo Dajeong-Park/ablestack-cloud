@@ -69,6 +69,7 @@ import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InsufficientServerCapacityException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.exception.ResourceUnavailableException;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.ha.Investigator.UnknownVM;
 import com.cloud.ha.dao.HighAvailabilityDao;
 import com.cloud.host.Host;
@@ -156,6 +157,8 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
     VMInstanceDao _instanceDao;
     @Inject
     VMInstanceDetailsDao _instanceDetailsDao;
+    @Inject
+    FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Inject
     HostDao _hostDao;
     @Inject
@@ -708,12 +711,13 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         return _instanceDetailsDao.findDetail(vm.getId(), VmDetailConstants.LIVE_STORAGE_MIGRATION_JOURNAL) != null;
     }
 
-    private boolean isFtctlLifecycleGuarded(VMInstanceVO vm) {
+    private boolean isFtctlLifecycleGuarded(VirtualMachine vm) {
         if (vm == null || vm.getType() != VirtualMachine.Type.User) {
             return false;
         }
         VMInstanceDetailVO detail = _instanceDetailsDao.findDetail(vm.getId(), FTCTL_LIFECYCLE_GUARD_DETAIL);
-        return detail != null && detail.getValue() != null && !detail.getValue().isBlank();
+        return (detail != null && detail.getValue() != null && !detail.getValue().isBlank())
+                || ftctlLifecyclePolicy.isProtectedVm(vm.getId());
     }
 
     private void startVm(VirtualMachine vm, Map<VirtualMachineProfile.Param, Object> params,
@@ -781,6 +785,10 @@ public class HighAvailabilityManagerImpl extends ManagerBase implements Configur
         VirtualMachine vm = _itMgr.findById(work.getInstanceId());
         if (vm == null) {
             logger.info("Unable to find vm: {}", vmId);
+            return null;
+        }
+        if (isFtctlLifecycleGuarded(vm)) {
+            logger.info("Discarding queued Cloud HA restart for FT-controlled VM {}", vm.getInstanceName());
             return null;
         }
         if (work.getReasonType() == ReasonType.HostFenced

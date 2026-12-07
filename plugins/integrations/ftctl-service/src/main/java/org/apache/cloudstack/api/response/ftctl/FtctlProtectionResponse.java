@@ -80,6 +80,14 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the FTCTL secondary virtual machine host name from Cloud DB")
     private String secondaryVirtualMachineHostName;
 
+    @SerializedName("plannedstandbymaintenance")
+    @Param(description = "whether resuming protection is part of planned standby maintenance")
+    private boolean plannedStandbyMaintenance;
+
+    public void setPlannedStandbyMaintenance(boolean plannedStandbyMaintenance) {
+        this.plannedStandbyMaintenance = plannedStandbyMaintenance;
+    }
+
     @SerializedName("enabled")
     @Param(description = "whether FTCTL protection is enabled")
     private String enabled;

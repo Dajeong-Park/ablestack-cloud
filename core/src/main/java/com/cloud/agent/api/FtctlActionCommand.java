@@ -27,8 +27,10 @@ public class FtctlActionCommand extends Command {
     public enum Action {
         PROTECT("protect"),
         PROTECT_START("protect-start"),
+        RECONCILE_FT_RUNTIME("reconcile"),
         PAUSE_PROTECTION("pause-protection"),
         RESUME_PROTECTION("resume-protection"),
+        RESUME_STANDBY_LIVE("resume-standby-live"),
         INCIDENT_OBSERVE("incident-observe"),
         INCIDENT_RESET_GUEST("incident-reset-guest"),
         INCIDENT_COLD_BOOT("incident-cold-boot"),
@@ -41,6 +43,7 @@ public class FtctlActionCommand extends Command {
         FAILOVER("failover"),
         FAILOVER_PREPARE("failover-prepare"),
         FAILBACK("failback"),
+        FAILBACK_LIVE("failback-live"),
         FAILBACK_SYNC("failback-sync"),
         FAILBACK_FINALIZE("failback-finalize"),
         FAILBACK_REPROTECT("failback-reprotect"),

@@ -112,6 +112,7 @@ public class FtctlLifecyclePolicy {
         }
         if (Objects.equals(pair.getPeerHostId(), hostId)) {
             return "primary".equals(pair.getActiveSide()) && "paused".equals(pair.getAdminState())
+                    && "standby_maintenance".equals(pair.getTransportState())
                     && ("peer:" + hostId + ":" + detailValue(primary.getId(), "ftctl.last.protected.generation"))
                         .equals(detailValue(primary.getId(), PLANNED_STANDBY_DETAIL))
                     && secondary.getState() == State.Stopped && isRunningOnAnotherUpHost(primary, hostId);
