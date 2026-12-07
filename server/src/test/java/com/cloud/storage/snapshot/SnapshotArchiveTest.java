@@ -22,6 +22,8 @@ under the License.
 // distributed with this work for additional information.
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -81,6 +83,9 @@ import org.apache.cloudstack.engine.subsystem.api.storage.ObjectInDataStoreState
 
 @RunWith(MockitoJUnitRunner.class)
 public class SnapshotArchiveTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @InjectMocks private SnapshotManagerImpl manager = new SnapshotManagerImpl();
     @Mock private SnapshotDao _snapshotDao;
     @Mock private SnapshotDataStoreDao _snapshotStoreDao;

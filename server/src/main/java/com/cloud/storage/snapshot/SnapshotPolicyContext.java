@@ -24,13 +24,26 @@ final class SnapshotPolicyContext {
     private SnapshotPolicyContext() { }
 
     static boolean belongs(AsyncJobVO job, SnapshotPolicy policy) {
-        if (job == null || job.getAccountId() != policy.getAccountId() || !"Snapshot".equals(job.getInstanceType()) ||
-                !org.apache.cloudstack.api.command.user.snapshot.CreateSnapshotCmd.class.getName().equals(job.getCmd())) { return false; }
+        if (job == null || job.getAccountId() != policy.getAccountId()) {
+            return false;
+        }
+        boolean planned = plannedJob(job);
+        if (!planned && (!"Snapshot".equals(job.getInstanceType()) ||
+                !org.apache.cloudstack.api.command.user.snapshot.CreateSnapshotCmd.class.getName().equals(job.getCmd()))) {
+            return false;
+        }
+        if (planned && (!"Volume".equals(job.getInstanceType()) || !Long.valueOf(policy.getVolumeId()).equals(job.getInstanceId()))) {
+            return false;
+        }
         try {
             JsonObject args = new JsonParser().parse(job.getCmdInfo()).getAsJsonObject();
-            return Long.toString(policy.getId()).equals(args.get("policyid").getAsString()) &&
+            return Long.toString(policy.getId()).equals(args.get(planned ? "snapshotpolicyid" : "policyid").getAsString()) &&
                 Long.toString(policy.getVolumeId()).equals(args.get("volumeid").getAsString());
         } catch (RuntimeException e) { return false; }
+    }
+
+    private static boolean plannedJob(AsyncJobVO job) {
+        return com.cloud.ftctl.FtctlLifecyclePolicy.PLANNED_SNAPSHOT_COMMAND.equals(job.getCmd());
     }
 
     static Map<String, Object> read(SnapshotPolicy policy, VolumeVO volume, SnapshotScheduleVO schedule,
@@ -62,7 +75,8 @@ final class SnapshotPolicyContext {
             execution.put("created", latest.getCreated());
             if (latest.getLastUpdated() != null) { execution.put("updated", latest.getLastUpdated()); }
             if (latest.getStatus() == JobInfo.Status.FAILED) { execution.put("errorcode", latest.getResultCode()); }
-            SnapshotVO snapshot = latest.getInstanceId() == null ? null : snapshots.findByIdIncludingRemoved(latest.getInstanceId());
+            if (plannedJob(latest)) { execution.put("type", "FT_RECOVERY"); }
+            SnapshotVO snapshot = plannedJob(latest) || latest.getInstanceId() == null ? null : snapshots.findByIdIncludingRemoved(latest.getInstanceId());
             boolean available = snapshot != null && snapshot.getRemoved() == null && snapshot.getAccountId() == policy.getAccountId() && snapshot.getVolumeId() == policy.getVolumeId();
             execution.put("snapshotavailable", available);
             if (available) { execution.put("snapshotid", snapshot.getUuid()); execution.put("snapshotname", snapshot.getName()); }

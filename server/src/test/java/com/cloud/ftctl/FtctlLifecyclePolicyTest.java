@@ -28,9 +28,11 @@ import static org.mockito.Mockito.when;
 import java.util.List;
 
 import com.cloud.ftctl.dao.FtctlProtectionDao;
+import com.cloud.ftctl.dao.FtctlProtectionVolumeDao;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -47,6 +49,10 @@ import org.mockito.junit.MockitoJUnitRunner;
 public class FtctlLifecyclePolicyTest {
     @Mock
     private FtctlProtectionDao protectionDao;
+    @Mock
+    private FtctlProtectionVolumeDao protectionVolumeDao;
+    @Mock
+    private VolumeDao volumeDao;
     @Mock
     private VMInstanceDao vmDao;
     @Mock
@@ -82,6 +88,22 @@ public class FtctlLifecyclePolicyTest {
 
         assertFalse(policy.isProtectedVm(1L));
         policy.checkVmOperation(2L, "stop");
+    }
+
+    @Test
+    public void blocksAProtectedVmAndItsDetachedReplicaVolume() {
+        FtctlProtectionVO protection = ftProtection();
+        protection.setActiveSide("secondary");
+        protection.setAdminState("paused");
+        when(protectionDao.findActiveBySecondaryVmId(2L)).thenReturn(protection);
+        when(protectionDao.findById(7L)).thenReturn(protection);
+        when(protectionVolumeDao.listActiveByVolumeId(22L)).thenReturn(List.of(new FtctlProtectionVolumeVO(7L, 21L)));
+
+        assertTrue(policy.isProtectedVolume(23L, 2L));
+        assertTrue(assertThrows(CloudRuntimeException.class, () -> policy.checkVolumeOperation(22L, null, "snapshot"))
+                .getMessage().startsWith("FT_PROTECTED_VOLUME"));
+        protection.setMode("dr");
+        assertFalse(policy.isProtectedVolume(22L, null));
     }
 
     @Test

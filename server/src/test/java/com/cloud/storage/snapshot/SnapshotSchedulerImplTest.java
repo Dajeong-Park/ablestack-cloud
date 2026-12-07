@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotPolicyVO;
 import com.cloud.storage.SnapshotScheduleVO;
@@ -42,6 +44,9 @@ import java.util.Date;
 
 @RunWith(MockitoJUnitRunner.class)
 public class SnapshotSchedulerImplTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Spy
     @InjectMocks

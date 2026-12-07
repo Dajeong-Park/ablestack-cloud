@@ -156,6 +156,7 @@ import com.cloud.domain.dao.DomainDao;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.EventTypes;
 import com.cloud.event.UsageEventUtils;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVolumeOperationGuard.Operation;
 import com.cloud.exception.AgentUnavailableException;
@@ -1377,6 +1378,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         /* Does the caller have authority to act on this volume? */
         _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, volume);
+        ftctlLifecyclePolicy.checkVolumeOperation(volume.getId(), null, "resize");
         DrVolumeOperationGuard.check(volume.getId(), null, Operation.RESIZE);
 
         ablestackBackupOperationGuard.checkVolumeOperation(volume, "resize the volume");
@@ -1749,7 +1751,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
     private VolumeVO orchestrateResizeVolume(long volumeId, long currentSize, long newSize, Long newMinIops, Long newMaxIops, Integer newHypervisorSnapshotReserve, Long newDiskOfferingId,
                                              boolean shrinkOk) {
-        try (var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.RESIZE)) {
+        try (var ft = ftctlLifecyclePolicy.enterVolumeOperation(volumeId, null, "resize");
+             var drGuard = DrVolumeOperationGuard.enter(volumeId, null, Operation.RESIZE)) {
             return orchestrateResizeVolumeUnderDrGuard(volumeId, currentSize, newSize, newMinIops, newMaxIops,
                     newHypervisorSnapshotReserve, newDiskOfferingId, shrinkOk);
         }
@@ -2386,6 +2389,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
     @Override
     public Volume changeDiskOfferingForVolumeInternal(Long volumeId, Long newDiskOfferingId, Long newSize, Long newMinIops, Long newMaxIops, boolean autoMigrateVolume, boolean shrinkOk) throws ResourceAllocationException {
+        ftctlLifecyclePolicy.checkVolumeOperation(volumeId, null, "change the disk offering of");
         DrVolumeOperationGuard.check(volumeId, null, Operation.RESIZE);
         validateAllocationMutation(volumeId, newDiskOfferingId, "change disk offering");
 
@@ -2941,7 +2945,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Volume orchestrateAttachVolumeToVM(Long vmId, Long volumeId, Long deviceId) {
-        try (org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId);
+        try (var ft = ftctlLifecyclePolicy.enterVolumeOperation(volumeId, vmId, "attach");
+             org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId);
              var drGuard = DrVolumeOperationGuard.enter(volumeId, vmId, Operation.ATTACH)) {
             backupVolumeGuard.checkWorker(vmId);
             VolumeInfo volumeToAttach = volFactory.getVolume(volumeId);
@@ -3200,6 +3205,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         VolumeInfo volumeToAttach = getAndCheckVolumeInfo(volumeId);
 
         UserVmVO vm = getAndCheckUserVmVO(vmId, volumeToAttach, allowAttachOnRestoring);
+        ftctlLifecyclePolicy.checkVolumeOperation(volumeId, vmId, "attach");
         DrVolumeOperationGuard.check(volumeId, vmId, Operation.ATTACH);
 
         if (!allowAttachForSharedFS && UserVmManager.SHAREDFSVM.equals(vm.getUserVmType())) {
@@ -3709,6 +3715,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         // Permissions check
         _accountMgr.checkAccess(caller, null, true, volume);
+        ftctlLifecyclePolicy.checkVolumeOperation(volume.getId(), vmId, "detach");
         DrVolumeOperationGuard.check(volume.getId(), vmId, Operation.DETACH);
 
         // Check that the volume is currently attached to a VM
@@ -3841,6 +3848,9 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return orchestrateAblestackDetachVolumeForVmRemoval(vmId, volumeId);
     }
 
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
     @Inject private com.cloud.vm.VmCreationSourceService creationSourceService;
 
     private Volume orchestrateDetachVolumeFromVM(long vmId, long volumeId) {
@@ -3852,7 +3862,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Volume orchestrateDetachVolumeFromVM(long vmId, long volumeId, boolean ablestackVmRemoval) {
-        try (org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId);
+        try (var ft = ftctlLifecyclePolicy.enterVolumeOperation(volumeId, vmId, "detach");
+             org.apache.cloudstack.backup.BackupVolumeGuard.Lease guard = backupVolumeGuard.acquire(vmId);
              var drGuard = DrVolumeOperationGuard.enter(volumeId, vmId, Operation.DETACH)) {
             if (ablestackVmRemoval) {
                 ablestackBackupVmRemovalGuard.checkVmRemoval(vmId);
@@ -4134,6 +4145,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         }
 
         _accountMgr.checkAccess(caller, null, true, vol);
+        ftctlLifecyclePolicy.checkVolumeOperation(volumeId, null, "migrate");
         DrVolumeOperationGuard.check(volumeId, null, Operation.MIGRATE);
         ablestackBackupOperationGuard.checkVolumeOperation(vol, "migrate the volume");
         if (!VolumeAllocationLifecycle.intent(_volsDetailsDao.listDetailsKeyPairs(vol.getId())).isEmpty()) {
@@ -4575,7 +4587,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     private Volume orchestrateMigrateVolume(VolumeVO volume, StoragePool destPool, boolean liveMigrateVolume, DiskOfferingVO newDiskOffering) {
-        try (var drGuard = DrVolumeOperationGuard.enter(volume.getId(), null, Operation.MIGRATE)) {
+        try (var ft = ftctlLifecyclePolicy.enterVolumeOperation(volume.getId(), null, "migrate");
+             var drGuard = DrVolumeOperationGuard.enter(volume.getId(), null, Operation.MIGRATE)) {
             return orchestrateMigrateVolumeUnderDrGuard(volume, destPool, liveMigrateVolume, newDiskOffering);
         }
     }
@@ -6191,7 +6204,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         workJob.setRelated(AsyncJobExecutionContext.getOriginJobId());
 
         // save work context info (there are some duplications)
-        VmWorkAttachVolume workInfo = new VmWorkAttachVolume(callingUser.getId(), callingAccount.getId(), vm.getId(), VolumeApiServiceImpl.VM_WORK_JOB_HANDLER, volumeId, deviceId);
+        VmWorkAttachVolume workInfo = new VmWorkAttachVolume(callingUser.getId(), callingAccount.getId(), vm.getId(), VolumeApiServiceImpl.VM_WORK_JOB_HANDLER, volumeId, deviceId,
+                ftctlLifecyclePolicy.approvedVolumeWork(vmId, volumeId, "attach"));
         workJob.updateCmdInfoWithEncryptionIfNeeded(VmWorkSerializer.serialize(workInfo));
 
         _jobMgr.submitAsyncJob(workJob, VmWorkConstants.VM_WORK_QUEUE, vm.getId());
@@ -6225,7 +6239,8 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         workJob.setRelated(AsyncJobExecutionContext.getOriginJobId());
 
         // save work context info (there are some duplications)
-        VmWorkDetachVolume workInfo = new VmWorkDetachVolume(callingUser.getId(), callingAccount.getId(), vm.getId(), VolumeApiServiceImpl.VM_WORK_JOB_HANDLER, volumeId);
+        VmWorkDetachVolume workInfo = new VmWorkDetachVolume(callingUser.getId(), callingAccount.getId(), vm.getId(), VolumeApiServiceImpl.VM_WORK_JOB_HANDLER, volumeId,
+                ftctlLifecyclePolicy.approvedVolumeWork(vmId, volumeId, "detach"));
         workJob.updateCmdInfoWithEncryptionIfNeeded(VmWorkSerializer.serialize(workInfo));
 
         _jobMgr.submitAsyncJob(workJob, VmWorkConstants.VM_WORK_QUEUE, vm.getId());
@@ -6402,15 +6417,22 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
     @ReflectionUse
     private Pair<JobInfo.Status, String> orchestrateAttachVolumeToVM(VmWorkAttachVolume work) throws Exception {
-        Volume vol = orchestrateAttachVolumeToVM(work.getVmId(), work.getVolumeId(), work.getDeviceId());
-
-        return new Pair<JobInfo.Status, String>(JobInfo.Status.SUCCEEDED, _jobMgr.marshallResultObject(vol.getId()));
+        String operationId = work.getFtShapeOperationId();
+        try (AutoCloseable approval = operationId == null ? null
+                : ftctlLifecyclePolicy.authorizeShapeStep(work.getVmId(), operationId, work.getVolumeId(), "attach")) {
+            Volume vol = orchestrateAttachVolumeToVM(work.getVmId(), work.getVolumeId(), work.getDeviceId());
+            return new Pair<JobInfo.Status, String>(JobInfo.Status.SUCCEEDED, _jobMgr.marshallResultObject(vol.getId()));
+        }
     }
 
     @ReflectionUse
     private Pair<JobInfo.Status, String> orchestrateDetachVolumeFromVM(VmWorkDetachVolume work) throws Exception {
-        Volume vol = orchestrateDetachVolumeFromVM(work.getVmId(), work.getVolumeId());
-        return new Pair<JobInfo.Status, String>(JobInfo.Status.SUCCEEDED, _jobMgr.marshallResultObject(vol.getId()));
+        String operationId = work.getFtShapeOperationId();
+        try (AutoCloseable approval = operationId == null ? null
+                : ftctlLifecyclePolicy.authorizeShapeStep(work.getVmId(), operationId, work.getVolumeId(), "detach")) {
+            Volume vol = orchestrateDetachVolumeFromVM(work.getVmId(), work.getVolumeId());
+            return new Pair<JobInfo.Status, String>(JobInfo.Status.SUCCEEDED, _jobMgr.marshallResultObject(vol.getId()));
+        }
     }
 
     @ReflectionUse

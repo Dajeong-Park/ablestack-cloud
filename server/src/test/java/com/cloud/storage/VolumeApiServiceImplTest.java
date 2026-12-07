@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.storage;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -156,6 +158,9 @@ import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VolumeApiServiceImplTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Spy
     @InjectMocks
@@ -1839,6 +1844,7 @@ public class VolumeApiServiceImplTest {
         try {
             Mockito.when(migrateVolumeCmd.getVolumeId()).thenReturn(1L);
             Mockito.when(migrateVolumeCmd.getStoragePoolId()).thenReturn(2L);
+            Mockito.when(migrateVolumeCmd.getSourcePoolId()).thenReturn(1L);
             VolumeVO vol = Mockito.mock(VolumeVO.class);
             Mockito.when(volumeDaoMock.findById(1L)).thenReturn(vol);
             Mockito.when(vol.getState()).thenReturn(Volume.State.Ready);
@@ -1860,7 +1866,7 @@ public class VolumeApiServiceImplTest {
 
             volumeApiServiceImpl.migrateVolume(migrateVolumeCmd);
         } catch (InvalidParameterValueException e) {
-            fail("Unexpected InvalidParameterValueException was thrown");
+            throw new AssertionError("Unexpected InvalidParameterValueException was thrown", e);
         } catch (CloudRuntimeException e) {
             // test passed
         }

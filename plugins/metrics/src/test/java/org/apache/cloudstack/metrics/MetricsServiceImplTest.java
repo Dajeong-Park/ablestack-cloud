@@ -143,7 +143,10 @@ public class MetricsServiceImplTest {
             CallContext context = Mockito.mock(CallContext.class);
             contextMock.when(CallContext::current).thenReturn(context);
             Mockito.when(context.getCallingAccount()).thenReturn(mockAccount);
-            Assert.assertEquals(allocation, spy.listVolumeMetrics(Collections.singletonList(source)).get(0).getAllocation());
+            source.setFtctlProtected(true);
+            var protectedMetrics = spy.listVolumeMetrics(Collections.singletonList(source)).get(0);
+            Assert.assertEquals(allocation, protectedMetrics.getAllocation());
+            Assert.assertTrue(protectedMetrics.isFtctlProtected());
             source.setAllocation(null);
             Assert.assertNull(spy.listVolumeMetrics(Collections.singletonList(source)).get(0).getAllocation());
         }

@@ -25,5 +25,7 @@ public interface FtctlProtectionVolumeDao extends GenericDao<FtctlProtectionVolu
 
     List<FtctlProtectionVolumeVO> listActiveByProtectionId(long protectionId);
 
+    List<FtctlProtectionVolumeVO> listActiveByVolumeId(long volumeId);
+
     FtctlProtectionVolumeVO findActiveByProtectionIdAndPrimaryVolumeId(long protectionId, long primaryVolumeId);
 }

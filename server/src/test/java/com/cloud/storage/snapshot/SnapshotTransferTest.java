@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
@@ -87,6 +89,9 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class SnapshotTransferTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Spy @InjectMocks private SnapshotManagerImpl manager = new SnapshotManagerImpl();
     @Mock private SnapshotDao _snapshotDao;
     @Mock private com.cloud.storage.dao.SnapshotZoneDao snapshotZoneDao;

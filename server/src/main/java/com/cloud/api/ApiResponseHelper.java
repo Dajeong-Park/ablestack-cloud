@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.api.query.ResourceIdSupport;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.user.AccountVO;
@@ -470,6 +471,9 @@ import sun.security.x509.X509CertImpl;
 
 public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
 
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
 
     protected Logger logger = LogManager.getLogger(ApiResponseHelper.class);
     private static final DecimalFormat s_percentFormat = new DecimalFormat("##.##");
@@ -854,6 +858,7 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
     @Override
     public VMSnapshotResponse createVMSnapshotResponse(VMSnapshot vmSnapshot) {
         VMSnapshotResponse vmSnapshotResponse = new VMSnapshotResponse();
+        vmSnapshotResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVm(vmSnapshot.getVmId()));
         vmSnapshotResponse.setId(vmSnapshot.getUuid());
         vmSnapshotResponse.setName(vmSnapshot.getName());
         vmSnapshotResponse.setState(vmSnapshot.getState());
