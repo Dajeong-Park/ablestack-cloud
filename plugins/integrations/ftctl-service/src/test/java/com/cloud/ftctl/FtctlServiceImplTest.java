@@ -117,6 +117,41 @@ import java.util.Map;
 
 @RunWith(MockitoJUnitRunner.class)
 public class FtctlServiceImplTest {
+    @Test
+    public void updatingStoredChangePlanUsesTheDaoUpdateObject() throws Exception {
+        VMInstanceDetailVO existing = Mockito.mock(VMInstanceDetailVO.class);
+        VMInstanceDetailVO update = Mockito.mock(VMInstanceDetailVO.class);
+        Mockito.when(existing.getId()).thenReturn(71L);
+        Mockito.when(vmInstanceDetailsDao.findDetail(5L, "ftctl.planned.change")).thenReturn(existing);
+        Mockito.when(vmInstanceDetailsDao.createForUpdate(71L)).thenReturn(update);
+        Mockito.when(vmInstanceDetailsDao.update(71L, update)).thenReturn(true);
+
+        com.google.gson.JsonObject plan = new com.google.gson.JsonObject();
+        plan.addProperty("phase", "standalone");
+        Method method = FtctlServiceImpl.class.getDeclaredMethod("writeChangePlan", long.class, com.google.gson.JsonObject.class);
+        method.setAccessible(true);
+        method.invoke(ftctlService, 5L, plan);
+
+        Mockito.verify(update).setValue(plan.toString());
+        Mockito.verify(vmInstanceDetailsDao).update(71L, update);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(5L, "ftctl.planned.change");
+    }
+
+    @Test
+    public void plannedTransitionRetriesTemporaryControllerLock() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable transition = () -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new com.cloud.utils.exception.CloudRuntimeException("Another FT operation is already in progress");
+            }
+        };
+        Method method = FtctlServiceImpl.class.getDeclaredMethod("runPlannedChangeTransition", Runnable.class);
+        method.setAccessible(true);
+        method.invoke(ftctlService, transition);
+
+        org.junit.Assert.assertEquals(2, attempts.get());
+    }
+
 
     @Mock
     private FtctlLifecyclePolicy ftctlLifecyclePolicy;

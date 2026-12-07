@@ -571,6 +571,12 @@
         <p v-if="events.length >= eventFetchLimit" class="ftctl-tab__meta">{{ $t('message.ftctl.events.limit', { count: eventFetchLimit }) }}</p>
         <FtctlEventTable v-if="showEventsModal" :events="events" :result-color="stateTagColor" full />
       </MoldDialog>
+      <FtctlChangePlanDialog
+        v-if="showChangePlan"
+        :vm-id="resource.id"
+        :vm-name="resource.displayname || resource.name"
+        @closed="showChangePlan = false"
+        @updated="fetchAll" />
     </div>
   </a-spin>
 </template>
@@ -578,6 +584,7 @@
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
+import FtctlChangePlanDialog from '@/views/compute/FtctlChangePlanDialog.vue'
 import FtctlEventTable from '@/views/compute/FtctlEventTable.vue'
 import RegisterFtctlProtection from '@/views/compute/RegisterFtctlProtection.vue'
 
@@ -587,6 +594,7 @@ const RECENT_EVENT_COUNT = 5
 export default {
   name: 'FtctlTab',
   components: {
+    FtctlChangePlanDialog,
     FtctlEventTable,
     MoldDialog,
     RegisterFtctlProtection
@@ -615,6 +623,7 @@ export default {
       syncProgressState: {},
       showProtectionModal: false,
       showRelocationModal: false,
+      showChangePlan: false,
       showReleaseModal: false,
       showRemoteFenceModal: false,
       showFailbackModal: false,
@@ -1162,6 +1171,12 @@ export default {
           : []),
         ...(this.isCloudManagedFtProtection()
           ? [
+            ...(this.$store.getters.apis?.getFtctlChangePlan ? [{
+              api: 'executeFtctlChangePlan',
+              label: this.$t('label.ftctl.change.snapshot'),
+              icon: 'SafetyCertificateOutlined',
+              disabled: this.actionInProgress
+            }] : []),
             {
               api: 'relocateFtctlProtection',
               label: this.$t('label.ftctl.relocation'),
@@ -1400,6 +1415,9 @@ export default {
       if (!this.protectionEnabled) {
         return 'FTCTL protection is not enabled.'
       }
+      if (this.protection.changeplanactive && apiName !== 'executeFtctlChangePlan') {
+        return this.$t('message.ftctl.change.in.progress')
+      }
       if (!options.ignoreRefreshLoading && this.loadingState) {
         return 'Another FTCTL refresh is in progress.'
       }
@@ -1471,6 +1489,8 @@ export default {
       if (!action || action.disabled) return
       if (apiName === 'relocateFtctlProtection') {
         this.showRelocationModal = true
+      } else if (apiName === 'executeFtctlChangePlan') {
+        this.showChangePlan = true
       } else if (action.releaseModal) {
         this.openReleaseModal(apiName)
       } else if (action.remoteFenceModal) {

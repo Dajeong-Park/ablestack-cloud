@@ -98,6 +98,7 @@ import org.apache.cloudstack.api.command.admin.ftctl.AdoptFtctlDrReplicaCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ReleaseFtctlDrReplicaProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ValidateFtctlRemoteMoldConnectionCmd;
 import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
+import org.apache.cloudstack.api.response.ftctl.FtctlChangePlanResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlCheckResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlDrReplicaResourcesResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlEventResponse;
@@ -449,6 +450,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     public FtctlProtectionResponse relocateFtctlProtection(RelocateFtctlProtectionCmd cmd) {
         UserVmVO primary = validateVirtualMachineExists(cmd.getVirtualMachineId());
         validatePrimaryProtectionTarget(primary);
+        ensureNoActiveChangePlan(primary.getId());
         FtctlProtectionVO previous = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
         if (!"ft".equalsIgnoreCase(cmd.getMode()) || !isCloudManagedFtRuntime(previous)
                 || !"primary".equals(previous.getActiveSide()) || !"active".equals(previous.getAdminState())
@@ -472,7 +474,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         Map<String, String> volumePlacement = planPrimaryFtRelocation(cmd, primary, newPrimary);
         Object lock = new Object();
         if (cloudManagedFailoverLocks.putIfAbsent(previous.getId(), lock) != null) {
-            throw new CloudRuntimeException("Another FT operation is already in progress");
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
         }
         Long originalHostId = primary.getHostId();
         try {
@@ -2288,6 +2290,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     public FtctlActionResponse executeFtctlAction(Long virtualMachineId, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException {
         UserVmVO userVm = validateVirtualMachineExists(virtualMachineId);
         validatePrimaryProtectionTarget(userVm);
+        ensureNoActiveChangePlan(userVm.getId());
         if (action == FtctlActionCommand.Action.INCIDENT_RESET_GUEST) {
             return recoverFtGuest(userVm);
         }
@@ -2338,6 +2341,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     public FtctlActionResponse releaseFtctlProtection(Long virtualMachineId, boolean force) throws CloudRuntimeException {
         UserVmVO primaryVm = validateVirtualMachineExists(virtualMachineId);
         validatePrimaryProtectionTarget(primaryVm);
+        ensureNoActiveChangePlan(primaryVm.getId());
         FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primaryVm.getId());
         if (protection == null) {
             throw new CloudRuntimeException(String.format("Unable to find active FTCTL protection for VM %s", primaryVm.getUuid()));
@@ -3711,6 +3715,248 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 ? parseJsonObject(((FtctlActionAnswer) answer).getOutput()) : null;
     }
 
+    private static final String DETAIL_FT_CHANGE_PLAN = "ftctl.planned.change";
+    private static final String FT_OPERATION_IN_PROGRESS = "Another FT operation is already in progress";
+
+    @Override
+    public FtctlChangePlanResponse getFtctlChangePlan(long vmId) {
+        UserVmVO primary = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(primary);
+        return changePlanResponse(primary, readChangePlan(vmId));
+    }
+
+    @Override
+    public FtctlChangePlanResponse executeFtctlChangePlan(long vmId, String operationId, String expectedGeneration, boolean confirmed) {
+        if (!confirmed) {
+            throw new CloudRuntimeException("The planned FT protection gap must be acknowledged");
+        }
+        String id;
+        try {
+            id = java.util.UUID.fromString(operationId).toString();
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new CloudRuntimeException("Invalid FT change operation UUID");
+        }
+        try (var lease = ftctlLifecyclePolicy.lockRegistration(vmId)) {
+            UserVmVO primary = validateVirtualMachineExists(vmId);
+            validatePrimaryProtectionTarget(primary);
+            JsonObject plan = readChangePlan(vmId);
+            if (plan != null && id.equals(changeField(plan, "operation_id"))) {
+                if (!Objects.equals(expectedGeneration, changeField(plan, "generation"))) {
+                    throw new CloudRuntimeException("FT change operation generation was changed");
+                }
+                if ("completed".equals(changeField(plan, "phase"))) {
+                    return changePlanResponse(primary, plan);
+                }
+            } else {
+                if (changeInProgress(plan)) {
+                    throw new CloudRuntimeException("Another planned FT change is already in progress");
+                }
+                FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+                if (!canApproveChange(primary, protection) || !Objects.equals(expectedGeneration,
+                        getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))) {
+                    throw new CloudRuntimeException("FT change approval no longer matches a healthy protection generation");
+                }
+                HostVO source = hostDao.findById(primary.getHostId());
+                HostVO target = hostDao.findById(protection.getPeerHostId());
+                UserVmVO secondary = validateVirtualMachineExists(protection.getSecondaryVmId());
+                if (source == null || target == null || source.getStatus() != Status.Up || target.getStatus() != Status.Up
+                        || secondary.getState() != VirtualMachine.State.Running || !Objects.equals(target.getId(), secondary.getHostId())) {
+                    throw new CloudRuntimeException("Both registered FT hosts and the standby must be available");
+                }
+                plan = new JsonObject();
+                plan.addProperty("operation_id", id);
+                plan.addProperty("operation", "snapshot");
+                plan.addProperty("generation", expectedGeneration);
+                plan.addProperty("source_vm_uuid", primary.getUuid());
+                plan.addProperty("source_host_uuid", source.getUuid());
+                plan.addProperty("target_vm_uuid", secondary.getUuid());
+                plan.addProperty("target_host_uuid", target.getUuid());
+                plan.addProperty("protection_id", protection.getId());
+                plan.addProperty("approved_by", CallContext.current().getCallingUserId());
+                plan.addProperty("approved_at", System.currentTimeMillis());
+                saveChangePhase(vmId, plan, "approved");
+            }
+            try {
+                validateChangePlacement(primary, plan);
+                return advanceChangePlan(primary, plan);
+            } catch (RuntimeException e) {
+                plan.addProperty("error", StringUtils.abbreviate(StringUtils.defaultIfBlank(e.getMessage(), "FT change must be retried"), 300));
+                writeChangePlan(vmId, plan);
+                throw e;
+            }
+        }
+    }
+
+    private FtctlChangePlanResponse advanceChangePlan(UserVmVO primary, JsonObject plan) {
+        long vmId = primary.getId();
+        if ("approved".equals(changeField(plan, "phase"))) {
+            sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_BEGIN, "prepared");
+            saveChangePhase(vmId, plan, "prepared");
+        }
+        if ("prepared".equals(changeField(plan, "phase"))) {
+            if (StringUtils.isBlank(getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL))) {
+                runPlannedChangeTransition(() -> prepareFtctlStandbyMaintenance(primary));
+            }
+            sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_STANDALONE, "standalone");
+            saveChangePhase(vmId, plan, "standalone");
+        }
+        if ("standalone".equals(changeField(plan, "phase"))) {
+            JsonObject result = sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_SNAPSHOT, "standalone");
+            JsonObject capture = result.getAsJsonObject("disk_snapshot");
+            if (!"ready".equals(changeField(capture, "state")) || capture.getAsJsonObject("images") == null
+                    || capture.getAsJsonObject("images").size() == 0) {
+                throw new CloudRuntimeException("FT runtime did not confirm a complete disk capture");
+            }
+            plan.addProperty("captureddisks", capture.getAsJsonObject("images").size());
+            saveChangePhase(vmId, plan, "reprotecting");
+        }
+        if ("reprotecting".equals(changeField(plan, "phase"))) {
+            String maintenance = getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+            if (StringUtils.isNotBlank(maintenance)) {
+                runPlannedChangeTransition(() -> resumePlannedFtctlStandbyMaintenance(primary, maintenance));
+            }
+            String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
+            if (!isFtProtectionGeneration(primary, generation) || generation.equals(changeField(plan, "generation"))) {
+                throw new CloudRuntimeException("The replacement FT generation is not ready");
+            }
+            plan.addProperty("replacement_generation", generation);
+            sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_COMPLETE, "completed");
+            saveChangePhase(vmId, plan, "completed");
+        }
+        return changePlanResponse(primary, plan);
+    }
+
+    private void runPlannedChangeTransition(Runnable transition) {
+        final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(25);
+        while (true) {
+            try {
+                transition.run();
+                return;
+            } catch (CloudRuntimeException busy) {
+                if (!FT_OPERATION_IN_PROGRESS.equals(busy.getMessage()) || System.nanoTime() >= deadline) {
+                    throw busy;
+                }
+                try {
+                    Thread.sleep(500);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new CloudRuntimeException("Interrupted while waiting for the FT operation lock", e);
+                }
+            }
+        }
+    }
+
+    private void validateChangePlacement(UserVmVO primary, JsonObject plan) {
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        HostVO source = primary.getHostId() == null ? null : hostDao.findById(primary.getHostId());
+        HostVO peer = !isCloudManagedFtRuntime(protection) || protection.getPeerHostId() == null
+                ? null : hostDao.findById(protection.getPeerHostId());
+        UserVmVO secondary = peer == null || protection.getSecondaryVmId() == null
+                ? null : userVmDao.findById(protection.getSecondaryVmId());
+        if (source == null || peer == null || secondary == null || source.getStatus() != Status.Up || peer.getStatus() != Status.Up
+                || primary.getState() != VirtualMachine.State.Running || !"primary".equals(protection.getActiveSide())
+                || protection.getId() != plan.get("protection_id").getAsLong() || !primary.getUuid().equals(changeField(plan, "source_vm_uuid"))
+                || !secondary.getUuid().equals(changeField(plan, "target_vm_uuid")) || !source.getUuid().equals(changeField(plan, "source_host_uuid"))
+                || !peer.getUuid().equals(changeField(plan, "target_host_uuid"))) {
+            throw new CloudRuntimeException("The approved FT pair or its active authority changed");
+        }
+    }
+
+    private JsonObject sendChangeProof(UserVmVO primary, JsonObject plan, FtctlActionCommand.Action action, String expectedPhase) {
+        FtctlActionCommand command = new FtctlActionCommand(action, primary.getInstanceName());
+        command.setMode("ft");
+        command.setWait(action == FtctlActionCommand.Action.CHANGE_SNAPSHOT ? 660 : 60);
+        command.setContextParam(FtctlActionCommand.FT_PLANNED_CHANGE_REQUEST, plan.toString());
+        FtctlActionAnswer answer;
+        try {
+            answer = sendFtctlActionWithLockRetry(primary.getHostId(), command, primary);
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            throw new CloudRuntimeException("The FT host reply is unavailable. Retry the same planned operation.", e);
+        }
+        JsonObject result = parseJsonObject(answer.getOutput());
+        if (!"ok".equals(changeField(result, "result")) || !expectedPhase.equals(changeField(result, "phase"))
+                || !changeField(plan, "operation_id").equals(changeField(result, "operation_id"))
+                || !changeField(plan, "generation").equals(changeField(result, "generation"))) {
+            throw new CloudRuntimeException("The FT host did not prove the requested planned change phase");
+        }
+        return result;
+    }
+
+    private boolean canApproveChange(UserVmVO primary, FtctlProtectionVO protection) {
+        return isCloudManagedFtRuntime(protection) && primary.getState() == VirtualMachine.State.Running && primary.getHostId() != null
+                && protection.getPeerHostId() != null && protection.getSecondaryVmId() != null
+                && !Objects.equals(primary.getHostId(), protection.getPeerHostId()) && "primary".equals(protection.getActiveSide())
+                && "mirroring".equals(protection.getTransportState()) && "clear".equals(protection.getFencingState())
+                && StringUtils.isBlank(getDetailValue(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL))
+                && isFtProtectionGeneration(primary, getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION));
+    }
+
+    private FtctlChangePlanResponse changePlanResponse(UserVmVO primary, JsonObject plan) {
+        Map<String, Object> display = new java.util.LinkedHashMap<>();
+        if (plan != null) {
+            for (String name : List.of("operation_id", "operation", "phase", "generation",
+                    "replacement_generation", "error")) {
+                String value = changeField(plan, name);
+                if (value != null) {
+                    display.put(name, value);
+                }
+            }
+            if (plan.has("captureddisks")) {
+                display.put("captureddisks", plan.get("captureddisks").getAsInt());
+            }
+        }
+        return new FtctlChangePlanResponse(primary.getUuid(), getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION),
+                !changeInProgress(plan) && canApproveChange(primary, ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId())), display);
+    }
+
+    private static String changeField(JsonObject plan, String name) {
+        return plan != null && plan.has(name) && plan.get(name).isJsonPrimitive() ? plan.get(name).getAsString() : null;
+    }
+
+    private static boolean changeInProgress(JsonObject plan) {
+        return plan != null && !"completed".equals(changeField(plan, "phase"));
+    }
+
+    private void ensureNoActiveChangePlan(long vmId) {
+        if (changeInProgress(readChangePlan(vmId))) {
+            throw new CloudRuntimeException("A planned FT change is in progress for this VM");
+        }
+    }
+
+    private JsonObject readChangePlan(long vmId) {
+        String stored = getDetailValue(vmId, DETAIL_FT_CHANGE_PLAN);
+        if (stored == null) {
+            return null;
+        }
+        JsonObject plan = parseJsonObject(stored);
+        if (plan == null || changeField(plan, "operation_id") == null || changeField(plan, "phase") == null) {
+            throw new CloudRuntimeException("Stored FT change plan is invalid");
+        }
+        return plan;
+    }
+
+    private void saveChangePhase(long vmId, JsonObject plan, String phase) {
+        plan.addProperty("phase", phase);
+        plan.remove("error");
+        writeChangePlan(vmId, plan);
+    }
+
+    private void writeChangePlan(long vmId, JsonObject plan) {
+        VMInstanceDetailVO previous = vmInstanceDetailsDao.findDetail(vmId, DETAIL_FT_CHANGE_PLAN);
+        if (previous == null) {
+            VMInstanceDetailVO detail = new VMInstanceDetailVO(vmId, DETAIL_FT_CHANGE_PLAN, plan.toString(), false);
+            if (vmInstanceDetailsDao.persist(detail) == null) {
+                throw new CloudRuntimeException("Unable to create the FT change plan");
+            }
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(previous.getId());
+            update.setValue(plan.toString());
+            if (!vmInstanceDetailsDao.update(previous.getId(), update)) {
+                throw new CloudRuntimeException("Unable to update the FT change plan");
+            }
+        }
+    }
+
     private FtctlActionResponse prepareFtctlStandbyMaintenance(UserVmVO primary) {
         FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
         String generation = getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION);
@@ -3721,7 +3967,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         Object lock = new Object();
         if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
-            throw new CloudRuntimeException("Another FT operation is already in progress");
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
         }
         try {
             UserVmVO secondary = validateVirtualMachineExists(protection.getSecondaryVmId());
@@ -3768,7 +4014,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         validateFtRelocationHost(protection.getPeerHostId(), primary);
         Object lock = new Object();
         if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
-            throw new CloudRuntimeException("Another FT operation is already in progress");
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
         }
         try {
             FtctlStatusAnswer runtime = fetchRuntimeStatus(primary);
@@ -3890,7 +4136,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         Object lock = new Object();
         if (cloudManagedFailoverLocks.putIfAbsent(protection.getId(), lock) != null) {
-            throw new CloudRuntimeException("Another FT operation is already in progress");
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
         }
         try {
             String registeredHost = getDetailValue(primary.getId(), DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID);
@@ -5089,6 +5335,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         response.setSecondaryVirtualMachineHostId(resolveVmHostId(secondaryVmId));
         response.setSecondaryVirtualMachineHostName(resolveVmHostName(secondaryVmId));
         response.setEnabled(getDetailValue(sourceVmId, DETAIL_ENABLED));
+        response.setChangePlanActive(isCloudManagedFtRuntime(protection) && changeInProgress(readChangePlan(sourceVmId)));
         response.setPlannedStandbyMaintenance(isCloudManagedFtRuntime(protection)
                 && StringUtils.isNotBlank(getDetailValue(sourceVmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
         response.setMode(getDetailValue(sourceVmId, DETAIL_MODE));
@@ -6749,6 +6996,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.RelocateFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PlannedSwitchoverFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PlannedStandbyFtctlMaintenanceCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.GetFtctlChangePlanCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ExecuteFtctlChangePlanCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.host.PrepareForFtctlHostMaintenanceCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.FailbackFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ConfirmFtctlFenceCmd.class);

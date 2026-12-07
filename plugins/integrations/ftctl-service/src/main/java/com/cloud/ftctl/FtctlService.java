@@ -33,6 +33,7 @@ import org.apache.cloudstack.api.command.admin.ftctl.RegisterFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.RelocateFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ValidateFtctlRemoteMoldConnectionCmd;
 import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
+import org.apache.cloudstack.api.response.ftctl.FtctlChangePlanResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlCheckResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlDrReplicaResourcesResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlEventsResponse;
@@ -90,6 +91,10 @@ public interface FtctlService extends PluggableService, Configurable {
             false);
 
     FtctlProtectionResponse getFtctlProtection(GetFtctlProtectionCmd cmd) throws CloudRuntimeException;
+
+    FtctlChangePlanResponse getFtctlChangePlan(long vmId);
+
+    FtctlChangePlanResponse executeFtctlChangePlan(long vmId, String operationId, String expectedGeneration, boolean confirmed);
 
     FtctlProtectionResponse registerFtctlProtection(RegisterFtctlProtectionCmd cmd) throws CloudRuntimeException;
 

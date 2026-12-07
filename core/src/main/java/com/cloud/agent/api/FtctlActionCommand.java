@@ -23,6 +23,7 @@ public class FtctlActionCommand extends Command {
     public static final String FT_TARGET_PROMOTION_REQUEST = "ftctl.xcolo.target.promotion.request";
 
     public static final String FT_SOURCE_INCIDENT_REQUEST = "ftctl.xcolo.source.incident.request";
+    public static final String FT_PLANNED_CHANGE_REQUEST = "ftctl.xcolo.planned.change.request";
 
     public enum Action {
         PROTECT("protect"),
@@ -38,6 +39,11 @@ public class FtctlActionCommand extends Command {
         PLAN_FENCE("incident-plan-fence"),
         PLAN_COMPLETE("incident-plan-complete"),
         PLANNED_STANDBY_MAINTENANCE("planned-standby-maintenance"),
+        CHANGE_BEGIN("planned-change-begin"),
+        CHANGE_STATUS("planned-change-status"),
+        CHANGE_STANDALONE("planned-change-standalone"),
+        CHANGE_SNAPSHOT("planned-change-snapshot"),
+        CHANGE_COMPLETE("planned-change-complete"),
         PLANNED_STOP("planned-stop"),
         PLANNED_SWITCHOVER("planned-switchover"),
         FAILOVER("failover"),
@@ -55,6 +61,11 @@ public class FtctlActionCommand extends Command {
 
         Action(String cliCommand) {
             this.cliCommand = cliCommand;
+        }
+
+        public boolean isPlannedChange() {
+            return this == CHANGE_BEGIN || this == CHANGE_STATUS || this == CHANGE_STANDALONE
+                    || this == CHANGE_SNAPSHOT || this == CHANGE_COMPLETE;
         }
 
         public String getCliCommand() {
