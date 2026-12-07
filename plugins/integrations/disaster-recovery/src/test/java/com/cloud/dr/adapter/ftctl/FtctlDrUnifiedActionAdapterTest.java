@@ -555,7 +555,7 @@ public class FtctlDrUnifiedActionAdapterTest {
                 Mockito.anyString())).thenAnswer(invocation -> new FtctlDrActionAnswer(
                         new FtctlDrActionCommand(FtctlDrActionCommand.Action.PAUSE_SYNC,
                                 plan.getUuid(), run.getUuid()), true, "paused"));
-        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(plan, false)).thenReturn("POWERED_OFF");
+        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false))).thenReturn("POWERED_OFF");
         Mockito.when(drRemoteAgentClient.execute(Mockito.eq(plan), Mockito.eq("CAPABILITIES"),
                 Mockito.isA(FtctlDrCapabilitiesCommand.class), Mockito.isNull(),
                 Mockito.eq(FtctlDrCapabilitiesAnswer.class))).thenAnswer(invocation -> {
@@ -587,7 +587,7 @@ public class FtctlDrUnifiedActionAdapterTest {
         order.verify(drRemoteAgentClient).transitionSourceScheduler(Mockito.eq(plan),
                 Mockito.eq(FtctlDrActionCommand.Action.PAUSE_SYNC), Mockito.eq(run.getUuid()),
                 Mockito.anyString());
-        order.verify(drRemoteAgentClient).ensureSourceVmPowerState(plan, false);
+        order.verify(drRemoteAgentClient).ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false));
         order.verify(drRemoteAgentClient).execute(Mockito.eq(plan), Mockito.eq("ACTION"),
                 Mockito.isA(FtctlDrActionCommand.class), Mockito.isNull(),
                 Mockito.eq(FtctlDrActionAnswer.class));
@@ -710,7 +710,7 @@ public class FtctlDrUnifiedActionAdapterTest {
         Assert.assertEquals("QMP_STOP", profileRequest.get("sourceRuntimeQuiesceMode").getAsString());
         Assert.assertEquals("POWERED_ON", profileRequest.get("sourceRuntimeObservedPowerState").getAsString());
         Assert.assertEquals(run.getUuid(), profileRequest.get("cutoverRunUuid").getAsString());
-        Mockito.verify(drRemoteAgentClient, Mockito.never()).ensureSourceVmPowerState(plan, false);
+        Mockito.verify(drRemoteAgentClient, Mockito.never()).ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false));
         org.mockito.InOrder order = Mockito.inOrder(drPlanOwnedTransportService, drRemoteAgentClient);
         order.verify(drPlanOwnedTransportService).startForwardTargetExport(
                 Mockito.eq(plan), Mockito.eq(run), Mockito.anyString());
@@ -752,7 +752,7 @@ public class FtctlDrUnifiedActionAdapterTest {
                 profileRequest.get("sourceRuntimeQuiesceMode").getAsString());
         Assert.assertEquals("POWERED_OFF",
                 profileRequest.get("sourceRuntimeObservedPowerState").getAsString());
-        Mockito.verify(drRemoteAgentClient, Mockito.never()).ensureSourceVmPowerState(plan, false);
+        Mockito.verify(drRemoteAgentClient, Mockito.never()).ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false));
     }
 
     @Test
@@ -798,9 +798,9 @@ public class FtctlDrUnifiedActionAdapterTest {
                 Mockito.anyString())).thenAnswer(invocation -> new FtctlDrActionAnswer(
                         new FtctlDrActionCommand(FtctlDrActionCommand.Action.PAUSE_SYNC,
                                 plan.getUuid(), run.getUuid()), true, "paused"));
-        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(plan, false))
+        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false)))
                 .thenThrow(new CloudRuntimeException("source stop rejected"));
-        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(plan, true)).thenReturn("POWERED_ON");
+        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(true))).thenReturn("POWERED_ON");
         Mockito.when(drRemoteAgentClient.transitionSourceScheduler(Mockito.eq(plan),
                 Mockito.eq(FtctlDrActionCommand.Action.RESUME_SYNC), Mockito.eq(run.getUuid()),
                 Mockito.anyString(), Mockito.isNull(), Mockito.isNull(), Mockito.isNull()))
@@ -812,7 +812,7 @@ public class FtctlDrUnifiedActionAdapterTest {
 
         Assert.assertFalse(result.isSuccess());
         Assert.assertEquals(DrConstants.ERROR_SOURCE_ISOLATION_NOT_READY, result.getErrorCode());
-        Mockito.verify(drRemoteAgentClient).ensureSourceVmPowerState(plan, true);
+        Mockito.verify(drRemoteAgentClient).ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(true));
         Mockito.verify(drRemoteAgentClient, Mockito.never()).execute(Mockito.eq(plan), Mockito.eq("ACTION"),
                 Mockito.isA(FtctlDrActionCommand.class), Mockito.anyString(),
                 Mockito.eq(FtctlDrActionAnswer.class));

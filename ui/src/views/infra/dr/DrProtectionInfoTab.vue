@@ -1,20 +1,20 @@
 <!--
-  Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
-
-  http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 -->
 <template>
   <div class="cross-dr-protection-info">
@@ -94,6 +94,11 @@
         :checkpointStatusKnown="checkpointStatusKnown"
         :showDetails="false"
         :showProtectionSummary="true" />
+    </section>
+
+    <section v-if="protectionPlan.computespecifications" class="cross-dr-protection-info__section">
+      <h3>{{ $t('label.dr.compute.specifications') }}</h3>
+      <dr-compute-specifications :specifications="protectionPlan.computespecifications" />
     </section>
 
     <section v-if="hasTestCheckpointEvidence" class="cross-dr-protection-info__section">
@@ -485,6 +490,7 @@
 
 <script>
 import { drNumericValue, hasDrValue, resolveDrOperatingSide } from '@/utils/dr/displayValue'
+import DrComputeSpecifications from '@/components/dr/DrComputeSpecifications.vue'
 import DrPlanOverview from '@/views/infra/dr/DrPlanOverview.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import DrTopology from '@/components/dr/DrTopology.vue'
@@ -492,7 +498,7 @@ import { resolveDrPlanState, resolveDrTestCleanupState } from '@/utils/dr/planSt
 
 export default {
   name: 'DrProtectionInfoTab',
-  components: { DrPlanOverview, DrStatusPill, DrTopology },
+  components: { DrComputeSpecifications, DrPlanOverview, DrStatusPill, DrTopology },
   props: {
     plan: { type: Object, required: true },
     sourceSite: { type: Object, default: () => ({}) },

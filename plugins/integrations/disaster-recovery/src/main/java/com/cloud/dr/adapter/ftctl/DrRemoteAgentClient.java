@@ -37,6 +37,7 @@ import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrSiteCredentialService;
 import com.cloud.dr.DrSiteVO;
 import com.cloud.dr.dao.DrSiteDao;
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.inventory.DrMoldInventoryClient;
 import com.cloud.host.HostVO;
@@ -76,10 +77,19 @@ public class DrRemoteAgentClient {
     public <T extends Answer> T execute(DrPlanVO plan, String commandType, Command command,
             String workerHostUuid, Class<T> answerType) {
         attachSourceVmIdentity(plan, command);
-        return executeAtSite(plan.getSourceSiteId(), commandType, command, workerHostUuid, answerType);
+        JsonObject payload = GSON.toJsonTree(command).getAsJsonObject();
+        if (DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection())) {
+            addControllerEndpoint(plan, payload);
+        }
+        return executeAtSite(plan.getSourceSiteId(), commandType, payload, workerHostUuid, answerType);
     }
 
     public <T extends Answer> T executeAtSite(long siteId, String commandType, Command command,
+            String workerHostUuid, Class<T> answerType) {
+        return executeAtSite(siteId, commandType, GSON.toJsonTree(command).getAsJsonObject(), workerHostUuid, answerType);
+    }
+
+    private <T extends Answer> T executeAtSite(long siteId, String commandType, JsonObject payload,
             String workerHostUuid, Class<T> answerType) {
         DrSiteVO sourceSite = drSiteDao.findById(siteId);
         if (sourceSite == null) {
@@ -91,7 +101,7 @@ public class DrRemoteAgentClient {
         }
         try {
             JsonObject response = drMoldInventoryClient.executeSiteAgentCommand(credential, commandType,
-                    GSON.toJson(command), workerHostUuid);
+                    GSON.toJson(payload), workerHostUuid);
             String answerJson = firstString(response, "answerjson");
             if (StringUtils.isBlank(answerJson)) {
                 throw new CloudRuntimeException(StringUtils.defaultIfBlank(firstString(response, "details"),
@@ -228,20 +238,25 @@ public class DrRemoteAgentClient {
         }
     }
 
-    public String ensureSourceVmPowerState(DrPlanVO plan, boolean poweredOn) {
+    public String ensureSourceVmPowerState(DrPlanVO plan, String runUuid, boolean poweredOn) {
         if (!isRemoteKvmSource(plan)) {
             throw new CloudRuntimeException("Remote KVM source Plan is required for source VM lifecycle");
         }
         DrSiteVO sourceSite = drSiteDao.findById(plan.getSourceSiteId());
-        DrResolvedSiteCredential credential = drSiteCredentialService.resolveCredential(sourceSite);
-        if (credential == null || !credential.hasSecrets()) {
-            throw new CloudRuntimeException("Remote DR source site credentials are unavailable");
+        try (DrResolvedSiteCredential credential = drSiteCredentialService.resolveCredential(sourceSite)) {
+            if (credential == null || !credential.hasSecrets()) {
+                throw new CloudRuntimeException("Remote DR source site credentials are unavailable");
+            }
+            DrSiteVO controller = drSiteDao.findById(plan.getTargetSiteId());
+            return drMoldInventoryClient.ensureDrSourcePower(credential, plan.getUuid(), plan.getSourceExternalRef(), runUuid,
+                    poweredOn, controller == null ? null : controller.getEndpoint());
         }
-        try {
-            return drMoldInventoryClient.ensureVirtualMachinePowerState(credential,
-                    plan.getSourceExternalRef(), poweredOn);
-        } finally {
-            credential.close();
+    }
+
+    private void addControllerEndpoint(DrPlanVO plan, JsonObject payload) {
+        DrSiteVO controller = drSiteDao.findById(plan.getTargetSiteId());
+        if (controller != null && StringUtils.isNotBlank(controller.getEndpoint())) {
+            payload.addProperty(DrVmOperationGuard.CONTROLLER_ENDPOINT, controller.getEndpoint());
         }
     }
 

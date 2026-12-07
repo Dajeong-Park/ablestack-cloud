@@ -175,12 +175,13 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
             snapshotResponse.setVolumeId(snapshot.getVolumeUuid());
             Map<String, String> restrictions = DrVolumeOperationGuard.restrictions(snapshot.getVolumeId());
             if (!restrictions.isEmpty()) {
-                Map<String, String> revertRestriction = new LinkedHashMap<>();
-                revertRestriction.put("revert", restrictions.get("revert"));
-                if (restrictions.containsKey("plan")) {
-                    revertRestriction.put("plan", restrictions.get("plan"));
+                Map<String, String> snapshotRestrictions = new LinkedHashMap<>();
+                for (String key : java.util.List.of("revert", "snapshot_delete", "snapshot_force_delete", "plan")) {
+                    if (restrictions.containsKey(key)) {
+                        snapshotRestrictions.put(key, restrictions.get(key));
+                    }
                 }
-                snapshotResponse.setDrVolumeOperationRestrictions(revertRestriction);
+                snapshotResponse.setDrVolumeOperationRestrictions(snapshotRestrictions);
             }
             snapshotResponse.setVolumeName(snapshot.getVolumeName());
             snapshotResponse.setVolumeType(snapshot.getVolumeType().name());

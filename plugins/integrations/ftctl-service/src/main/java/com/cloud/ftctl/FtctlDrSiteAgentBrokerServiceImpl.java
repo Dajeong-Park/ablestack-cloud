@@ -40,8 +40,10 @@ import com.cloud.agent.api.FtctlDrStatusAnswer;
 import com.cloud.agent.api.FtctlDrStatusCommand;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
@@ -78,6 +80,23 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         if (DrVolumeOperationGuard.RELEASE_REMOTE_SOURCE.equals(normalizedType)) {
             return releaseSourceVolumeProtection(commandJson);
         }
+        if (DrVmOperationGuard.READ_SOURCE_AUTHORITY.equals(normalizedType)) {
+            return sourceVmAuthority(normalizedType, parseObject(commandJson));
+        }
+        if (DrVmOperationGuard.COORDINATE_SOURCE_MIGRATION.equals(normalizedType)) {
+            requireRootAdministrator();
+            FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
+            response.setObjectName("ftctldrsiteagentcommand");
+            response.setCommandType(normalizedType);
+            try {
+                response.setAnswerJson(DrVmOperationGuard.coordinateSourceMigration(commandJson));
+                response.setResult(true);
+            } catch (InvalidParameterValueException denied) {
+                response.setResult(false);
+                response.setDetails(denied.getMessage());
+            }
+            return response;
+        }
         Command command = deserialize(normalizedType, commandJson);
         if (StringUtils.equalsAny(normalizedType, "DETACHED_RETIRE", "DETACHED_INSPECT")) {
             return reconcileDetachedPlan((FtctlDrActionCommand) command, normalizedType);
@@ -93,9 +112,21 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
                     && StringUtils.isNotBlank(sourceVmUuid(action))
                     && isForwardSourceProtectionAction(action.getAction())) {
                 DrVolumeOperationGuard.recordRemoteSource(action.getPlanUuid(), sourceVmUuid(action), false, true);
+                bindSourceController(action.getPlanUuid(), sourceVmUuid(action), commandJson);
             }
         }
         List<HostVO> candidates = eligibleWorkers();
+        FtctlDrActionCommand action = command instanceof FtctlDrActionCommand ? (FtctlDrActionCommand) command : null;
+        if (action != null && action.getAction() == FtctlDrActionCommand.Action.RECOVER_SYNC
+                && DrVmOperationGuard.SOURCE_MIGRATION_TRIGGER.equals(firstString(parseObject(action.getRequestJson()), "trigger"))) {
+            requireRootAdministrator();
+            UserVmVO source = userVmDao.findByUuid(sourceVmUuid(command));
+            if (source == null || source.getState() != com.cloud.vm.VirtualMachine.State.Running) {
+                throw new CloudRuntimeException("DR_MIGRATION_AUTHORITY_CHANGED: source VM is not running");
+            }
+            candidates.removeIf(host -> !StringUtils.equals(workerHostUuid, host.getUuid())
+                    || !java.util.Objects.equals(source.getHostId(), host.getId()));
+        }
         preferCurrentVmHost(command, candidates);
         preferOperationRuntimeOwner(command, candidates);
         if (candidates.isEmpty()) {
@@ -108,7 +139,11 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             throw new CloudRuntimeException("FTCTL DR site Agent returned no answer for " + normalizedType);
         }
         if (command instanceof FtctlDrStatusCommand && answer instanceof FtctlDrStatusAnswer) {
-            restoreSourceVolumeProtection((FtctlDrStatusCommand) command, (FtctlDrStatusAnswer) answer);
+            FtctlDrStatusCommand request = (FtctlDrStatusCommand) command;
+            restoreSourceVolumeProtection(request, (FtctlDrStatusAnswer) answer);
+            if (request.getStatusScope() == FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY) {
+                bindSourceController(request.getPlanUuid(), request.getSourceVmUuid(), commandJson);
+            }
         }
         FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
         response.setObjectName("ftctldrsiteagentcommand");
@@ -138,6 +173,35 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         if ("SOURCE".equalsIgnoreCase(firstString(status, "active_side", "activeSide"))
                 && StringUtils.equalsAnyIgnoreCase(firstString(status, "protection_state", "protectionState"), "PROTECTED", "PAUSED")) {
             DrVolumeOperationGuard.recordRemoteSource(request.getPlanUuid(), request.getSourceVmUuid(), false, false);
+        }
+    }
+
+    private void bindSourceController(String planUuid, String vmUuid, String commandJson) {
+        String endpoint = firstString(parseObject(commandJson), DrVmOperationGuard.CONTROLLER_ENDPOINT);
+        if (StringUtils.isNotBlank(endpoint) && StringUtils.isNotBlank(vmUuid)) {
+            requireRootAdministrator();
+            DrVmOperationGuard.bindSourceController(planUuid, vmUuid, endpoint);
+        }
+    }
+
+    private FtctlDrSiteAgentCommandResponse sourceVmAuthority(String commandType, JsonObject payload) {
+        requireRootAdministrator();
+        String planUuid = firstString(payload, "planUuid");
+        String vmUuid = firstString(payload, "sourceVmUuid");
+        var result = DrVmOperationGuard.readSourceAuthority(planUuid, vmUuid);
+        FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
+        response.setObjectName("ftctldrsiteagentcommand");
+        response.setCommandType(commandType);
+        response.setResult(true);
+        response.setAnswerJson(GSON.toJson(result));
+        return response;
+    }
+
+    private void requireRootAdministrator() {
+        CallContext context = CallContext.current();
+        Account account = context == null ? null : context.getCallingAccount();
+        if (account == null || account.getType() != Account.Type.ADMIN) {
+            throw new CloudRuntimeException("Root administrator site credentials are required for DR source VM authority");
         }
     }
 

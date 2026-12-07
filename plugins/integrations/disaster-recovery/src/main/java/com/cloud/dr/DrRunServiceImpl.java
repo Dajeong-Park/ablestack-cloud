@@ -101,6 +101,9 @@ public class DrRunServiceImpl extends ManagerBase implements DrRunService {
     @Override
     public DrRunVO cancelRun(long runId) {
         DrRunVO run = requireRun(runId);
+        if (DrProtectedComputeChange.RUN_TYPE.equals(run.getRunType()) && run.getCompleted() == null) {
+            throw new com.cloud.exception.InvalidParameterValueException("DR_VM_OPERATION_BUSY: a protected compute change is still running");
+        }
         if (run.getCompleted() != null) {
             return run;
         }

@@ -17,6 +17,12 @@
 
 <template>
   <div class="form vm-action-form" v-ctrl-enter="handleKeyboardSubmit">
+    <a-alert
+      v-if="protectedSourceStorage"
+      type="info"
+      show-icon
+      :message="$t('message.dr.vm.operation.protected.source.storage')"
+      class="top-spaced" />
     <a-alert v-if="!sameHostStorage" :type="extraConfigExist ? 'warning': 'info'">
       <template #message>
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
@@ -112,7 +118,7 @@
     </a-pagination>
 
     <a-form-item
-      v-if="isUserVm && hasVolumes && !sameHostStorage"
+      v-if="isUserVm && hasVolumes && !sameHostStorage && !protectedSourceStorage"
       class="top-spaced">
       <template #label>
         <tooltip-label :title="$t('label.migrate.with.storage')" :tooltip="$t('message.migrate.with.storage')"/>
@@ -332,12 +338,15 @@ export default {
     hasLivePlan () {
       return this.isUserVm && this.resource.hypervisor === 'KVM' && Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
     },
+    protectedSourceStorage () {
+      return this.resource?.drvmoperationrestrictions?.migrate_storage === 'PROTECTED_SOURCE_STORAGE'
+    },
     sameHostModeAvailable () {
-      return this.hasLivePlan && this.resource.hostid && this.resource.state === 'Running' &&
+      return !this.protectedSourceStorage && this.hasLivePlan && this.resource.hostid && this.resource.state === 'Running' &&
         Boolean(this.$store.getters.apis?.getSameHostVmStorageMigrationPlan && this.$store.getters.apis?.migrateVmStorageOnSameHost)
     },
     useLivePlan () {
-      return this.hasLivePlan && this.selectedHost.id && this.selectedHost.id !== -1
+      return !this.protectedSourceStorage && this.hasLivePlan && this.selectedHost.id && this.selectedHost.id !== -1
     },
     explicitStoragePlacementAvailable () {
       return this.hasLivePlan && this.$store.getters.apis?.findHostsForMigration?.params?.some(param => param.name === 'explicitstorageplacement')
@@ -444,7 +453,8 @@ export default {
         ...(explicit ? { explicitstorageplacement: true } : {})
       }, { preserveOnFailure: true }).then(response => {
         if (request !== this.hostRequest) return
-        this.hosts = response.findhostsformigrationresponse.host || []
+        const hosts = response.findhostsformigrationresponse.host || []
+        this.hosts = this.protectedSourceStorage ? hosts.filter(host => !host.requiresStorageMotion) : hosts
         this.hosts.sort((a, b) => {
           return b.suitableformigration - a.suitableformigration
         })

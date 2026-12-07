@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 import { shallowRef, defineAsyncComponent } from 'vue'
 import { hasVnfReinstallJob } from '@/utils/vnfReinstall'
 import store from '@/store'
@@ -328,8 +329,9 @@ export default {
               (['Stopped'].includes(record.state) && (!['KVM', 'LXC'].includes(record.hypervisor) ||
               (record.hypervisor === 'KVM' && ['PowerFlex', 'Filesystem', 'NetworkFilesystem', 'SharedMountPoint'].includes(record.pooltype))))) && record.vmtype !== 'sharedfsvm')
           },
-          disabled: (record, store, selectedItems) => { return isFtProtected(record, selectedItems) || !!record.vmsnapshotblockedreason || snapshotBusy(record.id) || (record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM') || disableDuringFastCloneFlatten(record, store, selectedItems) },
-          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems) || (record.vmsnapshotblockedreason ? 'message.backup.snapshot.snapshot.blocked' : getFastCloneOperationTooltip(record, store, selectedItems, 'label.action.vmsnapshot.create')),
+          disabled: (record, store, selectedItems) => { return isFtProtected(record, selectedItems) || !!drVmOperationReason(record, 'createVMSnapshot') || !!record.vmsnapshotblockedreason || snapshotBusy(record.id) || (record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM') || disableDuringFastCloneFlatten(record, store, selectedItems) },
+          tooltip: (record, store, selectedItems) => drVmOperationReason(record, 'createVMSnapshot') || ftctlOperationReason(record, selectedItems) ||
+            (record.vmsnapshotblockedreason ? 'message.backup.snapshot.snapshot.blocked' : getFastCloneOperationTooltip(record, store, selectedItems, 'label.action.vmsnapshot.create')),
           mapping: {
             virtualmachineid: {
               value: (record, params) => { return record.id }
@@ -521,6 +523,7 @@ export default {
           api: 'migrateVirtualMachine',
           icon: 'drag-outlined',
           label: 'label.migrate.instance.to.ps',
+          drVmOperation: 'migrateVirtualMachineStorage',
           message: 'message.migrate.instance.to.ps',
           docHelp: 'adminguide/virtual_machines.html#moving-vms-between-hosts-manual-live-migration',
           dataView: true,

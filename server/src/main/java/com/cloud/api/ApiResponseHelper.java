@@ -315,6 +315,8 @@ import com.cloud.dc.dao.VlanDetailsDao;
 import com.cloud.domain.Domain;
 import com.cloud.domain.DomainVO;
 import com.cloud.event.Event;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.host.ControlState;
@@ -868,6 +870,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         UserVm vm = ApiDBUtils.findUserVmById(vmSnapshot.getVmId());
         if (vm != null) {
             vmSnapshotResponse.setVirtualMachineId(vm.getUuid());
+            Map<String, String> snapshotRestrictions = DrVmOperationGuard.snapshotRestrictions(vmSnapshot.getVmId());
+            if (!snapshotRestrictions.isEmpty()) {
+                vmSnapshotResponse.setDrVmOperationRestrictions(snapshotRestrictions);
+            }
             vmSnapshotResponse.setVirtualMachineState(vm.getState().toString());
             vmSnapshotResponse.setVirtualMachineInstanceName(vm.getInstanceName());
             vmSnapshotResponse.setVirtualMachineName(StringUtils.isEmpty(vm.getDisplayName()) ? vm.getHostName() : vm.getDisplayName());
@@ -917,6 +923,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         if (vol != null) {
             policyResponse.setVolumeId(vol.getUuid());
             policyResponse.setVolumeName(vol.getName());
+            String restriction = DrVolumeOperationGuard.restrictions(vol.getId()).get("snapshot_policy");
+            if (restriction != null) {
+                policyResponse.setDrVolumeOperationRestrictions(Map.of("snapshot_policy", restriction));
+            }
         }
         policyResponse.setSchedule(policy.getSchedule());
         policyResponse.setIntervalType(policy.getInterval());

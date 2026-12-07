@@ -428,7 +428,8 @@ test('bulk context menus apply deletion protection to every selected VM despite 
     selectedItems: [allowed, protectedVm],
     $store: { getters: { apis: { listVirtualMachines: {}, destroyVirtualMachine: {} } } },
     $t: key => key,
-    resourceActionReady: () => true
+    resourceActionReady: () => true,
+    drOperationTooltip: () => ''
   }
   context.vmDeleteTooltip = a => ActionButton.methods.vmDeleteTooltip.call(context, a)
   expect(context.vmDeleteTooltip(action)).toContain('Protected (protected)')

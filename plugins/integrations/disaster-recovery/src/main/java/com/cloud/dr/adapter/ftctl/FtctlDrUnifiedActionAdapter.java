@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 import javax.inject.Inject;
 
@@ -41,6 +42,7 @@ import com.cloud.agent.api.FtctlDrStatusCommand;
 import com.cloud.agent.api.FtctlDrReversePreflightAnswer;
 import com.cloud.agent.api.FtctlDrReversePreflightCommand;
 import com.cloud.dr.DrConstants;
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.dr.DrFailbackPreflightResult;
 import com.cloud.dr.DrFailbackPreflightService;
@@ -422,7 +424,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             if (DrFailoverExecutionPolicy.usesFileSource(plan)) {
                 return null;
             }
-            String powerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, false);
+            String powerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), false);
             if (!StringUtils.equalsIgnoreCase(powerState, "POWERED_OFF")) {
                 throw new CloudRuntimeException("Remote KVM source VM did not reach POWERED_OFF before final delta");
             }
@@ -478,7 +480,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrPlanVO plan = context.getPlan();
         DrRunVO run = context.getRun();
         try {
-            drRemoteAgentClient.ensureSourceVmPowerState(plan, true);
+            drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), true);
         } catch (RuntimeException powerFailure) {
             LOGGER.error("Unable to restore remote KVM source VM power after planned Failover failed for Plan {}: {}",
                     plan.getUuid(), powerFailure.getMessage(), powerFailure);
@@ -613,7 +615,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             Long localHostId, FtctlDrActionCommand command) throws AgentUnavailableException, OperationTimedoutException {
         if (dispatchesOnRemoteSource(context.getPlan(), context.getRun(), action)) {
             return drRemoteAgentClient.execute(context.getPlan(), "ACTION", command,
-                    null, FtctlDrActionAnswer.class);
+                    migrationDestination(context.getRun()), FtctlDrActionAnswer.class);
         }
         return agentManager.send(localHostId, command);
     }
@@ -971,7 +973,8 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         command.setRunType(run.getRunType());
         command.setActionIntent(requestString(request, "actionIntent"));
         command.setDirection(plan.getDirection());
-        command.setRole("coordinator");
+        command.setRole(action == FtctlDrActionCommand.Action.RECOVER_SYNC && migrationDestination(run) != null
+                ? "source" : "coordinator");
         command.setSourceWorkerUuid(targetOnlyRecovery(run) || dispatchesOnRemoteSource(plan, run, action)
                 || action == FtctlDrActionCommand.Action.FAILOVER && DrFailoverExecutionPolicy.isDisaster(run) ? null
                 : resolveHostUuid(resolveWorkerHostId(plan, run, DrWorkerRole.SOURCE)));
@@ -1226,6 +1229,15 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
 
     private DrRestorePointVO resolveRecoveryCheckpoint(DrExecutionContext context, FtctlDrActionCommand.Action action) {
         DrPlanVO plan = context.getPlan();
+        if (action == FtctlDrActionCommand.Action.RECOVER_SYNC && migrationDestination(context.getRun()) != null) {
+            String ref = requestString(requestJson(context.getRun()), "migrationCheckpointRef");
+            DrRestorePointVO point = ref == null ? null : drRestorePointDao.findByPlanIdAndSourceSnapshotRef(plan.getId(), ref);
+            if (point == null || point.getCheckpointSequence() == null || point.getTargetReadyAt() == null
+                    || !"READY".equals(point.getState())) {
+                throw new CloudRuntimeException("DR_MIGRATION_RESEED_REQUIRED: verified recovery point is no longer READY");
+            }
+            return point;
+        }
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
                 && (action == FtctlDrActionCommand.Action.TEST_PREPARE
                     || action == FtctlDrActionCommand.Action.FAILOVER && DrFailoverExecutionPolicy.isDisaster(context.getRun()))) {
@@ -1618,7 +1630,25 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         return resolveCoordinatorHostId(plan, null);
     }
 
+    private String migrationDestination(DrRunVO run) {
+        if (run == null || !DrConstants.RUN_TYPE_RECOVER_SYNC.equals(run.getRunType())) {
+            return null;
+        }
+        JsonObject request = requestJson(run);
+        return DrVmOperationGuard.SOURCE_MIGRATION_TRIGGER.equals(requestString(request, "trigger"))
+                ? requestString(request, "destinationHostUuid") : null;
+    }
+
     private Long resolveCoordinatorHostId(DrPlanVO plan, DrRunVO run) {
+        String destination = migrationDestination(run);
+        if (destination != null && !isRemoteKvmToKvmPlan(plan)) {
+            var source = userVmDao.findByUuid(plan.getSourceExternalRef());
+            var host = hostDao.findByUuid(destination);
+            if (source == null || host == null || !Objects.equals(source.getHostId(), host.getId())) {
+                throw new CloudRuntimeException("DR_MIGRATION_AUTHORITY_CHANGED: source is no longer on the verified host");
+            }
+            return host.getId();
+        }
         if (plan != null && DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())
                 && DrFailoverExecutionPolicy.isDisaster(run)) {
             return resolveWorkerHostId(plan, run, DrWorkerRole.TARGET);

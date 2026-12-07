@@ -516,6 +516,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, volume);
             boolean previousDisplay = policy.isDisplay();
             if (cmd.getDisplay() != null) {
+                if (Boolean.TRUE.equals(cmd.getDisplay())) {
+                    DrVolumeOperationGuard.check(policy.getVolumeId(), null, Operation.SNAPSHOT_POLICY);
+                }
                 policy.setDisplay(cmd.getDisplay());
             }
             if (cmd.getCustomId() != null) {
@@ -877,6 +880,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         // check vmsnapshot permissions
         Account caller = CallContext.current().getCallingAccount();
         _accountMgr.checkAccess(caller, null, true, vmSnapshot);
+        DrVolumeOperationGuard.check(volumeId, vmId, Operation.VM_SNAPSHOT_EXPORT);
 
         SnapshotVO snapshot = _snapshotDao.findById(snapshotId);
         if (snapshot == null) {
@@ -1318,6 +1322,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         if (!force) { return previewSnapshotDeletion(snapshotId, zoneId); }
         SnapshotVO snapshot = validateSnapshotDeletion(snapshotId);
         validateForcedSnapshotDeletion(snapshot);
+        DrVolumeOperationGuard.check(snapshot.getVolumeId(), null, Operation.SNAPSHOT_FORCE_DELETE);
         List<SnapshotDataStoreVO> refs = forcedSnapshotScope(snapshotId, zoneId);
         java.util.Map<Long, SnapshotInfo> targets = forcedSnapshotTargets(snapshotId, refs);
         org.apache.cloudstack.api.response.SnapshotDeletionResponse response = new org.apache.cloudstack.api.response.SnapshotDeletionResponse(
@@ -1370,6 +1375,7 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
     private org.apache.cloudstack.api.response.SnapshotDeletionResponse forceDeleteSnapshotWithFtGuard(long snapshotId, Long zoneId, String expectedScopeHash) {
         SnapshotVO snapshot = validateSnapshotDeletion(snapshotId);
         validateForcedSnapshotDeletion(snapshot);
+        DrVolumeOperationGuard.check(snapshot.getVolumeId(), null, Operation.SNAPSHOT_FORCE_DELETE);
         if (expectedScopeHash == null || expectedScopeHash.isBlank()) {
             throw new InvalidParameterValueException("Forced cleanup requires a fresh force=true dryrun scopehash");
         }
@@ -1383,6 +1389,13 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
 
     protected org.apache.cloudstack.api.response.SnapshotDeletionResponse forceDeleteSnapshotWithLock(long snapshotId, Long zoneId, String expectedScopeHash) {
         SnapshotVO snapshot = validateSnapshotDeletion(snapshotId);
+        try (var guard = DrVolumeOperationGuard.enter(snapshot.getVolumeId(), null, Operation.SNAPSHOT_FORCE_DELETE)) {
+            return forceDeleteSnapshotUnderDrGuard(snapshotId, zoneId, expectedScopeHash, snapshot);
+        }
+    }
+
+    private org.apache.cloudstack.api.response.SnapshotDeletionResponse forceDeleteSnapshotUnderDrGuard(
+            long snapshotId, Long zoneId, String expectedScopeHash, SnapshotVO snapshot) {
         validateForcedSnapshotDeletion(snapshot);
         List<SnapshotDataStoreVO> refs = forcedSnapshotScope(snapshotId, zoneId);
         if (!java.util.Objects.equals(expectedScopeHash, forcedSnapshotScopeHash(snapshot, zoneId, refs))) {
@@ -1554,8 +1567,33 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
 
     protected boolean deleteSnapshotWithLock(long snapshotId, Long zoneId, String expectedScopeHash) {
         SnapshotVO snapshot = validateSnapshotDeletion(snapshotId);
-        Snapshot.State originalState = snapshot.getState();
         Pair<List<SnapshotDataStoreVO>, List<Long>> scope = getStoreRefsAndZonesForSnapshotDelete(snapshotId, zoneId);
+        try (var guard = DrVolumeOperationGuard.enterUserSnapshot(snapshot.getVolumeId(), Operation.SNAPSHOT_DELETE,
+                primarySnapshotName(snapshot, scope.first()))) {
+            return deleteSnapshotUnderDrGuard(snapshotId, zoneId, expectedScopeHash, snapshot, scope);
+        }
+    }
+
+    private String primarySnapshotName(SnapshotVO snapshot, List<SnapshotDataStoreVO> refs) {
+        List<SnapshotDataStoreVO> primary = refs.stream().filter(ref -> ref.getRole() == DataStoreRole.Primary
+                && !snapshotDeletionReferenceSettled(ref)).collect(java.util.stream.Collectors.toList());
+        if (primary.isEmpty()) {
+            return "";
+        }
+        VolumeVO volume = _volsDao.findById(snapshot.getVolumeId());
+        if (primary.size() != 1 || volume == null || !Objects.equals(volume.getPoolId(), primary.get(0).getDataStoreId())) {
+            return null;
+        }
+        String path = primary.get(0).getInstallPath();
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    private boolean deleteSnapshotUnderDrGuard(long snapshotId, Long zoneId, String expectedScopeHash, SnapshotVO snapshot,
+            Pair<List<SnapshotDataStoreVO>, List<Long>> scope) {
+        Snapshot.State originalState = snapshot.getState();
         List<SnapshotDataStoreVO> refs = scope.first();
         if (expectedScopeHash != null && !expectedScopeHash.equals(snapshotDeletionScopeHash(snapshot, zoneId, refs))) {
             throw new InvalidParameterValueException("Snapshot deletion scope changed; run the diagnosis again");
@@ -1976,6 +2014,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
                         policy = _snapshotPolicyDao.lockRow(policy.getId(), true);
                     }
                     validateExpectedPolicy(policy, expectedPolicyId);
+                    if (!migrationCopy) {
+                        DrVolumeOperationGuard.check(volumeId, null, Operation.SNAPSHOT_POLICY);
+                    }
                     // Non-root API callers cannot set fordisplay. Its create default must
                     // not resume an administrator-paused policy when they edit it.
                     boolean effectiveDisplay = policy != null && preserveExistingDisplay ? policy.isDisplay() : display;
@@ -2491,7 +2532,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         updateSnapshotPayload(volume.getPoolId(), payload, isKvmAndFileBasedStorage, poolType, clusterId);
 
         snapshot.addPayload(payload);
-        try {
+        boolean admitted = false;
+        try (var drGuard = DrVolumeOperationGuard.enterUserSnapshot(volume.getId(), Operation.SNAPSHOT, null)) {
+            admitted = true;
             SnapshotStrategy snapshotStrategy = _storageStrategyFactory.getSnapshotStrategy(snapshot, SnapshotOperation.TAKE);
 
             if (snapshotStrategy == null) {
@@ -2575,6 +2618,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
                 logger.debug("post process snapshot failed", e);
             }
         } catch (CloudRuntimeException | UnsupportedOperationException cre) {
+            if (!admitted) {
+                discardRejectedSnapshotAllocation(snapshotId);
+            }
             if (logger.isDebugEnabled()) {
                 logger.debug("Failed to create snapshot - " + cre.getLocalizedMessage());
             }
@@ -2583,6 +2629,9 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             _resourceLimitMgr.decrementResourceCount(snapshotOwner.getId(), storeResourceType, new Long(volume.getSize()));
             throw cre;
         } catch (Exception e) {
+            if (!admitted) {
+                discardRejectedSnapshotAllocation(snapshotId);
+            }
             if (logger.isDebugEnabled()) {
                 logger.debug("Failed to create snapshot", e);
             }
@@ -2592,6 +2641,14 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
             throw new CloudRuntimeException("Failed to create snapshot", e);
         }
         return snapshot;
+    }
+
+    private void discardRejectedSnapshotAllocation(long snapshotId) {
+        SnapshotVO allocated = _snapshotDao.findById(snapshotId);
+        if (allocated != null && allocated.getState() == Snapshot.State.Allocated
+                && _snapshotStoreDao.listBySnapshotId(snapshotId).isEmpty()) {
+            _snapshotDao.remove(snapshotId);
+        }
     }
 
     private void postSnapshotDirectlyToSecondary(SnapshotInfo snapshot, SnapshotInfo snapshotOnPrimary, Long snapshotId) {
@@ -2894,7 +2951,8 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         // Check ownership before exposing source constraints or allocating anything.
         _accountMgr.checkAccess(caller, null, true, volume);
         ftctlLifecyclePolicy.checkVolumeOperation(volumeId, null, "take a snapshot of");
-        DrVolumeOperationGuard.check(volumeId, null, Operation.SNAPSHOT);
+        DrVolumeOperationGuard.check(volumeId, null,
+                Boolean.TRUE.equals(isFromVmSnapshot) ? Operation.VM_SNAPSHOT_EXPORT : Operation.SNAPSHOT);
         validateNoBackupActivityOrHistoryForVolumeSnapshot(volumeId, "create snapshot");
         supportedByHypervisor(volume, isFromVmSnapshot);
         SnapshotPolicyVO policy = resolveSnapshotPolicy(policyId, volume);

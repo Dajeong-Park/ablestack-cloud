@@ -19,6 +19,8 @@ package com.cloud.dr;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.apache.cloudstack.context.CallContext;
 import org.junit.After;
@@ -31,7 +33,9 @@ import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
 import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
@@ -41,6 +45,9 @@ import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.Account;
 import com.cloud.user.User;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.VmWork;
 import com.cloud.vm.VmWorkSerializer;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
@@ -49,6 +56,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -68,6 +76,10 @@ public class DrVmOperationPolicyTest {
     @Mock private DrRunDao runDao;
     @Mock private DrCutoverSessionDao cutoverSessionDao;
     @Mock private VMInstanceDetailsDao detailsDao;
+    @Mock private DrVolumeOperationPolicy volumePolicy;
+    @Mock private DrVmSourceAuthorityService sourceAuthorityService;
+    @Mock private VMInstanceDao vmDao;
+    @Mock private DrCurrentAuthorityResolver authorityResolver;
     @InjectMocks private DrVmOperationPolicy policy;
 
     @Before
@@ -102,6 +114,7 @@ public class DrVmOperationPolicyTest {
             policy.check(VM_ID, operation, null);
         }
         assertDenied(Operation.DESTROY, "FAILBACK_RESOURCES_PROTECTED");
+        assertEquals("FAILBACK_RESOURCES_PROTECTED", policy.ordinaryRestrictions(VM_ID).get("migrate_storage"));
         when(runDao.findActiveByPlanId(PLAN_ID)).thenReturn(new DrRunVO(PLAN_ID, DrConstants.RUN_TYPE_FAILBACK));
         assertDenied(Operation.STOP, "OPERATION_IN_PROGRESS");
         assertEquals("OPERATION_IN_PROGRESS", policy.ordinaryRestrictions(VM_ID).get("start"));
@@ -156,7 +169,7 @@ public class DrVmOperationPolicyTest {
 
         assertDenied(Operation.STOP, "ISOLATED_TEST_VM");
         VmWork work;
-        try (var scope = DrVmOperationGuard.internal(PLAN_ID, RUN_ID, VM_ID, Operation.START)) {
+        try (var scope = DrVmOperationGuard.internalAtGeneration(PLAN_ID, RUN_ID, VM_ID, 7L, Operation.START)) {
             assertNull(DrVmOperationGuard.grantFor(VM_ID + 1L));
             work = VmWorkSerializer.deserialize(VmWork.class, VmWorkSerializer.serialize(new VmWork(1L, 1L, VM_ID, "test")));
         }
@@ -178,7 +191,7 @@ public class DrVmOperationPolicyTest {
         DrPlanVO plan = replicaPlan(DrConstants.AUTHORITY_SIDE_SOURCE);
         DrRunVO release = new DrRunVO(PLAN_ID, DrConstants.RUN_TYPE_RELEASE);
         when(runDao.findById(RUN_ID)).thenReturn(release);
-        try (var scope = DrVmOperationGuard.internal(PLAN_ID, RUN_ID, VM_ID, Operation.DESTROY)) {
+        try (var scope = DrVmOperationGuard.internalAtGeneration(PLAN_ID, RUN_ID, VM_ID, 7L, Operation.DESTROY)) {
             policy.check(VM_ID, Operation.DESTROY, DrVmOperationGuard.grantFor(VM_ID));
             plan.setActiveSide(DrConstants.AUTHORITY_SIDE_TARGET);
             try {
@@ -187,6 +200,111 @@ public class DrVmOperationPolicyTest {
             } catch (InvalidParameterValueException expected) {
                 assertTrue(expected.getMessage().contains("FAILBACK_RESOURCES_PROTECTED"));
             }
+        }
+    }
+
+    @Test
+    public void remoteProtectedSourceBlocksDestructiveLifecycleUntilRelease() {
+        String protectionKey = DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID;
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(
+                Map.of(protectionKey, DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        assertDenied(Operation.DESTROY, "PROTECTED_SOURCE_VM");
+        assertDenied(Operation.EXPUNGE, "PROTECTED_SOURCE_VM");
+        assertDenied(Operation.RESTORE, "PROTECTED_SOURCE_VM");
+        assertEquals("PROTECTED_SOURCE_VM", policy.ordinaryRestrictions(VM_ID).get("restore"));
+
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(
+                Map.of(protectionKey, DrVolumeOperationGuard.SOURCE_PROTECTION_RELEASED));
+        policy.check(VM_ID, Operation.DESTROY, null);
+        assertTrue(policy.ordinaryRestrictions(VM_ID).isEmpty());
+    }
+
+    @Test
+    public void releasedLocalPlanCannotOverrideAnotherSourceProtection() {
+        DrPlanVO released = new DrPlanVO("Released plan", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        DrPlanVO protectedPlan = new DrPlanVO("Protected plan", 1L, 3L, DrConstants.DIRECTION_KVM_TO_KVM);
+        released.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
+        protectedPlan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
+        when(volumePolicy.sourcePlans(VM_ID)).thenReturn(List.of(released, protectedPlan));
+        when(volumePolicy.isReleased(released)).thenReturn(true);
+        assertDenied(Operation.DESTROY, "PROTECTED_SOURCE_VM");
+
+        when(volumePolicy.isReleased(protectedPlan)).thenReturn(true);
+        policy.check(VM_ID, Operation.DESTROY, null);
+    }
+
+    @Test
+    public void remoteSourcePowerRequiresFreshSourceAuthorityAndNeverUsesVolumeMarkerAsProof() {
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID, DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        assertDenied(Operation.START, "SOURCE_AUTHORITY_UNVERIFIED");
+
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of()));
+        policy.check(VM_ID, Operation.START, null);
+        policy.check(VM_ID, Operation.STOP, null);
+        policy.check(VM_ID, Operation.REBOOT, null);
+        assertDenied(Operation.DESTROY, "PROTECTED_SOURCE_VM");
+
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "TARGET", 4L, false, null, Set.of()));
+        assertDenied(Operation.START, "PROTECTED_SOURCE_STANDBY");
+        assertEquals("PROTECTED_SOURCE_STANDBY", policy.ordinaryRestrictions(VM_ID).get("start"));
+    }
+
+    @Test
+    public void sourceLiveMigrationRequiresWriteAuthorityAndKeepsStorageMigrationRestricted() {
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID,
+                DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of()));
+        policy.check(VM_ID, Operation.MIGRATE, null);
+        assertEquals("PROTECTED_SOURCE_STORAGE", policy.ordinaryRestrictions(VM_ID).get("migrate_storage"));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 4L, false, "failover", Set.of()));
+        assertEquals("OPERATION_IN_PROGRESS", policy.ordinaryRestrictions(VM_ID).get("migrate"));
+        assertThrows(InvalidParameterValueException.class, () -> policy.check(VM_ID, Operation.MIGRATE, null));
+    }
+
+    @Test
+    public void sourceOfferingChangeRequiresStoppedVmAndAnAcknowledgedCheckpoint() {
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID, DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of()));
+        assertDenied(Operation.CHANGE_OFFERING, "PROTECTED_COMPUTE_CHECKPOINT_REQUIRED");
+
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of(), "ftctl:plan:run:12"));
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vmDao.findById(VM_ID)).thenReturn(vm);
+        when(vm.getState()).thenReturn(State.Running, State.Stopped);
+        assertDenied(Operation.CHANGE_OFFERING, "PROTECTED_COMPUTE_REQUIRES_STOP");
+        policy.check(VM_ID, Operation.CHANGE_OFFERING, null);
+        assertEquals("PROTECTED_SOURCE_STORAGE", policy.ordinaryRestrictions(VM_ID).get("migrate_storage"));
+    }
+
+    @Test
+    public void sourceRunGrantIsRecheckedAfterSerializationAndCannotCrossGeneration() {
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID, DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        SourceAuthority transition = new SourceAuthority(PLAN_UUID, "vm", "TARGET", 3L, false, "failback", Set.of(Operation.START));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID)).thenReturn(transition);
+        assertDenied(Operation.START, "OPERATION_IN_PROGRESS");
+
+        VmWork work;
+        try (var scope = DrVmOperationGuard.sourceInternal(VM_ID, transition, Operation.START)) {
+            work = VmWorkSerializer.deserialize(VmWork.class, VmWorkSerializer.serialize(new VmWork(1L, 1L, VM_ID, "test")));
+        }
+        policy.check(VM_ID, Operation.START, work.getDrVmGrant());
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "TARGET", 4L, false, "failback", Set.of(Operation.START)));
+        try {
+            policy.check(VM_ID, Operation.START, work.getDrVmGrant());
+            fail("An old source power grant must not be reused after the authority generation changes");
+        } catch (InvalidParameterValueException expected) {
+            assertTrue(expected.getMessage().contains("OPERATION_IN_PROGRESS"));
         }
     }
 
@@ -200,7 +318,10 @@ public class DrVmOperationPolicyTest {
         ReflectionTestUtils.setField(plan, "id", PLAN_ID);
         ReflectionTestUtils.setField(plan, "uuid", PLAN_UUID);
         plan.setActiveSide(side);
+        plan.setEngineType(DrConstants.ENGINE_TYPE_FTCTL_DR);
         plan.setState(DrConstants.PLAN_STATE_READY);
+        lenient().when(authorityResolver.resolve(plan)).thenAnswer(invocation ->
+                new DrCurrentAuthorityProjection(plan.getActiveSide(), plan.getState(), 7L, true, null, null, null));
         when(planDao.findById(PLAN_ID)).thenReturn(plan);
         return plan;
     }

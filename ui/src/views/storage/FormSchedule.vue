@@ -221,6 +221,7 @@
             <div v-if="tagError" role="alert" class="policy-tag-error">{{ $t(tagError) }}</div>
             <div v-if="tagPermission" class="policy-tag-hint">{{ $t('message.snapshot.policy.tags.draft') }}</div>
           </section>
+          <a-alert v-if="drPolicyReason" type="warning" show-icon :message="$t(drPolicyReason)" />
           <MoldDialogActions v-if="actionsVisible" :span="24" :busy="actionLoading">
             <a-button
               :loading="actionLoading"
@@ -229,7 +230,7 @@
             </a-button>
             <a-button
               v-if="handleShowButton()"
-              :disabled="disabled || limitsLoading"
+              :disabled="disabled || limitsLoading || !!drPolicyReason"
               :loading="actionLoading"
               type="primary"
               ref="submit"
@@ -249,6 +250,7 @@ import snapshotZones from '@/utils/snapshotZones'
 import { ref, reactive, toRaw } from 'vue'
 import { postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import { drVolumeOperationReason } from '@/utils/dr/volumeOperationPolicy'
 import { timeZone } from '@/utils/timezone'
 import { mixinForm } from '@/utils/mixin'
 import storageDialogContext from '@/utils/storageDialogContext'
@@ -334,6 +336,7 @@ export default {
   },
   computed: {
     isEditing () { return !!this.policy },
+    drPolicyReason () { return drVolumeOperationReason(this.resource, 'createSnapshotPolicy') },
     preserveSnapshotZones () { return this.isEditing },
     policyZoneOptions () {
       const known = this.zones || []
@@ -549,7 +552,7 @@ export default {
       this.focusTagAdd()
     },
     handleSubmit (e) {
-      if (!this.volumeId || this.actionLoading || this.disabled || this.limitsLoading || !this.dialogCurrent() || !('createSnapshotPolicy' in this.$store.getters.apis)) return
+      if (!this.volumeId || this.actionLoading || this.disabled || this.drPolicyReason || this.limitsLoading || !this.dialogCurrent() || !('createSnapshotPolicy' in this.$store.getters.apis)) return
       // Draft tags are part of this create request; they never call createTags/deleteTags.
       if (this.inputVisible && !this.handleInputConfirm(undefined, false)) return
       return this.formRef.value.validate().then(async () => {

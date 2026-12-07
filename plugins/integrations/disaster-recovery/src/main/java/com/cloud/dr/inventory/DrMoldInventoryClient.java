@@ -30,6 +30,8 @@ import org.apache.commons.lang3.StringUtils;
 import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrSiteCredentialVO;
 import com.cloud.dr.health.DrSiteProbeSupport;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import org.apache.cloudstack.api.command.admin.dr.ChangeDrSourceVmPowerCmd;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -187,6 +189,40 @@ public class DrMoldInventoryClient {
         return extractVirtualMachineHardware(vm);
     }
 
+    public JsonObject getVirtualMachineComputeSpec(DrResolvedSiteCredential credential, String vmRef) {
+        JsonObject vm = getVirtualMachine(credential, vmRef, "all");
+        String offering = firstString(vm, "serviceofferingid");
+        if (!vmRef.equals(firstString(vm, "id")) || StringUtils.isBlank(offering)) {
+            throw new InventoryException(404, "Mold VM compute identity is unavailable");
+        }
+        JsonObject spec = new JsonObject();
+        spec.addProperty("vmUuid", vmRef);
+        spec.addProperty("serviceOfferingId", offering);
+        spec.addProperty("cpuNumber", Integer.parseInt(firstString(vm, "cpunumber")));
+        spec.addProperty("cpuSpeed", Integer.parseInt(firstString(vm, "cpuspeed")));
+        spec.addProperty("memoryMiB", Integer.parseInt(firstString(vm, "memory")));
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("virtualmachineid", vmRef);
+        params.put("listall", "true");
+        JsonObject payload = getObjectIgnoreCase(execute(credential, COMMAND_LIST_VOLUMES, params), "listvolumesresponse");
+        List<JsonObject> list = new ArrayList<>();
+        for (JsonElement item : getArrayIgnoreCase(payload, "volume")) {
+            JsonObject volume = item.getAsJsonObject();
+            JsonObject disk = new JsonObject();
+            disk.addProperty("id", firstString(volume, "id"));
+            disk.addProperty("type", firstString(volume, "type"));
+            disk.addProperty("sizeBytes", Long.parseLong(firstString(volume, "size", "virtualsize")));
+            disk.addProperty("poolId", firstString(volume, "storageid"));
+            disk.addProperty("path", firstString(volume, "path"));
+            list.add(disk);
+        }
+        list.sort(java.util.Comparator.comparing(item -> item.get("id").getAsString()));
+        JsonArray disks = new JsonArray();
+        list.forEach(disks::add);
+        spec.add("disks", disks);
+        return spec;
+    }
+
     Map<String, String> extractVirtualMachineHardware(JsonObject vm) {
         JsonObject details = getObjectIgnoreCase(vm, "details");
         Map<String, String> hardware = new LinkedHashMap<String, String>();
@@ -284,6 +320,30 @@ public class DrMoldInventoryClient {
         throw new InventoryException(0, "Mold VM did not reach " + expected + ": " + vmRef);
     }
 
+    public String ensureDrSourcePower(DrResolvedSiteCredential credential, String planUuid, String vmUuid,
+            String runUuid, boolean poweredOn, String controllerEndpoint) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("planuuid", planUuid);
+        params.put("sourcevmuuid", vmUuid);
+        params.put("runuuid", runUuid);
+        params.put("operation", poweredOn ? "START" : "STOP");
+        if (StringUtils.isNotBlank(controllerEndpoint)) {
+            params.put("controllerendpoint", controllerEndpoint);
+        }
+        String command = ChangeDrSourceVmPowerCmd.APINAME;
+        JsonObject action = execute(credential, command, params, true);
+        JsonObject submitted = getObjectIgnoreCase(action, StringUtils.lowerCase(command) + "response");
+        if (StringUtils.isBlank(firstString(submitted, "jobid"))) {
+            throw new InventoryException(0, "Mold DR source power did not return a job ID");
+        }
+        waitForAsyncJob(credential, action, command);
+        String expected = poweredOn ? "POWERED_ON" : "POWERED_OFF";
+        if (!expected.equals(getVirtualMachinePowerState(credential, vmUuid))) {
+            throw new InventoryException(0, "Mold DR source VM did not reach " + expected);
+        }
+        return expected;
+    }
+
     private void waitForAsyncJob(DrResolvedSiteCredential credential, JsonObject actionResponse, String command) {
         JsonObject actionPayload = getObjectIgnoreCase(actionResponse, StringUtils.lowerCase(command) + "response");
         String jobId = firstString(actionPayload, "jobid");
@@ -340,7 +400,9 @@ public class DrMoldInventoryClient {
         if (StringUtils.isNotBlank(workerHostUuid)) {
             params.put("workerhostuuid", StringUtils.trim(workerHostUuid));
         }
-        JsonObject response = execute(credential, COMMAND_EXECUTE_DR_SITE_AGENT, params, true);
+        boolean authorityRead = DrVmOperationGuard.READ_SOURCE_AUTHORITY.equals(commandType);
+        JsonObject response = execute(credential, COMMAND_EXECUTE_DR_SITE_AGENT, params, true,
+                authorityRead ? 2000 : CONNECT_TIMEOUT_MS, authorityRead ? 3000 : 45000);
         return extractSiteAgentCommandResponse(response);
     }
 
@@ -377,6 +439,11 @@ public class DrMoldInventoryClient {
 
     private JsonObject execute(DrResolvedSiteCredential credential, String command,
             Map<String, String> additionalParams, boolean post) {
+        return execute(credential, command, additionalParams, post, CONNECT_TIMEOUT_MS, post ? 45000 : READ_TIMEOUT_MS);
+    }
+
+    private JsonObject execute(DrResolvedSiteCredential credential, String command,
+            Map<String, String> additionalParams, boolean post, int connectTimeoutMs, int readTimeoutMs) {
         try {
             DrSiteCredentialVO credentialVo = credential.getCredential();
             String endpoint = StringUtils.trimToNull(credentialVo.getEndpoint());
@@ -400,7 +467,7 @@ public class DrMoldInventoryClient {
             String signedQuery = query + "&signature=" + signature;
             String requestUrl = post ? apiEndpoint : apiEndpoint + "?" + signedQuery;
             HttpURLConnection connection = DrSiteProbeSupport.openConnection(requestUrl, post ? "POST" : "GET",
-                    credentialVo.getTlsVerify(), CONNECT_TIMEOUT_MS, post ? 45000 : READ_TIMEOUT_MS);
+                    credentialVo.getTlsVerify(), connectTimeoutMs, readTimeoutMs);
             connection.setRequestProperty("Accept", "application/json");
             if (post) {
                 byte[] requestBody = signedQuery.getBytes(StandardCharsets.UTF_8);
@@ -532,7 +599,7 @@ public class DrMoldInventoryClient {
         return pools.size() > 0 && pools.get(0).isJsonObject() ? pools.get(0).getAsJsonObject() : new JsonObject();
     }
 
-    private String canonicalStoragePath(String poolType, String poolPath, String volumePath) {
+    public static String canonicalStoragePath(String poolType, String poolPath, String volumePath) {
         if (StringUtils.isBlank(volumePath)) {
             return null;
         }

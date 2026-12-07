@@ -253,7 +253,9 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
         UserVmResponse userVmResponse = new UserVmResponse();
         userVmResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVm(userVm.getId()));
         userVmResponse.setVolumeMutationBlockedReason(backupVolumeGuard.reason(userVm.getId()));
-        if (_vmInstanceDetailsDao.findDetail(userVm.getId(), "dr.plan.id") != null) {
+        if ((userVm.getHypervisorType() == Hypervisor.HypervisorType.KVM
+                && (details.contains(VMDetails.all) || details.contains(VMDetails.volume)))
+                || _vmInstanceDetailsDao.findDetail(userVm.getId(), "dr.plan.id") != null) {
             userVmResponse.setDrVmOperationRestrictions(DrVmOperationGuard.restrictions(userVm.getId()));
         }
 

@@ -113,6 +113,19 @@ it('reads the serialized live migration plan for the selected host and VM', asyn
   })
 })
 
+it('keeps protected source moves on their existing storage', () => {
+  const vm = {
+    resource: { drvmoperationrestrictions: { migrate_storage: 'PROTECTED_SOURCE_STORAGE' } },
+    hasLivePlan: true,
+    selectedHost: { id: 'target' }
+  }
+  const { protectedSourceStorage, sameHostModeAvailable, useLivePlan } = MigrateWizard.computed
+  vm.protectedSourceStorage = protectedSourceStorage.call(vm)
+  expect(vm.protectedSourceStorage).toBe(true)
+  expect(sameHostModeAvailable.call(vm)).toBe(false)
+  expect(useLivePlan.call(vm)).toBe(false)
+})
+
 it('keeps the selected same-host destination visible when preflight rejects it', () => {
   const vm = {
     sameHostStorage: true,
