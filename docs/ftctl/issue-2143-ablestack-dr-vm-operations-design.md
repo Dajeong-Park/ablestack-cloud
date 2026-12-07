@@ -1,0 +1,71 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# ABLESTACK 양방향 DR 보호 VM 운영 계약
+
+[Cloud Epic #2143](https://github.com/ablecloud-team/ablestack-cloud/issues/2143) · 기준 코드 `fc815f7d583` · 2026-12-07
+
+## 코드에서 확인한 현재 동작
+
+| 영역 | 확인 결과 |
+| --- | --- |
+| 원본 라이브 마이그레이션 | 일반 호스트 이동과 스토리지 동반 이동은 VM 작업 큐에서 각각 검사한다. VM 정책은 원본 관계를 조회하지 않으므로 원본의 호스트만 이동하는 경로에는 일반 KVM·스토리지 조건이 적용된다. 스토리지 동반 이동 및 개별 볼륨 이동에는 보호 볼륨 가드가 추가로 적용된다. 원본 브로커는 현재 VM 호스트를 우선 후보로 삼지만 진행 중인 작업은 기존 런타임 소유자를 별도로 고려한다. |
+| VM 디스크+메모리 스냅샷 | Cloud의 기본 KVM 전략은 실행 중인 VM과 QCOW2 볼륨을 요구한다. 암호화 루트나 vGPU 등의 제한도 적용된다. 일반 VM 스냅샷 경로에는 DR VM 역할 가드가 없으며 KVM의 호스트 잠금은 DR 쓰기 권한과 같은 계약을 제공하지 않는다. RBD RAW 원본에 기본 메모리 스냅샷 지원을 전제할 수 없다. |
+| VM 디스크 스냅샷과 볼륨 스냅샷 | VM 디스크형은 VM 상태, 스토리지별 전략과 설정에 의존한다. VM 디스크형 내부에서 볼륨 스냅샷 경로를 사용하면 보호 볼륨 가드가 적용될 수 있다. 일반 볼륨 스냅샷 생성 및 되돌리기는 원본·대상 보호 볼륨에서 차단된다. RBD의 DR 스냅샷은 FTCTL이 이름과 기준점으로 관리하고 qcow2 복구 지점은 비트맵과 불변 체크포인트로 관리한다. 분리된 경로만으로 사용자 작업과의 동시 실행 안전성을 보장할 수 없다. |
+| CPU·메모리·디스크 | 원본 오퍼링 변경은 DR 정책이 일괄 차단하지 않는다. 보호 대상의 수동 오퍼링 변경과 양측 보호 볼륨의 연결·분리·확장·이동·루트 교체는 차단된다. #955의 실행별 컴퓨트 설정은 DR 내부 권한을 사용한다. |
+| 시작·정지·재부팅·파기 | 원본은 일반 VM 입구의 역할 판단에 포함되지 않는다. 하위 볼륨 정리 또는 다른 호스트 정책이 이어질 수 있으므로 실제 파기의 성공을 뜻하지 않는다. 대기·시험 대상은 관련 일반 VM 작업이 차단된다. TARGET 권한의 운영 대상은 활성 Run이 없으면 시작·정지·재부팅만 일반 작업으로 허용된다. |
+
+[VM 권한 정책](https://github.com/ablecloud-team/ablestack-cloud/blob/fc815f7d58378109e3a41196fdc7ffd3891129ca/plugins/integrations/disaster-recovery/src/main/java/com/cloud/dr/DrVmOperationPolicy.java#L79-L112) · [볼륨 보호 원본 조회](https://github.com/ablecloud-team/ablestack-cloud/blob/fc815f7d58378109e3a41196fdc7ffd3891129ca/plugins/integrations/disaster-recovery/src/main/java/com/cloud/dr/DrVolumeOperationPolicy.java#L168-L205) · [VM 작업 큐 매핑](https://github.com/ablecloud-team/ablestack-cloud/blob/fc815f7d58378109e3a41196fdc7ffd3891129ca/engine/orchestration/src/main/java/com/cloud/vm/VmWorkJobDispatcher.java#L40-L60) · [VM 스냅샷 전략 선택](https://github.com/ablecloud-team/ablestack-cloud/blob/fc815f7d58378109e3a41196fdc7ffd3891129ca/server/src/main/java/com/cloud/vm/snapshot/VMSnapshotManagerImpl.java#L441-L493) · [원본 Agent 라우팅](https://github.com/ablecloud-team/ablestack-cloud/blob/fc815f7d58378109e3a41196fdc7ffd3891129ca/plugins/integrations/ftctl-service/src/main/java/com/cloud/ftctl/FtctlDrSiteAgentBrokerServiceImpl.java#L460-L499)
+
+## 제안하는 정책
+
+| 관계와 상태 | 전원 | 호스트 이동 | 스냅샷 | 사양 변경·파기 |
+| --- | --- | --- | --- | --- |
+| 원본이 쓰기 권한을 가진 안정 상태 | 일반 시작·정지·재부팅. 정지는 기존 오프라인 복제 가능 경로를 유지 | 동일 공유 스토리지에서 디스크를 옮기지 않는 이동만 조건부 허용 | 저장소별로 검증한 종류의 생성·삭제만 허용. 보호 중 되돌리기 차단 | 디스크 변경 없는 CPU·메모리부터 조건부 허용. 파기·영구삭제·재설치 차단 |
+| 대상이 쓰기 권한을 가진 안정 상태 | 기존 시작·정지·재부팅 허용 규칙 보존. 역복제나 페일백 경합 시 실행 보류 | 초기 단계에서는 현행 차단 유지. 후속 검증 시 대상 역할에 대해 별도 허용 조건 설정 | 초기 단계에서는 현행 일반 작업 허용 범위를 확대하지 않음 | CPU·메모리는 페일백 계약 검증 후 별도 허용. 보호 볼륨 변경과 파기 차단 |
+| 보호 대기·격리 시험·권한 전환·권한 불명 | 현재 단계가 소유한 DR 실행에 필요한 동작만 허용. 쓰기 권한이 없는 측의 일반 기동 차단 | 차단 | 차단 | 차단 |
+| 보호 해제 및 자원 소유권 정리 완료 | 일반 정책 | 일반 정책 | 일반 정책 | 일반 정책 |
+
+### P1 권한과 수명주기
+
+- 기존 `DrVmOperationPolicy`, `DrVolumeOperationPolicy`, `DrVmOperationLocks`와 VM/API 제한 응답을 확장한다. 로컬 원본 Plan과 원격 원본의 영속 보호 기록을 같은 기준으로 조회한다. 현재 `held/released` 표시는 보호 관계를 찾는 근거로 사용하고, 전원·데이터 변경에 필요한 권한 증거에는 Plan UUID, VM UUID, 권한 측, 세대 및 확정 상태가 포함되어야 한다. 여러 보호 관계 중 하나라도 작업을 거절하면 실행을 보류한다.
+- 운영 권한 전환 전에 신뢰할 수 있는 격리 증거를 확보한다. 원본 관리 서버의 연결이 끊겨도 기존 재해 페일오버의 격리·복구 지점 계약으로 대상에서 복구할 수 있어야 한다. 원본 재접속 후 오래된 권한과 지연된 작업으로 다시 기동되지 않는지 확인한다. `PAUSED`는 복제를 일시중지한 상태이며 보호 해제의 근거로 사용하지 않는다.
+- API 접수와 실제 실행 직전 모두 재평가한다. 백그라운드 HA 재기동, 유지보수 이동, 비동기 재시도, 관리 서버 재시작에서도 같은 판정을 적용한다. 내부 예외는 기존 Plan·Run·VM·Operation과 최신 권한 세대에 묶는다. 충돌 오류와 작업 가능 상태를 VM 상세 및 작업 메뉴에 표시한다.
+
+### P1 호스트 이동과 동기화 인계
+
+- 호스트 이동과 스토리지 이동의 의도를 구분한다. 디스크 식별자, 풀과 용량의 동일성을 확인한 호스트 이동만 초기 허용 범위에 둔다. 이동 권한을 평가할 때 기존 QMP 블록 작업과 최종 동기화·권한 전환이 진행 중이면 실제 작업 종료까지 대기 또는 재시도 사유를 반환한다.
+- VM·볼륨 잠금은 기존 정렬 순서를 사용한다. 사이트 간 호출이 이어지는 작업에서는 원격 응답을 기다리는 동안 로컬 DB 잠금이 교착하지 않도록 영속 작업 상태와 세대 확인을 사용한다. 새 VM 호스트를 실행 시점에 다시 찾고, 복제 워커 권한은 현재 VM 호스트와 별도로 검증한다. 체크포인트 완료 및 커서 갱신은 같은 세대의 증거로만 확정한다.
+
+### P2 사용자 스냅샷
+
+- `createVMSnapshot`의 디스크형·디스크+메모리형과 `createSnapshot`의 볼륨형을 구분한다. 생성·삭제·되돌리기 및 예약 스냅샷에 같은 정책을 적용한다. 기존 스냅샷 API와 UI의 일반 유형·수명주기를 유지하고 DR 지점은 해당 Plan의 복구 지점에서 조회·삭제한다.
+- RBD 일반 볼륨 스냅샷은 DR 기준 스냅샷과 명시적 소유·참조를 분리할 수 있는지부터 검증한다. qcow2의 디스크형·메모리형은 내부/외부 체인, 활성 블록 노드, 영속 비트맵과 복구 이력의 상호 영향을 검증한 뒤 조합별로 허용한다. DR이 사용하는 스냅샷을 이름만으로 분류하거나 일반 삭제·되돌리기에 노출하지 않는다. 사용자 스냅샷은 DR 보존 정책에 의해 삭제되지 않아야 한다.
+
+### P2 사양 변경
+
+- CPU·메모리 오퍼링과 hot/cold 변경을 각각 평가한다. 수동 변경은 디스크 재배치 없이 현재 운영 VM만 변경하고 권한 전환에서 사용한 실행별 사양과 별개로 기록한다. 다음 페일오버·페일백에서 적용되는 원본 사양, 계획 기본값 및 명시적인 실행 오퍼링을 API와 UI에 표시한다.
+- 디스크 증설·추가는 보호 매핑과 세대 변경 절차를 갖춘 뒤 지원을 검토한다. 새 매핑의 전체 검증 전에는 기존 READY 지점을 보존한다. 디스크 축소·제거·루트 교체의 일반 작업은 보호 해제 뒤 허용한다.
+
+## 수용 검증
+
+- 31 GFS2/qcow2→32 RBD와 32 RBD→31 GFS2/qcow2에 시험용 원본 VM과 다중 디스크를 구성한다. 원본 라이브 이동 전후 같은 데이터와 다음 지점이 확인돼야 한다. 복제·스냅샷·이동 경합 및 Agent 재시작에서도 이전 READY 지점과 권한을 보존한다.
+- 정상, PAUSED, 동기화 중, 전환 중, 운영 대상, 역복제, 페일백 완료, 해제, 원본 사이트 단절과 복귀에 대해 VM·볼륨·스냅샷 API 및 UI를 대조한다. 제한 작업 실행 시 부수적인 상태 변경이 없어야 한다. 원본과 대상이 동시에 쓰기 가능하지 않아야 한다.
+- 스토리지별 사용자 스냅샷 생성·삭제와 DR 지점 보존을 확인한다. CPU·메모리 변경 및 페일오버 실행별 오퍼링이 상대편 사양을 덮어쓰지 않음을 확인한다. VMware→RBD와 Nutanix, 기존 release tombstone, 중지 원본과 원본 단절 복구를 회귀 검증한다.
+- 이번 조사는 Upstream 코드와 31·32 Mold의 HTTP 응답을 확인했다. 위 표의 실 VM 작업과 스토리지별 병행 동작은 이 Epic의 인수 검증으로 남겨 둔다.
