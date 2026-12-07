@@ -32,6 +32,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.inOrder;
 
 import java.util.List;
 import java.util.HashMap;
@@ -40,6 +42,7 @@ import java.util.Date;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.cloudstack.backup.commvault.AblestackCommvaultClient;
+import org.mockito.InOrder;
 import org.junit.Test;
 import org.apache.cloudstack.backup.dao.BackupDetailsDao;
 import org.apache.cloudstack.backup.dao.BackupDao;
@@ -60,6 +63,59 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.VirtualMachine;
 
 public class AblestackCommvaultBackupProviderTest {
+    @Test
+    public void unsupportedPlanImportStopsBeforeChangingAnyCommvaultConfiguration() {
+        AblestackCommvaultClient client = mock(AblestackCommvaultClient.class);
+        AblestackCommvaultBackupProvider provider = new AblestackCommvaultBackupProvider() {
+            @Override AblestackCommvaultClient getOrCreateClient(Long zoneId, ClientSettings settings) { return client; }
+        };
+        HostDao hosts = mock(HostDao.class);
+        ReflectionTestUtils.setField(provider, "hostDao", hosts);
+        doThrow(new CloudRuntimeException("Secondary Copy / Auxiliary Copy is not supported"))
+                .when(client).validatePlanBackupDestinations("2");
+
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                () -> provider.importBackupPlan(1L, "7", "2"));
+
+        assertTrue(error.getMessage().contains("Secondary Copy / Auxiliary Copy"));
+        verify(client).validatePlanBackupDestinations("2");
+        verifyNoMoreInteractions(client);
+        verifyNoInteractions(hosts);
+    }
+
+    @Test
+    public void primaryPlanImportValidatesDestinationsBeforeUpdatingThePlanAndHosts() {
+        AblestackCommvaultClient client = mock(AblestackCommvaultClient.class);
+        AblestackCommvaultBackupProvider provider = new AblestackCommvaultBackupProvider() {
+            @Override AblestackCommvaultClient getOrCreateClient(Long zoneId, ClientSettings settings) { return client; }
+        };
+        HostDao hosts = mock(HostDao.class);
+        HostVO host = mock(HostVO.class);
+        ReflectionTestUtils.setField(provider, "hostDao", hosts);
+        when(hosts.findByDataCenterId(1L)).thenReturn(List.of(host));
+        when(host.getName()).thenReturn("ablecube4");
+        when(client.getScheduleTaskId("deleteRpo", "2")).thenReturn("43");
+        when(client.getSubTaskId("43")).thenReturn("45");
+        when(client.deleteSchedulePolicy("43", "45")).thenReturn(true);
+        when(client.getScheduleTaskId("updateRpo", "2")).thenReturn("{\"planType\":2,\"planName\":\"backup\","
+                + "\"planSubtype\":33554437,\"planId\":2,\"entityInfo\":{\"companyId\":0}}");
+        when(client.updatePrimaryBackupDestinationRetention("2", "7")).thenReturn(true);
+        when(client.getDefaultBackupSetId("ablecube4")).thenReturn("9");
+        when(client.setBackupSet("/", "2", "backup", "33554437", "2", "0", "9")).thenReturn(true);
+
+        assertTrue(provider.importBackupPlan(1L, "7", "2"));
+
+        InOrder order = inOrder(client);
+        order.verify(client).validatePlanBackupDestinations("2");
+        order.verify(client).getScheduleTaskId("deleteRpo", "2");
+        order.verify(client).getSubTaskId("43");
+        order.verify(client).deleteSchedulePolicy("43", "45");
+        order.verify(client).getScheduleTaskId("updateRpo", "2");
+        order.verify(client).updatePrimaryBackupDestinationRetention("2", "7");
+        order.verify(client).getDefaultBackupSetId("ablecube4");
+        order.verify(client).setBackupSet("/", "2", "backup", "33554437", "2", "0", "9");
+    }
+
     @Test
     public void restoreCandidatesRequireARegisteredReadyLinuxFileSystemClient() {
         AblestackCommvaultClient client = mock(AblestackCommvaultClient.class);

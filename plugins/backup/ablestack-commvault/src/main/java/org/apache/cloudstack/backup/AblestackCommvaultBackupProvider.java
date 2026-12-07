@@ -3179,6 +3179,8 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
     @Override
     public boolean importBackupPlan(final Long zoneId, final String retentionPeriod, final String externalId) {
         final AblestackCommvaultClient client = getClient(zoneId);
+        // Reject unsupported copies before deleting schedules, changing retention or assigning the Plan to Hosts.
+        client.validatePlanBackupDestinations(externalId);
         // 선택한 백업 정책의 RPO 편집 Commvault API 호출
         String type = "deleteRpo";
         String taskId = client.getScheduleTaskId(type, externalId);
