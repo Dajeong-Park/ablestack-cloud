@@ -108,7 +108,16 @@ public interface FtctlService extends PluggableService, Configurable {
 
     FtctlMemoryRecoveryResponse restoreFtctlMemorySnapshot(long vmId, String snapshotId, String requestId);
 
-    VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId, String requestId, long poolId, long offeringId);
+    org.apache.cloudstack.api.response.ftctl.FtctlRetentionResponse getFtctlRetention(long vmId);
+
+    org.apache.cloudstack.api.response.ftctl.FtctlRetentionResponse updateFtctlRetention(long vmId, String action, Long poolId, Integer days, Integer copies, String setId);
+
+    default VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId,
+            String requestId, long poolId, long offeringId) {
+        return restoreFtctlSnapshotVolume(vmId, snapshotId, diskVolumeId, requestId, poolId, offeringId, false);
+    }
+
+    VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId, String requestId, long poolId, long offeringId, boolean failbackCopy);
 
     FtctlProtectionResponse registerFtctlProtection(RegisterFtctlProtectionCmd cmd) throws CloudRuntimeException;
 
