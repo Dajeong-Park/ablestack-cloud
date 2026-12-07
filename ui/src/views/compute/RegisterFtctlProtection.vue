@@ -635,7 +635,7 @@ export default {
       }
     },
     async fetchSecondaryOfferings () {
-      if (!this.showFtFields || !this.$store.getters.apis?.listServiceOfferings) return
+      if (!this.showFtFields || !this.$store?.getters?.apis?.listServiceOfferings) return
       this.offeringChoicesLoading = true
       try {
         const result = await getAPI('listServiceOfferings', { page: 1, pagesize: 100 })
