@@ -104,6 +104,14 @@ public class FtctlProtectionResponse extends BaseResponse {
         this.changePlanActive = changePlanActive;
     }
 
+    @SerializedName("recoverycopiesavailable")
+    @Param(description = "whether the VM owns completed independent FT recovery copies")
+    private boolean recoveryCopiesAvailable;
+
+    public void setRecoveryCopiesAvailable(boolean recoveryCopiesAvailable) {
+        this.recoveryCopiesAvailable = recoveryCopiesAvailable;
+    }
+
     @SerializedName("plannedstandbymaintenance")
     @Param(description = "whether resuming protection is part of planned standby maintenance")
     private boolean plannedStandbyMaintenance;

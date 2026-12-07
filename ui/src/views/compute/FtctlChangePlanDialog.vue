@@ -131,7 +131,8 @@ export default {
   props: {
     vmId: { type: String, required: true },
     vmName: { type: String, required: true },
-    zoneId: { type: String, default: undefined }
+    zoneId: { type: String, default: undefined },
+    initialView: { type: String, default: 'capture' }
   },
   emits: ['closed', 'updated'],
   data () {
@@ -150,7 +151,7 @@ export default {
       timer: null,
       submittedId: null,
       fetchVersion: 0,
-      view: 'capture',
+      view: this.initialView,
       restoreStatus: {}
     }
   },

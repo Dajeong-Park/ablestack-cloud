@@ -319,7 +319,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private static final int FTCTL_XCOLO_AUTO_COMPARE_BASE = 9104;
     private static final int FTCTL_XCOLO_AUTO_COMPARE_OUT_BASE = 9105;
     private static final int FTCTL_XCOLO_AUTO_PORT_STEP = 10;
-    private static final int FTCTL_XCOLO_AUTO_MIGRATE_BASE = 9198;
+    private static final int FTCTL_XCOLO_AUTO_MIGRATE_BASE = 9400;
     private static final int FTCTL_XCOLO_AUTO_REMOTE_NBD_BASE = 11809;
     private static final String LAST_ERROR_FT_UNSUPPORTED_MACHINE_TYPE = "ft_unsupported_machine_type";
     private static final String LAST_ERROR_CLOUD_MANAGED_FAILOVER_CANDIDATE = "cloud_managed_failover_candidate";
@@ -478,9 +478,22 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     @Override
     public FtctlProtectionResponse getFtctlProtection(GetFtctlProtectionCmd cmd) throws CloudRuntimeException {
         UserVmVO userVm = validateVirtualMachineExists(cmd.getVirtualMachineId());
+        if (cmd.isRefresh()) {
+            FtctlProtectionVO registration = findActiveProtectionForVm(userVm.getId());
+            if (isCloudManagedFtRuntime(registration)) {
+                UserVmVO primary = userVmDao.findById(registration.getPrimaryVmId());
+                if (primary != null) {
+                    FtctlStatusAnswer runtime = fetchRuntimeStatus(primary);
+                    if (runtime != null) {
+                        persistRuntimeState(primary, runtime);
+                    }
+                }
+            }
+        }
         FtctlProtectionResponse response = buildProtectionResponse(userVm);
         boolean shaping = ftctlLifecyclePolicy.hasActiveShapePlan(userVm.getId());
         response.setShapePlanActive(shaping);
+        response.setRecoveryCopiesAvailable(!recoveryCopies(userVm.getId()).isEmpty());
         if (shaping) {
             response.setChangePlanActive(true);
         }
@@ -2472,7 +2485,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
         releaseCloudManagedFtLifecycleGuard(primaryVm);
         markProtectionRowsRemoved(protection);
-        vmInstanceDetailsDao.removeDetailsWithPrefix(primaryVm.getId(), "ftctl.");
+        clearReleasedProtectionDetails(primaryVm.getId());
         applyForcedReleaseWarnings(response, forceWarnings);
         response.setAction(FtctlActionCommand.Action.UNPROTECT.name());
         response.setProtectionState("disabled");
@@ -2485,6 +2498,13 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 String.format("%s FTCTL protection for VM %s",
                         force ? "Force released" : "Released", primaryVm.getUuid()));
         return response;
+    }
+
+    private void clearReleasedProtectionDetails(long vmId) {
+        vmInstanceDetailsDao.listDetails(vmId).stream().map(VMInstanceDetailVO::getName)
+                .filter(name -> name.startsWith("ftctl.") && !name.startsWith(DETAIL_FT_RECOVERY)
+                        && !FtctlLifecyclePolicy.SHAPE_PLAN_DETAIL.equals(name))
+                .forEach(name -> vmInstanceDetailsDao.removeDetail(vmId, name));
     }
 
     @Override
@@ -3801,6 +3821,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private static final String DETAIL_FT_CHANGE_PLAN = "ftctl.planned.change";
+    private static final String DETAIL_FT_RECOVERY = "ftctl.recovery.";
+    private static final String DETAIL_FT_RECOVERY_SNAPSHOT = DETAIL_FT_RECOVERY + "snapshot.";
     private static final String FT_OPERATION_IN_PROGRESS = "Another FT operation is already in progress";
 
     @Override
@@ -4329,7 +4351,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private void archiveChangeSnapshot(UserVmVO primary, JsonObject plan) {
-        String key = "ftctl.recovery.snapshot." + changeField(plan, "operation_id");
+        String key = DETAIL_FT_RECOVERY_SNAPSHOT + changeField(plan, "operation_id");
         if (vmInstanceDetailsDao.findDetail(primary.getId(), key) != null) {
             return;
         }
@@ -4464,7 +4486,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
 
     private List<FtctlChangePlanResponse.RecoveryCopy> recoveryCopies(long vmId) {
         List<JsonObject> copies = vmInstanceDetailsDao.listDetails(vmId).stream()
-                .filter(detail -> detail.getName().startsWith("ftctl.recovery.snapshot."))
+                .filter(detail -> detail.getName().startsWith(DETAIL_FT_RECOVERY_SNAPSHOT))
                 .map(detail -> parseJsonObject(detail.getValue()))
                 .filter(copy -> copy != null && copy.has("approved_at") && copy.has("approved_volumes") && copy.has("images"))
                 .sorted((first, second) -> Long.compare(second.get("approved_at").getAsLong(), first.get("approved_at").getAsLong()))
@@ -4493,7 +4515,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         String copyId = UUID.fromString(snapshotId).toString();
         String destinationId = UUID.fromString(requestId).toString();
         UserVmVO source = validateVirtualMachineExists(vmId);
-        JsonObject archive = parseJsonObject(getDetailValue(vmId, "ftctl.recovery.snapshot." + copyId));
+        JsonObject archive = parseJsonObject(getDetailValue(vmId, DETAIL_FT_RECOVERY_SNAPSHOT + copyId));
         if (!copyId.equals(changeField(archive, "operation_id")) || !archive.has("memory_pause_ms")
                 || destinationId.equals(source.getUuid())) {
             throw new CloudRuntimeException("The requested isolated FT memory recovery is unavailable");
@@ -4531,7 +4553,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         String restoreId = UUID.fromString(requestId).toString();
         UserVmVO sourceVm = validateVirtualMachineExists(vmId);
         try (var lease = ftctlLifecyclePolicy.lockRegistration(vmId)) {
-            JsonObject archive = parseJsonObject(getDetailValue(vmId, "ftctl.recovery.snapshot." + copyId));
+            JsonObject archive = parseJsonObject(getDetailValue(vmId, DETAIL_FT_RECOVERY_SNAPSHOT + copyId));
             if (!copyId.equals(changeField(archive, "operation_id"))) {
                 throw new CloudRuntimeException("The requested FT recovery snapshot is unavailable");
             }

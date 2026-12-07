@@ -43,7 +43,12 @@
         <a-button v-if="protection.shapeplanactive && !protectionConfigured" type="primary" @click="showShapePlan = true">
           {{ $t('label.ftctl.shape.retry') }}
         </a-button>
-        <a-button :loading="loadingState" @click="fetchAll">
+        <a-button
+          v-if="!protectionConfigured && protection.recoverycopiesavailable && $store.getters.apis?.getFtctlChangePlan"
+          @click="openChangePlan('restore')">
+          {{ $t('label.ftctl.change.restore') }}
+        </a-button>
+        <a-button :loading="loadingState" @click="fetchAll({ refresh: true })">
           <template #icon><reload-outlined /></template>
           {{ $t('label.refresh') }}
         </a-button>
@@ -584,6 +589,7 @@
         :vm-id="resource.id"
         :vm-name="resource.displayname || resource.name"
         :zone-id="resource.zoneid"
+        :initial-view="changePlanView"
         @closed="showChangePlan = false"
         @updated="fetchAll" />
     </div>
@@ -635,6 +641,7 @@ export default {
       showProtectionModal: false,
       showRelocationModal: false,
       showChangePlan: false,
+      changePlanView: 'capture',
       showShapePlan: false,
       showReleaseModal: false,
       showRemoteFenceModal: false,
@@ -1502,13 +1509,17 @@ export default {
     isActionDisabled (apiName) {
       return Boolean(this.actionDisabledReason(apiName))
     },
+    openChangePlan (view = 'capture') {
+      this.changePlanView = view
+      this.showChangePlan = true
+    },
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
       if (apiName === 'relocateFtctlProtection') {
         this.showRelocationModal = true
       } else if (apiName === 'executeFtctlChangePlan') {
-        this.showChangePlan = true
+        this.openChangePlan()
       } else if (apiName === 'executeFtctlShapePlan') {
         this.showShapePlan = true
       } else if (action.releaseModal) {
@@ -2089,12 +2100,12 @@ export default {
     },
     async fetchAll (options = {}) {
       const silent = options?.silent === true
-      if (!silent && !this.initialLoadComplete) {
+      if (!silent && (!this.initialLoadComplete || options?.refresh)) {
         this.loadingState = true
       }
       this.errorMessage = null
       try {
-        await this.fetchProtection({ silent })
+        await this.fetchProtection({ silent, refresh: options?.refresh })
         if (this.protectionConfigured) {
           this.fetchRuntimeData({ silent: true }).catch(error => {
             if (!silent) {
@@ -2136,6 +2147,9 @@ export default {
       }
       try {
         const params = { virtualmachineid: this.resource.id }
+        if (options.refresh) {
+          params.refresh = true
+        }
         const response = await getAPI('getFtctlProtection', params)
         this.protection = Object.assign({}, this.extractProtectionPayload(response))
       } catch (error) {

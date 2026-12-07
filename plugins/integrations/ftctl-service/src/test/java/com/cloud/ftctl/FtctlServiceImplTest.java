@@ -318,6 +318,42 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void testProtectionReleasePreservesRecoveryAndActiveShapeApproval() throws Exception {
+        long vmId = 101L;
+        String copy = "ftctl.recovery.snapshot.example";
+        String restore = "ftctl.recovery.restore.example";
+        String shape = "ftctl.planned.shape";
+        String registration = "ftctl.enabled";
+        Mockito.when(vmInstanceDetailsDao.listDetails(vmId)).thenReturn(List.of(
+                new VMInstanceDetailVO(vmId, copy, "{}", false), new VMInstanceDetailVO(vmId, restore, "{}", false),
+                new VMInstanceDetailVO(vmId, shape, "{}", false), new VMInstanceDetailVO(vmId, registration, "true", false)));
+        Method clear = FtctlServiceImpl.class.getDeclaredMethod("clearReleasedProtectionDetails", long.class);
+        clear.setAccessible(true);
+        clear.invoke(ftctlService, vmId);
+        Mockito.verify(vmInstanceDetailsDao).removeDetail(vmId, registration);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, copy);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, restore);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, shape);
+    }
+
+    @Test
+    public void testXcoloAutomaticPortsDoNotOverlapAcrossRoles() throws Exception {
+        Method build = FtctlServiceImpl.class.getDeclaredMethod("buildAutomaticXcoloPortAllocation", String.class, int.class);
+        build.setAccessible(true);
+        java.lang.reflect.Field count = FtctlServiceImpl.class.getDeclaredField("FTCTL_XCOLO_AUTO_SLOT_COUNT");
+        count.setAccessible(true);
+        int slots = count.getInt(null);
+        java.util.Set<Integer> ports = new java.util.HashSet<>();
+        for (int slot = 0; slot < slots; slot++) {
+            Object allocation = build.invoke(ftctlService, "192.0.2.10", slot);
+            for (String role : List.of("proxyPort", "controlPort", "mirrorPort", "comparePort", "compareLocalPort", "compareOutPort")) {
+                int port = (Integer) getFieldValue(allocation, role);
+                Assert.assertTrue("Duplicate automatic port for " + role + " on slot " + slot, ports.add(port));
+            }
+        }
+    }
+
+    @Test
     public void testAutomaticXcoloReservationRejectsFailedWrite() {
         FtctlProtectionVO pending = new FtctlProtectionVO(101L);
         Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(pending);
