@@ -158,6 +158,8 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -183,6 +185,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.StreamSupport;
 
 public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private static final int FAILBACK_ACTION_WAIT_SECONDS = 900;
@@ -4899,6 +4902,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         try (var lease = ftctlLifecyclePolicy.lockRegistration(vmId)) {
             HostVO host;
             String target;
+            Long retentionDiskSize = null;
             if (failbackCopy) {
                 List<HostVO> hosts = retentionHosts(retentionHost(sourceVm));
                 RetentionCopy copy = findRetentionCopy(sourceVm, hosts, retentionPolicy(retentionHost(sourceVm)), copyId);
@@ -4906,6 +4910,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     throw new CloudRuntimeException("The selected failback recovery disk is unavailable");
                 }
                 target = diskVolumeId;
+                retentionDiskSize = StreamSupport.stream(copy.data.getAsJsonArray("disks").spliterator(), false)
+                        .map(JsonElement::getAsJsonObject)
+                        .filter(disk -> target.equals(changeField(disk, "target")))
+                        .map(disk -> disk.get("size").getAsLong())
+                        .findFirst().orElseThrow(() -> new CloudRuntimeException("The selected disk is not part of the failback recovery set"));
                 host = copy.owner;
             } else {
                 JsonObject archive = parseJsonObject(getDetailValue(vmId, DETAIL_FT_RECOVERY_SNAPSHOT + copyId));
@@ -4926,6 +4935,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     || !Set.of(Storage.StoragePoolType.Filesystem, Storage.StoragePoolType.SharedMountPoint).contains(pool.getPoolType())
                     || !volumeApiService.doesStoragePoolSupportDiskOffering(pool, offering)) {
                 throw new CloudRuntimeException("Select compatible file-based storage accessible from the recovery snapshot host");
+            }
+            if (retentionDiskSize != null && offering.isCustomized()) {
+                volumeApiService.validateCustomDiskOfferingSizeRange(retentionDiskSize / ByteScaleUtils.GiB);
             }
             Account owner = recoveryAccountDao.findById(sourceVm.getAccountId());
             if (owner == null || owner.getRemoved() != null) {
