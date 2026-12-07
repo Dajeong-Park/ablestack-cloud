@@ -17,7 +17,7 @@
 
 name: Lint
 
-on: [pull_request]
+on: [pull_request, workflow_dispatch]
 
 permissions:
   contents: read
@@ -30,9 +30,13 @@ jobs:
   pre-commit:
     name: Run pre-commit
     runs-on: ubuntu-22.04
+    env:
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: Check Out
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          fetch-depth: 2
       - name: Set up lint Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
@@ -49,7 +53,20 @@ jobs:
         with:
           path: ~/.cache/pre-commit
           key: pre-commit|${{ env.PY }}|${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Set lint scope
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            : "${PR_BASE_SHA:?Missing pull request base}"
+            git merge-base --is-ancestor "$PR_BASE_SHA" HEAD
+            echo "LINT_SCOPE=--from-ref $PR_BASE_SHA --to-ref HEAD" >> "$GITHUB_ENV"
+          else
+            echo "LINT_SCOPE=--all-files" >> "$GITHUB_ENV"
+          fi
       - name: Run pre-commit
-        run: pre-commit run --color=always --all-files
+        run: |
+          read -r -a scope <<< "$LINT_SCOPE"
+          pre-commit run --color=always "${scope[@]}"
       - name: Run manual pre-commit hooks
-        run: pre-commit run --color=always --all-files --hook-stage manual
+        run: |
+          read -r -a scope <<< "$LINT_SCOPE"
+          pre-commit run --color=always "${scope[@]}" --hook-stage manual

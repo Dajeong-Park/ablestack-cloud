@@ -46,6 +46,7 @@ import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.ObjectUtils;
+import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -848,9 +849,59 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
         return adjustStoragePoolRefCount(uuid, -1) > 0;
     }
 
+    KVMStoragePool attachPrimaryFilesystemPool(String uuid, String host, String path) {
+        if (StringUtils.isBlank(path) || !new File(path).isAbsolute() || !_storageLayer.exists(path)) {
+            throw new CloudRuntimeException(String.format("Local filesystem storage path %s is unavailable", path));
+        }
+        String target = new File(path).toPath().normalize().toString();
+        try {
+            Connect connection = LibvirtConnection.getConnection();
+            StoragePool pool;
+            try {
+                pool = connection.storagePoolLookupByUUIDString(uuid);
+            } catch (LibvirtException e) {
+                pool = null;
+            }
+            if (pool == null) {
+                String[] activePools = connection.listStoragePools();
+                String[] definedPools = connection.listDefinedStoragePools();
+                for (String poolName : ArrayUtils.addAll(ArrayUtils.nullToEmpty(activePools), ArrayUtils.nullToEmpty(definedPools))) {
+                    StoragePool otherPool = connection.storagePoolLookupByName(poolName);
+                    LibvirtStoragePoolDef otherDefinition = getStoragePoolDef(connection, otherPool);
+                    if (otherDefinition != null && target.equals(otherDefinition.getTargetPath())) {
+                        throw new CloudRuntimeException(String.format("Local filesystem path %s is already assigned to storage pool %s",
+                                target, poolName));
+                    }
+                }
+                LibvirtStoragePoolDef definition = new LibvirtStoragePoolDef(PoolType.DIR, uuid, uuid, host, target, target);
+                pool = connection.storagePoolDefineXML(definition.toString(), 0);
+            } else {
+                LibvirtStoragePoolDef existing = getStoragePoolDef(connection, pool);
+                if (existing == null || existing.getPoolType() != PoolType.DIR || !target.equals(existing.getTargetPath())) {
+                    throw new CloudRuntimeException(String.format("Local filesystem storage pool %s has a different definition than %s",
+                            uuid, target));
+                }
+                if (pool.isPersistent() == 0) {
+                    pool = connection.storagePoolDefineXML(pool.getXMLDesc(0), 0);
+                }
+            }
+            pool.setAutostart(1);
+            if (pool.isActive() == 0) {
+                pool.create(0);
+            }
+            return getStoragePool(uuid);
+        } catch (LibvirtException e) {
+            throw new CloudRuntimeException(String.format("Could not attach local filesystem pool %s at %s", uuid, path), e);
+        }
+    }
+
     @Override
     public KVMStoragePool createStoragePool(String name, String host, int port, String path, String userInfo, StoragePoolType type, Map<String, String> details, boolean isPrimaryStorage) {
         logger.info("Attempting to create storage pool {} ({}) in libvirt", name, type);
+
+        if (type == StoragePoolType.Filesystem && isPrimaryStorage) {
+            return attachPrimaryFilesystemPool(name, host, path);
+        }
 
         // gluefs mount script call
         if (type == StoragePoolType.SharedMountPoint && !MapUtils.isEmpty(details) && !ObjectUtils.isEmpty(details.get("provider")) && "ABLESTACK".equals(details.get("provider"))) {

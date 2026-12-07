@@ -397,6 +397,7 @@
     <bean id="backupVolumeAllocationService" class="org.apache.cloudstack.backup.BackupVolumeAllocationServiceImpl" />
     <bean id="backupSnapshotGuard" class="org.apache.cloudstack.backup.BackupSnapshotGuard" />
     <bean id="ablestackBackupOperationGuard" class="org.apache.cloudstack.backup.AblestackBackupOperationGuard" />
+    <bean id="ftctlLifecyclePolicy" class="com.cloud.ftctl.FtctlLifecyclePolicy" />
     <bean id="thirdPartyBackupStagingService" class="org.apache.cloudstack.backup.ThirdPartyBackupStagingServiceImpl" />
     <bean id="thirdPartyBackupStagingConfigurationSync" class="org.apache.cloudstack.backup.ThirdPartyBackupStagingConfigurationSync" />
     <bean id="backupDeletionService" class="org.apache.cloudstack.backup.BackupDeletionServiceImpl" />

@@ -328,6 +328,7 @@ import com.cloud.exception.UnsupportedServiceException;
 import com.cloud.exception.VirtualMachineMigrationException;
 import com.cloud.gpu.GPU;
 import com.cloud.ha.HighAvailabilityManager;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -802,6 +803,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     private org.apache.cloudstack.backup.AblestackRestoreInstanceCleanup ablestackRestoreInstanceCleanup;
     @Inject
     private org.apache.cloudstack.backup.AblestackBackupOperationGuard ablestackBackupOperationGuard;
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Inject
     private ManagementServer _managementServer;
     @Inject
@@ -6692,6 +6695,16 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_VM_STOP, eventDescription = "stopping Vm", async = true)
     public UserVm stopVirtualMachine(long vmId, boolean forced) throws ConcurrentOperationException {
+        return stopVirtualMachine(vmId, forced, false);
+    }
+
+    @Override
+    @ActionEvent(eventType = EventTypes.EVENT_VM_STOP, eventDescription = "stopping FT secondary VM", async = true)
+    public UserVm stopFtctlSecondaryVm(long vmId) throws ConcurrentOperationException {
+        return stopVirtualMachine(vmId, true, true);
+    }
+
+    private UserVm stopVirtualMachine(long vmId, boolean forced, boolean secondaryCleanup) throws ConcurrentOperationException {
         // Input validation
         Account caller = CallContext.current().getCallingAccount();
         long userId = CallContext.current().getCallingUserId();
@@ -6707,6 +6720,11 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         _accountMgr.checkAccess(caller, null, true, vm);
         DrVmOperationGuard.check(vmId, Operation.STOP);
+        if (secondaryCleanup) {
+            ftctlLifecyclePolicy.checkSecondaryCleanup(vmId);
+        } else {
+            ftctlLifecyclePolicy.checkVmOperation(vmId, "stop");
+        }
         checkFastCloneOperationAllowed(vmId, "stop");
 
         if (forced) {
@@ -8249,6 +8267,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             throw new InvalidParameterValueException("Unable to find the VM by id=" + vmId);
         }
 
+        ftctlLifecyclePolicy.checkVmOperation(vmId, "migrate");
         if (vm.getState() != State.Stopped) {
             InvalidParameterValueException ex = new InvalidParameterValueException("VM is not Stopped, unable to migrate the vm having the specified id");
             ex.addProxyObject(vm.getUuid(), "vmId");
@@ -8831,6 +8850,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
         checkFastCloneOperationAllowed(vm.getId(), "migrate");
         DrVmOperationGuard.check(vm.getId(), Operation.MIGRATE);
+        ftctlLifecyclePolicy.checkVmOperation(vm.getId(), "migrate");
         ablestackBackupOperationGuard.checkLiveMigration(vm.getId());
         ServiceOffering offering = serviceOfferingDao.findById(vm.getId(), vm.getServiceOfferingId());
         if (offering == null || offering.isVolatileVm() || offering.getVgpuProfileId() != null ||
@@ -9411,6 +9431,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
         DrVmOperationGuard.check(vmId, Operation.MIGRATE);
+        ftctlLifecyclePolicy.checkVmOperation(vmId, "migrate");
         if (vm == null) {
             throw new InvalidParameterValueException("Unable to find the VM by id=" + vmId);
         }
@@ -10057,6 +10078,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         boolean storageRequired = false;
         try {
             DrVmOperationGuard.check(vmId, Operation.MIGRATE);
+            ftctlLifecyclePolicy.checkVmOperation(vmId, "migrate");
             checkFastCloneOperationAllowed(vmId, "migrate");
             ablestackBackupOperationGuard.checkLiveMigration(vmId);
             Map<Long, Long> requested = getVolumePoolMappingForMigrateVmWithStorage(vm, targets);
@@ -10260,6 +10282,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         VMInstanceVO vm = _vmInstanceDao.findById(vmId);
         DrVmOperationGuard.check(vmId, Operation.MIGRATE);
+        ftctlLifecyclePolicy.checkVmOperation(vmId, "migrate");
         if (vm == null) {
             throw new InvalidParameterValueException("Unable to find the VM by ID " + vmId);
         }

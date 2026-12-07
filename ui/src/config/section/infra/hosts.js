@@ -177,7 +177,17 @@ export default {
       message: 'message.action.host.enable.maintenance.mode',
       docHelp: 'adminguide/hosts.html#maintaining-hypervisors-on-hosts',
       dataView: true,
-      show: (record) => { return record.resourcestate === 'Enabled' }
+      show: (record) => { return record.resourcestate === 'Enabled' },
+      disabled: (record) => record.ftctlprotected === true,
+      tooltip: (record) => record.ftctlprotected === true ? 'message.ftctl.host.maintenance.blocked' : 'label.action.enable.maintenance.mode'
+    },
+    {
+      api: 'prepareFtctlHostForMaintenance',
+      icon: 'SafetyCertificateOutlined',
+      label: 'label.ftctl.planned.host',
+      message: 'message.ftctl.planned.host.confirm',
+      dataView: true,
+      show: (record) => record.ftctlprotected === true && record.resourcestate === 'Enabled'
     },
     {
       api: 'cancelHostMaintenance',
@@ -328,6 +338,8 @@ export default {
       show: (record) => {
         return record.hypervisor === 'KVM' && (record.resourcestate === 'Enabled' || record.resourcestate === 'ErrorInMaintenance')
       },
+      disabled: (record) => record.ftctlprotected === true,
+      tooltip: (record) => record.ftctlprotected === true ? 'message.ftctl.host.maintenance.blocked' : 'label.start.rolling.maintenance',
       args: ['timeout', 'payload', 'forced', 'hostids'],
       mapping: {
         hostids: {

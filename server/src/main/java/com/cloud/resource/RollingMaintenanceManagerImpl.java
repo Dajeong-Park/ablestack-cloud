@@ -51,6 +51,7 @@ import com.cloud.event.ActionEventUtils;
 import com.cloud.event.EventVO;
 import com.cloud.exception.AgentUnavailableException;
 import com.cloud.exception.OperationTimedoutException;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.HostTagVO;
 import com.cloud.host.HostVO;
@@ -82,6 +83,8 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
     private AgentManager agentManager;
     @Inject
     private ResourceManager resourceManager;
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Inject
     private CapacityManager capacityManager;
     @Inject
@@ -169,6 +172,8 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
 
         try {
             Map<Long, List<Host>> hostsByCluster = getHostsByClusterForRollingMaintenance(type, ids);
+            hostsByCluster.values().stream().flatMap(List::stream)
+                    .forEach(host -> ftctlLifecyclePolicy.checkHostMaintenance(host.getId()));
 
             for (Long clusterId : hostsByCluster.keySet()) {
                 Cluster cluster = resourceManager.getCluster(clusterId);
@@ -275,6 +280,7 @@ public class RollingMaintenanceManagerImpl extends ManagerBase implements Rollin
                                                                                    Map<Long, String> hostsToAvoidMaintenance,
                                                                                    List<HostUpdated> hostsUpdated,
                                                                                    List<HostSkipped> hostsSkipped) throws InterruptedException, AgentUnavailableException {
+        ftctlLifecyclePolicy.checkHostMaintenance(host.getId());
         Ternary<Boolean, Boolean, String> result;
         if (!isMaintenanceScriptDefinedOnHost(host, hostsSkipped)) {
             String msg = "There is no maintenance script on the host";

@@ -167,6 +167,16 @@ public class RegisterFtctlProtectionCmd extends BaseAsyncCmd {
             description = "the FTCTL x-colo port allocation mode: auto or manual")
     private String xcoloPortAllocationMode;
 
+    @Override
+    public String getSyncObjType() {
+        return "ft".equalsIgnoreCase(mode) ? "FTCTLProtection" : null;
+    }
+
+    @Override
+    public Long getSyncObjId() {
+        return "ft".equalsIgnoreCase(mode) ? virtualMachineId : null;
+    }
+
     public Long getVirtualMachineId() {
         return virtualMachineId;
     }

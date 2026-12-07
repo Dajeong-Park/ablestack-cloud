@@ -54,6 +54,7 @@ import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.StorageManagerImpl;
 import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.storage.StoragePoolStatus;
 
 public class StoragePoolMonitor implements Listener {
     protected Logger logger = LogManager.getLogger(getClass());
@@ -185,7 +186,13 @@ public class StoragePoolMonitor implements Listener {
             // Disconnect any pools which are not expected to be connected
             for (StoragePoolHostVO poolToDisconnect: previouslyConnectedPools) {
                 StoragePoolVO pool = _poolDao.findById(poolToDisconnect.getPoolId());
+                if (pool == null) {
+                    continue;
+                }
                 if (!pool.isShared()) {
+                    if (scCmd.getHypervisorType() == HypervisorType.KVM) {
+                        reconnectLocalFilesystem(host, pool);
+                    }
                     continue;
                 }
                 try {
@@ -197,6 +204,32 @@ public class StoragePoolMonitor implements Listener {
                     logger.warn(String.format("Unable to disconnect the pool %s and the host %s", pool, host), e);
                 }
             }
+        }
+    }
+
+    private void reconnectLocalFilesystem(Host host, StoragePoolVO pool) {
+        if (pool.getScope() != ScopeType.HOST || pool.getPoolType() != StoragePoolType.Filesystem ||
+                (pool.getStatus() != StoragePoolStatus.Up && pool.getStatus() != StoragePoolStatus.Attaching)) {
+            return;
+        }
+
+        try {
+            DataStoreProvider provider = _dataStoreProviderMgr.getDataStoreProvider(pool.getStorageProviderName());
+            HypervisorHostListener listener = provider == null ? null : provider.getHostListener();
+            if (listener == null || !listener.hostConnect(host.getId(), pool.getId())) {
+                throw new CloudRuntimeException(String.format("No successful local storage attachment for pool %s", pool.getUuid()));
+            }
+            if (pool.getStatus() == StoragePoolStatus.Attaching) {
+                pool.setStatus(StoragePoolStatus.Up);
+                _poolDao.update(pool.getId(), pool);
+            }
+        } catch (Exception e) {
+            StoragePoolVO current = _poolDao.findById(pool.getId());
+            if (current != null && current.getStatus() == StoragePoolStatus.Up) {
+                current.setStatus(StoragePoolStatus.Attaching);
+                _poolDao.update(current.getId(), current);
+            }
+            logger.warn("Could not reconnect local filesystem pool {} on host {}", pool, host, e);
         }
     }
 

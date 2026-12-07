@@ -444,6 +444,11 @@ public interface UserVmService {
 
     UserVm stopVirtualMachine(long vmId, boolean forced) throws ConcurrentOperationException;
 
+    /** Performs the internal forced stop of a secondary during FT cleanup or failback. */
+    default UserVm stopFtctlSecondaryVm(long vmId) throws ConcurrentOperationException {
+        return stopVirtualMachine(vmId, true);
+    }
+
     void deletePrivateTemplateRecord(Long templateId);
 
     HypervisorType getHypervisorTypeOfUserVM(long vmid);

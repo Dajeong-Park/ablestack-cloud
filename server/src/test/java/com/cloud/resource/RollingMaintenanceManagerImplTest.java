@@ -17,6 +17,7 @@
 
 package com.cloud.resource;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.Status;
@@ -70,6 +71,9 @@ public class RollingMaintenanceManagerImplTest {
     VMInstanceDetailsDao vmInstanceDetailsDao;
 
     @Spy
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
     @InjectMocks
     private RollingMaintenanceManagerImpl manager = new RollingMaintenanceManagerImpl();
 

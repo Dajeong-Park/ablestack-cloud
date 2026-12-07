@@ -119,6 +119,9 @@ const isoMaxCount = (record) => record.isomaxcount != null
 const isoActionAvailable = (record) =>
   record.hypervisor !== 'External' && ['Running', 'Stopped'].includes(record.state) && record.vmtype !== 'sharedfsvm'
 
+const isFtProtected = (record, selectedItems) => record?.ftctlprotected === true ||
+  (Array.isArray(selectedItems) && selectedItems.some(item => item?.ftctlprotected === true))
+
 export default {
   name: 'compute',
   title: 'label.compute',
@@ -264,8 +267,8 @@ export default {
               ? ['forced'] : []
           },
           show: (record) => { return ['Running'].includes(record.state) },
-          disabled: (record, store, selectedItems) => isFastClonePowerOperationBlocked(record, selectedItems),
-          tooltip: (record, store, selectedItems) => getFastClonePowerOperationTooltip(record, selectedItems, 'label.action.stop.instance')
+          disabled: (record, store, selectedItems) => isFtProtected(record, selectedItems) || isFastClonePowerOperationBlocked(record, selectedItems),
+          tooltip: (record, store, selectedItems) => isFtProtected(record, selectedItems) ? 'message.ftctl.vm.operation.blocked' : getFastClonePowerOperationTooltip(record, selectedItems, 'label.action.stop.instance')
         },
         {
           api: 'rebootVirtualMachine',
@@ -498,9 +501,12 @@ export default {
             return record.hypervisor !== 'External' && ['Running'].includes(record.state) && ['Admin'].includes(store.userInfo.roletype) && !record.kvdoinuse
           },
           disabled: (record, store, selectedItems) => {
-            return (record.details && 'extraconfig-1' in record.details) || disableDuringFastCloneFlatten(record, store, selectedItems)
+            return isFtProtected(record, selectedItems) || (record.details && 'extraconfig-1' in record.details) || disableDuringFastCloneFlatten(record, store, selectedItems)
           },
           tooltip: (record, store, selectedItems) => {
+            if (isFtProtected(record, selectedItems)) {
+              return 'message.ftctl.vm.operation.blocked'
+            }
             if (disableDuringFastCloneFlatten(record, store, selectedItems)) {
               return fastCloneOperationBlockedLabel
             }
@@ -524,9 +530,12 @@ export default {
             return record.hypervisor !== 'External' && ['Stopped'].includes(record.state) && ['Admin'].includes(store.userInfo.roletype) && !record.kvdoinuse
           },
           disabled: (record, store, selectedItems) => {
-            return record.hostcontrolstate === 'Offline' || (record.details && 'extraconfig-1' in record.details) || disableDuringFastCloneFlatten(record, store, selectedItems)
+            return isFtProtected(record, selectedItems) || record.hostcontrolstate === 'Offline' || (record.details && 'extraconfig-1' in record.details) || disableDuringFastCloneFlatten(record, store, selectedItems)
           },
           tooltip: (record, store, selectedItems) => {
+            if (isFtProtected(record, selectedItems)) {
+              return 'message.ftctl.vm.operation.blocked'
+            }
             if (disableDuringFastCloneFlatten(record, store, selectedItems)) {
               return fastCloneOperationBlockedLabel
             }
