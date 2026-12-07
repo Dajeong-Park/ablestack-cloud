@@ -42,6 +42,7 @@ public class FtctlActionCommand extends Command {
         CHANGE_CAPABILITIES("planned-change-capabilities"),
         CHANGE_DESCRIBE_SHAPE("planned-change-describe-shape"),
         CHANGE_BEGIN("planned-change-begin"),
+        FAILBACK_RETENTION("failback-retention"),
         CHANGE_STATUS("planned-change-status"),
         CHANGE_STANDALONE("planned-change-standalone"),
         CHANGE_SNAPSHOT("planned-change-snapshot"),
@@ -68,7 +69,7 @@ public class FtctlActionCommand extends Command {
         }
 
         public boolean isPlannedChange() {
-            return this == CHANGE_BEGIN || this == CHANGE_STATUS || this == CHANGE_STANDALONE
+            return this == FAILBACK_RETENTION || this == CHANGE_BEGIN || this == CHANGE_STATUS || this == CHANGE_STANDALONE
                     || this == CHANGE_SNAPSHOT || this == CHANGE_COMPLETE || this == CHANGE_RESTORE || this == CHANGE_RESTORE_MEMORY;
         }
 

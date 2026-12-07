@@ -48,7 +48,8 @@ export default {
   props: {
     vmId: { type: String, required: true },
     zoneId: { type: String, default: undefined },
-    copies: { type: Array, required: true }
+    copies: { type: Array, required: true },
+    failbackCopy: { type: Boolean, default: false }
   },
   emits: ['status'],
   data () {
@@ -140,6 +141,7 @@ export default {
           virtualmachineid: this.vmId,
           snapshotid: target[0],
           diskvolumeid: target[1],
+          ...(this.failbackCopy ? { failbackcopy: true } : {}),
           storageid: target[2],
           diskofferingid: target[3],
           requestid: this.requestId
