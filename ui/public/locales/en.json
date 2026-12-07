@@ -8254,7 +8254,7 @@
   "message.ftctl.change.impact": "Fault protection will be temporarily unavailable.",
   "message.ftctl.change.impact.detail": "The primary remains running while the standby stops. Only disks are copied. Protection resumes after a new generation is verified. Switching may briefly delay disk I/O, and the duration depends on the data size and storage speed.",
   "message.ftctl.change.approve": "I acknowledge the temporary protection gap for this VM.",
-  "message.ftctl.change.unavailable": "The primary and standby must be healthy and mirroring.",
+  "message.ftctl.change.unavailable": "A healthy, mirroring pair and a primary host that supports planned disk snapshots are required.",
   "message.ftctl.change.job.missing": "The planned operation did not return a job ID. Refresh to check the current operation.",
   "message.ftctl.change.in.progress": "Resume or retry the current planned operation from the fault protection tab.",
   "message.ftctl.host.maintenance.blocked": "Release fault protection for the pairs on this host before starting maintenance.",

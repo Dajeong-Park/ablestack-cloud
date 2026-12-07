@@ -8287,7 +8287,7 @@
   "message.ftctl.change.impact": "작업 중 자동 승격을 일시적으로 사용할 수 없습니다.",
   "message.ftctl.change.impact.detail": "원본 VM은 실행을 유지하고 보조 VM은 일시 정지합니다. 실행 메모리를 제외한 디스크를 복사하고 새 보호 세대를 확인합니다. 전환 중 디스크 입출력이 잠시 지연될 수 있으며 작업 시간은 데이터 크기와 스토리지 속도에 따라 달라집니다.",
   "message.ftctl.change.approve": "이 VM의 장애 보호가 일시적으로 중단되는 것을 확인했습니다.",
-  "message.ftctl.change.unavailable": "원본과 보조가 정상 상태에서 미러링 중일 때 계획 작업을 시작할 수 있습니다.",
+  "message.ftctl.change.unavailable": "원본과 보조가 정상적으로 미러링 중이고, 원본 호스트가 계획 디스크 스냅샷을 지원해야 합니다.",
   "message.ftctl.change.job.missing": "작업 ID를 받지 못했습니다. 현재 작업을 확인하려면 업데이트하세요.",
   "message.ftctl.change.in.progress": "장애 보호 탭에서 현재 계획 작업을 이어서 진행하세요.",
   "message.ftctl.host.maintenance.blocked": "이 호스트에서 유지보수를 시작하려면 관련 가상머신의 장애 보호를 먼저 해제하세요.",

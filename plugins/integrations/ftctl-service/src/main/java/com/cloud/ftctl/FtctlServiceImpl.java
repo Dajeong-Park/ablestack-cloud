@@ -3756,6 +3756,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                         getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))) {
                     throw new CloudRuntimeException("FT change approval no longer matches a healthy protection generation");
                 }
+                if (!supportsPlannedDiskSnapshot(primary)) {
+                    throw new CloudRuntimeException("The current primary host cannot capture a planned FT disk snapshot");
+                }
                 HostVO source = hostDao.findById(primary.getHostId());
                 HostVO target = hostDao.findById(protection.getPeerHostId());
                 UserVmVO secondary = validateVirtualMachineExists(protection.getSecondaryVmId());
@@ -3905,8 +3908,26 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 display.put("captureddisks", plan.get("captureddisks").getAsInt());
             }
         }
-        return new FtctlChangePlanResponse(primary.getUuid(), getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION),
-                !changeInProgress(plan) && canApproveChange(primary, ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId())), display);
+        boolean available = !changeInProgress(plan)
+                && canApproveChange(primary, ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId()))
+                && supportsPlannedDiskSnapshot(primary);
+        return new FtctlChangePlanResponse(primary.getUuid(), getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION), available, display);
+    }
+
+    private boolean supportsPlannedDiskSnapshot(UserVmVO primary) {
+        FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_CAPABILITIES, primary.getInstanceName());
+        command.setMode("ft");
+        command.setWait(15);
+        try {
+            Answer raw = agentManager.send(primary.getHostId(), command);
+            if (!(raw instanceof FtctlActionAnswer) || !raw.getResult()) {
+                return false;
+            }
+            JsonObject result = parseJsonObject(((FtctlActionAnswer) raw).getOutput());
+            return "ok".equals(changeField(result, "result")) && "true".equals(changeField(result, "snapshot"));
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            return false;
+        }
     }
 
     private static String changeField(JsonObject plan, String name) {

@@ -39,6 +39,7 @@ public class FtctlActionCommand extends Command {
         PLAN_FENCE("incident-plan-fence"),
         PLAN_COMPLETE("incident-plan-complete"),
         PLANNED_STANDBY_MAINTENANCE("planned-standby-maintenance"),
+        CHANGE_CAPABILITIES("planned-change-capabilities"),
         CHANGE_BEGIN("planned-change-begin"),
         CHANGE_STATUS("planned-change-status"),
         CHANGE_STANDALONE("planned-change-standalone"),
