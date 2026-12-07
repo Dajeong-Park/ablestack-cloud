@@ -150,7 +150,7 @@ export default {
       if (this.localOwner && vm?.hostid && vm.hostid !== this.localOwner.hostId) {
         return 'message.volume.storage.local.owner.mismatch'
       }
-      return volumeBackupReason(vm)
+      return volumeActionReason('attachVolume', this.resource, vm)
     },
     vmDisplayName,
     vmIdentity,

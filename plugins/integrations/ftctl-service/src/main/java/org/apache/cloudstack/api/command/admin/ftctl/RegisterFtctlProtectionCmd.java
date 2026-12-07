@@ -27,6 +27,7 @@ import org.apache.cloudstack.api.BaseAsyncCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.ResponseObject;
 import org.apache.cloudstack.api.ServerApiException;
+import org.apache.cloudstack.api.response.ServiceOfferingResponse;
 import org.apache.cloudstack.api.response.HostResponse;
 import org.apache.cloudstack.api.response.StoragePoolResponse;
 import org.apache.cloudstack.api.response.UserVmResponse;
@@ -44,6 +45,22 @@ public class RegisterFtctlProtectionCmd extends BaseAsyncCmd {
 
     @Inject
     private FtctlService ftctlService;
+
+    @Parameter(name = "secondaryserviceofferingid", type = CommandType.UUID, entityType = ServiceOfferingResponse.class,
+            description = "optional compute offering for the FT standby, with compatible guest CPU and memory")
+    private Long secondaryServiceOfferingId;
+
+    @Parameter(name = "usedefaultsecondaryoffering", type = CommandType.BOOLEAN,
+            description = "clear the selected standby offering and use the internal default")
+    private Boolean useDefaultSecondaryOffering;
+
+    public Long getSecondaryServiceOfferingId() {
+        return secondaryServiceOfferingId;
+    }
+
+    public boolean useDefaultSecondaryOffering() {
+        return Boolean.TRUE.equals(useDefaultSecondaryOffering);
+    }
 
     @Parameter(name = "virtualmachineid", type = CommandType.UUID, entityType = UserVmResponse.class,
             required = true, description = "the virtual machine ID")

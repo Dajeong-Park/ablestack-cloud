@@ -21,7 +21,7 @@
     <div class="ftctl-tab">
       <div class="detail-tab-toolbar ftctl-tab__toolbar">
         <a-button
-          v-if="canShowConfigureProtection && !protectionConfigured"
+          v-if="canShowConfigureProtection && !protectionConfigured && !protection.shapeplanactive"
           type="primary"
           :disabled="protectionConfigureDisabled"
           @click="openProtectionModal">
@@ -40,7 +40,15 @@
           <template #icon><component :is="primaryProtectionAction.icon" /></template>
           {{ primaryProtectionAction.label }}
         </a-button>
-        <a-button :loading="loadingState" @click="fetchAll">
+        <a-button v-if="protection.shapeplanactive && !protectionConfigured" type="primary" @click="showShapePlan = true">
+          {{ $t('label.ftctl.shape.retry') }}
+        </a-button>
+        <a-button
+          v-if="!protectionConfigured && protection.recoverycopiesavailable && $store.getters.apis?.getFtctlChangePlan"
+          @click="openChangePlan('restore')">
+          {{ $t('label.ftctl.change.restore') }}
+        </a-button>
+        <a-button :loading="loadingState" @click="fetchAll({ refresh: true })">
           <template #icon><reload-outlined /></template>
           {{ $t('label.refresh') }}
         </a-button>
@@ -571,6 +579,19 @@
         <p v-if="events.length >= eventFetchLimit" class="ftctl-tab__meta">{{ $t('message.ftctl.events.limit', { count: eventFetchLimit }) }}</p>
         <FtctlEventTable v-if="showEventsModal" :events="events" :result-color="stateTagColor" full />
       </MoldDialog>
+      <FtctlShapePlanDialog
+        v-if="showShapePlan"
+        :resource="resource"
+        @closed="showShapePlan = false"
+        @updated="fetchAll" />
+      <FtctlChangePlanDialog
+        v-if="showChangePlan"
+        :vm-id="resource.id"
+        :vm-name="resource.displayname || resource.name"
+        :zone-id="resource.zoneid"
+        :initial-view="changePlanView"
+        @closed="showChangePlan = false"
+        @updated="fetchAll" />
     </div>
   </a-spin>
 </template>
@@ -578,6 +599,8 @@
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
+import FtctlShapePlanDialog from '@/views/compute/FtctlShapePlanDialog.vue'
+import FtctlChangePlanDialog from '@/views/compute/FtctlChangePlanDialog.vue'
 import FtctlEventTable from '@/views/compute/FtctlEventTable.vue'
 import RegisterFtctlProtection from '@/views/compute/RegisterFtctlProtection.vue'
 
@@ -587,6 +610,8 @@ const RECENT_EVENT_COUNT = 5
 export default {
   name: 'FtctlTab',
   components: {
+    FtctlChangePlanDialog,
+    FtctlShapePlanDialog,
     FtctlEventTable,
     MoldDialog,
     RegisterFtctlProtection
@@ -615,6 +640,9 @@ export default {
       syncProgressState: {},
       showProtectionModal: false,
       showRelocationModal: false,
+      showChangePlan: false,
+      changePlanView: 'capture',
+      showShapePlan: false,
       showReleaseModal: false,
       showRemoteFenceModal: false,
       showFailbackModal: false,
@@ -1163,6 +1191,18 @@ export default {
         ...(this.isCloudManagedFtProtection()
           ? [
             {
+              api: 'executeFtctlShapePlan',
+              label: this.$t('label.ftctl.shape.change'),
+              icon: 'SafetyCertificateOutlined',
+              disabled: this.actionInProgress
+            },
+            ...(this.$store.getters.apis?.getFtctlChangePlan ? [{
+              api: 'executeFtctlChangePlan',
+              label: this.$t('label.ftctl.change.snapshot'),
+              icon: 'SafetyCertificateOutlined',
+              disabled: this.actionInProgress
+            }] : []),
+            {
               api: 'relocateFtctlProtection',
               label: this.$t('label.ftctl.relocation'),
               icon: 'UndoOutlined',
@@ -1400,6 +1440,9 @@ export default {
       if (!this.protectionEnabled) {
         return 'FTCTL protection is not enabled.'
       }
+      if (this.protection.changeplanactive && apiName !== 'executeFtctlChangePlan') {
+        return this.$t('message.ftctl.change.in.progress')
+      }
       if (!options.ignoreRefreshLoading && this.loadingState) {
         return 'Another FTCTL refresh is in progress.'
       }
@@ -1466,11 +1509,19 @@ export default {
     isActionDisabled (apiName) {
       return Boolean(this.actionDisabledReason(apiName))
     },
+    openChangePlan (view = 'capture') {
+      this.changePlanView = view
+      this.showChangePlan = true
+    },
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
       if (apiName === 'relocateFtctlProtection') {
         this.showRelocationModal = true
+      } else if (apiName === 'executeFtctlChangePlan') {
+        this.openChangePlan()
+      } else if (apiName === 'executeFtctlShapePlan') {
+        this.showShapePlan = true
       } else if (action.releaseModal) {
         this.openReleaseModal(apiName)
       } else if (action.remoteFenceModal) {
@@ -2049,12 +2100,12 @@ export default {
     },
     async fetchAll (options = {}) {
       const silent = options?.silent === true
-      if (!silent && !this.initialLoadComplete) {
+      if (!silent && (!this.initialLoadComplete || options?.refresh)) {
         this.loadingState = true
       }
       this.errorMessage = null
       try {
-        await this.fetchProtection({ silent })
+        await this.fetchProtection({ silent, refresh: options?.refresh })
         if (this.protectionConfigured) {
           this.fetchRuntimeData({ silent: true }).catch(error => {
             if (!silent) {
@@ -2096,6 +2147,9 @@ export default {
       }
       try {
         const params = { virtualmachineid: this.resource.id }
+        if (options.refresh) {
+          params.refresh = true
+        }
         const response = await getAPI('getFtctlProtection', params)
         this.protection = Object.assign({}, this.extractProtectionPayload(response))
       } catch (error) {

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { ftctlOperationReason } from '@/utils/ftctlOperationPolicy'
 import { reactive } from 'vue'
 import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 
@@ -44,6 +45,8 @@ export function snapshotBusy (vmId) {
   return !!snapshotSubmissions[vmId] || Object.values(snapshotJobs).some(job => job.vmId === vmId)
 }
 export function snapshotActionReason (api, snapshot, vm, busy = false) {
+  const reason = ftctlOperationReason(vm) || ftctlOperationReason(snapshot)
+  if (reason) return reason
   vm = vm || (snapshot.virtualmachinestate ? { id: snapshot.virtualmachineid, state: snapshot.virtualmachinestate } : null)
   if (busy) return 'message.vmsnapshot.busy'
   if (vm && snapshot.virtualmachineid !== vm.id) return 'message.vmsnapshot.wrong.vm'

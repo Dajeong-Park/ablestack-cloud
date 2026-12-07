@@ -24,6 +24,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -49,6 +50,10 @@ import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.network.dao.NetworkDao;
 import com.cloud.network.dao.NetworkVO;
 import com.cloud.offering.DiskOffering;
+import com.cloud.capacity.CapacityManager;
+import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.dc.ClusterDetailsVO;
+import com.cloud.service.dao.ServiceOfferingDetailsDao;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.DiskOfferingVO;
@@ -151,6 +156,12 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
     @Inject
     private ServiceOfferingDao serviceOfferingDao;
     @Inject
+    private ServiceOfferingDetailsDao selectedOfferingDetailsDao;
+    @Inject
+    private CapacityManager standbyCapacityManager;
+    @Inject
+    private ClusterDetailsDao standbyClusterDetailsDao;
+    @Inject
     private HostDao hostDao;
     @Inject
     private PrimaryDataStoreDao primaryDataStoreDao;
@@ -171,11 +182,13 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
             return new FtctlProtectionProvisioningContext(BACKEND_LIBVIRT_MANAGED, STATE_READY, request.getSecondaryVmName(), null);
         }
         if (BACKEND_CLOUD_MANAGED.equalsIgnoreCase(provisioningBackend)) {
+            ServiceOfferingVO selectedOffering = validateSecondaryOffering(request);
             FtctlProtectionVO protection = persistProtectionRecord(request, BACKEND_CLOUD_MANAGED, STATE_STANDBY_ALLOCATED, null);
             FtctlHiddenOfferings offerings = ensureFtctlHiddenOfferings();
+            ServiceOfferingVO computeOffering = selectedOffering == null ? offerings.computeOffering : selectedOffering;
             VolumeVO primaryRootVolume = findPrimaryRootVolume(request);
             VolumeVO standbyRootVolume = ensureCloudManagedStandbyRootVolume(request, protection, offerings.rootDiskOffering, primaryRootVolume);
-            UserVmVO standbyVm = ensureCloudManagedStandbyVm(request, protection, offerings.computeOffering, standbyRootVolume, primaryRootVolume);
+            UserVmVO standbyVm = ensureCloudManagedStandbyVm(request, protection, computeOffering, standbyRootVolume, primaryRootVolume);
             protection.setSecondaryVmId(standbyVm.getId());
             protection.setSecondaryVmName(resolveSecondaryVmRuntimeName(standbyVm, request));
             protection.setProvisioningState(STATE_STANDBY_ALLOCATED);
@@ -767,10 +780,78 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
         return result;
     }
 
+    @Override
+    public void validateStandbyOffering(FtctlProtectionProvisioningRequest request) {
+        validateSecondaryOffering(request);
+    }
+
+    private ServiceOfferingVO validateSecondaryOffering(FtctlProtectionProvisioningRequest request) {
+        if (request.getSecondaryOfferingId() == null) {
+            return null;
+        }
+        ServiceOfferingVO offering = serviceOfferingDao.findById(request.getSecondaryOfferingId());
+        if (offering == null || offering.isSystemUse() || offering.getRemoved() != null
+                || offering.getGpuCount() != null && offering.getGpuCount() > 0 || !"ft".equalsIgnoreCase(request.getMode())) {
+            throw new CloudRuntimeException("Select an active compute offering for the FT standby");
+        }
+        Map<String, String> effective = resolveStandbyComputeDetails(request.getPrimaryVm());
+        int cpus = org.apache.commons.lang3.math.NumberUtils.toInt(effective.get(UsageEventVO.DynamicParameters.cpuNumber.name()));
+        int ram = org.apache.commons.lang3.math.NumberUtils.toInt(effective.get(UsageEventVO.DynamicParameters.memory.name()));
+        int speed = org.apache.commons.lang3.math.NumberUtils.toInt(effective.get(UsageEventVO.DynamicParameters.cpuSpeed.name()));
+        Map<String, String> constraints = selectedOfferingDetailsDao.listDetailsKeyPairs(offering.getId());
+        if (!matchingOfferingDimension(offering.getCpu(), cpus, constraints, ApiConstants.MIN_CPU_NUMBER, ApiConstants.MAX_CPU_NUMBER)
+                || !matchingOfferingDimension(offering.getRamSize(), ram, constraints, ApiConstants.MIN_MEMORY, ApiConstants.MAX_MEMORY)) {
+            throw new CloudRuntimeException("The standby compute offering must preserve the effective guest vCPU and memory");
+        }
+        HostVO peer = request.getPeerHostId() == null ? null : hostDao.findById(request.getPeerHostId());
+        if (peer == null) {
+            throw new CloudRuntimeException("The standby host must be available for the selected compute offering");
+        }
+        if (StringUtils.isNotBlank(offering.getHostTag())) {
+            hostDao.loadHostTags(peer);
+            if (peer.getHostTags() == null || !peer.getHostTags().containsAll(java.util.Arrays.stream(offering.getHostTag().split(","))
+                    .map(String::trim).filter(tag -> !tag.isEmpty()).collect(java.util.stream.Collectors.toList()))) {
+                throw new CloudRuntimeException("The standby host does not match the selected compute offering tags");
+            }
+        }
+        int reservationSpeed = offering.getSpeed() == null ? speed : offering.getSpeed();
+        FtctlProtectionVO existing = ftctlProtectionDao.findActiveByPrimaryVmId(request.getPrimaryVm().getId());
+        boolean alreadyReserved = existing != null && existing.getSecondaryVmId() != null
+                && Objects.equals(existing.getPeerHostId(), peer.getId());
+        if (reservationSpeed <= 0 || !standbyCapacityManager.checkIfHostHasCpuCapability(peer, cpus, reservationSpeed)
+                || !alreadyReserved && !standbyCapacityManager.checkIfHostHasCapacity(peer, Math.multiplyExact(cpus, reservationSpeed),
+                        ram * 1024L * 1024L, false, standbyRatio(peer, "cpuOvercommitRatio"), standbyRatio(peer, "memoryOvercommitRatio"), true)) {
+            throw new CloudRuntimeException("Insufficient standby host capacity for the selected compute offering");
+        }
+        return offering;
+    }
+
+    private boolean matchingOfferingDimension(Integer fixed, int effective, Map<String, String> constraints, String min, String max) {
+        if (effective <= 0) {
+            return false;
+        }
+        if (fixed != null) {
+            return fixed == effective;
+        }
+        if (constraints == null) {
+            return true;
+        }
+        return effective >= org.apache.commons.lang3.math.NumberUtils.toInt(constraints.get(min), 1)
+                && effective <= org.apache.commons.lang3.math.NumberUtils.toInt(constraints.get(max), Integer.MAX_VALUE);
+    }
+
+    private float standbyRatio(HostVO peer, String key) {
+        ClusterDetailsVO ratio = peer.getClusterId() == null ? null : standbyClusterDetailsDao.findDetail(peer.getClusterId(), key);
+        return ratio == null ? 1.0f : org.apache.commons.lang3.math.NumberUtils.toFloat(ratio.getValue(), 1.0f);
+    }
+
     private UserVmVO ensureCloudManagedStandbyVm(FtctlProtectionProvisioningRequest request, FtctlProtectionVO protection,
                                                  ServiceOfferingVO computeOffering, VolumeVO standbyRootVolume, VolumeVO primaryRootVolume) {
         UserVmVO existingStandby = findExistingStandbyVm(request, protection);
         if (existingStandby != null) {
+            if (request.getSecondaryOfferingId() != null && existingStandby.getServiceOfferingId() != computeOffering.getId()) {
+                throw new CloudRuntimeException("Changing the standby compute offering requires an FT relocation");
+            }
             return existingStandby;
         }
         return createCloudManagedStandbyVm(request, protection, computeOffering, standbyRootVolume, primaryRootVolume);
@@ -799,6 +880,17 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
             throw new CloudRuntimeException(String.format("Unable to find owner account for primary VM %s", primaryVm.getUuid()));
         }
         Map<String, String> standbyVmDetails = buildStandbyVmDetails(primaryVm);
+        if (request.getSecondaryOfferingId() != null) {
+            if (computeOffering.getCpu() != null) {
+                standbyVmDetails.remove(UsageEventVO.DynamicParameters.cpuNumber.name());
+            }
+            if (computeOffering.getRamSize() != null) {
+                standbyVmDetails.remove(UsageEventVO.DynamicParameters.memory.name());
+            }
+            if (computeOffering.getSpeed() != null) {
+                standbyVmDetails.remove(UsageEventVO.DynamicParameters.cpuSpeed.name());
+            }
+        }
         standbyVmDetails.put(VmDetailConstants.ROOT_DISK_SIZE, String.valueOf(bytesToGiBRoundedUp(primaryRootVolume.getSize())));
         Long targetZoneId = resolveCloudManagedTargetZoneId(request);
         FtctlStandbyDeployVMVolumeCmd deployCmd = new FtctlStandbyDeployVMVolumeCmd(

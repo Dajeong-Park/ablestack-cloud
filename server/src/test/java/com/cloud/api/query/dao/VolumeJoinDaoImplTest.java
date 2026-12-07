@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.api.query.dao;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import com.cloud.api.query.vo.VolumeJoinVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.dao.VolumeDetailsDao;
@@ -42,6 +44,9 @@ import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VolumeJoinDaoImplTest extends GenericDaoBaseWithTagInformationBaseTest<VolumeJoinVO, VolumeResponse> {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @InjectMocks
     private VolumeJoinDaoImpl _volumeJoinDaoImpl;

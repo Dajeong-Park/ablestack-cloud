@@ -43,6 +43,7 @@ import org.springframework.stereotype.Component;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVolumeOperationGuard.Operation;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.api.ApiDispatcher;
 import com.cloud.api.ApiGsonHelper;
 import com.cloud.event.ActionEventUtils;
@@ -77,6 +78,9 @@ import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 
 @Component
 public class SnapshotSchedulerImpl extends ManagerBase implements SnapshotScheduler {
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Inject
     protected AsyncJobDao _asyncJobDao;
@@ -280,9 +284,49 @@ public class SnapshotSchedulerImpl extends ManagerBase implements SnapshotSchedu
                 reconcileSchedule(policy, schedule, true);
                 return null;
             }
+            if (ftctlLifecyclePolicy.isProtectedVolume(volume.getId(), volume.getInstanceId())) {
+                String generation = ftctlLifecyclePolicy.scheduledSnapshotGeneration(volume.getInstanceId(), policy.getId(), volume.getId());
+                if (generation == null) {
+                    String reason = volume.getInstanceId() != null
+                            && ftctlLifecyclePolicy.isScheduledSnapshotApproved(volume.getInstanceId(), policy.getId(), volume.getId())
+                            ? "FT_PLAN_NOT_READY" : "FT_PROTECTED_VOLUME";
+                    logger.info("Skipping scheduled snapshot for volume {}: {}", volume.getUuid(), reason);
+                    reconcileSchedule(policy, schedule, true);
+                } else {
+                    submitPlannedFtSnapshotJob(schedule, volume, generation);
+                }
+                return null;
+            }
             submitSnapshotJob(schedule, volume);
             return null;
         });
+    }
+
+    protected void submitPlannedFtSnapshotJob(SnapshotScheduleVO schedule, VolumeVO volume, String generation) {
+        long policyId = schedule.getPolicyId();
+        long eventId = ActionEventUtils.onScheduledActionEvent(User.UID_SYSTEM, volume.getAccountId(), EventTypes.EVENT_SNAPSHOT_CREATE,
+                "creating planned FT snapshot for volume " + volume.getUuid(), volume.getId(), ApiCommandResourceType.Volume.toString(), true, 0);
+        String occurrence = "ft-snapshot:" + policyId + ":" + schedule.getScheduledTimestamp().getTime();
+        String operation = java.util.UUID.nameUUIDFromBytes(occurrence.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        Map<String, String> params = new HashMap<>();
+        params.put(ApiConstants.VIRTUAL_MACHINE_ID, volume.getInstanceId().toString());
+        params.put(ApiConstants.VOLUME_ID, Long.toString(volume.getId()));
+        params.put("snapshotpolicyid", Long.toString(policyId));
+        params.put("operationid", operation);
+        params.put("generation", generation);
+        params.put("confirm", "true");
+        params.put("ctxUserId", Long.toString(User.UID_SYSTEM));
+        params.put("ctxAccountId", Long.toString(volume.getAccountId()));
+        params.put("ctxStartEventId", Long.toString(eventId));
+        AsyncJobVO job = new AsyncJobVO("", User.UID_SYSTEM, volume.getAccountId(), FtctlLifecyclePolicy.PLANNED_SNAPSHOT_COMMAND,
+                ApiGsonHelper.getBuilder().create().toJson(params), volume.getId(), ApiCommandResourceType.Volume.toString(), null);
+        job.setDispatcher(_asyncDispatcher.getName());
+        long jobId = _asyncMgr.submitAsyncJob(job, "SnapshotPolicy", policyId);
+        schedule.setAsyncJobId(jobId);
+        schedule.setSnapshotId(null);
+        if (!_snapshotScheduleDao.update(schedule.getId(), schedule)) {
+            throw new CloudRuntimeException("Unable to associate the planned FT snapshot with its schedule");
+        }
     }
 
     protected void submitSnapshotJob(SnapshotScheduleVO snapshotToBeExecuted, VolumeVO volume) {

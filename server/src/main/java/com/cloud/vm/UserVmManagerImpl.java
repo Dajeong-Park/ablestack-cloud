@@ -1660,7 +1660,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         _accountMgr.checkAccess(caller, null, true, vmInstance);
 
-        upgradeStoppedVirtualMachine(vmId, svcOffId, cmd.getDetails());
+        try (var ft = ftctlLifecyclePolicy.enterVmOperation(vmId, "change the compute offering of")) {
+            upgradeStoppedVirtualMachine(vmId, svcOffId, cmd.getDetails());
+        }
 
         // Generate usage event for VM upgrade
         UserVmVO userVm = _vmDao.findById(vmId);
@@ -2584,6 +2586,18 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     @Override
     public boolean upgradeVirtualMachine(Long vmId, Long newServiceOfferingId, Map<String, String> customParameters) throws ResourceUnavailableException,
     ConcurrentOperationException, ManagementServerException, VirtualMachineMigrationException {
+        VMInstanceVO vm = _vmInstanceDao.findById(vmId);
+        if (vm == null) {
+            return false;
+        }
+        _accountMgr.checkAccess(CallContext.current().getCallingAccount(), null, true, vm);
+        try (var ft = ftctlLifecyclePolicy.enterVmOperation(vmId, "scale")) {
+            return changeVirtualMachineOffering(vmId, newServiceOfferingId, customParameters);
+        }
+    }
+
+    private boolean changeVirtualMachineOffering(Long vmId, Long newServiceOfferingId, Map<String, String> customParameters)
+            throws ResourceUnavailableException, ConcurrentOperationException, ManagementServerException, VirtualMachineMigrationException {
         checkFastCloneOperationAllowed(vmId, "scale");
 
         VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
@@ -3743,23 +3757,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             KvmTpmConfig.validateUpdate(tpmDetails, details, cleanupDetails);
         }
         if (cleanupDetails){
-            if (template != null && template.isDeployAsIs()) {
-                throw new InvalidParameterValueException("Detail settings are read from OVA, it cannot be cleaned up by API call.");
-            }
-            if (caller != null && caller.getType() == Account.Type.ADMIN) {
-                for (final VMInstanceDetailVO detail : existingDetails) {
-                    if (detail != null && detail.isDisplay() && !isExtraConfig(detail.getName())) {
-                        vmInstanceDetailsDao.removeDetail(id, detail.getName());
-                    }
+            if (existingDetails.stream().anyMatch(detail -> detail != null && isVmComputeDetail(detail.getName()))) {
+                try (var ft = ftctlLifecyclePolicy.enterVmOperation(id, "remove the compute configuration of")) {
+                    removeVmDetailsOnRequest(id, template, caller, existingDetails, userDenyListedSettings, userReadOnlySettings);
                 }
             } else {
-                for (final VMInstanceDetailVO detail : existingDetails) {
-                    if (detail != null && !userDenyListedSettings.contains(detail.getName())
-                            && !userReadOnlySettings.contains(detail.getName()) && detail.isDisplay()
-                            && !isExtraConfig(detail.getName())) {
-                        vmInstanceDetailsDao.removeDetail(id, detail.getName());
-                    }
-                }
+                removeVmDetailsOnRequest(id, template, caller, existingDetails, userDenyListedSettings, userReadOnlySettings);
             }
         } else {
             if (MapUtils.isNotEmpty(details)) {
@@ -3825,9 +3828,18 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     }
                 }
 
-                verifyVmLimits(vmInstance, details);
-                vmInstance.setDetails(details);
-                _vmDao.saveDetails(vmInstance);
+                Map<String, String> proposedDetails = details;
+                if (proposedDetails.entrySet().stream().anyMatch(entry -> isVmComputeDetail(entry.getKey())
+                        && existingDetails.stream().noneMatch(detail -> Objects.equals(detail.getName(), entry.getKey())
+                                && Objects.equals(detail.getValue(), entry.getValue())))
+                        || existingDetails.stream().anyMatch(detail -> detail != null && isVmComputeDetail(detail.getName())
+                                && !proposedDetails.containsKey(detail.getName()))) {
+                    try (var ft = ftctlLifecyclePolicy.enterVmOperation(id, "change the compute configuration of")) {
+                        saveVmDetails(vmInstance, details);
+                    }
+                } else {
+                    saveVmDetails(vmInstance, details);
+                }
             }
         }
         updateVmExtraConfig(userVm, extraConfig, cleanupExtraConfig);
@@ -3845,6 +3857,39 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             vmInstanceGroupAssignment.apply(id, cmd.getGroupId(), cmd.getGroup(), cmd.isClearGroup());
         }
         return result;
+    }
+
+    private static boolean isVmComputeDetail(String name) {
+        return VmDetailConstants.CPU_NUMBER.equals(name) || VmDetailConstants.CPU_SPEED.equals(name)
+                || VmDetailConstants.MEMORY.equals(name);
+    }
+
+    private void saveVmDetails(UserVmVO vmInstance, Map<String, String> details) {
+        verifyVmLimits(vmInstance, details);
+        vmInstance.setDetails(details);
+        _vmDao.saveDetails(vmInstance);
+    }
+
+    private void removeVmDetailsOnRequest(long id, VMTemplateVO template, Account caller, List<VMInstanceDetailVO> existingDetails,
+            List<String> userDenyListedSettings, List<String> userReadOnlySettings) {
+        if (template != null && template.isDeployAsIs()) {
+            throw new InvalidParameterValueException("Detail settings are read from OVA, it cannot be cleaned up by API call.");
+        }
+        if (caller != null && caller.getType() == Account.Type.ADMIN) {
+            for (final VMInstanceDetailVO detail : existingDetails) {
+                if (detail != null && detail.isDisplay() && !isExtraConfig(detail.getName())) {
+                    vmInstanceDetailsDao.removeDetail(id, detail.getName());
+                }
+            }
+        } else {
+            for (final VMInstanceDetailVO detail : existingDetails) {
+                if (detail != null && !userDenyListedSettings.contains(detail.getName())
+                        && !userReadOnlySettings.contains(detail.getName()) && detail.isDisplay()
+                        && !isExtraConfig(detail.getName())) {
+                    vmInstanceDetailsDao.removeDetail(id, detail.getName());
+                }
+            }
+        }
     }
 
     private boolean isExtraConfig(String detailName) {

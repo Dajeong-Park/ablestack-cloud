@@ -31,6 +31,15 @@ import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = Snapshot.class)
 public class SnapshotResponse extends BaseResponseWithTagInformation implements ControlledViewEntityResponse {
+
+    @SerializedName("ftctlprotected")
+    @Param(description = "whether the source belongs to an active fault protection pair")
+    private boolean ftctlProtected;
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
+
     @SerializedName("drvolumeoperationrestrictions")
     @Param(description = "Disaster recovery restrictions on the snapshot source volume")
     private Map<String, String> drVolumeOperationRestrictions;
