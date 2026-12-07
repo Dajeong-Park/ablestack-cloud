@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.api.query.dao;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -45,6 +47,9 @@ import com.cloud.utils.db.SearchCriteria;
 
 @RunWith(MockitoJUnitRunner.class)
 public class SnapshotJoinDaoImplTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Spy
     @InjectMocks

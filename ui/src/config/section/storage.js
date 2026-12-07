@@ -19,6 +19,7 @@ import { shallowRef, defineAsyncComponent } from 'vue'
 import store from '@/store'
 import { getAblestackBackupOfferingRemovalMessage, isAblestackBackupProvider, isAblestackOriginalVmUnavailable, isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 import { isZoneCreated } from '@/utils/zone'
+import { isFtProtected, ftctlOperationReason } from '@/utils/ftctlOperationPolicy'
 import { isAdmin } from '@/role'
 import { canDeleteVolume, volumeDeleteReason } from '@/utils/volumeEdit'
 import { assignmentReason } from '@/utils/storageManagement'
@@ -199,6 +200,8 @@ export default {
         },
         {
           api: 'attachVolume',
+          disabled: record => isFtProtected(record),
+          tooltip: record => ftctlOperationReason(record),
           icon: 'paper-clip-outlined',
           label: 'label.action.attach.disk',
           dataView: true,
@@ -208,8 +211,8 @@ export default {
         },
         {
           api: 'detachVolume',
-          disabled: record => typeof record.volumemutationblockedreason !== 'string' || !!record.volumemutationblockedreason,
-          tooltip: record => typeof record.volumemutationblockedreason !== 'string' ? 'message.vmvolume.backup.unknown' : record.volumemutationblockedreason ? 'message.vmvolume.backup.blocked' : 'label.action.detach.disk',
+          disabled: record => isFtProtected(record) || typeof record.volumemutationblockedreason !== 'string' || !!record.volumemutationblockedreason,
+          tooltip: record => ftctlOperationReason(record) || (typeof record.volumemutationblockedreason !== 'string' ? 'message.vmvolume.backup.unknown' : record.volumemutationblockedreason ? 'message.vmvolume.backup.blocked' : 'label.action.detach.disk'),
           icon: 'link-outlined',
           label: 'label.action.detach.disk',
           message: 'message.detach.disk',
@@ -262,8 +265,8 @@ export default {
                 ['Stopped', 'Destroyed'].includes(record.vmstate) ||
                 store.features.kvmsnapshotenabled)
           },
-          disabled: isFastCloneFlattenActive,
-          tooltip: (record) => isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.action.take.snapshot',
+          disabled: record => isFtProtected(record) || isFastCloneFlattenActive(record),
+          tooltip: record => ftctlOperationReason(record) || (isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.action.take.snapshot'),
           popup: true,
           standardDialogSize: 'md',
           snapshotStandardDialog: true,
@@ -300,8 +303,8 @@ export default {
           dataView: true,
           popup: true,
           show: (record) => { return ['Allocated', 'Ready'].includes(record.state) },
-          disabled: isFastCloneFlattenActive,
-          tooltip: (record) => isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.action.resize.volume',
+          disabled: record => isFtProtected(record) || isFastCloneFlattenActive(record),
+          tooltip: record => ftctlOperationReason(record) || (isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.action.resize.volume'),
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/ResizeVolume.vue')))
         },
         {
@@ -313,8 +316,8 @@ export default {
           args: ['volumeid', 'storageid', 'livemigrate'],
           dataView: true,
           show: (record, store) => { return record.state === 'Ready' && !record.kvdoenable },
-          disabled: isFastCloneFlattenActive,
-          tooltip: (record) => isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.migrate.volume',
+          disabled: record => isFtProtected(record) || isFastCloneFlattenActive(record),
+          tooltip: record => ftctlOperationReason(record) || (isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.migrate.volume'),
           popup: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/MigrateVolume.vue')))
         },
@@ -345,8 +348,8 @@ export default {
           args: ['id', 'diskofferingid', 'size', 'miniops', 'maxiops', 'automigrate'],
           dataView: true,
           show: (record, store) => { return ['Allocated', 'Ready'].includes(record.state) },
-          disabled: isFastCloneFlattenActive,
-          tooltip: (record) => isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.change.offering.for.volume',
+          disabled: record => isFtProtected(record) || isFastCloneFlattenActive(record),
+          tooltip: record => ftctlOperationReason(record) || (isFastCloneFlattenActive(record) ? 'message.sharedmountpoint.clone.flatten.in.progress' : 'label.change.offering.for.volume'),
           popup: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/ChangeOfferingForVolume.vue')))
         },
@@ -523,6 +526,8 @@ export default {
         {
           api: 'revertSnapshot',
           storageSnapshotMode: true,
+          disabled: (record, store, selectedItems) => isFtProtected(record, selectedItems),
+          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems),
           selfManagedDialog: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/StorageSnapshotActionDialog.vue'))),
           icon: 'sync-outlined',
@@ -534,6 +539,8 @@ export default {
         {
           api: 'archiveSnapshot',
           storageSnapshotMode: true,
+          disabled: (record, store, selectedItems) => isFtProtected(record, selectedItems),
+          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems),
           selfManagedDialog: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/StorageSnapshotActionDialog.vue'))),
           icon: 'inbox-outlined',
@@ -560,6 +567,8 @@ export default {
         {
           api: 'deleteSnapshot',
           storageSnapshotMode: true,
+          disabled: (record, store, selectedItems) => isFtProtected(record, selectedItems),
+          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems),
           selfManagedDialog: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/StorageSnapshotActionDialog.vue'))),
           icon: 'delete-outlined',

@@ -18,6 +18,8 @@
  */
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -79,6 +81,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 @RunWith(MockitoJUnitRunner.class)
 public class ForcedSnapshotDeletionTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @InjectMocks private SnapshotManagerImpl manager = new SnapshotManagerImpl();
     @Mock private SnapshotDao _snapshotDao;
     @Mock private SnapshotDataStoreDao _snapshotStoreDao;

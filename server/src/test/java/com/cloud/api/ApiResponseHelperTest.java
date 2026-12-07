@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.api;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import java.lang.reflect.Field;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
@@ -115,6 +117,9 @@ import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
 public class ApiResponseHelperTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Mock
     UsageService usageService;

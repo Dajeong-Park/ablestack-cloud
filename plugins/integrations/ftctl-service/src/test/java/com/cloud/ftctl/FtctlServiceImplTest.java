@@ -119,6 +119,9 @@ import java.util.Map;
 public class FtctlServiceImplTest {
 
     @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
+    @Mock
     private VMInstanceDetailsDao vmInstanceDetailsDao;
     @Mock
     private UserVmDao userVmDao;

@@ -16,15 +16,23 @@
 // under the License.
 package com.cloud.ftctl;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 import javax.inject.Inject;
 
 import com.cloud.ftctl.dao.FtctlProtectionDao;
+import com.cloud.ftctl.dao.FtctlProtectionVolumeDao;
 import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
+import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.VolumeDao;
+import com.cloud.utils.db.GlobalLock;
 import com.cloud.vm.VirtualMachine.State;
 import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -38,6 +46,10 @@ public class FtctlLifecyclePolicy {
     @Inject
     private FtctlProtectionDao protectionDao;
     @Inject
+    private FtctlProtectionVolumeDao protectionVolumeDao;
+    @Inject
+    private VolumeDao volumeDao;
+    @Inject
     private VMInstanceDao vmDao;
     @Inject
     private VMInstanceDetailsDao vmDetailsDao;
@@ -50,6 +62,94 @@ public class FtctlLifecyclePolicy {
     public boolean isProtectedVm(long vmId) {
         return isFt(protectionDao.findActiveByPrimaryVmId(vmId))
                 || isFt(protectionDao.findActiveBySecondaryVmId(vmId));
+    }
+
+    public boolean isProtectedVolume(long volumeId, Long attachedVmId) {
+        return (attachedVmId != null && attachedVmId > 0 && isProtectedVm(attachedVmId))
+                || protectionVolumeDao.listActiveByVolumeId(volumeId).stream()
+                   .anyMatch(volume -> isFt(protectionDao.findById(volume.getProtectionId())));
+    }
+
+    public void checkVolumeOperation(long volumeId, Long targetVmId, String operation) {
+        if (targetVmId != null) {
+            checkVmOperation(targetVmId, operation);
+        }
+        if (isProtectedVolume(volumeId, attachedVmId(volumeId))) {
+            throw new CloudRuntimeException("FT_PROTECTED_VOLUME: Cannot " + operation
+                    + " a volume while fault protection is configured. Release protection first.");
+        }
+    }
+
+    /** Registration and VM mutations use the same lock, also across management servers. */
+    public Lease lockRegistration(long vmId) {
+        Lease lease = new Lease();
+        lease.acquire("ftctl.vm.operation." + vmId);
+        return lease;
+    }
+
+    public Lease enterVmOperation(long vmId, String operation) {
+        Lease lease = lockRegistration(vmId);
+        try {
+            checkVmOperation(vmId, operation);
+            return lease;
+        } catch (RuntimeException e) {
+            lease.close();
+            throw e;
+        }
+    }
+
+    public Lease enterVolumeOperation(long volumeId, Long targetVmId, String operation) {
+        Lease lease = new Lease();
+        try {
+            // A detached volume can change its VM concurrently. Serialize volume
+            // operations before reading its attachment and locking any affected VM.
+            lease.acquire("ftctl.volume.operation." + volumeId);
+            Set<Long> vmIds = new TreeSet<>();
+            Long attachedVmId = attachedVmId(volumeId);
+            if (attachedVmId != null) {
+                vmIds.add(attachedVmId);
+            }
+            if (targetVmId != null) {
+                vmIds.add(targetVmId);
+            }
+            vmIds.forEach(vmId -> lease.acquire("ftctl.vm.operation." + vmId));
+            checkVolumeOperation(volumeId, targetVmId, operation);
+            return lease;
+        } catch (RuntimeException e) {
+            lease.close();
+            throw e;
+        }
+    }
+
+    private Long attachedVmId(long volumeId) {
+        VolumeVO volume = volumeDao.findById(volumeId);
+        return volume == null ? null : volume.getInstanceId();
+    }
+
+    public static final class Lease implements AutoCloseable {
+        private final List<GlobalLock> locks = new ArrayList<>();
+
+        private void acquire(String name) {
+            GlobalLock lock = GlobalLock.getInternLock(name);
+            if (!lock.lock(5)) {
+                lock.releaseRef();
+                throw new CloudRuntimeException("FT_OPERATION_BUSY: Another protection or resource operation is in progress. Retry after it completes.");
+            }
+            locks.add(lock);
+        }
+
+        @Override
+        public void close() {
+            for (int i = locks.size() - 1; i >= 0; i--) {
+                GlobalLock lock = locks.get(i);
+                try {
+                    lock.unlock();
+                } finally {
+                    lock.releaseRef();
+                }
+            }
+            locks.clear();
+        }
     }
 
     public boolean isProtectedHost(long hostId) {
@@ -144,6 +244,6 @@ public class FtctlLifecyclePolicy {
     }
 
     private static boolean isFt(FtctlProtectionVO protection) {
-        return protection != null && "ft".equalsIgnoreCase(protection.getMode());
+        return protection != null && protection.getRemoved() == null && "ft".equalsIgnoreCase(protection.getMode());
     }
 }

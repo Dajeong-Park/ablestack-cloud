@@ -32,6 +32,15 @@ import com.google.gson.annotations.SerializedName;
 @EntityReference(value = VMSnapshot.class)
 public class VMSnapshotResponse extends BaseResponseWithTagInformation implements ControlledEntityResponse {
 
+    @SerializedName("ftctlprotected")
+    @Param(description = "whether the source belongs to an active fault protection pair")
+    private boolean ftctlProtected;
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
+
+
     @SerializedName(ApiConstants.ID)
     @Param(description = "The ID of the Instance Snapshot")
     private String id;

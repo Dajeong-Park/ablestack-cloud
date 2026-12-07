@@ -27,6 +27,7 @@ import java.util.Map;
 
 import javax.inject.Inject;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.ApiResponseHelper;
@@ -57,6 +58,9 @@ import org.apache.cloudstack.query.QueryService;
 import org.apache.commons.collections.CollectionUtils;
 
 public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<SnapshotJoinVO, SnapshotResponse> implements SnapshotJoinDao {
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Inject
     private AccountService accountService;
@@ -183,6 +187,7 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
             snapshotResponse.setVolumeState(snapshot.getVolumeState().name());
             snapshotResponse.setVirtualSize(snapshot.getSize());
             VolumeVO volume = ApiDBUtils.findVolumeById(snapshot.getVolumeId());
+            snapshotResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVolume(snapshot.getVolumeId(), volume == null ? null : volume.getInstanceId()));
             if (volume != null && volume.getVolumeType() == Type.ROOT && volume.getInstanceId() != null) {
                 VMInstanceVO vm = ApiDBUtils.findVMInstanceById(volume.getInstanceId());
                 if (vm != null) {

@@ -369,6 +369,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     @Inject
     private EventDao eventDao;
     @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
+    @Inject
     private ServiceOfferingDao serviceOfferingDao;
 
     @Override
@@ -580,6 +583,15 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
 
     @Override
     public FtctlProtectionResponse registerFtctlProtection(RegisterFtctlProtectionCmd cmd) throws CloudRuntimeException {
+        if (!"ft".equalsIgnoreCase(cmd.getMode())) {
+            return registerProtection(cmd);
+        }
+        try (FtctlLifecyclePolicy.Lease protection = ftctlLifecyclePolicy.lockRegistration(cmd.getVirtualMachineId())) {
+            return registerProtection(cmd);
+        }
+    }
+
+    private FtctlProtectionResponse registerProtection(RegisterFtctlProtectionCmd cmd) {
         UserVmVO userVm = validateVirtualMachineExists(cmd.getVirtualMachineId());
         validatePrimaryProtectionTarget(userVm);
         validateProtectionRegistrationVmState(userVm);

@@ -17,6 +17,7 @@
 
 package com.cloud.vm.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import org.apache.cloudstack.backup.BackupSnapshotGuard;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -149,6 +150,9 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
 
     public static final String VM_WORK_JOB_HANDLER = VMSnapshotManagerImpl.class.getSimpleName();
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Inject
     private BackupSnapshotGuard backupSnapshotGuard;
@@ -407,6 +411,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             }
 
             _accountMgr.checkAccess(caller, null, true, userVmVo);
+            ftctlLifecyclePolicy.checkVmOperation(vmId, "take a VM snapshot of");
             backupSnapshotGuard.checkSnapshot(vmId);
 
             if (HypervisorType.External.equals(userVmVo.getHypervisorType())) {
@@ -685,7 +690,8 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
     }
 
     private VMSnapshot orchestrateCreateVMSnapshot(Long vmId, Long vmSnapshotId, Boolean quiescevm) {
-        try (BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(vmId)) {
+        try (var ft = ftctlLifecyclePolicy.enterVmOperation(vmId, "take a VM snapshot of");
+             BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(vmId)) {
             backupSnapshotGuard.checkSnapshot(vmId);
             backupSnapshotGuard.checkRuntime(vmId);
             UserVmVO userVm = _userVMDao.findById(vmId);
@@ -794,6 +800,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         }
 
         _accountMgr.checkAccess(caller, null, true, vmSnapshot);
+        ftctlLifecyclePolicy.checkVmOperation(vmSnapshot.getVmId(), "delete a VM snapshot of");
         if (force) validateForcedSnapshotDeletion(caller, vmSnapshot);
 
         // check VM snapshot states, only allow to delete vm snapshots in created and error state
@@ -893,6 +900,12 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
     }
 
     private boolean orchestrateDeleteVMSnapshot(Long vmSnapshotId, boolean force) {
+        try (var ft = ftctlLifecyclePolicy.enterVmOperation(snapshotVmId(vmSnapshotId), "delete a VM snapshot of")) {
+            return deleteVMSnapshotUnderFtGuard(vmSnapshotId, force);
+        }
+    }
+
+    private boolean deleteVMSnapshotUnderFtGuard(Long vmSnapshotId, boolean force) {
         Account caller = getCaller();
 
         VMSnapshotVO vmSnapshot = _vmSnapshotDao.findById(vmSnapshotId);
@@ -901,6 +914,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         }
 
         _accountMgr.checkAccess(caller, null, true, vmSnapshot);
+        ftctlLifecyclePolicy.checkVmOperation(vmSnapshot.getVmId(), "delete a VM snapshot of");
         if (force) validateForcedSnapshotDeletion(caller, vmSnapshot);
 
         List<VMSnapshot.State> validStates = Arrays.asList(VMSnapshot.State.Ready, VMSnapshot.State.Expunging, VMSnapshot.State.Error, VMSnapshot.State.Allocated);
@@ -971,6 +985,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
         Account caller = getCaller();
         _accountMgr.checkAccess(caller, null, true, vmSnapshotVo);
+        ftctlLifecyclePolicy.checkVmOperation(vmId, "restore a VM snapshot of");
 
         // VM should be in running or stopped states
         if (userVm.getState() != VirtualMachine.State.Running
@@ -1132,7 +1147,9 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
     }
 
     private UserVm orchestrateRevertToVMSnapshot(Long vmSnapshotId) throws InsufficientCapacityException, ResourceUnavailableException, ConcurrentOperationException {
-        try (BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(snapshotVmId(vmSnapshotId))) {
+        long targetVmId = snapshotVmId(vmSnapshotId);
+        try (var ft = ftctlLifecyclePolicy.enterVmOperation(targetVmId, "restore a VM snapshot of");
+             BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(targetVmId)) {
 
             // check if VM snapshot exists in DB
             final VMSnapshotVO vmSnapshotVo = _vmSnapshotDao.findById(vmSnapshotId);
@@ -1342,6 +1359,16 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
     private boolean orchestrateDeleteAllVMSnapshots(long vmId, VMSnapshot.Type type) {
         validateNoBackupActivityOrHistoryForVMSnapshot(vmId, "delete");
+        List<VMSnapshotVO> snapshots = _vmSnapshotDao.findByVm(vmId);
+        if (snapshots == null || snapshots.isEmpty()) {
+            return true;
+        }
+        try (var ft = ftctlLifecyclePolicy.enterVmOperation(vmId, "delete VM snapshots of")) {
+            return deleteAllVMSnapshotsUnderFtGuard(vmId, type);
+        }
+    }
+
+    private boolean deleteAllVMSnapshotsUnderFtGuard(long vmId, VMSnapshot.Type type) {
         boolean result = true;
         List<VMSnapshotVO> listVmSnapshots = _vmSnapshotDao.findByVm(vmId);
         if (listVmSnapshots == null || listVmSnapshots.isEmpty()) {

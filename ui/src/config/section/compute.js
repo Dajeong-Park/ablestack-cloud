@@ -19,6 +19,7 @@ import { shallowRef, defineAsyncComponent } from 'vue'
 import { hasVnfReinstallJob } from '@/utils/vnfReinstall'
 import store from '@/store'
 import { getAblestackBackupOfferingRemovalMessage, isAblestackBackupProvider } from '@/utils/ablestackBackupPolicy'
+import { isFtProtected, ftctlOperationReason } from '@/utils/ftctlOperationPolicy'
 import { snapshotBusy, snapshotActionReason } from '@/utils/vmSnapshotActions'
 import { isZoneCreated } from '@/utils/zone'
 import { partialScaleRecoverySize } from '@/utils/kubernetesScaleRecovery'
@@ -118,9 +119,6 @@ const isoMaxCount = (record) => record.isomaxcount != null
   : (record.hypervisor === 'KVM' ? 2 : 1)
 const isoActionAvailable = (record) =>
   record.hypervisor !== 'External' && ['Running', 'Stopped'].includes(record.state) && record.vmtype !== 'sharedfsvm'
-
-const isFtProtected = (record, selectedItems) => record?.ftctlprotected === true ||
-  (Array.isArray(selectedItems) && selectedItems.some(item => item?.ftctlprotected === true))
 
 export default {
   name: 'compute',
@@ -330,8 +328,8 @@ export default {
               (['Stopped'].includes(record.state) && (!['KVM', 'LXC'].includes(record.hypervisor) ||
               (record.hypervisor === 'KVM' && ['PowerFlex', 'Filesystem', 'NetworkFilesystem', 'SharedMountPoint'].includes(record.pooltype))))) && record.vmtype !== 'sharedfsvm')
           },
-          disabled: (record, store, selectedItems) => { return !!record.vmsnapshotblockedreason || snapshotBusy(record.id) || (record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM') || disableDuringFastCloneFlatten(record, store, selectedItems) },
-          tooltip: (record, store, selectedItems) => record.vmsnapshotblockedreason ? 'message.backup.snapshot.snapshot.blocked' : getFastCloneOperationTooltip(record, store, selectedItems, 'label.action.vmsnapshot.create'),
+          disabled: (record, store, selectedItems) => { return isFtProtected(record, selectedItems) || !!record.vmsnapshotblockedreason || snapshotBusy(record.id) || (record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM') || disableDuringFastCloneFlatten(record, store, selectedItems) },
+          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems) || (record.vmsnapshotblockedreason ? 'message.backup.snapshot.snapshot.blocked' : getFastCloneOperationTooltip(record, store, selectedItems, 'label.action.vmsnapshot.create')),
           mapping: {
             virtualmachineid: {
               value: (record, params) => { return record.id }
@@ -350,8 +348,8 @@ export default {
               ['Stopped', 'Destroyed'].includes(record.state) ||
               store.features.kvmsnapshotenabled)
           },
-          disabled: (record, store, selectedItems) => { return (record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM') || disableDuringFastCloneFlatten(record, store, selectedItems) },
-          tooltip: (record, store, selectedItems) => getFastCloneOperationTooltip(record, store, selectedItems, 'label.action.vmstoragesnapshot.create'),
+          disabled: (record, store, selectedItems) => { return isFtProtected(record, selectedItems) || (record.hostcontrolstate === 'Offline' && record.hypervisor === 'KVM') || disableDuringFastCloneFlatten(record, store, selectedItems) },
+          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems) || (getFastCloneOperationTooltip(record, store, selectedItems, 'label.action.vmstoragesnapshot.create')),
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/CreateSnapshotWizard.vue')))
         },
         {
@@ -486,8 +484,8 @@ export default {
           docHelp: 'adminguide/virtual_machines.html#how-to-dynamically-scale-cpu-and-ram',
           dataView: true,
           show: (record) => { return record.hypervisor !== 'External' && (['Stopped'].includes(record.state) || (['Running'].includes(record.state) && record.hypervisor !== 'LXC')) && record.vmtype !== 'sharedfsvm' },
-          disabled: (record, store, selectedItems) => { return (record.state === 'Running' && !record.isdynamicallyscalable) || disableDuringFastCloneFlatten(record, store, selectedItems) },
-          tooltip: (record, store, selectedItems) => getFastCloneOperationTooltip(record, store, selectedItems, 'label.scale.vm'),
+          disabled: (record, store, selectedItems) => { return isFtProtected(record, selectedItems) || (record.state === 'Running' && !record.isdynamicallyscalable) || disableDuringFastCloneFlatten(record, store, selectedItems) },
+          tooltip: (record, store, selectedItems) => ftctlOperationReason(record, selectedItems) || (getFastCloneOperationTooltip(record, store, selectedItems, 'label.scale.vm')),
           popup: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/ScaleVM.vue')))
         },
@@ -771,7 +769,7 @@ export default {
           snapshotMode: 'delete',
           selfManagedDialog: true,
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/VmSnapshotDialog.vue'))),
-          disabled: (record, store, selectedItems) => selectedItems?.length ? false : !!snapshotActionReason('deleteVMSnapshot', record, null, snapshotBusy(record.virtualmachineid)),
+          disabled: (record, store, selectedItems) => isFtProtected(record, selectedItems) || (!selectedItems?.length && !!snapshotActionReason('deleteVMSnapshot', record, null, snapshotBusy(record.virtualmachineid))),
           tooltip: record => snapshotActionReason('deleteVMSnapshot', record, null, snapshotBusy(record.virtualmachineid)),
           icon: 'delete-outlined',
           label: 'label.action.vmsnapshot.delete',

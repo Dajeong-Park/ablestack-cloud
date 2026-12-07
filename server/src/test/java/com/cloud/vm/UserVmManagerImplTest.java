@@ -225,10 +225,10 @@ public class UserVmManagerImplTest {
     @Mock
     private VmCreationSourceService creationSourceService;
 
-    @Spy
     @Mock
     private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
+    @Spy
     @InjectMocks
     private UserVmManagerImpl userVmManagerImpl = new UserVmManagerImpl();
 

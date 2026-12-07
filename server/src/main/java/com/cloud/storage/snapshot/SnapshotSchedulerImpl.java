@@ -40,6 +40,7 @@ import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.springframework.stereotype.Component;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.api.ApiDispatcher;
 import com.cloud.api.ApiGsonHelper;
 import com.cloud.event.ActionEventUtils;
@@ -74,6 +75,9 @@ import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 
 @Component
 public class SnapshotSchedulerImpl extends ManagerBase implements SnapshotScheduler {
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Inject
     protected AsyncJobDao _asyncJobDao;
@@ -265,6 +269,11 @@ public class SnapshotSchedulerImpl extends ManagerBase implements SnapshotSchedu
             }
             VolumeVO volume = _volsDao.findByIdIncludingRemoved(schedule.getVolumeId());
             if (!canSnapshotBeScheduled(schedule, volume)) {
+                return null;
+            }
+            if (ftctlLifecyclePolicy.isProtectedVolume(volume.getId(), volume.getInstanceId())) {
+                logger.info("Skipping scheduled snapshot for volume {}: FT_PROTECTED_VOLUME", volume.getUuid());
+                reconcileSchedule(policy, schedule, true);
                 return null;
             }
             submitSnapshotJob(schedule, volume);

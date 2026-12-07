@@ -22,6 +22,7 @@ import java.util.List;
 
 import javax.inject.Inject;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.annotation.AnnotationService;
@@ -61,6 +62,9 @@ import com.cloud.vm.VirtualMachine;
 
 @Component
 public class VolumeJoinDaoImpl extends GenericDaoBaseWithTagInformation<VolumeJoinVO, VolumeResponse> implements VolumeJoinDao {
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Inject
     private org.apache.cloudstack.backup.BackupVolumeGuard backupVolumeGuard;
 
@@ -103,6 +107,7 @@ public class VolumeJoinDaoImpl extends GenericDaoBaseWithTagInformation<VolumeJo
     @Override
     public VolumeResponse newVolumeResponse(ResponseView view, VolumeJoinVO volume) {
         VolumeResponse volResponse = new VolumeResponse();
+        volResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVolume(volume.getId(), volume.getVmId()));
         if (volume.getVmId() > 0) volResponse.setVolumeMutationBlockedReason(backupVolumeGuard.reason(volume.getVmId()));
         volResponse.setId(volume.getUuid());
         volResponse.setDrVolumeOperationRestrictions(DrVolumeOperationGuard.restrictions(volume.getId()));
