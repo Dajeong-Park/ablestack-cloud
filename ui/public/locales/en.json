@@ -7284,7 +7284,7 @@
   "message.backup.instance.disk.capacity.fixed": "Root and data disks must retain their backed-up capacities. Select disk offerings with matching capacities. Disk capacity changes during restore are currently restricted.",
   "message.backup.instance.disk.capacity.mismatch": "The selected disk capacity differs from the backup. Select a matching capacity before creating the instance; a template larger than the backed-up root disk cannot be used.",
   "message.backup.instance.boot.mismatch": "The selected boot type or mode differs from the backup. The restored OS is not adapted to the new firmware settings and may fail to boot.",
-  "message.backup.instance.thin.allocation": "File-based QCOW2 restore may allocate the entire disk capacity even with a Thin offering. Ensure primary storage has space for the full disk capacity and temporary restore files.",
+  "message.backup.instance.thin.allocation": "Pre-restore free-space checks are based on the full logical disk capacity and temporary restore workspace, so sufficient free space is required on primary storage.",
   "message.action.delete.custom.action": "Please confirm that you want to delete this custom action.",
   "message.action.delete.extension": "Please confirm that you want to delete the extension",
   "message.action.delete.gpu.card": "Please confirm that you want to delete this GPU card.",
