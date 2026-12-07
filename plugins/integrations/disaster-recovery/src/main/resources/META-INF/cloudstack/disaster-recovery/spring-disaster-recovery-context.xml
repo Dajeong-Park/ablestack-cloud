@@ -128,6 +128,7 @@
     <bean id="drSourceMigrationService" class="com.cloud.dr.DrSourceMigrationService"/>
     <bean id="drVmOperationPolicy" class="com.cloud.dr.DrVmOperationPolicy"/>
     <bean id="drVolumeOperationPolicy" class="com.cloud.dr.DrVolumeOperationPolicy"/>
+    <bean id="drUserSnapshotCheck" class="com.cloud.dr.DrUserSnapshotCheck"/>
     <bean id="disasterRecoveryHelper" class="com.cloud.dr.cluster.DisasterRecoveryHelperImpl" >
         <property name="name" value="DisasterRecoveryHelper" />
     </bean>

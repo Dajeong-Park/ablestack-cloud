@@ -41,12 +41,15 @@ import com.cloud.dr.dao.DrTargetResourceClaimDao;
 import com.cloud.dr.dao.DrTestDiskDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
+import com.cloud.storage.Storage.StoragePoolType;
 import com.cloud.storage.Volume;
+import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.storage.VolumeVO;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.storage.dao.VolumeDao;
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import com.cloud.storage.dao.VolumeDetailsDao;
 import com.cloud.user.Account;
 import com.cloud.vm.VMInstanceDetailVO;
@@ -67,6 +70,9 @@ public class DrVolumeOperationPolicy {
     @Inject private VolumeDetailsDao volumeDetailsDao;
     @Inject private VMInstanceDao vmDao;
     @Inject private VMInstanceDetailsDao vmDetailsDao;
+    @Inject private PrimaryDataStoreDao poolDao;
+    @Inject private DrVmSourceAuthorityService sourceAuthority;
+    @Inject private DrUserSnapshotCheck snapshotCheck;
 
     private boolean sourceVolumeProtectionRecorded(long vmId, String key) {
         VMInstanceDetailVO binding = vmDetailsDao.findDetail(vmId, key);
@@ -153,7 +159,11 @@ public class DrVolumeOperationPolicy {
     }
 
     public void check(long volumeId, Long requestedVmId, Operation operation, CleanupGrant grant) {
-        for (Decision decision : decisions(volumeId, requestedVmId)) {
+        List<Decision> decisions = decisions(volumeId, requestedVmId);
+        if (supportsOrdinarySnapshot(operation) && snapshotSource(volumeId, decisions) != null) {
+            return;
+        }
+        for (Decision decision : decisions) {
             if (!canCleanUp(decision, volumeId, operation, grant)) {
                 String planInfo = isRootAdministrator() && decision.planUuid != null ? " plan=" + decision.planUuid : "";
                 throw new InvalidParameterValueException("DR_VOLUME_OPERATION_BLOCKED: operation=" + operationKey(operation)
@@ -170,13 +180,59 @@ public class DrVolumeOperationPolicy {
         }
         Decision decision = decisions.get(0);
         Map<String, String> reasons = new LinkedHashMap<>();
+        boolean ordinarySnapshots = snapshotSource(volumeId, decisions) != null;
         for (Operation operation : Operation.values()) {
-            reasons.put(operationKey(operation), decision.reason);
+            if (!ordinarySnapshots || !supportsOrdinarySnapshot(operation)) {
+                reasons.put(operationKey(operation), decision.reason);
+            }
         }
         if (isRootAdministrator() && decision.planUuid != null) {
             reasons.put("plan", decision.planUuid);
         }
         return reasons;
+    }
+
+    private static boolean supportsOrdinarySnapshot(Operation operation) {
+        return operation == Operation.SNAPSHOT || operation == Operation.SNAPSHOT_DELETE || operation == Operation.SNAPSHOT_POLICY;
+    }
+
+    private VolumeVO snapshotSource(long volumeId, List<Decision> decisions) {
+        if (decisions.size() != 1) {
+            return null;
+        }
+        Decision decision = decisions.get(0);
+        if (!"PROTECTED_SOURCE_VOLUME".equals(decision.reason) || decision.plan == null && decision.planUuid == null
+                || decision.plan != null && (!DrVmSourceAuthorityService.isAblestackDr(decision.plan)
+                    || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(decision.plan.getActiveSide()))) {
+            return null;
+        }
+        VolumeVO volume = volumeDao.findById(volumeId);
+        if (volume == null || volume.getPoolId() == null || volume.getInstanceId() == null
+                || volume.getState() != Volume.State.Ready) {
+            return null;
+        }
+        var pool = poolDao.findById(volume.getPoolId());
+        VMInstanceVO vm = vmDao.findById(volume.getInstanceId());
+        return pool != null && pool.getPoolType() == StoragePoolType.RBD && vm != null
+                && vm.getState() == VirtualMachine.State.Running && vm.getHypervisorType() == HypervisorType.KVM
+                && vm.getHostId() != null ? volume : null;
+    }
+
+    public void verifyUserSnapshot(long volumeId, Operation operation, String snapshotName) {
+        List<Decision> decisions = decisions(volumeId, null);
+        if (decisions.isEmpty() || operation == Operation.SNAPSHOT_DELETE && "".equals(snapshotName)) {
+            return;
+        }
+        VolumeVO volume = snapshotSource(volumeId, decisions);
+        if (volume == null) {
+            throw new InvalidParameterValueException("DR_USER_SNAPSHOT_STORAGE_UNSUPPORTED: no eligible protected source volume");
+        }
+        Decision protection = decisions.get(0);
+        VMInstanceVO vm = vmDao.findById(volume.getInstanceId());
+        DrVmOperationGuard.SourceAuthority authority = protection.plan == null
+                ? sourceAuthority.remote(vm.getId(), protection.planUuid)
+                : sourceAuthority.withSnapshotCheckpoint(protection.plan, vm.getUuid());
+        snapshotCheck.verify(volume, vm, poolDao.findById(volume.getPoolId()), authority, protection.planUuid, operation, snapshotName);
     }
 
     private List<Decision> decisions(long volumeId, Long requestedVmId) {

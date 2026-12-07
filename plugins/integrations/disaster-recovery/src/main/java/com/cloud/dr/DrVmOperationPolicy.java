@@ -70,7 +70,7 @@ public class DrVmOperationPolicy {
     }
 
     public void check(long vmId, Operation operation, Grant grant) {
-        if (isPowerOperation(operation) || isDestructiveOperation(operation) || operation == Operation.MIGRATE) {
+        if (isPowerOperation(operation) || isDestructiveOperation(operation) || snapshotOperation(operation) || operation == Operation.MIGRATE) {
             for (SourceProtection source : sourceProtections(vmId)) {
                 String reason = sourceReason(source, vmId, operation, grant);
                 if (reason != null) {
@@ -106,6 +106,10 @@ public class DrVmOperationPolicy {
             for (Operation operation : List.of(Operation.DESTROY, Operation.EXPUNGE, Operation.RESTORE)) {
                 restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), "PROTECTED_SOURCE_VM");
             }
+            for (Operation operation : List.of(Operation.SNAPSHOT_DISK, Operation.SNAPSHOT_MEMORY,
+                    Operation.SNAPSHOT_DELETE, Operation.SNAPSHOT_REVERT)) {
+                restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), "PROTECTED_SOURCE_VM_SNAPSHOT");
+            }
             String powerReason = sourceReason(source, vmId, Operation.START, null);
             if (powerReason != null) {
                 restrictions.putIfAbsent("migrate", powerReason);
@@ -115,6 +119,16 @@ public class DrVmOperationPolicy {
             }
         }
         return restrictions;
+    }
+
+    public Map<String, String> snapshotRestrictions(long vmId) {
+        Decision target = evaluateTarget(vmId);
+        String reason = target.reasonFor(Operation.SNAPSHOT_DISK);
+        if (reason == null && !sourceProtections(vmId).isEmpty()) {
+            reason = "PROTECTED_SOURCE_VM_SNAPSHOT";
+        }
+        return reason == null ? Map.of() : Map.of("snapshot_disk", reason, "snapshot_memory", reason,
+                "snapshot_delete", reason, "snapshot_revert", reason);
     }
 
     static final class SourceProtection {
@@ -151,6 +165,9 @@ public class DrVmOperationPolicy {
         if (isDestructiveOperation(operation)) {
             return "PROTECTED_SOURCE_VM";
         }
+        if (snapshotOperation(operation)) {
+            return "PROTECTED_SOURCE_VM_SNAPSHOT";
+        }
         SourceAuthority authority = source.plan != null
                 ? sourceAuthorityService.local(source.plan, source.plan.getSourceExternalRef())
                 : sourceAuthorityService.remote(vmId, source.planUuid);
@@ -170,6 +187,11 @@ public class DrVmOperationPolicy {
         }
         return authority.isConfirmed() && DrConstants.AUTHORITY_SIDE_SOURCE.equals(authority.getSide())
                 ? null : "SOURCE_AUTHORITY_UNVERIFIED";
+    }
+
+    private static boolean snapshotOperation(Operation operation) {
+        return operation == Operation.SNAPSHOT_DISK || operation == Operation.SNAPSHOT_MEMORY
+                || operation == Operation.SNAPSHOT_DELETE || operation == Operation.SNAPSHOT_REVERT;
     }
 
     private static boolean isPowerOperation(Operation operation) {

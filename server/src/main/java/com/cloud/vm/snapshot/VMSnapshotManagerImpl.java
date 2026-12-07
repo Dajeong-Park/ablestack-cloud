@@ -69,6 +69,8 @@ import com.cloud.agent.api.VMSnapshotTO;
 import com.cloud.api.query.MutualExclusiveIdsManagerBase;
 import com.cloud.event.ActionEvent;
 import com.cloud.event.EventTypes;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InsufficientCapacityException;
 import com.cloud.exception.InvalidParameterValueException;
@@ -407,6 +409,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
             }
 
             _accountMgr.checkAccess(caller, null, true, userVmVo);
+            DrVmOperationGuard.check(vmId, Boolean.TRUE.equals(snapshotMemory) ? Operation.SNAPSHOT_MEMORY : Operation.SNAPSHOT_DISK);
             backupSnapshotGuard.checkSnapshot(vmId);
 
             if (HypervisorType.External.equals(userVmVo.getHypervisorType())) {
@@ -685,7 +688,11 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
     }
 
     private VMSnapshot orchestrateCreateVMSnapshot(Long vmId, Long vmSnapshotId, Boolean quiescevm) {
-        try (BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(vmId)) {
+        VMSnapshotVO allocated = _vmSnapshotDao.findById(vmSnapshotId);
+        Operation operation = allocated != null && allocated.getType() == VMSnapshot.Type.DiskAndMemory
+                ? Operation.SNAPSHOT_MEMORY : Operation.SNAPSHOT_DISK;
+        try (var drGuard = DrVmOperationGuard.enter(vmId, operation);
+                BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(vmId)) {
             backupSnapshotGuard.checkSnapshot(vmId);
             backupSnapshotGuard.checkRuntime(vmId);
             UserVmVO userVm = _userVMDao.findById(vmId);
@@ -794,6 +801,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         }
 
         _accountMgr.checkAccess(caller, null, true, vmSnapshot);
+        DrVmOperationGuard.check(vmSnapshot.getVmId(), Operation.SNAPSHOT_DELETE);
         if (force) validateForcedSnapshotDeletion(caller, vmSnapshot);
 
         // check VM snapshot states, only allow to delete vm snapshots in created and error state
@@ -901,6 +909,12 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
         }
 
         _accountMgr.checkAccess(caller, null, true, vmSnapshot);
+        try (var drGuard = DrVmOperationGuard.enter(vmSnapshot.getVmId(), Operation.SNAPSHOT_DELETE)) {
+            return deleteVMSnapshotUnderDrGuard(vmSnapshotId, force, caller, vmSnapshot);
+        }
+    }
+
+    private boolean deleteVMSnapshotUnderDrGuard(Long vmSnapshotId, boolean force, Account caller, VMSnapshotVO vmSnapshot) {
         if (force) validateForcedSnapshotDeletion(caller, vmSnapshot);
 
         List<VMSnapshot.State> validStates = Arrays.asList(VMSnapshot.State.Ready, VMSnapshot.State.Expunging, VMSnapshot.State.Error, VMSnapshot.State.Allocated);
@@ -971,6 +985,7 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
 
         Account caller = getCaller();
         _accountMgr.checkAccess(caller, null, true, vmSnapshotVo);
+        DrVmOperationGuard.check(vmId, Operation.SNAPSHOT_REVERT);
 
         // VM should be in running or stopped states
         if (userVm.getState() != VirtualMachine.State.Running
@@ -1132,7 +1147,9 @@ public class VMSnapshotManagerImpl extends MutualExclusiveIdsManagerBase impleme
     }
 
     private UserVm orchestrateRevertToVMSnapshot(Long vmSnapshotId) throws InsufficientCapacityException, ResourceUnavailableException, ConcurrentOperationException {
-        try (BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(snapshotVmId(vmSnapshotId))) {
+        long targetVmId = snapshotVmId(vmSnapshotId);
+        try (var drGuard = DrVmOperationGuard.enter(targetVmId, Operation.SNAPSHOT_REVERT);
+                BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(targetVmId)) {
 
             // check if VM snapshot exists in DB
             final VMSnapshotVO vmSnapshotVo = _vmSnapshotDao.findById(vmSnapshotId);

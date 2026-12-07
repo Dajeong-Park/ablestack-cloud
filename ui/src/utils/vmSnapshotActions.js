@@ -16,6 +16,7 @@
 // under the License.
 
 import { reactive } from 'vue'
+import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 
 export const snapshotJobs = reactive({})
 export const snapshotSubmissions = reactive({})
@@ -46,6 +47,8 @@ export function snapshotActionReason (api, snapshot, vm, busy = false) {
   vm = vm || (snapshot.virtualmachinestate ? { id: snapshot.virtualmachineid, state: snapshot.virtualmachinestate } : null)
   if (busy) return 'message.vmsnapshot.busy'
   if (vm && snapshot.virtualmachineid !== vm.id) return 'message.vmsnapshot.wrong.vm'
+  const drReason = drVmOperationReason(vm, api) || drVmOperationReason(snapshot, api)
+  if (drReason) return drReason
   if (api === 'revertToVMSnapshot' && vm?.vmsnapshotblockedreason) return 'message.backup.snapshot.snapshot.blocked'
   if (api === 'deleteVMSnapshot') return ['Ready', 'Expunging', 'Error'].includes(snapshot.state) ? '' : 'message.vmsnapshot.not.ready'
   if (snapshot.state !== 'Ready') return 'message.vmsnapshot.not.ready'

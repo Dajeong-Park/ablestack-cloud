@@ -33,6 +33,10 @@ public interface DisasterRecoveryHelper extends Adapter {
         return Map.of();
     }
 
+    default Map<String, String> getVmSnapshotRestrictions(long vmId) {
+        return Map.of();
+    }
+
     default DrVmOperationGuard.RunnableScope enterVmOperation(long vmId, DrVmOperationGuard.Operation operation, DrVmOperationGuard.Grant grant) {
         checkVmOperation(vmId, operation, grant);
         return () -> { };
@@ -50,6 +54,11 @@ public interface DisasterRecoveryHelper extends Adapter {
             DrVolumeOperationGuard.Operation operation, DrVolumeOperationGuard.CleanupGrant grant) {
         checkVolumeOperation(volumeId, vmId, operation, grant);
         return () -> { };
+    }
+
+    default DrVmOperationGuard.RunnableScope enterUserVolumeSnapshot(long volumeId,
+            DrVolumeOperationGuard.Operation operation, String snapshotName) {
+        return enterVolumeOperation(volumeId, null, operation, null);
     }
 
     default DrVmOperationGuard.RunnableScope enterVmDiskOperation(long vmId, Collection<Long> volumeIds, DrVolumeOperationGuard.Operation operation) {

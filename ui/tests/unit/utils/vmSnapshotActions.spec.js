@@ -51,3 +51,8 @@ test('creation and cancellation use the VM resource and release on scope change'
   clearSnapshotJobs()
   expect(snapshotBusy('v')).toBe(false)
 })
+
+test('the DR restriction follows the snapshot into the global action menu', () => {
+  const record = { ...disk, drvmoperationrestrictions: { snapshot_delete: 'PROTECTED_SOURCE_VM_SNAPSHOT' } }
+  expect(snapshotActionReason('deleteVMSnapshot', record, null)).toBe('message.dr.vm.operation.protected.source.vm.snapshot')
+})

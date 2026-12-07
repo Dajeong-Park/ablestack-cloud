@@ -40,6 +40,7 @@ public class FtctlDrActionCommand extends Command {
         CHECKPOINT_RESTORE("dr-checkpoint-restore"),
         CHECKPOINT_PUBLISH("dr-checkpoint-publish"),
         SOURCE_MIGRATION_CHECK("dr-source-migration-check"),
+        USER_SNAPSHOT_CHECK("dr-user-snapshot-check"),
         CHECKPOINT_ACK("dr-checkpoint-ack"),
         TARGET_EXPORT_START("dr-target-export-start"),
         TARGET_EXPORT_STOP("dr-target-export-stop"),

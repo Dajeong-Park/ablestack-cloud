@@ -40,6 +40,9 @@ import org.apache.cloudstack.jobs.JobInfo;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.springframework.stereotype.Component;
 
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard.Operation;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.api.ApiDispatcher;
 import com.cloud.api.ApiGsonHelper;
 import com.cloud.event.ActionEventUtils;
@@ -265,6 +268,16 @@ public class SnapshotSchedulerImpl extends ManagerBase implements SnapshotSchedu
             }
             VolumeVO volume = _volsDao.findByIdIncludingRemoved(schedule.getVolumeId());
             if (!canSnapshotBeScheduled(schedule, volume)) {
+                return null;
+            }
+            try {
+                DrVolumeOperationGuard.check(volume.getId(), null, Operation.SNAPSHOT);
+            } catch (InvalidParameterValueException protectedVolume) {
+                if (DrVolumeOperationGuard.snapshotRejection(protectedVolume) == null) {
+                    throw protectedVolume;
+                }
+                logger.info("Skipping scheduled snapshot for a DR-protected volume {}", volume.getUuid());
+                reconcileSchedule(policy, schedule, true);
                 return null;
             }
             submitSnapshotJob(schedule, volume);

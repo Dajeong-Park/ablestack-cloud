@@ -42,8 +42,10 @@
             <a-select-option
               v-for="volume in listVolumes"
               :key="volume.id"
-              :label="volume.name">
+              :label="volume.name"
+              :disabled="!!volumeSnapshotReason(volume)">
               {{ volume.name }}
+              <template v-if="volumeSnapshotReason(volume)"> · {{ $t(volumeSnapshotReason(volume)) }}</template>
             </a-select-option>
           </a-select>
         </a-form-item>
@@ -82,6 +84,7 @@ import { getAPI, postAPI } from '@/api'
 import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { mixinForm } from '@/utils/mixin'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import { drVolumeOperationReason } from '@/utils/dr/volumeOperationPolicy'
 
 export default {
   name: 'CreateSnapshotWizard',
@@ -113,6 +116,7 @@ export default {
     this.fetchData()
   },
   methods: {
+    volumeSnapshotReason (volume) { return drVolumeOperationReason(volume, 'createSnapshot') },
     initForm () {
       this.formRef = ref()
       this.form = reactive({})
@@ -140,6 +144,8 @@ export default {
       this.formRef.value.validate().then(() => {
         const formRaw = toRaw(this.form)
         const values = this.handleRemoveFields(formRaw)
+        const volume = this.listVolumes.find(item => item.id === values.volumeid)
+        if (!volume || this.volumeSnapshotReason(volume)) return
         const params = {}
         params.volumeid = values.volumeid
         params.name = values.name

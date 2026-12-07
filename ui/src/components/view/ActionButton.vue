@@ -452,7 +452,7 @@ export default {
     drOperationTooltip (action) {
       const rows = action.groupAction && this.selectedItems?.length > 1 ? this.selectedItems : [this.actionResource(action)]
       return rows.map(row => {
-        const volumeReason = drVolumeOperationReason(row, action.api)
+        const volumeReason = drVolumeOperationReason(row, action.drVolumeOperation || action.api)
         if (volumeReason) {
           const plan = row.drvolumeoperationrestrictions.plan
           const text = this.$t(volumeReason)

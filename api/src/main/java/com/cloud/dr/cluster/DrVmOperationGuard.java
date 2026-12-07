@@ -42,9 +42,15 @@ public final class DrVmOperationGuard {
         private final boolean confirmed;
         private final String runUuid;
         private final Set<Operation> runOperations;
+        private final String checkpointRef;
 
         public SourceAuthority(String planUuid, String vmUuid, String side, Long generation, boolean confirmed,
                 String runUuid, Set<Operation> runOperations) {
+            this(planUuid, vmUuid, side, generation, confirmed, runUuid, runOperations, null);
+        }
+
+        public SourceAuthority(String planUuid, String vmUuid, String side, Long generation, boolean confirmed,
+                String runUuid, Set<Operation> runOperations, String checkpointRef) {
             this.planUuid = planUuid;
             this.vmUuid = vmUuid;
             this.side = side;
@@ -52,6 +58,7 @@ public final class DrVmOperationGuard {
             this.confirmed = confirmed;
             this.runUuid = runUuid;
             this.runOperations = Set.copyOf(runOperations);
+            this.checkpointRef = checkpointRef;
         }
 
         public String getPlanUuid() { return planUuid; }
@@ -60,6 +67,7 @@ public final class DrVmOperationGuard {
         public Long getGeneration() { return generation; }
         public boolean isConfirmed() { return confirmed; }
         public String getRunUuid() { return runUuid; }
+        public String getCheckpointRef() { return checkpointRef; }
 
         public boolean permits(String plan, String vm, String run, Long epoch, Operation operation) {
             return generation != null && Objects.equals(generation, epoch)
@@ -73,7 +81,8 @@ public final class DrVmOperationGuard {
     }
 
     public enum Operation {
-        START, STOP, REBOOT, DESTROY, EXPUNGE, RESTORE, CHANGE_OFFERING, MIGRATE, CHANGE_NIC
+        START, STOP, REBOOT, DESTROY, EXPUNGE, RESTORE, CHANGE_OFFERING, MIGRATE, CHANGE_NIC,
+        SNAPSHOT_DISK, SNAPSHOT_MEMORY, SNAPSHOT_DELETE, SNAPSHOT_REVERT
     }
 
     // Only Cloud service code constructs a grant. The worker revalidates its recorded Run and VM.
@@ -217,6 +226,11 @@ public final class DrVmOperationGuard {
     public static Map<String, String> restrictions(long vmId) {
         DisasterRecoveryHelper helper = policy();
         return helper != null ? helper.getVmOperationRestrictions(vmId) : Map.of();
+    }
+
+    public static Map<String, String> snapshotRestrictions(long vmId) {
+        DisasterRecoveryHelper helper = policy();
+        return helper != null ? helper.getVmSnapshotRestrictions(vmId) : Map.of();
     }
 
     private static DisasterRecoveryHelper policy() {

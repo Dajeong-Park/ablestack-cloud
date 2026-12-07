@@ -628,6 +628,7 @@ export default {
           selfManagedDialog: true,
           popup: true,
           policyMode: 'resume',
+          drVolumeOperation: 'resumeSnapshotPolicy',
           component: shallowRef(defineAsyncComponent(() => import('@/views/storage/SnapshotPolicyActionDialog.vue')))
         },
         {

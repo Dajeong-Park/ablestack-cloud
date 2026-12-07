@@ -83,6 +83,11 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     }
 
     @Override
+    public Map<String, String> getVmSnapshotRestrictions(long vmId) {
+        return drVmOperationPolicy.snapshotRestrictions(vmId);
+    }
+
+    @Override
     public RunnableScope enterVmOperation(long vmId, Operation operation, Grant grant) {
         DrVmOperationLocks guard = DrVmOperationLocks.lockResource(vmId);
         try {
@@ -115,6 +120,18 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
                 throw new InvalidParameterValueException("DR_VOLUME_OPERATION_BUSY: volume attachment changed before execution");
             }
             checkVolumeOperation(volumeId, vmId, operation, grant);
+            return guard;
+        } catch (RuntimeException | Error failed) {
+            guard.close();
+            throw failed;
+        }
+    }
+
+    @Override
+    public RunnableScope enterUserVolumeSnapshot(long volumeId, DrVolumeOperationGuard.Operation operation, String snapshotName) {
+        RunnableScope guard = enterVolumeOperation(volumeId, null, operation, null);
+        try {
+            drVolumeOperationPolicy.verifyUserSnapshot(volumeId, operation, snapshotName);
             return guard;
         } catch (RuntimeException | Error failed) {
             guard.close();

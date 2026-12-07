@@ -36,6 +36,7 @@ import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrFailbackSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
+import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.inventory.DrMoldInventoryClient;
@@ -57,6 +58,7 @@ public class DrVmSourceAuthorityService {
     @Inject private DrSiteDao siteDao;
     @Inject private DrRunDao runDao;
     @Inject private DrReplicaDao replicaDao;
+    @Inject private DrRestorePointDao restorePointDao;
     @Inject private DrCutoverSessionDao cutoverDao;
     @Inject private DrFailbackSessionDao failbackDao;
     @Inject private DrCurrentAuthorityResolver authorityResolver;
@@ -144,7 +146,17 @@ public class DrVmSourceAuthorityService {
                 || !normalizedVmUuid.equals(plan.getSourceExternalRef())) {
             throw new CloudRuntimeException("DR_SOURCE_VM_IDENTITY_INVALID: source relationship is unavailable");
         }
-        return local(plan, normalizedVmUuid);
+        return withSnapshotCheckpoint(plan, normalizedVmUuid);
+    }
+
+    SourceAuthority withSnapshotCheckpoint(DrPlanVO plan, String vmUuid) {
+        SourceAuthority authority = local(plan, vmUuid);
+        if (!authority.isConfirmed()) {
+            return authority;
+        }
+        DrRestorePointVO point = restorePointDao.findLatestTargetReadyByPlanId(plan.getId());
+        return new SourceAuthority(authority.getPlanUuid(), authority.getVmUuid(), authority.getSide(),
+                authority.getGeneration(), true, null, Set.of(), point == null ? null : point.getSourceSnapshotRef());
     }
 
     public SourceAuthority local(DrPlanVO plan, String vmUuid) {
