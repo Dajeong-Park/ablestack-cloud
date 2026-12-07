@@ -28,6 +28,8 @@ import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 /** Uses the DR plugin to validate a local mutation and carry scoped authorization to VM jobs. */
 public final class DrVmOperationGuard {
+    public static final String SOURCE_MIGRATION_TRIGGER = "SOURCE_LIVE_MIGRATION";
+    public static final String COORDINATE_SOURCE_MIGRATION = "COORDINATE_SOURCE_MIGRATION";
     public static final String READ_SOURCE_AUTHORITY = "READ_SOURCE_VM_AUTHORITY";
     public static final String CONTROLLER_ENDPOINT = "sourceVmAuthorityController";
     public static final String CONTROLLER_DETAIL_PREFIX = "dr.source.authority.";
@@ -176,6 +178,40 @@ public final class DrVmOperationGuard {
     public static RunnableScope enter(long vmId, Operation operation) {
         DisasterRecoveryHelper helper = policy();
         return helper == null ? () -> { } : helper.enterVmOperation(vmId, operation, grantFor(vmId));
+    }
+
+    public static void checkLiveMigration(long vmId, Long destinationHostId) {
+        DisasterRecoveryHelper helper = policy();
+        if (helper != null) {
+            helper.checkLiveMigration(vmId, destinationHostId);
+        }
+    }
+
+    public static Migration beginLiveMigration(long vmId, long sourceHostId, long destinationHostId,
+            boolean changesStorage) {
+        DisasterRecoveryHelper helper = policy();
+        return helper == null ? Migration.UNPROTECTED
+                : helper.beginLiveMigration(vmId, sourceHostId, destinationHostId, changesStorage);
+    }
+
+    public static String coordinateSourceMigration(String request) {
+        DisasterRecoveryHelper helper = policy();
+        if (helper == null) {
+            throw new IllegalStateException("DR source migration coordination is unavailable");
+        }
+        return helper.coordinateSourceMigration(request);
+    }
+
+    public interface Migration extends RunnableScope {
+        Migration UNPROTECTED = new Migration() {
+            @Override
+            public void complete() { }
+
+            @Override
+            public void close() { }
+        };
+
+        void complete();
     }
 
     public static Map<String, String> restrictions(long vmId) {

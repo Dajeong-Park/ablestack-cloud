@@ -19,6 +19,8 @@ package org.apache.cloudstack.api.command.admin.vm;
 import com.cloud.hypervisor.Hypervisor;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 
+import java.util.Map;
+
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiErrorCode;
@@ -32,6 +34,8 @@ import org.apache.cloudstack.api.response.UserVmResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.commons.lang.BooleanUtils;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.event.EventTypes;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.exception.InvalidParameterValueException;
@@ -133,6 +137,21 @@ public class MigrateVMCmd extends BaseAsyncCmd {
         }
 
         return description;
+    }
+
+    @Override
+    public void validateSpecificParameters(Map<String, String> params) {
+        if (getVirtualMachineId() != null && CallContext.current() != null
+                && CallContext.current().getCallingAccount().getType() == Account.Type.ADMIN) {
+            if (getStoragePoolId() != null) {
+                try (var ignored = DrVolumeOperationGuard.enterVm(getVirtualMachineId(), null,
+                        DrVolumeOperationGuard.Operation.MIGRATE)) {
+                    DrVmOperationGuard.check(getVirtualMachineId(), DrVmOperationGuard.Operation.MIGRATE);
+                }
+            } else {
+                DrVmOperationGuard.checkLiveMigration(getVirtualMachineId(), getHostId());
+            }
+        }
     }
 
     @Override

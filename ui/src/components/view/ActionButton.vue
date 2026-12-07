@@ -458,7 +458,7 @@ export default {
           const text = this.$t(volumeReason)
           return plan ? text + ' ' + this.$t('message.dr.volume.operation.plan', { plan }) : text
         }
-        const vmReason = drVmOperationReason(row, action.api)
+        const vmReason = drVmOperationReason(row, action.drVmOperation || action.api)
         return vmReason ? this.$t(vmReason) : ''
       }).filter(Boolean).join(' · ')
     },

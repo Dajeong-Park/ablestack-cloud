@@ -59,6 +59,20 @@ public interface DisasterRecoveryHelper extends Adapter {
     default void recordRemoteSourceVolumeProtection(String planUuid, String sourceVmUuid, boolean release, boolean required) {
     }
 
+    default void checkLiveMigration(long vmId, Long destinationHostId) {
+        checkVmOperation(vmId, DrVmOperationGuard.Operation.MIGRATE, DrVmOperationGuard.grantFor(vmId));
+    }
+
+    default DrVmOperationGuard.Migration beginLiveMigration(long vmId, long sourceHostId,
+            long destinationHostId, boolean changesStorage) {
+        checkLiveMigration(vmId, destinationHostId);
+        return DrVmOperationGuard.Migration.UNPROTECTED;
+    }
+
+    default String coordinateSourceMigration(String request) {
+        throw new IllegalStateException("DR source migration coordination is unavailable");
+    }
+
     default void bindSourceController(String planUuid, String vmUuid, String controllerEndpoint) {
     }
 

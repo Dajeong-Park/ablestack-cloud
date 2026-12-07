@@ -125,6 +125,7 @@
     <bean id="drResponseGenerator" class="com.cloud.dr.response.DrResponseGenerator"/>
 
     <bean id="drVmSourceAuthorityService" class="com.cloud.dr.DrVmSourceAuthorityService"/>
+    <bean id="drSourceMigrationService" class="com.cloud.dr.DrSourceMigrationService"/>
     <bean id="drVmOperationPolicy" class="com.cloud.dr.DrVmOperationPolicy"/>
     <bean id="drVolumeOperationPolicy" class="com.cloud.dr.DrVolumeOperationPolicy"/>
     <bean id="disasterRecoveryHelper" class="com.cloud.dr.cluster.DisasterRecoveryHelperImpl" >

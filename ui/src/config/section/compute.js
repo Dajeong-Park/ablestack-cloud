@@ -523,6 +523,7 @@ export default {
           api: 'migrateVirtualMachine',
           icon: 'drag-outlined',
           label: 'label.migrate.instance.to.ps',
+          drVmOperation: 'migrateVirtualMachineStorage',
           message: 'message.migrate.instance.to.ps',
           docHelp: 'adminguide/virtual_machines.html#moving-vms-between-hosts-manual-live-migration',
           dataView: true,

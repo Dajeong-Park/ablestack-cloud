@@ -43,6 +43,7 @@ import com.cloud.dc.dao.DataCenterDao;
 import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
@@ -82,6 +83,20 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
         if (DrVmOperationGuard.READ_SOURCE_AUTHORITY.equals(normalizedType)) {
             return sourceVmAuthority(normalizedType, parseObject(commandJson));
         }
+        if (DrVmOperationGuard.COORDINATE_SOURCE_MIGRATION.equals(normalizedType)) {
+            requireRootAdministrator();
+            FtctlDrSiteAgentCommandResponse response = new FtctlDrSiteAgentCommandResponse();
+            response.setObjectName("ftctldrsiteagentcommand");
+            response.setCommandType(normalizedType);
+            try {
+                response.setAnswerJson(DrVmOperationGuard.coordinateSourceMigration(commandJson));
+                response.setResult(true);
+            } catch (InvalidParameterValueException denied) {
+                response.setResult(false);
+                response.setDetails(denied.getMessage());
+            }
+            return response;
+        }
         Command command = deserialize(normalizedType, commandJson);
         if (StringUtils.equalsAny(normalizedType, "DETACHED_RETIRE", "DETACHED_INSPECT")) {
             return reconcileDetachedPlan((FtctlDrActionCommand) command, normalizedType);
@@ -101,6 +116,17 @@ public class FtctlDrSiteAgentBrokerServiceImpl extends ManagerBase implements Ft
             }
         }
         List<HostVO> candidates = eligibleWorkers();
+        FtctlDrActionCommand action = command instanceof FtctlDrActionCommand ? (FtctlDrActionCommand) command : null;
+        if (action != null && action.getAction() == FtctlDrActionCommand.Action.RECOVER_SYNC
+                && DrVmOperationGuard.SOURCE_MIGRATION_TRIGGER.equals(firstString(parseObject(action.getRequestJson()), "trigger"))) {
+            requireRootAdministrator();
+            UserVmVO source = userVmDao.findByUuid(sourceVmUuid(command));
+            if (source == null || source.getState() != com.cloud.vm.VirtualMachine.State.Running) {
+                throw new CloudRuntimeException("DR_MIGRATION_AUTHORITY_CHANGED: source VM is not running");
+            }
+            candidates.removeIf(host -> !StringUtils.equals(workerHostUuid, host.getUuid())
+                    || !java.util.Objects.equals(source.getHostId(), host.getId()));
+        }
         preferCurrentVmHost(command, candidates);
         preferOperationRuntimeOwner(command, candidates);
         if (candidates.isEmpty()) {

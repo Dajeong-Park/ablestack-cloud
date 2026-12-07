@@ -25,6 +25,7 @@ import static org.junit.Assert.fail;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
@@ -113,6 +114,24 @@ public class ConfigDriveMediaTest {
             assertTrue(expected.getMessage().contains("reattach failed"));
         }
         verify(resource, times(2)).attachOrDetachDevice(conn, true, VM, ConfigDriveDiskUtil.mediaXml(media, false));
+    }
+    @Test public void lockedGeneratedConfigDriveIsReopenedWithForceAndRestored() throws Exception {
+        LibvirtComputingResource resource = mock(LibvirtComputingResource.class, CALLS_REAL_METHODS);
+        Connect conn = mock(Connect.class);
+        Domain domain = mock(Domain.class);
+        Element media = ConfigDriveDiskUtil.findMedia(domain(disk(PATH, "sata")), VM);
+        String empty = ConfigDriveDiskUtil.mediaXml(media, true);
+        String original = ConfigDriveDiskUtil.mediaXml(media, false);
+        org.libvirt.LibvirtException locked = mock(org.libvirt.LibvirtException.class);
+        when(locked.getMessage()).thenReturn("unable to open tray");
+        doThrow(locked).when(resource).attachOrDetachDevice(conn, true, VM, empty);
+        doReturn(domain).when(resource).getDomain(conn, VM);
+        doReturn(null).when(resource).attachOrDetachDevice(conn, true, VM, original);
+
+        resource.refreshConfigDriveMedia(conn, VM, media);
+
+        verify(domain).updateDeviceFlags(empty, Domain.DeviceModifyFlags.LIVE | Domain.DeviceModifyFlags.FORCE);
+        verify(resource).attachOrDetachDevice(conn, true, VM, original);
     }
     @Test public void validTransferDiskCanUseHostCacheWithoutDatastore() throws Exception {
         TemplateObjectTO data = new TemplateObjectTO(); data.setPath("configdrive/" + VM + ".iso");

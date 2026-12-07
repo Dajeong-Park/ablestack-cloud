@@ -36,6 +36,7 @@ import com.cloud.dr.DrVmSourceAuthorityService;
 import com.cloud.dr.DrVolumeOperationPolicy;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.dr.cluster.DrVmOperationGuard.Grant;
+import com.cloud.dr.cluster.DrVmOperationGuard.Migration;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.cluster.DrVmOperationGuard.RunnableScope;
 import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
@@ -68,6 +69,7 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     private DrVmOperationPolicy drVmOperationPolicy;
 
     @Inject private DrVmSourceAuthorityService drVmSourceAuthorityService;
+    @Inject private com.cloud.dr.DrSourceMigrationService drSourceMigrationService;
     @Inject private DrVolumeOperationPolicy drVolumeOperationPolicy;
 
     @Override
@@ -299,6 +301,22 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{};
     }
+    @Override
+    public void checkLiveMigration(long vmId, Long destinationHostId) {
+        drSourceMigrationService.check(vmId, destinationHostId);
+    }
+
+    @Override
+    public Migration beginLiveMigration(long vmId, long sourceHostId,
+            long destinationHostId, boolean changesStorage) {
+        return drSourceMigrationService.begin(vmId, sourceHostId, destinationHostId, changesStorage);
+    }
+
+    @Override
+    public String coordinateSourceMigration(String request) {
+        return drSourceMigrationService.coordinate(request);
+    }
+
     @Override
     public void bindSourceController(String planUuid, String vmUuid, String endpoint) {
         drVmSourceAuthorityService.bindController(planUuid, vmUuid, endpoint);

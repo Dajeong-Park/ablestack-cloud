@@ -26,7 +26,9 @@ const VM_OPERATIONS = Object.freeze({
   scaleVirtualMachine: 'change_offering',
   changeServiceForVirtualMachine: 'change_offering',
   migrateVirtualMachine: 'migrate',
-  migrateVirtualMachineWithVolume: 'migrate',
+  migrateVirtualMachineWithVolume: 'migrate_storage',
+  migrateVmStorageOnSameHost: 'migrate_storage',
+  migrateVirtualMachineStorage: 'migrate_storage',
   addNicToVirtualMachine: 'change_nic',
   removeNicFromVirtualMachine: 'change_nic',
   updateDefaultNicForVirtualMachine: 'change_nic',
@@ -38,7 +40,9 @@ const VM_OPERATIONS = Object.freeze({
 })
 
 export function drVmOperationReason (resource, api) {
-  const reason = resource?.drvmoperationrestrictions?.[VM_OPERATIONS[api]]
+  const operation = VM_OPERATIONS[api]
+  const restrictions = resource?.drvmoperationrestrictions
+  const reason = restrictions?.[operation] || (operation === 'migrate_storage' && restrictions?.migrate)
   if (!reason) return ''
   return 'message.dr.vm.operation.' + reason.toLowerCase().replace(/_/g, '.')
 }

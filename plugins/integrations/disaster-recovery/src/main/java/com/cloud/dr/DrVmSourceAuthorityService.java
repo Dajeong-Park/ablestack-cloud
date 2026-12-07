@@ -28,6 +28,7 @@ import javax.inject.Inject;
 
 import com.cloud.dr.adapter.ftctl.DrFailoverExecutionPolicy;
 import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
@@ -70,6 +71,10 @@ public class DrVmSourceAuthorityService {
         UserVmVO vm = userVmDao.findByUuid(normalizeUuid(vmUuid));
         String controller = canonicalEndpoint(endpoint);
         if (vm == null || controller == null || findController(controller) == null) {
+            return;
+        }
+        VMInstanceDetailVO binding = detailsDao.findDetail(vm.getId(), controllerKey(plan));
+        if (binding != null && controller.equals(binding.getValue())) {
             return;
         }
         try (var lock = DrVmOperationLocks.lockResource(vm.getId())) {
@@ -213,6 +218,30 @@ public class DrVmSourceAuthorityService {
             return authority;
         } catch (RuntimeException e) {
             return null;
+        }
+    }
+
+    JsonObject coordinateMigration(long vmId, String planUuid, JsonObject payload) {
+        VMInstanceDetailVO binding = detailsDao.findDetail(vmId, controllerKey(planUuid));
+        DrSiteVO controller = binding == null ? null : findController(binding.getValue());
+        if (controller == null || !hasRemoteProtection(vmId, planUuid)) {
+            throw new CloudRuntimeException("DR_MIGRATION_AUTHORITY_CHANGED: source controller is not registered");
+        }
+        try (DrResolvedSiteCredential credential = credentialService.resolveCredential(controller)) {
+            if (credential == null || !credential.hasSecrets()
+                    || !DrConstants.CREDENTIAL_TYPE_MOLD_API.equals(credential.getCredential().getCredentialType())) {
+                throw new CloudRuntimeException("DR_MIGRATION_AUTHORITY_CHANGED: source controller credentials are unavailable");
+            }
+            JsonObject result = moldClient.executeSiteAgentCommand(credential,
+                    DrVmOperationGuard.COORDINATE_SOURCE_MIGRATION, GSON.toJson(payload), null);
+            if (result != null && result.has("result") && !result.get("result").getAsBoolean()
+                    && result.has("details") && result.get("details").isJsonPrimitive()) {
+                throw new InvalidParameterValueException(result.get("details").getAsString());
+            }
+            if (result == null || !result.has("answerjson")) {
+                throw new CloudRuntimeException("DR_MIGRATION_AUTHORITY_CHANGED: source controller did not acknowledge the migration");
+            }
+            return GSON.fromJson(result.get("answerjson").getAsString(), JsonObject.class);
         }
     }
 

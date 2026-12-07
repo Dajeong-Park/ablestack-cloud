@@ -53,6 +53,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
@@ -244,6 +245,21 @@ public class DrVmOperationPolicyTest {
                 .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "TARGET", 4L, false, null, Set.of()));
         assertDenied(Operation.START, "PROTECTED_SOURCE_STANDBY");
         assertEquals("PROTECTED_SOURCE_STANDBY", policy.ordinaryRestrictions(VM_ID).get("start"));
+    }
+
+    @Test
+    public void sourceLiveMigrationRequiresWriteAuthorityAndKeepsStorageMigrationRestricted() {
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID,
+                DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of()));
+        policy.check(VM_ID, Operation.MIGRATE, null);
+        assertEquals("PROTECTED_SOURCE_STORAGE", policy.ordinaryRestrictions(VM_ID).get("migrate_storage"));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 4L, false, "failover", Set.of()));
+        assertEquals("OPERATION_IN_PROGRESS", policy.ordinaryRestrictions(VM_ID).get("migrate"));
+        assertThrows(InvalidParameterValueException.class, () -> policy.check(VM_ID, Operation.MIGRATE, null));
     }
 
     @Test

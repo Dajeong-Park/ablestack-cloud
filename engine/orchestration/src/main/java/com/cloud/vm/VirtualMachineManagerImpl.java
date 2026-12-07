@@ -3304,6 +3304,22 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     protected void migrate(final VMInstanceVO vm, final long srcHostId, final DeployDestination dest) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (vm.getType() != VirtualMachine.Type.User) {
+            migrateOnHost(vm, srcHostId, dest);
+            return;
+        }
+        Map<Volume, StoragePool> placement = dest.getStorageForDisks();
+        boolean changesStorage = placement != null && placement.entrySet().stream()
+                .anyMatch(entry -> !Objects.equals(entry.getKey().getPoolId(), entry.getValue().getId()));
+        try (var migration = DrVmOperationGuard.beginLiveMigration(vm.getId(), srcHostId,
+                dest.getHost().getId(), changesStorage)) {
+            migrateOnHost(vm, srcHostId, dest);
+            migration.complete();
+        }
+    }
+
+    private void migrateOnHost(final VMInstanceVO vm, final long srcHostId, final DeployDestination dest)
+            throws ResourceUnavailableException, ConcurrentOperationException {
         logger.info("Start preparing migration of the VM: {} to {}", vm, dest);
         final long dstHostId = dest.getHost().getId();
         final Host fromHost = _hostDao.findById(srcHostId);

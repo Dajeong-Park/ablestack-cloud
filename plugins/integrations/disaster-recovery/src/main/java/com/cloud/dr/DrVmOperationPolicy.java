@@ -70,7 +70,7 @@ public class DrVmOperationPolicy {
     }
 
     public void check(long vmId, Operation operation, Grant grant) {
-        if (isPowerOperation(operation) || isDestructiveOperation(operation)) {
+        if (isPowerOperation(operation) || isDestructiveOperation(operation) || operation == Operation.MIGRATE) {
             for (SourceProtection source : sourceProtections(vmId)) {
                 String reason = sourceReason(source, vmId, operation, grant);
                 if (reason != null) {
@@ -102,11 +102,13 @@ public class DrVmOperationPolicy {
             }
         }
         for (SourceProtection source : sources) {
+            restrictions.putIfAbsent("migrate_storage", "PROTECTED_SOURCE_STORAGE");
             for (Operation operation : List.of(Operation.DESTROY, Operation.EXPUNGE, Operation.RESTORE)) {
                 restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), "PROTECTED_SOURCE_VM");
             }
             String powerReason = sourceReason(source, vmId, Operation.START, null);
             if (powerReason != null) {
+                restrictions.putIfAbsent("migrate", powerReason);
                 for (Operation operation : List.of(Operation.START, Operation.STOP, Operation.REBOOT)) {
                     restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), powerReason);
                 }
@@ -115,9 +117,9 @@ public class DrVmOperationPolicy {
         return restrictions;
     }
 
-    private static final class SourceProtection {
-        private final String planUuid;
-        private final DrPlanVO plan;
+    static final class SourceProtection {
+        final String planUuid;
+        final DrPlanVO plan;
 
         private SourceProtection(String planUuid, DrPlanVO plan) {
             this.planUuid = planUuid;
@@ -125,7 +127,7 @@ public class DrVmOperationPolicy {
         }
     }
 
-    private List<SourceProtection> sourceProtections(long vmId) {
+    List<SourceProtection> sourceProtections(long vmId) {
         Map<String, SourceProtection> sources = new LinkedHashMap<>();
         for (DrPlanVO plan : volumePolicy.sourcePlans(vmId)) {
             if (DrVmSourceAuthorityService.isAblestackDr(plan) && !volumePolicy.isReleased(plan)) {

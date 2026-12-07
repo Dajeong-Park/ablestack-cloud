@@ -68,6 +68,17 @@ public class DrVolumeOperationPolicy {
     @Inject private VMInstanceDao vmDao;
     @Inject private VMInstanceDetailsDao vmDetailsDao;
 
+    private boolean sourceVolumeProtectionRecorded(long vmId, String key) {
+        VMInstanceDetailVO binding = vmDetailsDao.findDetail(vmId, key);
+        return binding != null && DrVolumeOperationGuard.SOURCE_PROTECTION_HELD.equals(binding.getValue())
+                && volumeDao.findByInstance(vmId).stream()
+                        .filter(volume -> volume.getRemoved() == null && volume.getState() == Volume.State.Ready)
+                        .allMatch(volume -> {
+                            var detail = volumeDetailsDao.findDetail(volume.getId(), key);
+                            return detail != null && DrVolumeOperationGuard.SOURCE_PROTECTION_HELD.equals(detail.getValue());
+                        });
+    }
+
     public void recordRemoteSource(String planUuid, String sourceVmUuid, boolean release, boolean required) {
         String key;
         try {
@@ -84,6 +95,9 @@ public class DrVolumeOperationPolicy {
                 return;
             }
             throw new InvalidParameterValueException("DR_SOURCE_VOLUME_IDENTITY_INVALID: source VM is unavailable");
+        }
+        if (!release && !required && sourceVolumeProtectionRecorded(vm.getId(), key)) {
+            return;
         }
         try (var vmLock = DrVmOperationLocks.lockResource(vm.getId())) {
             VMInstanceDetailVO exists = vmDetailsDao.findDetail(vm.getId(), key);

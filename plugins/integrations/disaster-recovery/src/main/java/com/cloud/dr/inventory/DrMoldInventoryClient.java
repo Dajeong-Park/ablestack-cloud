@@ -565,7 +565,7 @@ public class DrMoldInventoryClient {
         return pools.size() > 0 && pools.get(0).isJsonObject() ? pools.get(0).getAsJsonObject() : new JsonObject();
     }
 
-    private String canonicalStoragePath(String poolType, String poolPath, String volumePath) {
+    public static String canonicalStoragePath(String poolType, String poolPath, String volumePath) {
         if (StringUtils.isBlank(volumePath)) {
             return null;
         }

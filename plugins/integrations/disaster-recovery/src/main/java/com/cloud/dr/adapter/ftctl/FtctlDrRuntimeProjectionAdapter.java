@@ -43,6 +43,7 @@ import com.cloud.agent.api.FtctlDrCycleSnapshot;
 import com.cloud.agent.api.FtctlDrStatusAnswer;
 import com.cloud.agent.api.FtctlDrStatusCommand;
 import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrSourceMigrationService;
 import com.cloud.dr.DrCutoverCommitEnvelope;
 import com.cloud.dr.DrCutoverDiskVO;
 import com.cloud.dr.DrCutoverSessionVO;
@@ -310,6 +311,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     @Override
     public DrAdapterResult refreshPlanProjection(DrPlanVO plan) {
         DrRunVO projectionRun = resolveRefreshProjectionRun(plan);
+        if (DrSourceMigrationService.hasMigrationReservation(projectionRun)) {
+            // Continue publishing the existing worker's checkpoints while Cloud holds the next Run.
+            projectionRun = null;
+        }
         if (projectionRun == null && DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
                 && DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())
                 && drRemoteAgentClient != null && drRemoteAgentClient.isRemoteKvmSource(plan)) {
