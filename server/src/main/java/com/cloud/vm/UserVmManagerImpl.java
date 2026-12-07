@@ -1758,7 +1758,6 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     private UserVm upgradeStoppedVirtualMachine(Long vmId, Long svcOffId, Map<String, String> customParameters) throws ResourceAllocationException {
-        DrVmOperationGuard.check(vmId, Operation.CHANGE_OFFERING);
         checkFastCloneOperationAllowed(vmId, "scale");
 
         VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
@@ -1787,7 +1786,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         VMTemplateVO template = _templateDao.findByIdIncludingRemoved(vmInstance.getTemplateId());
 
         List<Reserver> reservations = new ArrayList<>();
-        try {
+        boolean changesStorage = customParameters.containsKey(ApiConstants.ROOT_DISK_SIZE)
+                || customParameters.containsKey(ApiConstants.MIN_IOPS) || customParameters.containsKey(ApiConstants.MAX_IOPS)
+                || Boolean.parseBoolean(customParameters.get(ApiConstants.AUTO_MIGRATE));
+        try (var drOfferingChange = DrVmOperationGuard.beginOfferingChange(vmId, svcOffId, changesStorage)) {
         if (!VirtualMachineManager.ResourceCountRunningVMsonly.value()) {
             _resourceLimitMgr.checkVmResourceLimitsForServiceOfferingChange(owner, vmInstance.isDisplay(), (long) currentCpu, (long) newCpu,
                     (long) currentMemory, (long) newMemory, currentServiceOffering, newServiceOffering, template, reservations);
@@ -1800,8 +1802,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         _accountMgr.checkAccess(owner, newServiceOffering, _dcDao.findById(vmInstance.getDataCenterId()));
 
         // resize and migrate the root volume if required
-        DiskOfferingVO newDiskOffering = _diskOfferingDao.findById(newServiceOffering.getDiskOfferingId());
-        changeDiskOfferingForRootVolume(vmId, newDiskOffering, customParameters, vmInstance.getDataCenterId());
+        if (!drOfferingChange.isComputeOnly()) {
+            DiskOfferingVO newDiskOffering = _diskOfferingDao.findById(newServiceOffering.getDiskOfferingId());
+            changeDiskOfferingForRootVolume(vmId, newDiskOffering, customParameters, vmInstance.getDataCenterId());
+        }
 
         _itMgr.upgradeVmDb(vmId, newServiceOffering, currentServiceOffering);
 
@@ -1811,6 +1815,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     (long) currentMemory, (long) newMemory, currentServiceOffering, newServiceOffering, template);
         }
 
+        drOfferingChange.complete();
         return _vmDao.findById(vmInstance.getId());
 
         } finally {

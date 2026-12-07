@@ -68,6 +68,12 @@ public interface DisasterRecoveryHelper extends Adapter {
     default void recordRemoteSourceVolumeProtection(String planUuid, String sourceVmUuid, boolean release, boolean required) {
     }
 
+    default DrVmOperationGuard.OfferingChange beginOfferingChange(long vmId, long offeringId, boolean changesStorage,
+            DrVmOperationGuard.Grant grant) {
+        checkVmOperation(vmId, DrVmOperationGuard.Operation.CHANGE_OFFERING, grant);
+        return DrVmOperationGuard.OfferingChange.UNPROTECTED;
+    }
+
     default void checkLiveMigration(long vmId, Long destinationHostId) {
         checkVmOperation(vmId, DrVmOperationGuard.Operation.MIGRATE, DrVmOperationGuard.grantFor(vmId));
     }

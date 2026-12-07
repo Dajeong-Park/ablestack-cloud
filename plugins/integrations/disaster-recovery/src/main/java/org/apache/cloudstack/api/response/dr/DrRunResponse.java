@@ -24,10 +24,20 @@ import org.apache.cloudstack.api.EntityReference;
 
 import com.cloud.dr.DrRunVO;
 import com.cloud.serializer.Param;
+import com.google.gson.JsonObject;
 import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = DrRunVO.class)
 public class DrRunResponse extends BaseResponse {
+
+    @SerializedName("computespecifications")
+    @Param(description = "DR compute and disk sizing evidence")
+    private JsonObject computeSpecifications;
+
+    public void setComputeSpecifications(JsonObject value) {
+        computeSpecifications = value;
+    }
+
     @com.google.gson.annotations.SerializedName("testbootvalidationmode")
     private String testBootValidationMode;
     public void setTestBootValidationMode(String value) { testBootValidationMode = value; }

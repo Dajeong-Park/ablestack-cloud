@@ -194,6 +194,8 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     @Inject
     private CapacityManager capacityManager;
 
+    @Inject private DrProtectedComputeChange protectedComputeChange;
+
     @Override
     public String snapshotTargetCompute(DrPlanVO plan, String runType, String requestJson) {
         JsonObject request = DrRunTargetCompute.request(requestJson);
@@ -256,6 +258,16 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         }
         validateTargetComputePlacement(plan, placement, compute, offering, vm);
         request.add(DrRunTargetCompute.SNAPSHOT, compute.json());
+        if (DrVmSourceAuthorityService.isAblestackDr(plan) && DrConstants.RUN_TYPE_FAILOVER.equals(runType)
+                && !(request.has("mode") && request.get("mode").isJsonPrimitive()
+                        && "DISASTER".equalsIgnoreCase(request.get("mode").getAsString()))) {
+            try {
+                request.add(DrProtectedComputeChange.SOURCE_SPEC, protectedComputeChange.currentSourceSpec(plan));
+            } catch (RuntimeException unavailable) {
+                // Existing failover eligibility still applies. Without original
+                // inventory proof the operating target cannot be resized manually.
+            }
+        }
         return request.toString();
     }
 

@@ -189,6 +189,40 @@ public class DrMoldInventoryClient {
         return extractVirtualMachineHardware(vm);
     }
 
+    public JsonObject getVirtualMachineComputeSpec(DrResolvedSiteCredential credential, String vmRef) {
+        JsonObject vm = getVirtualMachine(credential, vmRef, "all");
+        String offering = firstString(vm, "serviceofferingid");
+        if (!vmRef.equals(firstString(vm, "id")) || StringUtils.isBlank(offering)) {
+            throw new InventoryException(404, "Mold VM compute identity is unavailable");
+        }
+        JsonObject spec = new JsonObject();
+        spec.addProperty("vmUuid", vmRef);
+        spec.addProperty("serviceOfferingId", offering);
+        spec.addProperty("cpuNumber", Integer.parseInt(firstString(vm, "cpunumber")));
+        spec.addProperty("cpuSpeed", Integer.parseInt(firstString(vm, "cpuspeed")));
+        spec.addProperty("memoryMiB", Integer.parseInt(firstString(vm, "memory")));
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("virtualmachineid", vmRef);
+        params.put("listall", "true");
+        JsonObject payload = getObjectIgnoreCase(execute(credential, COMMAND_LIST_VOLUMES, params), "listvolumesresponse");
+        List<JsonObject> list = new ArrayList<>();
+        for (JsonElement item : getArrayIgnoreCase(payload, "volume")) {
+            JsonObject volume = item.getAsJsonObject();
+            JsonObject disk = new JsonObject();
+            disk.addProperty("id", firstString(volume, "id"));
+            disk.addProperty("type", firstString(volume, "type"));
+            disk.addProperty("sizeBytes", Long.parseLong(firstString(volume, "size", "virtualsize")));
+            disk.addProperty("poolId", firstString(volume, "storageid"));
+            disk.addProperty("path", firstString(volume, "path"));
+            list.add(disk);
+        }
+        list.sort(java.util.Comparator.comparing(item -> item.get("id").getAsString()));
+        JsonArray disks = new JsonArray();
+        list.forEach(disks::add);
+        spec.add("disks", disks);
+        return spec;
+    }
+
     Map<String, String> extractVirtualMachineHardware(JsonObject vm) {
         JsonObject details = getObjectIgnoreCase(vm, "details");
         Map<String, String> hardware = new LinkedHashMap<String, String>();

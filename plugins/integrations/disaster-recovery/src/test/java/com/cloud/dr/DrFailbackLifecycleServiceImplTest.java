@@ -63,6 +63,8 @@ public class DrFailbackLifecycleServiceImplTest {
     @Mock private DrOrchestrator drOrchestrator;
 
     @Mock private DrVmOperationPolicy drVmOperationPolicy;
+    @Mock private DrProtectedComputeChange protectedComputeChange;
+
     @Spy
     @InjectMocks
     private DrFailbackLifecycleServiceImpl service;

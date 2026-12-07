@@ -592,7 +592,12 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         return ensureRemotePowerState(site, replica.getTargetExternalRef(), poweredOn);
     }
 
+    @Inject private DrProtectedComputeChange protectedComputeChange;
+
     private String ensureSourcePowerState(DrPlanVO plan, DrRunVO run, boolean poweredOn) throws Exception {
+        if (poweredOn && DrVmSourceAuthorityService.isAblestackDr(plan)) {
+            protectedComputeChange.verifyOriginalSpec(plan);
+        }
         UserVmVO localVm = plan.getSourceVmId() != null ? userVmDao.findById(plan.getSourceVmId()) : null;
         boolean ablestack = DrVmSourceAuthorityService.isAblestackDr(plan);
         if (localVm != null && localVm.getRemoved() == null) {

@@ -43,6 +43,9 @@
       :pagination="{ pageSize: 10 }"
       :expandRowByClick="true">
       <template #expandedRowRender="{ record }">
+        <dr-compute-specifications
+          v-if="record.computespecifications"
+          :specifications="record.computespecifications" />
         <dr-run-progress :run="record" :steps="record.steps || []" />
       </template>
       <template #bodyCell="{ column, record, text }">
@@ -73,6 +76,7 @@
 import MoldListTable from '@/components/view/MoldListTable.vue'
 import { hasDrValue } from '@/utils/dr/displayValue'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
+import DrComputeSpecifications from '@/components/dr/DrComputeSpecifications.vue'
 import DrRunProgress from '@/components/dr/DrRunProgress.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import { listDrRuns } from '@/api/dr'
@@ -90,6 +94,7 @@ export default {
   components: {
     MoldListTable,
     DrRunProgress,
+    DrComputeSpecifications,
     DrStatusPill
   },
   props: {

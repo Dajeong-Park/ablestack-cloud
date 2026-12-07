@@ -38,6 +38,8 @@ import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.dr.cluster.DrVmOperationGuard.Grant;
 import com.cloud.dr.cluster.DrVmOperationGuard.Migration;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.cluster.DrVmOperationGuard.OfferingChange;
+import com.cloud.dr.DrProtectedComputeChange;
 import com.cloud.dr.cluster.DrVmOperationGuard.RunnableScope;
 import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
 import com.cloud.utils.db.TransactionLegacy;
@@ -71,6 +73,7 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     @Inject private DrVmSourceAuthorityService drVmSourceAuthorityService;
     @Inject private com.cloud.dr.DrSourceMigrationService drSourceMigrationService;
     @Inject private DrVolumeOperationPolicy drVolumeOperationPolicy;
+    @Inject private DrProtectedComputeChange drProtectedComputeChange;
 
     @Override
     public void checkVmOperation(long vmId, Operation operation, Grant grant) {
@@ -330,7 +333,17 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     }
 
     @Override
+    public OfferingChange beginOfferingChange(long vmId, long offeringId, boolean changesStorage, Grant grant) {
+        return drProtectedComputeChange.begin(vmId, offeringId, changesStorage, grant);
+    }
+
+    @Override
     public String coordinateSourceMigration(String request) {
+        JsonObject packet = com.google.gson.JsonParser.parseString(request).getAsJsonObject();
+        JsonElement contract = packet.get("contractVersion");
+        if (contract != null && contract.isJsonPrimitive() && DrProtectedComputeChange.CONTRACT.equals(contract.getAsString())) {
+            return drProtectedComputeChange.coordinate(packet).toString();
+        }
         return drSourceMigrationService.coordinate(request);
     }
 

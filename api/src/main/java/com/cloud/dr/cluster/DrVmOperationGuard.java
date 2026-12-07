@@ -211,6 +211,23 @@ public final class DrVmOperationGuard {
         return helper.coordinateSourceMigration(request);
     }
 
+    public static OfferingChange beginOfferingChange(long vmId, long offeringId, boolean changesStorage) {
+        DisasterRecoveryHelper helper = policy();
+        return helper == null ? OfferingChange.UNPROTECTED
+                : helper.beginOfferingChange(vmId, offeringId, changesStorage, grantFor(vmId));
+    }
+
+    public interface OfferingChange extends RunnableScope {
+        OfferingChange UNPROTECTED = () -> false;
+        OfferingChange COMPUTE_ONLY = () -> true;
+
+        boolean isComputeOnly();
+
+        default void complete() { }
+        @Override
+        default void close() { }
+    }
+
     public interface Migration extends RunnableScope {
         Migration UNPROTECTED = new Migration() {
             @Override

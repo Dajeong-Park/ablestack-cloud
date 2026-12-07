@@ -96,6 +96,11 @@
         :showProtectionSummary="true" />
     </section>
 
+    <section v-if="protectionPlan.computespecifications" class="cross-dr-protection-info__section">
+      <h3>{{ $t('label.dr.compute.specifications') }}</h3>
+      <dr-compute-specifications :specifications="protectionPlan.computespecifications" />
+    </section>
+
     <section v-if="hasTestCheckpointEvidence" class="cross-dr-protection-info__section">
       <h3>{{ $t('label.dr.test.checkpoint.validation') }}</h3>
       <a-descriptions size="small" :column="2" bordered>
@@ -485,6 +490,7 @@
 
 <script>
 import { drNumericValue, hasDrValue, resolveDrOperatingSide } from '@/utils/dr/displayValue'
+import DrComputeSpecifications from '@/components/dr/DrComputeSpecifications.vue'
 import DrPlanOverview from '@/views/infra/dr/DrPlanOverview.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 import DrTopology from '@/components/dr/DrTopology.vue'
@@ -492,7 +498,7 @@ import { resolveDrPlanState, resolveDrTestCleanupState } from '@/utils/dr/planSt
 
 export default {
   name: 'DrProtectionInfoTab',
-  components: { DrPlanOverview, DrStatusPill, DrTopology },
+  components: { DrComputeSpecifications, DrPlanOverview, DrStatusPill, DrTopology },
   props: {
     plan: { type: Object, required: true },
     sourceSite: { type: Object, default: () => ({}) },

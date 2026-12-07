@@ -311,7 +311,8 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     @Override
     public DrAdapterResult refreshPlanProjection(DrPlanVO plan) {
         DrRunVO projectionRun = resolveRefreshProjectionRun(plan);
-        if (DrSourceMigrationService.hasMigrationReservation(projectionRun)) {
+        if (DrSourceMigrationService.hasMigrationReservation(projectionRun)
+                || projectionRun != null && com.cloud.dr.DrProtectedComputeChange.RUN_TYPE.equals(projectionRun.getRunType())) {
             // Continue publishing the existing worker's checkpoints while Cloud holds the next Run.
             projectionRun = null;
         }

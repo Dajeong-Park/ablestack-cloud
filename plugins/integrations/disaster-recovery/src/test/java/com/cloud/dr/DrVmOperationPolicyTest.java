@@ -45,6 +45,9 @@ import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.Account;
 import com.cloud.user.User;
+import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.VmWork;
 import com.cloud.vm.VmWorkSerializer;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
@@ -75,6 +78,7 @@ public class DrVmOperationPolicyTest {
     @Mock private VMInstanceDetailsDao detailsDao;
     @Mock private DrVolumeOperationPolicy volumePolicy;
     @Mock private DrVmSourceAuthorityService sourceAuthorityService;
+    @Mock private VMInstanceDao vmDao;
     @Mock private DrCurrentAuthorityResolver authorityResolver;
     @InjectMocks private DrVmOperationPolicy policy;
 
@@ -110,6 +114,7 @@ public class DrVmOperationPolicyTest {
             policy.check(VM_ID, operation, null);
         }
         assertDenied(Operation.DESTROY, "FAILBACK_RESOURCES_PROTECTED");
+        assertEquals("FAILBACK_RESOURCES_PROTECTED", policy.ordinaryRestrictions(VM_ID).get("migrate_storage"));
         when(runDao.findActiveByPlanId(PLAN_ID)).thenReturn(new DrRunVO(PLAN_ID, DrConstants.RUN_TYPE_FAILBACK));
         assertDenied(Operation.STOP, "OPERATION_IN_PROGRESS");
         assertEquals("OPERATION_IN_PROGRESS", policy.ordinaryRestrictions(VM_ID).get("start"));
@@ -260,6 +265,24 @@ public class DrVmOperationPolicyTest {
                 .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 4L, false, "failover", Set.of()));
         assertEquals("OPERATION_IN_PROGRESS", policy.ordinaryRestrictions(VM_ID).get("migrate"));
         assertThrows(InvalidParameterValueException.class, () -> policy.check(VM_ID, Operation.MIGRATE, null));
+    }
+
+    @Test
+    public void sourceOfferingChangeRequiresStoppedVmAndAnAcknowledgedCheckpoint() {
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(Map.of(
+                DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX + PLAN_UUID, DrVolumeOperationGuard.SOURCE_PROTECTION_HELD));
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of()));
+        assertDenied(Operation.CHANGE_OFFERING, "PROTECTED_COMPUTE_CHECKPOINT_REQUIRED");
+
+        when(sourceAuthorityService.remote(VM_ID, PLAN_UUID))
+                .thenReturn(new SourceAuthority(PLAN_UUID, "vm", "SOURCE", 3L, true, null, Set.of(), "ftctl:plan:run:12"));
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vmDao.findById(VM_ID)).thenReturn(vm);
+        when(vm.getState()).thenReturn(State.Running, State.Stopped);
+        assertDenied(Operation.CHANGE_OFFERING, "PROTECTED_COMPUTE_REQUIRES_STOP");
+        policy.check(VM_ID, Operation.CHANGE_OFFERING, null);
+        assertEquals("PROTECTED_SOURCE_STORAGE", policy.ordinaryRestrictions(VM_ID).get("migrate_storage"));
     }
 
     @Test

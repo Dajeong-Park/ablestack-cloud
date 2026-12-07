@@ -42,6 +42,8 @@ import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.user.Account;
 import com.cloud.vm.VMInstanceDetailVO;
+import com.cloud.vm.VirtualMachine.State;
+import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
 
 /** Uses local durable ownership and authority for ordinary VM operations. */
@@ -56,6 +58,7 @@ public class DrVmOperationPolicy {
     @Inject private DrVolumeOperationPolicy volumePolicy;
     @Inject private DrVmSourceAuthorityService sourceAuthorityService;
     @Inject private DrCurrentAuthorityResolver authorityResolver;
+    @Inject private VMInstanceDao vmDao;
 
     DrVmOperationGuard.RunnableScope targetGrant(DrPlanVO plan, long runId, long vmId,
             Operation operation, Operation... additionalOperations) {
@@ -70,7 +73,7 @@ public class DrVmOperationPolicy {
     }
 
     public void check(long vmId, Operation operation, Grant grant) {
-        if (isPowerOperation(operation) || isDestructiveOperation(operation) || snapshotOperation(operation) || operation == Operation.MIGRATE) {
+        if (isPowerOperation(operation) || isDestructiveOperation(operation) || snapshotOperation(operation) || operation == Operation.MIGRATE || operation == Operation.CHANGE_OFFERING) {
             for (SourceProtection source : sourceProtections(vmId)) {
                 String reason = sourceReason(source, vmId, operation, grant);
                 if (reason != null) {
@@ -79,7 +82,7 @@ public class DrVmOperationPolicy {
             }
         }
         Decision decision = evaluateTarget(vmId);
-        String reason = decision.reasonFor(operation);
+        String reason = targetReason(vmId, decision, operation);
         if (reason == null) {
             return;
         }
@@ -96,10 +99,13 @@ public class DrVmOperationPolicy {
         Decision target = evaluateTarget(vmId);
         Map<String, String> restrictions = new LinkedHashMap<>();
         for (Operation operation : Operation.values()) {
-            String reason = target.reasonFor(operation);
+            String reason = targetReason(vmId, target, operation);
             if (reason != null) {
                 restrictions.put(operation.name().toLowerCase(Locale.ROOT), reason);
             }
+        }
+        if (target.allowsOperatingPower && DrVmSourceAuthorityService.isAblestackDr(target.plan)) {
+            restrictions.put("migrate_storage", target.reason);
         }
         for (SourceProtection source : sources) {
             restrictions.putIfAbsent("migrate_storage", "PROTECTED_SOURCE_STORAGE");
@@ -110,7 +116,12 @@ public class DrVmOperationPolicy {
                     Operation.SNAPSHOT_DELETE, Operation.SNAPSHOT_REVERT)) {
                 restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), "PROTECTED_SOURCE_VM_SNAPSHOT");
             }
-            String powerReason = sourceReason(source, vmId, Operation.START, null);
+            SourceAuthority sourceAuthority = readSourceAuthority(source, vmId, true);
+            String offeringReason = sourceAuthorityReason(sourceAuthority, vmId, Operation.CHANGE_OFFERING, null);
+            if (offeringReason != null) {
+                restrictions.putIfAbsent("change_offering", offeringReason);
+            }
+            String powerReason = sourceAuthorityReason(sourceAuthority, vmId, Operation.START, null);
             if (powerReason != null) {
                 restrictions.putIfAbsent("migrate", powerReason);
                 for (Operation operation : List.of(Operation.START, Operation.STOP, Operation.REBOOT)) {
@@ -168,9 +179,19 @@ public class DrVmOperationPolicy {
         if (snapshotOperation(operation)) {
             return "PROTECTED_SOURCE_VM_SNAPSHOT";
         }
-        SourceAuthority authority = source.plan != null
-                ? sourceAuthorityService.local(source.plan, source.plan.getSourceExternalRef())
-                : sourceAuthorityService.remote(vmId, source.planUuid);
+        return sourceAuthorityReason(readSourceAuthority(source, vmId, operation == Operation.CHANGE_OFFERING),
+                vmId, operation, grant);
+    }
+
+    private SourceAuthority readSourceAuthority(SourceProtection source, long vmId, boolean includeCheckpoint) {
+        if (source.plan == null) {
+            return sourceAuthorityService.remote(vmId, source.planUuid);
+        }
+        return includeCheckpoint ? sourceAuthorityService.withSnapshotCheckpoint(source.plan, source.plan.getSourceExternalRef())
+                : sourceAuthorityService.local(source.plan, source.plan.getSourceExternalRef());
+    }
+
+    private String sourceAuthorityReason(SourceAuthority authority, long vmId, Operation operation, Grant grant) {
         if (authority == null || authority.getGeneration() == null) {
             return "SOURCE_AUTHORITY_UNVERIFIED";
         }
@@ -185,8 +206,37 @@ public class DrVmOperationPolicy {
         if (DrConstants.AUTHORITY_SIDE_TARGET.equals(authority.getSide())) {
             return "PROTECTED_SOURCE_STANDBY";
         }
-        return authority.isConfirmed() && DrConstants.AUTHORITY_SIDE_SOURCE.equals(authority.getSide())
-                ? null : "SOURCE_AUTHORITY_UNVERIFIED";
+        if (!authority.isConfirmed() || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(authority.getSide())) {
+            return "SOURCE_AUTHORITY_UNVERIFIED";
+        }
+        if (operation == Operation.CHANGE_OFFERING) {
+            return authority.getCheckpointRef() == null ? "PROTECTED_COMPUTE_CHECKPOINT_REQUIRED" : stoppedReason(vmId);
+        }
+        return null;
+    }
+
+    DrPlanVO protectedTargetPlan(long vmId) {
+        return evaluateTarget(vmId).plan;
+    }
+
+    private String stoppedReason(long vmId) {
+        var vm = vmDao.findById(vmId);
+        return vm != null && vm.getRemoved() == null && vm.getState() == State.Stopped
+                ? null : "PROTECTED_COMPUTE_REQUIRES_STOP";
+    }
+
+    private String targetReason(long vmId, Decision target, Operation operation) {
+        if (operation == Operation.CHANGE_OFFERING && target.allowsOperatingPower
+                && DrVmSourceAuthorityService.isAblestackDr(target.plan)) {
+            var authority = authorityResolver.resolve(target.plan);
+            DrCutoverSessionVO cutover = authority.getCurrentCutoverSession();
+            DrRunVO run = cutover != null ? runDao.findById(cutover.getRunId()) : null;
+            if (run == null || !DrRunTargetCompute.request(run.getRequestJson()).has(DrProtectedComputeChange.SOURCE_SPEC)) {
+                return "PROTECTED_TARGET_SPEC_UNVERIFIED";
+            }
+            return stoppedReason(vmId);
+        }
+        return target.reasonFor(operation);
     }
 
     private static boolean snapshotOperation(Operation operation) {
