@@ -121,6 +121,7 @@ import org.apache.cloudstack.api.command.admin.dr.GetDrVmProtectionViewCmd;
 import org.apache.cloudstack.api.command.admin.dr.GetDrRunCmd;
 import org.apache.cloudstack.api.command.admin.dr.GetDrSiteCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrEventsCmd;
+import org.apache.cloudstack.api.command.admin.dr.ChangeDrSourceVmPowerCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrPlansCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrProtectionGroupRunsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrReplicasCmd;
@@ -3307,6 +3308,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
         cmdList.add(StartDrProtectionGroupActionCmd.class);
         cmdList.add(ListDrProtectionGroupRunsCmd.class);
         cmdList.add(ListDrPlansCmd.class);
+        cmdList.add(ChangeDrSourceVmPowerCmd.class);
         cmdList.add(GetDrPlanCmd.class);
         cmdList.add(GetDrFailbackPreflightCmd.class);
         cmdList.add(GetDrProtectionViewCmd.class);

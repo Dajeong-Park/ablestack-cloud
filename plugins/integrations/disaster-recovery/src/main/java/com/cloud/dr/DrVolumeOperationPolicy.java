@@ -225,18 +225,26 @@ public class DrVolumeOperationPolicy {
                 addLocal(result, null, "OWNERSHIP_NEEDS_RECONCILIATION", null);
             }
         }
-        for (DrPlanVO plan : planDao.listActiveBySourceVmId(vmId)) {
+        for (DrPlanVO plan : sourcePlans(vmId)) {
             addLocal(result, plan, "PROTECTED_SOURCE_VOLUME", null);
         }
-        VMInstanceVO vm = vmDao.findById(vmId);
+        addRemote(result, vmDetailsDao.listDetailsKeyPairs(vmId));
+    }
+
+    List<DrPlanVO> sourcePlans(long vmId) {
+        Map<Long, DrPlanVO> plans = new LinkedHashMap<>();
+        for (DrPlanVO plan : planDao.listActiveBySourceVmId(vmId)) {
+            plans.put(plan.getId(), plan);
+        }
+        VMInstanceVO vm = vmDao.findByIdIncludingRemoved(vmId);
         if (vm != null) {
             for (DrPlanVO plan : planDao.listActiveBySourceExternalRef(vm.getUuid())) {
                 if (DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection()) && plan.getSourceVmId() == null) {
-                    addLocal(result, plan, "PROTECTED_SOURCE_VOLUME", null);
+                    plans.putIfAbsent(plan.getId(), plan);
                 }
             }
         }
-        addRemote(result, vmDetailsDao.listDetailsKeyPairs(vmId));
+        return List.copyOf(plans.values());
     }
 
     private void addLocal(Map<String, Decision> result, DrPlanVO plan, String reason, DrTestSessionVO session) {
@@ -250,7 +258,7 @@ public class DrVolumeOperationPolicy {
         result.putIfAbsent(plan.getUuid(), new Decision(plan, plan.getUuid(), reason, session));
     }
 
-    private boolean isReleased(DrPlanVO plan) {
+    boolean isReleased(DrPlanVO plan) {
         if (!DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState()) || !DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())
                 || runDao.findActiveByPlanId(plan.getId()) != null || !replicaDao.listActiveByPlanId(plan.getId()).isEmpty()) {
             return false;

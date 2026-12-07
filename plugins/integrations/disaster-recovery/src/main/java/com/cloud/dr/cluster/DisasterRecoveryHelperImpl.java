@@ -32,11 +32,13 @@ import com.cloud.utils.script.Script;
 import com.cloud.utils.component.AdapterBase;
 import com.cloud.dr.DrVmOperationLocks;
 import com.cloud.dr.DrVmOperationPolicy;
+import com.cloud.dr.DrVmSourceAuthorityService;
 import com.cloud.dr.DrVolumeOperationPolicy;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.dr.cluster.DrVmOperationGuard.Grant;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.cluster.DrVmOperationGuard.RunnableScope;
+import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
 import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
 
@@ -64,6 +66,8 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
 
     @Inject
     private DrVmOperationPolicy drVmOperationPolicy;
+
+    @Inject private DrVmSourceAuthorityService drVmSourceAuthorityService;
     @Inject private DrVolumeOperationPolicy drVolumeOperationPolicy;
 
     @Override
@@ -294,5 +298,14 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{};
+    }
+    @Override
+    public void bindSourceController(String planUuid, String vmUuid, String endpoint) {
+        drVmSourceAuthorityService.bindController(planUuid, vmUuid, endpoint);
+    }
+
+    @Override
+    public SourceAuthority readSourceAuthority(String planUuid, String vmUuid) {
+        return drVmSourceAuthorityService.read(planUuid, vmUuid);
     }
 }

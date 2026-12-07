@@ -20,12 +20,56 @@ package com.cloud.dr.cluster;
 import java.io.Serializable;
 import java.util.EnumSet;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 import com.cloud.utils.component.ComponentContext;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 /** Uses the DR plugin to validate a local mutation and carry scoped authorization to VM jobs. */
 public final class DrVmOperationGuard {
+    public static final String READ_SOURCE_AUTHORITY = "READ_SOURCE_VM_AUTHORITY";
+    public static final String CONTROLLER_ENDPOINT = "sourceVmAuthorityController";
+    public static final String CONTROLLER_DETAIL_PREFIX = "dr.source.authority.";
+
+    public static final class SourceAuthority {
+        private final String planUuid;
+        private final String vmUuid;
+        private final String side;
+        private final Long generation;
+        private final boolean confirmed;
+        private final String runUuid;
+        private final Set<Operation> runOperations;
+
+        public SourceAuthority(String planUuid, String vmUuid, String side, Long generation, boolean confirmed,
+                String runUuid, Set<Operation> runOperations) {
+            this.planUuid = planUuid;
+            this.vmUuid = vmUuid;
+            this.side = side;
+            this.generation = generation;
+            this.confirmed = confirmed;
+            this.runUuid = runUuid;
+            this.runOperations = Set.copyOf(runOperations);
+        }
+
+        public String getPlanUuid() { return planUuid; }
+        public String getVmUuid() { return vmUuid; }
+        public String getSide() { return side; }
+        public Long getGeneration() { return generation; }
+        public boolean isConfirmed() { return confirmed; }
+        public String getRunUuid() { return runUuid; }
+
+        public boolean permits(String plan, String vm, String run, Long epoch, Operation operation) {
+            return generation != null && Objects.equals(generation, epoch)
+                    && Objects.equals(planUuid, plan) && Objects.equals(vmUuid, vm)
+                    && run != null && run.equals(runUuid) && runOperations != null && runOperations.contains(operation);
+        }
+    }
+
+    public static boolean isControllerDetail(String key) {
+        return key != null && key.regionMatches(true, 0, CONTROLLER_DETAIL_PREFIX, 0, CONTROLLER_DETAIL_PREFIX.length());
+    }
+
     public enum Operation {
         START, STOP, REBOOT, DESTROY, EXPUNGE, RESTORE, CHANGE_OFFERING, MIGRATE, CHANGE_NIC
     }
@@ -38,17 +82,30 @@ public final class DrVmOperationGuard {
         private final long runId;
         private final long vmId;
         private final EnumSet<Operation> operations;
+        private final String sourcePlanUuid;
+        private final String sourceRunUuid;
+        private final Long authorityGeneration;
+        private final boolean generationScoped;
 
-        private Grant(long planId, long runId, long vmId, Operation operation, Operation... additionalOperations) {
+        private Grant(long planId, long runId, long vmId, String sourcePlanUuid, String sourceRunUuid,
+                Long authorityGeneration, boolean generationScoped, Operation operation, Operation... additionalOperations) {
             this.planId = planId;
             this.runId = runId;
             this.vmId = vmId;
+            this.sourcePlanUuid = sourcePlanUuid;
+            this.sourceRunUuid = sourceRunUuid;
+            this.authorityGeneration = authorityGeneration;
+            this.generationScoped = generationScoped;
             this.operations = EnumSet.of(operation, additionalOperations);
         }
 
         public long getPlanId() { return planId; }
 
         public long getRunId() { return runId; }
+        public String getSourcePlanUuid() { return sourcePlanUuid; }
+        public String getSourceRunUuid() { return sourceRunUuid; }
+        public Long getAuthorityGeneration() { return authorityGeneration; }
+        public boolean isGenerationScoped() { return generationScoped; }
 
         public boolean permits(long vmId, Operation operation) {
             return this.vmId == vmId && operations.contains(operation);
@@ -61,7 +118,31 @@ public final class DrVmOperationGuard {
     }
 
     public static RunnableScope internal(long planId, long runId, long vmId, Operation operation, Operation... additionalOperations) {
-        return bind(new Grant(planId, runId, vmId, operation, additionalOperations));
+        return bind(new Grant(planId, runId, vmId, null, null, null, false, operation, additionalOperations));
+    }
+
+    public static RunnableScope internalAtGeneration(long planId, long runId, long vmId, Long generation,
+            Operation operation, Operation... additionalOperations) {
+        return bind(new Grant(planId, runId, vmId, null, null, generation, true, operation, additionalOperations));
+    }
+
+    public static RunnableScope sourceInternal(long vmId, SourceAuthority authority, Operation operation) {
+        return bind(new Grant(0, 0, vmId, authority.getPlanUuid(), authority.getRunUuid(), authority.getGeneration(), true, operation));
+    }
+
+    public static void bindSourceController(String planUuid, String vmUuid, String controllerEndpoint) {
+        DisasterRecoveryHelper helper = policy();
+        if (helper != null) {
+            helper.bindSourceController(planUuid, vmUuid, controllerEndpoint);
+        }
+    }
+
+    public static SourceAuthority readSourceAuthority(String planUuid, String vmUuid) {
+        DisasterRecoveryHelper helper = policy();
+        if (helper == null) {
+            throw new IllegalStateException("DR source authority is unavailable");
+        }
+        return helper.readSourceAuthority(planUuid, vmUuid);
     }
 
     public static RunnableScope bind(Grant grant) {

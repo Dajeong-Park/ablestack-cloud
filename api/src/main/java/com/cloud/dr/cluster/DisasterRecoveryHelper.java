@@ -59,4 +59,10 @@ public interface DisasterRecoveryHelper extends Adapter {
     default void recordRemoteSourceVolumeProtection(String planUuid, String sourceVmUuid, boolean release, boolean required) {
     }
 
+    default void bindSourceController(String planUuid, String vmUuid, String controllerEndpoint) {
+    }
+
+    default DrVmOperationGuard.SourceAuthority readSourceAuthority(String planUuid, String vmUuid) {
+        throw new IllegalStateException("DR source authority is unavailable");
+    }
 }

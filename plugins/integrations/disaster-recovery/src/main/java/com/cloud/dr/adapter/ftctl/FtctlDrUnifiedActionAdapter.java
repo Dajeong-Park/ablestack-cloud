@@ -422,7 +422,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             if (DrFailoverExecutionPolicy.usesFileSource(plan)) {
                 return null;
             }
-            String powerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, false);
+            String powerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), false);
             if (!StringUtils.equalsIgnoreCase(powerState, "POWERED_OFF")) {
                 throw new CloudRuntimeException("Remote KVM source VM did not reach POWERED_OFF before final delta");
             }
@@ -478,7 +478,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrPlanVO plan = context.getPlan();
         DrRunVO run = context.getRun();
         try {
-            drRemoteAgentClient.ensureSourceVmPowerState(plan, true);
+            drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), true);
         } catch (RuntimeException powerFailure) {
             LOGGER.error("Unable to restore remote KVM source VM power after planned Failover failed for Plan {}: {}",
                     plan.getUuid(), powerFailure.getMessage(), powerFailure);

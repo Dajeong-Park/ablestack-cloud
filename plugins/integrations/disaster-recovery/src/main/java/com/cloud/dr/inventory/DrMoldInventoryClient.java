@@ -30,6 +30,8 @@ import org.apache.commons.lang3.StringUtils;
 import com.cloud.dr.DrResolvedSiteCredential;
 import com.cloud.dr.DrSiteCredentialVO;
 import com.cloud.dr.health.DrSiteProbeSupport;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import org.apache.cloudstack.api.command.admin.dr.ChangeDrSourceVmPowerCmd;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -284,6 +286,30 @@ public class DrMoldInventoryClient {
         throw new InventoryException(0, "Mold VM did not reach " + expected + ": " + vmRef);
     }
 
+    public String ensureDrSourcePower(DrResolvedSiteCredential credential, String planUuid, String vmUuid,
+            String runUuid, boolean poweredOn, String controllerEndpoint) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("planuuid", planUuid);
+        params.put("sourcevmuuid", vmUuid);
+        params.put("runuuid", runUuid);
+        params.put("operation", poweredOn ? "START" : "STOP");
+        if (StringUtils.isNotBlank(controllerEndpoint)) {
+            params.put("controllerendpoint", controllerEndpoint);
+        }
+        String command = ChangeDrSourceVmPowerCmd.APINAME;
+        JsonObject action = execute(credential, command, params, true);
+        JsonObject submitted = getObjectIgnoreCase(action, StringUtils.lowerCase(command) + "response");
+        if (StringUtils.isBlank(firstString(submitted, "jobid"))) {
+            throw new InventoryException(0, "Mold DR source power did not return a job ID");
+        }
+        waitForAsyncJob(credential, action, command);
+        String expected = poweredOn ? "POWERED_ON" : "POWERED_OFF";
+        if (!expected.equals(getVirtualMachinePowerState(credential, vmUuid))) {
+            throw new InventoryException(0, "Mold DR source VM did not reach " + expected);
+        }
+        return expected;
+    }
+
     private void waitForAsyncJob(DrResolvedSiteCredential credential, JsonObject actionResponse, String command) {
         JsonObject actionPayload = getObjectIgnoreCase(actionResponse, StringUtils.lowerCase(command) + "response");
         String jobId = firstString(actionPayload, "jobid");
@@ -340,7 +366,9 @@ public class DrMoldInventoryClient {
         if (StringUtils.isNotBlank(workerHostUuid)) {
             params.put("workerhostuuid", StringUtils.trim(workerHostUuid));
         }
-        JsonObject response = execute(credential, COMMAND_EXECUTE_DR_SITE_AGENT, params, true);
+        boolean authorityRead = DrVmOperationGuard.READ_SOURCE_AUTHORITY.equals(commandType);
+        JsonObject response = execute(credential, COMMAND_EXECUTE_DR_SITE_AGENT, params, true,
+                authorityRead ? 2000 : CONNECT_TIMEOUT_MS, authorityRead ? 3000 : 45000);
         return extractSiteAgentCommandResponse(response);
     }
 
@@ -377,6 +405,11 @@ public class DrMoldInventoryClient {
 
     private JsonObject execute(DrResolvedSiteCredential credential, String command,
             Map<String, String> additionalParams, boolean post) {
+        return execute(credential, command, additionalParams, post, CONNECT_TIMEOUT_MS, post ? 45000 : READ_TIMEOUT_MS);
+    }
+
+    private JsonObject execute(DrResolvedSiteCredential credential, String command,
+            Map<String, String> additionalParams, boolean post, int connectTimeoutMs, int readTimeoutMs) {
         try {
             DrSiteCredentialVO credentialVo = credential.getCredential();
             String endpoint = StringUtils.trimToNull(credentialVo.getEndpoint());
@@ -400,7 +433,7 @@ public class DrMoldInventoryClient {
             String signedQuery = query + "&signature=" + signature;
             String requestUrl = post ? apiEndpoint : apiEndpoint + "?" + signedQuery;
             HttpURLConnection connection = DrSiteProbeSupport.openConnection(requestUrl, post ? "POST" : "GET",
-                    credentialVo.getTlsVerify(), CONNECT_TIMEOUT_MS, post ? 45000 : READ_TIMEOUT_MS);
+                    credentialVo.getTlsVerify(), connectTimeoutMs, readTimeoutMs);
             connection.setRequestProperty("Accept", "application/json");
             if (post) {
                 byte[] requestBody = signedQuery.getBytes(StandardCharsets.UTF_8);

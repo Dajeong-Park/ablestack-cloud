@@ -17,6 +17,7 @@
 
 package com.cloud.dr;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -27,8 +28,11 @@ import javax.inject.Inject;
 
 import org.apache.cloudstack.context.CallContext;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Grant;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
 import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
@@ -49,9 +53,32 @@ public class DrVmOperationPolicy {
     @Inject private DrRunDao runDao;
     @Inject private DrCutoverSessionDao cutoverSessionDao;
     @Inject private VMInstanceDetailsDao detailsDao;
+    @Inject private DrVolumeOperationPolicy volumePolicy;
+    @Inject private DrVmSourceAuthorityService sourceAuthorityService;
+    @Inject private DrCurrentAuthorityResolver authorityResolver;
+
+    DrVmOperationGuard.RunnableScope targetGrant(DrPlanVO plan, long runId, long vmId,
+            Operation operation, Operation... additionalOperations) {
+        if (plan == null) {
+            throw new InvalidParameterValueException("DR_VM_OPERATION_BLOCKED: DR plan is unavailable");
+        }
+        if (DrVmSourceAuthorityService.isAblestackDr(plan)) {
+            return DrVmOperationGuard.internalAtGeneration(plan.getId(), runId, vmId,
+                    authorityResolver.resolve(plan).getAuthoritySequence(), operation, additionalOperations);
+        }
+        return DrVmOperationGuard.internal(plan.getId(), runId, vmId, operation, additionalOperations);
+    }
 
     public void check(long vmId, Operation operation, Grant grant) {
-        Decision decision = evaluate(vmId);
+        if (isPowerOperation(operation) || isDestructiveOperation(operation)) {
+            for (SourceProtection source : sourceProtections(vmId)) {
+                String reason = sourceReason(source, vmId, operation, grant);
+                if (reason != null) {
+                    throw blocked(vmId, operation, source.plan, reason);
+                }
+            }
+        }
+        Decision decision = evaluateTarget(vmId);
         String reason = decision.reasonFor(operation);
         if (reason == null) {
             return;
@@ -65,18 +92,93 @@ public class DrVmOperationPolicy {
     }
 
     public Map<String, String> ordinaryRestrictions(long vmId) {
-        Decision decision = evaluate(vmId);
+        List<SourceProtection> sources = sourceProtections(vmId);
+        Decision target = evaluateTarget(vmId);
         Map<String, String> restrictions = new LinkedHashMap<>();
         for (Operation operation : Operation.values()) {
-            String reason = decision.reasonFor(operation);
+            String reason = target.reasonFor(operation);
             if (reason != null) {
                 restrictions.put(operation.name().toLowerCase(Locale.ROOT), reason);
+            }
+        }
+        for (SourceProtection source : sources) {
+            for (Operation operation : List.of(Operation.DESTROY, Operation.EXPUNGE, Operation.RESTORE)) {
+                restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), "PROTECTED_SOURCE_VM");
+            }
+            String powerReason = sourceReason(source, vmId, Operation.START, null);
+            if (powerReason != null) {
+                for (Operation operation : List.of(Operation.START, Operation.STOP, Operation.REBOOT)) {
+                    restrictions.putIfAbsent(operation.name().toLowerCase(Locale.ROOT), powerReason);
+                }
             }
         }
         return restrictions;
     }
 
-    private Decision evaluate(long vmId) {
+    private static final class SourceProtection {
+        private final String planUuid;
+        private final DrPlanVO plan;
+
+        private SourceProtection(String planUuid, DrPlanVO plan) {
+            this.planUuid = planUuid;
+            this.plan = plan;
+        }
+    }
+
+    private List<SourceProtection> sourceProtections(long vmId) {
+        Map<String, SourceProtection> sources = new LinkedHashMap<>();
+        for (DrPlanVO plan : volumePolicy.sourcePlans(vmId)) {
+            if (DrVmSourceAuthorityService.isAblestackDr(plan) && !volumePolicy.isReleased(plan)) {
+                sources.put(plan.getUuid(), new SourceProtection(plan.getUuid(), plan));
+            }
+        }
+        Map<String, String> details = detailsDao.listDetailsKeyPairs(vmId);
+        if (details != null) {
+            details.forEach((key, value) -> {
+                if (DrVolumeOperationGuard.isSourceProtectionDetail(key)
+                        && DrVolumeOperationGuard.SOURCE_PROTECTION_HELD.equals(value)) {
+                    String planUuid = key.substring(DrVolumeOperationGuard.SOURCE_PROTECTION_DETAIL_PREFIX.length());
+                    sources.putIfAbsent(planUuid, new SourceProtection(planUuid, null));
+                }
+            });
+        }
+        return new ArrayList<>(sources.values());
+    }
+
+    private String sourceReason(SourceProtection source, long vmId, Operation operation, Grant grant) {
+        if (isDestructiveOperation(operation)) {
+            return "PROTECTED_SOURCE_VM";
+        }
+        SourceAuthority authority = source.plan != null
+                ? sourceAuthorityService.local(source.plan, source.plan.getSourceExternalRef())
+                : sourceAuthorityService.remote(vmId, source.planUuid);
+        if (authority == null || authority.getGeneration() == null) {
+            return "SOURCE_AUTHORITY_UNVERIFIED";
+        }
+        if (grant != null && grant.permits(vmId, operation)
+                && authority.permits(grant.getSourcePlanUuid(), authority.getVmUuid(), grant.getSourceRunUuid(),
+                        grant.getAuthorityGeneration(), operation)) {
+            return null;
+        }
+        if (authority.getRunUuid() != null) {
+            return "OPERATION_IN_PROGRESS";
+        }
+        if (DrConstants.AUTHORITY_SIDE_TARGET.equals(authority.getSide())) {
+            return "PROTECTED_SOURCE_STANDBY";
+        }
+        return authority.isConfirmed() && DrConstants.AUTHORITY_SIDE_SOURCE.equals(authority.getSide())
+                ? null : "SOURCE_AUTHORITY_UNVERIFIED";
+    }
+
+    private static boolean isPowerOperation(Operation operation) {
+        return operation == Operation.START || operation == Operation.STOP || operation == Operation.REBOOT;
+    }
+
+    private static boolean isDestructiveOperation(Operation operation) {
+        return operation == Operation.DESTROY || operation == Operation.EXPUNGE || operation == Operation.RESTORE;
+    }
+
+    private Decision evaluateTarget(long vmId) {
         DrTargetResourceClaimVO claim = claimDao.findActiveByResourceKey("VM:" + vmId);
         List<DrReplicaVO> replicas = replicaDao.listActiveByTargetVmId(vmId);
         List<DrTestSessionVO> tests = testSessionDao.listActiveByTargetVmId(vmId);
@@ -107,6 +209,13 @@ public class DrVmOperationPolicy {
             return new Decision(plan, null, true, false, "OPERATION_IN_PROGRESS");
         }
         if (replica != null && DrConstants.AUTHORITY_SIDE_TARGET.equals(plan.getActiveSide())) {
+            if (DrVmSourceAuthorityService.isAblestackDr(plan)) {
+                DrCurrentAuthorityProjection authority = authorityResolver.resolve(plan);
+                if (!authority.isConsistent() || authority.getAuthoritySequence() == null || authority.getTransitionRunUuid() != null
+                        || !DrConstants.AUTHORITY_SIDE_TARGET.equals(authority.getAuthoritySide())) {
+                    return new Decision(plan, null, true, false, "TARGET_AUTHORITY_UNVERIFIED");
+                }
+            }
             return new Decision(plan, null, true, true, "FAILBACK_RESOURCES_PROTECTED");
         }
         return new Decision(plan, null, true, false, "PROTECTED_STANDBY");
@@ -168,7 +277,7 @@ public class DrVmOperationPolicy {
         }
 
         private String reasonFor(Operation operation) {
-            if (allowsOperatingPower && (operation == Operation.START || operation == Operation.STOP || operation == Operation.REBOOT)) {
+            if (allowsOperatingPower && isPowerOperation(operation)) {
                 return null;
             }
             return reason;
@@ -223,6 +332,10 @@ public class DrVmOperationPolicy {
     private DrRunVO authorizedRun(DrPlanVO plan, long vmId, Operation operation, Grant grant) {
         if (plan == null || plan.getRemoved() != null || grant == null
                 || grant.getPlanId() != plan.getId() || !grant.permits(vmId, operation)) {
+            return null;
+        }
+        if (DrVmSourceAuthorityService.isAblestackDr(plan) && (!grant.isGenerationScoped()
+                || !Objects.equals(grant.getAuthorityGeneration(), authorityResolver.resolve(plan).getAuthoritySequence()))) {
             return null;
         }
         DrRunVO run = runDao.findById(grant.getRunId());

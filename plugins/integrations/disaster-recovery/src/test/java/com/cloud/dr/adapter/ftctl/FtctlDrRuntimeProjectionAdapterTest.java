@@ -2250,7 +2250,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                             FtctlDrActionCommand.Action.PAUSE_SYNC, plan.getUuid(), run.getUuid());
                     return new FtctlDrActionAnswer(command, true, "paused");
                 });
-        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(plan, false)).thenReturn("POWERED_OFF");
+        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false))).thenReturn("POWERED_OFF");
         Mockito.when(drRemoteAgentClient.execute(Mockito.eq(plan), Mockito.eq("STATUS"),
                 Mockito.any(FtctlDrStatusCommand.class), Mockito.isNull(),
                 Mockito.eq(FtctlDrStatusAnswer.class)))
@@ -2289,7 +2289,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                 drPlanOwnedTransportService, drTargetMaterializationService, agentManager);
         cutoverOrder.verify(drRemoteAgentClient).transitionSourceScheduler(plan,
                 FtctlDrActionCommand.Action.PAUSE_SYNC, run.getUuid());
-        cutoverOrder.verify(drRemoteAgentClient).ensureSourceVmPowerState(plan, false);
+        cutoverOrder.verify(drRemoteAgentClient).ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(false));
         cutoverOrder.verify(drPlanOwnedTransportService).stopForwardTargetExport(
                 plan, run, null, 12L);
         cutoverOrder.verify(drTargetMaterializationService).ensureTargetPoweredOn(Mockito.eq(plan.getId()), Mockito.anyLong());
@@ -2858,7 +2858,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                 Mockito.any(FtctlDrActionCommand.class), Mockito.isNull(),
                 Mockito.eq(FtctlDrActionAnswer.class)))
                 .thenAnswer(invocation -> new FtctlDrActionAnswer(invocation.getArgument(2), true, "aborted"));
-        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(plan, true)).thenReturn("POWERED_ON");
+        Mockito.when(drRemoteAgentClient.ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(true))).thenReturn("POWERED_ON");
         Mockito.when(drRemoteAgentClient.transitionSourceScheduler(plan,
                 FtctlDrActionCommand.Action.RESUME_SYNC, run.getUuid()))
                 .thenAnswer(invocation -> new FtctlDrActionAnswer(
@@ -2890,7 +2890,7 @@ public class FtctlDrRuntimeProjectionAdapterTest {
                         && ((FtctlDrActionCommand) command).getAction() == FtctlDrActionCommand.Action.FAILOVER_ABORT),
                 Mockito.isNull(), Mockito.eq(FtctlDrActionAnswer.class));
         compensationOrder.verify(drPlanOwnedTransportService).startForwardTargetExport(plan, run, null);
-        compensationOrder.verify(drRemoteAgentClient).ensureSourceVmPowerState(plan, true);
+        compensationOrder.verify(drRemoteAgentClient).ensureSourceVmPowerState(Mockito.eq(plan), Mockito.anyString(), Mockito.eq(true));
         compensationOrder.verify(drRemoteAgentClient).transitionSourceScheduler(plan,
                 FtctlDrActionCommand.Action.RESUME_SYNC, run.getUuid());
     }

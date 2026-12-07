@@ -50,7 +50,6 @@ import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
 import com.cloud.domain.Domain;
 import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
-import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
 import com.cloud.dr.dao.DrCutoverSessionDao;
 import com.cloud.dr.dao.DrPlanDao;
@@ -171,6 +170,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
     private UserVmService userVmService;
     @Inject
     private UserVmManager userVmManager;
+    @Inject private DrVmOperationPolicy drVmOperationPolicy;
     @Inject
     private UserVmDao userVmDao;
     @Inject
@@ -353,7 +353,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             @Override public Long getServiceOfferingId() { return offering.getId(); }
             @Override public Map<String, String> getDetails() { return compute.customDetails(offering); }
         };
-        try (var grant = DrVmOperationGuard.internal(plan.getId(), run.getId(), vm.getId(), Operation.CHANGE_OFFERING)) {
+        try (var grant = drVmOperationPolicy.targetGrant(plan, run.getId(), vm.getId(), Operation.CHANGE_OFFERING)) {
             CallContext.registerSystemCallContextOnceOnly();
             try {
                 userVmService.upgradeVirtualMachine(cmd);
@@ -539,7 +539,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         try {
             Long targetHostId = drWorkerPlacementService != null
                     ? drWorkerPlacementService.resolveWorkerHostId(plan, DrWorkerRole.TARGET) : null;
-            try (var grant = DrVmOperationGuard.internal(planId, runId, targetVm.getId(), Operation.START)) {
+            try (var grant = drVmOperationPolicy.targetGrant(plan, runId, targetVm.getId(), Operation.START)) {
                 userVmManager.startVirtualMachine(targetVm.getId(), targetHostId,
                         new HashMap<VirtualMachineProfile.Param, Object>(), null);
             }
@@ -577,7 +577,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         if (targetVm.getState() != VirtualMachine.State.Running) {
             throw new CloudRuntimeException("DR target VM is not stoppable from state " + targetVm.getState());
         }
-        try (var grant = DrVmOperationGuard.internal(planId, runId, targetVm.getId(), Operation.STOP)) {
+        try (var grant = drVmOperationPolicy.targetGrant(plan, runId, targetVm.getId(), Operation.STOP)) {
             userVmManager.stopVirtualMachine(targetVm.getId(), true);
         } catch (ConcurrentOperationException e) {
             throw new CloudRuntimeException("Failed to stop the DR target candidate VM: " + e.getMessage(), e);
@@ -662,7 +662,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
 
     private void destroyProtectedVm(long planId, long runId, UserVmVO vm)
             throws ResourceUnavailableException, ConcurrentOperationException {
-        try (var grant = DrVmOperationGuard.internal(planId, runId, vm.getId(),
+        try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId), runId, vm.getId(),
                 Operation.DESTROY, Operation.STOP, Operation.EXPUNGE)) {
             userVmService.destroyVm(vm.getId(), true);
             UserVmVO destroyed = userVmDao.findById(vm.getId());
@@ -1020,7 +1020,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
             if (DrTestBootValidationService.requiresQga(session)) { bootValidation.begin(session); }
-            try (var grant = DrVmOperationGuard.internal(plan.getId(), run.getId(), testVm.getId(),
+            try (var grant = drVmOperationPolicy.targetGrant(plan, run.getId(), testVm.getId(),
                     Operation.START, Operation.CHANGE_NIC)) {
                 if ("NIC_DISABLED".equals(networkMode)) {
                     disableTestNics(testVm);

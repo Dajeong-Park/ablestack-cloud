@@ -50,6 +50,7 @@ import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 import javax.persistence.EntityExistsException;
 
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.agent.api.PostMigrationCommand;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.hypervisor.KVMGuru;
@@ -1413,7 +1414,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (isLiveStorageMigrationPending(vm.getId())) {
             throw new ConcurrentOperationException("Live storage migration requires confirmation on both hosts");
         }
-        try (var sourceLease = thirdPartyBackupVolumeService.guardVmStart(vm.getId())) {
+        try (var drGuard = vm.getType() == VirtualMachine.Type.User
+                    ? DrVmOperationGuard.enter(vm.getId(), DrVmOperationGuard.Operation.START) : null;
+                var sourceLease = thirdPartyBackupVolumeService.guardVmStart(vm.getId())) {
             checkFastCloneSourcePowerOperation(vm);
             String token = _userVmMgr.prepareSharedMountPointClonePower(vm.getId(), "start");
             boolean succeeded = false;

@@ -2017,7 +2017,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                         "Remote KVM source scheduler did not quiesce"));
             }
             try {
-                sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, false);
+                sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), false);
             } catch (RuntimeException e) {
                 resumeRemoteKvmSourceAfterIsolationFailure(plan, run);
                 throw e;
@@ -4210,7 +4210,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (isRemoteKvmToKvmPlan(plan) && !disasterFailover) {
             try {
                 restorePlanOwnedTargetExportAfterAbort(plan, run);
-                String sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, true);
+                String sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), true);
                 if (!StringUtils.equalsIgnoreCase(sourcePowerState, "POWERED_ON")) {
                     throw new CloudRuntimeException("Remote KVM source VM did not reach POWERED_ON after failover abort");
                 }
