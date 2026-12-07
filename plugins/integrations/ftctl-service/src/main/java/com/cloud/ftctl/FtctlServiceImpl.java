@@ -115,6 +115,7 @@ import org.apache.cloudstack.api.command.admin.ftctl.ReleaseFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.AdoptFtctlDrReplicaCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ReleaseFtctlDrReplicaProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ValidateFtctlRemoteMoldConnectionCmd;
+import org.apache.cloudstack.api.response.ftctl.FtctlRetentionResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlChangePlanResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlMemoryRecoveryResponse;
@@ -350,6 +351,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private Timer cloudManagedFailbackMonitorTimer;
     private Timer cloudManagedFailoverMonitorTimer;
     private Timer runtimeStateSyncTimer;
+    private Timer retentionTimer;
 
     @Inject
     private VMInstanceDetailsDao vmInstanceDetailsDao;
@@ -430,6 +432,19 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     CLOUD_MANAGED_FAILBACK_MONITOR_DELAY_MILLIS,
                     CLOUD_MANAGED_FAILBACK_MONITOR_INTERVAL_MILLIS);
         }
+        if (retentionTimer == null && FtctlServiceEnabled.value()) {
+            retentionTimer = new Timer("FtctlFailbackRetention", true);
+            retentionTimer.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    try {
+                        sweepRetention();
+                    } catch (RuntimeException e) {
+                        logger.warn("Unable to run FT failback retention", e);
+                    }
+                }
+            }, 60_000L, 900_000L);
+        }
         if (runtimeStateSyncTimer == null && FtctlRuntimeStateSyncEnabled.value()) {
             TimerTask syncTask = new ManagedContextTimerTask() {
                 @Override
@@ -462,6 +477,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (cloudManagedFailbackMonitorTimer != null) {
             cloudManagedFailbackMonitorTimer.cancel();
             cloudManagedFailbackMonitorTimer = null;
+        }
+        if (retentionTimer != null) {
+            retentionTimer.cancel();
+            retentionTimer = null;
         }
         if (runtimeStateSyncTimer != null) {
             runtimeStateSyncTimer.cancel();
@@ -4546,22 +4565,267 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         return new FtctlMemoryRecoveryResponse(destinationId, changeField(result, "destination_vm_name"), host.getName());
     }
 
+    private static final String FT_RETENTION_POLICY = "ftctl.failback.retention.policy";
+
+    @Inject
+    private com.cloud.dc.ClusterDetailsDao retentionClusterDetails;
+
+    private HostVO retentionHost(UserVmVO vm) {
+        return getExecutionHostId(vm) == null ? null : hostDao.findById(getExecutionHostId(vm));
+    }
+
+    private JsonObject retentionPolicy(HostVO host) {
+        if (host == null || host.getClusterId() == null) {
+            return new JsonObject();
+        }
+        var detail = retentionClusterDetails.findDetail(host.getClusterId(), FT_RETENTION_POLICY);
+        return detail == null ? new JsonObject() : parseJsonObject(detail.getValue());
+    }
+
+    private List<HostVO> retentionHosts(HostVO host) {
+        return host == null || host.getClusterId() == null ? List.of()
+                : hostDao.listByClusterAndHypervisorType(host.getClusterId(), HypervisorType.KVM);
+    }
+
+    private int retentionValue(JsonObject policy, String key, int defaultValue) {
+        return policy.has(key) ? policy.get(key).getAsInt() : defaultValue;
+    }
+
+    private JsonObject retentionRequest(UserVmVO vm, HostVO agent, List<HostVO> hosts, JsonObject policy, String action) {
+        JsonObject req = new JsonObject();
+        req.addProperty("source_vm_uuid", vm.getUuid());
+        req.addProperty("action", action);
+        req.addProperty("days", retentionValue(policy, "days", 30));
+        req.addProperty("copies", retentionValue(policy, "copies", 3));
+        JsonArray peers = new JsonArray();
+        hosts.stream().filter(h -> h.getId() != agent.getId())
+                .forEach(h -> peers.add("qemu+ssh://" + h.getPrivateIpAddress() + "/system"));
+        req.add("peers", peers);
+        return req;
+    }
+
+    private JsonObject retentionCall(UserVmVO vm, HostVO host, JsonObject request) {
+        FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.FAILBACK_RETENTION, vm.getInstanceName());
+        command.setMode("ft");
+        command.setWait("list".equals(changeField(request, "action")) ? 30 : 1800);
+        command.setContextParam(FtctlActionCommand.FT_PLANNED_CHANGE_REQUEST, request.toString());
+        try {
+            FtctlActionAnswer answer = sendFtctlActionWithLockRetry(host.getId(), command, vm);
+            JsonObject output = parseJsonObject(answer.getOutput());
+            if (!"ok".equals(changeField(output, "result"))) {
+                throw new CloudRuntimeException(StringUtils.defaultIfBlank(changeField(output, "reason"),
+                        "Host cannot prove the requested retention operation"));
+            }
+            return output;
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            throw new CloudRuntimeException("FT retention host confirmation is unavailable", e);
+        }
+    }
+
+    private static final class RetentionCopy {
+        private final HostVO owner;
+        private final JsonObject data;
+
+        private RetentionCopy(HostVO owner, JsonObject data) {
+            this.owner = owner;
+            this.data = data;
+        }
+    }
+
+    private List<RetentionCopy> retentionInventory(UserVmVO vm, List<HostVO> hosts, JsonObject policy, boolean requireAll) {
+        List<RetentionCopy> result = new ArrayList<>();
+        for (HostVO host : hosts) {
+            if (host.getStatus() != Status.Up) {
+                if (requireAll) {
+                    throw new CloudRuntimeException("A cluster host cannot verify FT disk references");
+                }
+                continue;
+            }
+            JsonObject list = retentionCall(vm, host, retentionRequest(vm, host, hosts, policy, "list"));
+            for (JsonElement item : list.getAsJsonArray("copies")) {
+                JsonObject data = item.getAsJsonObject();
+                if (list.has("local_used_percent")) {
+                    data.add("local_used_percent", list.get("local_used_percent"));
+                }
+                result.add(new RetentionCopy(host, data));
+            }
+        }
+        return result;
+    }
+
+    private void verifyRetentionAuthority(UserVmVO vm, List<HostVO> hosts) {
+        ensureNoActiveChangePlan(vm.getId());
+        if (hosts.size() < 2 || hosts.stream().anyMatch(h -> h.getStatus() != Status.Up)) {
+            throw new CloudRuntimeException("All FT cluster hosts must be available for retention changes");
+        }
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(vm.getId());
+        FtctlStatusAnswer ready = fetchRuntimeStatus(vm);
+        if (!isCloudManagedFtRuntime(protection) || ready == null || !"primary".equals(ready.getActiveSide())
+                || !"clear".equals(ready.getFencingState()) || !"mirroring".equals(ready.getTransportState())) {
+            throw new CloudRuntimeException("The original must be active and mirroring before retention changes");
+        }
+        persistRuntimeState(vm, ready);
+        String generation = getJsonString(parseJsonObject(ready.getDetails()), "xcolo_overlay_generation");
+        if (!isFtProtectionGeneration(vm, generation)) {
+            throw new CloudRuntimeException("The current protection generation is unconfirmed");
+        }
+    }
+
+    @Override
+    public FtctlRetentionResponse getFtctlRetention(long vmId) {
+        UserVmVO vm = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(vm);
+        HostVO host = retentionHost(vm);
+        JsonObject policy = retentionPolicy(host);
+        List<HostVO> hosts = retentionHosts(host);
+        List<FtctlRetentionResponse.Copy> copies = new ArrayList<>();
+        String reason = null;
+        boolean localWarning = false;
+        try {
+            List<RetentionCopy> inventory = retentionInventory(vm, hosts, policy, false);
+            localWarning = inventory.stream().anyMatch(item -> retentionValue(item.data, "local_used_percent", 0) >= 80);
+            copies = inventory.stream()
+                    .map(row -> new FtctlRetentionResponse.Copy(row.data, row.owner.getName())).collect(Collectors.toList());
+        } catch (CloudRuntimeException e) {
+            reason = e.getMessage();
+        }
+        FtctlProtectionVO protection = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+        boolean ready = reason == null && canApproveChange(vm, protection) && hosts.size() >= 2
+                && hosts.stream().allMatch(h -> h.getStatus() == Status.Up);
+        String poolUuid = changeField(policy, "pool");
+        StoragePoolVO pool = poolUuid == null ? null : primaryDataStoreDao.findByUuid(poolUuid);
+        boolean poolWarning = pool != null && pool.getCapacityBytes() > 0 && 100.0 * pool.getUsedBytes() / pool.getCapacityBytes() >= 80;
+        return new FtctlRetentionResponse(vm.getUuid(), poolUuid, retentionValue(policy, "days", 30),
+                retentionValue(policy, "copies", 3), ready, localWarning || poolWarning, reason, copies);
+    }
+
+    @Override
+    public FtctlRetentionResponse updateFtctlRetention(long vmId, String action, Long poolId, Integer days, Integer copies, String setId) {
+        UserVmVO vm = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(vm);
+        try (var lease = ftctlLifecyclePolicy.lockRegistration(vmId)) {
+            HostVO host = retentionHost(vm);
+            if (host == null || host.getClusterId() == null) {
+                throw new CloudRuntimeException("The FT cluster is unavailable");
+            }
+            List<HostVO> hosts = retentionHosts(host);
+            JsonObject policy = retentionPolicy(host);
+            if ("configure".equals(action)) {
+                StoragePoolVO pool = poolId == null ? null : primaryDataStoreDao.findById(poolId);
+                if (pool == null || pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint || pool.isInMaintenance()
+                        || !Objects.equals(pool.getClusterId(), host.getClusterId())
+                        || hosts.stream().anyMatch(h -> storagePoolHostDao.findByPoolHost(poolId, h.getId()) == null)) {
+                    throw new CloudRuntimeException("Select a shared GFS2 pool mounted on all FT cluster hosts");
+                }
+                if (days == null || days < 1 || days > 3650 || copies == null || copies < 1 || copies > 100) {
+                    throw new CloudRuntimeException("Retention requires 1–3650 days and 1–100 copies");
+                }
+                policy.addProperty("pool", pool.getUuid());
+                policy.addProperty("days", days);
+                policy.addProperty("copies", copies);
+                retentionClusterDetails.addDetail(host.getClusterId(), FT_RETENTION_POLICY, policy.toString(), false);
+            } else if ("maintain".equals(action)) {
+                maintainRetention(vm, hosts, policy);
+            } else if (Set.of("pin", "unpin", "archive", "expire").contains(action)) {
+                if ("archive".equals(action) || "expire".equals(action)) {
+                    verifyRetentionAuthority(vm, hosts);
+                }
+                RetentionCopy copy = findRetentionCopy(vm, hosts, policy, setId);
+                executeRetention(vm, hosts, policy, copy, action);
+            } else {
+                throw new CloudRuntimeException("Unsupported FT failback retention action");
+            }
+        }
+        return getFtctlRetention(vmId);
+    }
+
+    private RetentionCopy findRetentionCopy(UserVmVO vm, List<HostVO> hosts, JsonObject policy, String setId) {
+        String id = UUID.fromString(setId).toString();
+        return retentionInventory(vm, hosts, policy, true).stream().filter(row -> id.equals(changeField(row.data, "id")))
+                .findFirst().orElseThrow(() -> new CloudRuntimeException("The requested FT failback recovery set is unavailable"));
+    }
+
+    private void executeRetention(UserVmVO vm, List<HostVO> hosts, JsonObject policy, RetentionCopy copy, String action) {
+        JsonObject request = retentionRequest(vm, copy.owner, hosts, policy, action);
+        request.addProperty("id", changeField(copy.data, "id"));
+        if ("archive".equals(action)) {
+            String pool = StringUtils.defaultIfBlank(changeField(copy.data, "archive_pool"), changeField(policy, "pool"));
+            if (pool == null) {
+                throw new CloudRuntimeException("A failback retention GFS2 pool has not been configured");
+            }
+            request.addProperty("archive_pool", pool);
+        }
+        retentionCall(vm, copy.owner, request);
+    }
+
+    private void maintainRetention(UserVmVO vm, List<HostVO> hosts, JsonObject policy) {
+        verifyRetentionAuthority(vm, hosts);
+        if (!policy.has("pool")) {
+            throw new CloudRuntimeException("A failback retention GFS2 pool has not been configured");
+        }
+        for (RetentionCopy copy : retentionInventory(vm, hosts, policy, true)) {
+            String phase = changeField(copy.data, "state");
+            if ("local".equals(phase) || "archived".equals(phase) && "true".equals(changeField(copy.data, "cleanup_pending"))) {
+                executeRetention(vm, hosts, policy, copy, "archive");
+            }
+        }
+        for (RetentionCopy copy : retentionInventory(vm, hosts, policy, true)) {
+            if ("true".equals(changeField(copy.data, "eligible")) || "expiring".equals(changeField(copy.data, "state"))) {
+                executeRetention(vm, hosts, policy, copy, "expire");
+            }
+        }
+    }
+
+    private void sweepRetention() {
+        for (FtctlProtectionVO protection : ftctlProtectionDao.listActive()) {
+            if (!isCloudManagedFtRuntime(protection)) {
+                continue;
+            }
+            UserVmVO vm = userVmDao.findById(protection.getPrimaryVmId());
+            if (vm == null) {
+                continue;
+            }
+            HostVO host = retentionHost(vm);
+            JsonObject policy = retentionPolicy(host);
+            if (!policy.has("pool")) {
+                continue;
+            }
+            try (var lease = ftctlLifecyclePolicy.lockRegistration(vm.getId())) {
+                maintainRetention(vm, retentionHosts(host), policy);
+            } catch (RuntimeException e) {
+                logger.warn("Failback retention is deferred for VM {}: {}", vm.getUuid(), e.getMessage());
+            }
+        }
+    }
+
     @Override
     public VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId, String requestId,
-            long poolId, long offeringId) {
+            long poolId, long offeringId, boolean failbackCopy) {
         String copyId = UUID.fromString(snapshotId).toString();
         String restoreId = UUID.fromString(requestId).toString();
         UserVmVO sourceVm = validateVirtualMachineExists(vmId);
         try (var lease = ftctlLifecyclePolicy.lockRegistration(vmId)) {
-            JsonObject archive = parseJsonObject(getDetailValue(vmId, DETAIL_FT_RECOVERY_SNAPSHOT + copyId));
-            if (!copyId.equals(changeField(archive, "operation_id"))) {
-                throw new CloudRuntimeException("The requested FT recovery snapshot is unavailable");
+            HostVO host;
+            String target;
+            if (failbackCopy) {
+                List<HostVO> hosts = retentionHosts(retentionHost(sourceVm));
+                RetentionCopy copy = findRetentionCopy(sourceVm, hosts, retentionPolicy(retentionHost(sourceVm)), copyId);
+                if (!"archived".equals(changeField(copy.data, "state")) || !diskVolumeId.matches("[a-zA-Z0-9_-]{1,10}")) {
+                    throw new CloudRuntimeException("The selected failback recovery disk is unavailable");
+                }
+                target = diskVolumeId;
+                host = copy.owner;
+            } else {
+                JsonObject archive = parseJsonObject(getDetailValue(vmId, DETAIL_FT_RECOVERY_SNAPSHOT + copyId));
+                if (!copyId.equals(changeField(archive, "operation_id"))) {
+                    throw new CloudRuntimeException("The requested FT recovery snapshot is unavailable");
+                }
+                target = archive.getAsJsonObject("approved_volumes").entrySet().stream()
+                        .filter(disk -> diskVolumeId.equals(changeField(disk.getValue().getAsJsonObject(), "id")))
+                        .map(Map.Entry::getKey).findFirst()
+                        .orElseThrow(() -> new CloudRuntimeException("The selected disk is not part of this FT recovery snapshot"));
+                host = hostDao.findByUuid(changeField(archive, "source_host_uuid"));
             }
-            String target = archive.getAsJsonObject("approved_volumes").entrySet().stream()
-                    .filter(disk -> diskVolumeId.equals(changeField(disk.getValue().getAsJsonObject(), "id")))
-                    .map(Map.Entry::getKey).findFirst()
-                    .orElseThrow(() -> new CloudRuntimeException("The selected disk is not part of this FT recovery snapshot"));
-            HostVO host = hostDao.findByUuid(changeField(archive, "source_host_uuid"));
             StoragePoolVO pool = primaryDataStoreDao.findById(poolId);
             StoragePoolHostVO mounted = host == null ? null : storagePoolHostDao.findByPoolHost(poolId, host.getId());
             DiskOfferingVO offering = recoveryDiskOfferingDao.findById(offeringId);
@@ -4600,11 +4864,16 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             }
             JsonObject request = new JsonObject();
             request.addProperty("snapshot_id", copyId);
+            if (failbackCopy) {
+                request.addProperty("id", copyId);
+                request.addProperty("action", "restore");
+            }
             request.addProperty("restore_id", restoreId);
             request.addProperty("source_vm_uuid", sourceVm.getUuid());
             request.addProperty("disk_target", target);
             request.addProperty("pool_uuid", pool.getUuid());
-            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_RESTORE, sourceVm.getInstanceName());
+            FtctlActionCommand command = new FtctlActionCommand(failbackCopy ? FtctlActionCommand.Action.FAILBACK_RETENTION
+                    : FtctlActionCommand.Action.CHANGE_RESTORE, sourceVm.getInstanceName());
             command.setMode("ft");
             command.setWait(750);
             command.setContextParam(FtctlActionCommand.FT_PLANNED_CHANGE_REQUEST, request.toString());
@@ -7701,6 +7970,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return cmdList;
         }
         cmdList.add(GetFtctlProtectionCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.GetFtctlRetentionCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.UpdateFtctlRetentionCmd.class);
         cmdList.add(RegisterFtctlProtectionCmd.class);
         cmdList.add(ValidateFtctlRemoteMoldConnectionCmd.class);
         cmdList.add(ListFtctlRemoteMoldHostsCmd.class);

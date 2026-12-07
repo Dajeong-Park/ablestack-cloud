@@ -48,6 +48,9 @@
           @click="openChangePlan('restore')">
           {{ $t('label.ftctl.change.restore') }}
         </a-button>
+        <a-button v-if="!standbyProtectionView && $store.getters.apis?.getFtctlRetention" @click="showRetention = true">
+          {{ $t('label.ftctl.retention') }}
+        </a-button>
         <a-button :loading="loadingState" @click="fetchAll({ refresh: true })">
           <template #icon><reload-outlined /></template>
           {{ $t('label.refresh') }}
@@ -584,6 +587,7 @@
         :resource="resource"
         @closed="showShapePlan = false"
         @updated="fetchAll" />
+      <FtctlRetentionDialog v-if="showRetention" :resource="resource" @closed="showRetention = false" />
       <FtctlChangePlanDialog
         v-if="showChangePlan"
         :vm-id="resource.id"
@@ -600,6 +604,7 @@ import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
 import FtctlShapePlanDialog from '@/views/compute/FtctlShapePlanDialog.vue'
+import FtctlRetentionDialog from '@/views/compute/FtctlRetentionDialog.vue'
 import FtctlChangePlanDialog from '@/views/compute/FtctlChangePlanDialog.vue'
 import FtctlEventTable from '@/views/compute/FtctlEventTable.vue'
 import RegisterFtctlProtection from '@/views/compute/RegisterFtctlProtection.vue'
@@ -611,6 +616,7 @@ export default {
   name: 'FtctlTab',
   components: {
     FtctlChangePlanDialog,
+    FtctlRetentionDialog,
     FtctlShapePlanDialog,
     FtctlEventTable,
     MoldDialog,
@@ -641,6 +647,7 @@ export default {
       showProtectionModal: false,
       showRelocationModal: false,
       showChangePlan: false,
+      showRetention: false,
       changePlanView: 'capture',
       showShapePlan: false,
       showReleaseModal: false,

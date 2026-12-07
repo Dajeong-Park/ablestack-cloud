@@ -62,9 +62,12 @@ public class RestoreFtctlSnapshotVolumeCmd extends BaseAsyncCmd {
             required = true, description = "disk offering of the new volume")
     private Long diskOfferingId;
 
+    @Parameter(name = "failbackcopy", type = CommandType.BOOLEAN, description = "restore from the failback retention archive")
+    private Boolean failbackCopy;
+
     @Override
     public void execute() {
-        VolumeResponse volume = ftctlService.restoreFtctlSnapshotVolume(vmId, snapshotId, diskVolumeId, requestId, storageId, diskOfferingId);
+        VolumeResponse volume = ftctlService.restoreFtctlSnapshotVolume(vmId, snapshotId, diskVolumeId, requestId, storageId, diskOfferingId, Boolean.TRUE.equals(failbackCopy));
         volume.setResponseName(getCommandName());
         setResponseObject(volume);
     }
