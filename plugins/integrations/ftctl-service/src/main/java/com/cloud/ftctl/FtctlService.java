@@ -32,6 +32,7 @@ import org.apache.cloudstack.api.command.admin.ftctl.PrepareFtctlDrRemoteSshAcce
 import org.apache.cloudstack.api.command.admin.ftctl.RegisterFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.RelocateFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ValidateFtctlRemoteMoldConnectionCmd;
+import org.apache.cloudstack.api.response.VolumeResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlChangePlanResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlCheckResponse;
@@ -94,7 +95,11 @@ public interface FtctlService extends PluggableService, Configurable {
 
     FtctlChangePlanResponse getFtctlChangePlan(long vmId);
 
-    FtctlChangePlanResponse executeFtctlChangePlan(long vmId, String operationId, String expectedGeneration, boolean confirmed);
+    FtctlChangePlanResponse executeFtctlChangePlan(long vmId, Long volumeId, Long policyId, String operationId, String expectedGeneration, boolean confirmed);
+
+    void approveFtctlSnapshotPolicy(long vmId, long policyId, boolean enabled);
+
+    VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId, String requestId, long poolId, long offeringId);
 
     FtctlProtectionResponse registerFtctlProtection(RegisterFtctlProtectionCmd cmd) throws CloudRuntimeException;
 

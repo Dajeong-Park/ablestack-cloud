@@ -23,7 +23,12 @@
     size="md"
     focus-guard
     @cancel="$emit('closed')">
-    <a-spin :spinning="loading">
+    <a-radio-group v-if="canRestore || canSchedule" v-model:value="view" class="ft-change-view">
+      <a-radio-button value="capture">{{ $t('label.ftctl.change.snapshot') }}</a-radio-button>
+      <a-radio-button v-if="canRestore" value="restore">{{ $t('label.ftctl.change.restore') }}</a-radio-button>
+      <a-radio-button v-if="canSchedule" value="schedule">{{ $t('label.ftctl.change.schedule') }}</a-radio-button>
+    </a-radio-group>
+    <a-spin v-if="view === 'capture'" :spinning="loading">
       <a-descriptions :column="1" size="small">
         <a-descriptions-item :label="$t('label.virtualmachine')">{{ vmName }}</a-descriptions-item>
         <a-descriptions-item v-if="plan.operation_id" :label="$t('label.ftctl.change.operation')">{{ plan.operation_id }}</a-descriptions-item>
@@ -46,20 +51,39 @@
         type="info"
         show-icon
         :message="$t('message.ftctl.change.unavailable')" />
+      <a-form-item v-if="!active && info.available" :label="$t('label.ftctl.change.snapshot.scope')" class="ft-change-approval">
+        <a-select v-model:value="target" :options="snapshotTargets" />
+      </a-form-item>
       <a-checkbox v-if="!active && info.available" v-model:checked="acknowledged" class="ft-change-approval">
         {{ $t('message.ftctl.change.approve') }}
       </a-checkbox>
     </a-spin>
+    <FtctlRestoreVolume
+      v-else-if="view === 'restore'"
+      ref="restore"
+      :vm-id="vmId"
+      :zone-id="zoneId"
+      :copies="info.copies || []"
+      @status="restoreStatus = $event" />
+    <FtctlSnapshotPolicyApproval v-else :vm-id="vmId" :volumes="info.volumes || []" :eligible="info.available === true" />
     <template #footer>
       <a-button :loading="loading" @click="refresh()">{{ $t('label.refresh') }}</a-button>
       <a-button @click="$emit('closed')">{{ $t('label.close') }}</a-button>
       <a-button
-        v-if="active || info.available"
+        v-if="view === 'capture' && (active || info.available)"
         type="primary"
         :loading="submitting"
         :disabled="loading || (!active && !acknowledged)"
         @click="submit">
         {{ $t(active ? 'label.ftctl.change.retry' : 'label.ftctl.change.snapshot') }}
+      </a-button>
+      <a-button
+        v-if="view === 'restore'"
+        type="primary"
+        :loading="restoreStatus.loading"
+        :disabled="!restoreStatus.ready"
+        @click="$refs.restore.submit()">
+        {{ $t('label.ftctl.change.restore.volume') }}
       </a-button>
     </template>
   </MoldDialog>
@@ -68,22 +92,37 @@
 <script>
 import { getAPI, postAPI } from '@/api'
 import MoldDialog from '@/components/view/MoldDialog'
+import FtctlRestoreVolume from '@/views/compute/FtctlRestoreVolume.vue'
+import FtctlSnapshotPolicyApproval from '@/views/compute/FtctlSnapshotPolicyApproval.vue'
 import { v4 as uuid } from 'uuid'
 
 export default {
   name: 'FtctlChangePlanDialog',
-  components: { MoldDialog },
+  components: { MoldDialog, FtctlRestoreVolume, FtctlSnapshotPolicyApproval },
   props: {
     vmId: { type: String, required: true },
-    vmName: { type: String, required: true }
+    vmName: { type: String, required: true },
+    zoneId: { type: String, default: undefined }
   },
   emits: ['closed', 'updated'],
   data () {
-    return { info: {}, loading: false, submitting: false, acknowledged: false, error: '', disposed: false, timer: null, submittedId: null, fetchVersion: 0 }
+    return { info: {}, loading: false, submitting: false, acknowledged: false, target: 'all', error: '', disposed: false, timer: null, submittedId: null, fetchVersion: 0, view: 'capture', restoreStatus: {} }
   },
   computed: {
     plan () { return this.info.plan || {} },
-    active () { return !!this.plan.operation_id && this.plan.phase !== 'completed' }
+    active () { return !!this.plan.operation_id && this.plan.phase !== 'completed' },
+    snapshotTargets () {
+      return [{ label: this.$t('label.ftctl.change.snapshot.all.disks'), value: 'all' },
+        ...(this.info.volumes || []).map(volume => ({ label: volume.name, value: volume.id }))]
+    },
+    canSchedule () {
+      const apis = this.$store.getters.apis
+      return !!(apis?.approveFtctlSnapshotPolicy && apis?.listSnapshotPolicies && this.info.volumes?.length)
+    },
+    canRestore () {
+      const apis = this.$store.getters.apis
+      return !!(apis?.restoreFtctlSnapshotVolume && apis?.listStoragePools && apis?.listDiskOfferings && this.info.copies?.length)
+    }
   },
   mounted () {
     this.refresh()
@@ -120,7 +159,9 @@ export default {
       this.error = ''
       this.submittedId = this.active ? this.plan.operation_id : (this.submittedId || uuid())
       try {
+        const volumeid = this.active ? this.plan.volumeid : this.target !== 'all' ? this.target : null
         const result = await postAPI('executeFtctlChangePlan', {
+          ...(volumeid ? { volumeid } : {}),
           virtualmachineid: this.vmId,
           operationid: this.submittedId,
           generation: this.active ? this.plan.generation : this.info.generation,
@@ -158,6 +199,10 @@ export default {
 </script>
 
 <style scoped>
+.ft-change-view {
+  margin-bottom: 16px;
+}
+
 .ft-change-approval {
   margin-top: 16px;
 }

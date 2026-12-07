@@ -16,6 +16,7 @@
 // under the License.
 package org.apache.cloudstack.api.response.ftctl;
 
+import java.util.List;
 import java.util.Map;
 
 import com.cloud.serializer.Param;
@@ -39,15 +40,64 @@ public class FtctlChangePlanResponse extends BaseResponse {
     @Param(description = "the durable plan phase, results and retry status")
     private final Map<String, Object> plan;
 
+    @SerializedName("volumes")
+    @Param(description = "attached protected volumes eligible for planned capture")
+    private final List<Map<String, String>> volumes;
+
+    @SerializedName("copies")
+    @Param(description = "completed FT recovery snapshots available for isolated restore")
+    private final List<RecoveryCopy> copies;
+
     public FtctlChangePlanResponse() {
-        this(null, null, false, Map.of());
+        this(null, null, false, Map.of(), List.of(), List.of());
     }
 
-    public FtctlChangePlanResponse(String virtualMachineId, String generation, boolean available, Map<String, Object> plan) {
+    public FtctlChangePlanResponse(String virtualMachineId, String generation, boolean available,
+            Map<String, Object> plan, List<Map<String, String>> volumes, List<RecoveryCopy> copies) {
         this.virtualMachineId = virtualMachineId;
         this.generation = generation;
         this.available = available;
         this.plan = plan;
+        this.volumes = volumes;
+        this.copies = copies;
         setObjectName("ftctlchangeplan");
+    }
+
+    public static final class RecoveryCopy {
+        @SerializedName("id")
+        private final String id;
+
+        @SerializedName("created")
+        private final long created;
+
+        @SerializedName("disks")
+        private final List<RecoveryDisk> disks;
+
+        @SerializedName("scope")
+        private final String scope;
+
+        public RecoveryCopy(String id, long created, List<RecoveryDisk> disks, String scope) {
+            this.id = id;
+            this.created = created;
+            this.disks = disks;
+            this.scope = scope;
+        }
+    }
+
+    public static final class RecoveryDisk {
+        @SerializedName("id")
+        private final String id;
+
+        @SerializedName("name")
+        private final String name;
+
+        @SerializedName("size")
+        private final long size;
+
+        public RecoveryDisk(String id, String name, long size) {
+            this.id = id;
+            this.name = name;
+            this.size = size;
+        }
     }
 }

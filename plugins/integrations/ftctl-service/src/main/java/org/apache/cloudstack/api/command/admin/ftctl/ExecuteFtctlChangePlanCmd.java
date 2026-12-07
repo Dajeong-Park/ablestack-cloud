@@ -26,6 +26,8 @@ import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.BaseAsyncCmd;
 import org.apache.cloudstack.api.Parameter;
 import org.apache.cloudstack.api.response.UserVmResponse;
+import org.apache.cloudstack.api.response.VolumeResponse;
+import org.apache.cloudstack.api.response.SnapshotPolicyResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlChangePlanResponse;
 
 import javax.inject.Inject;
@@ -42,6 +44,14 @@ public class ExecuteFtctlChangePlanCmd extends BaseAsyncCmd {
             required = true, description = "the primary virtual machine ID")
     private Long virtualMachineId;
 
+    @Parameter(name = "volumeid", type = CommandType.UUID, entityType = VolumeResponse.class,
+            description = "capture only this protected volume; omit to capture all guest disks")
+    private Long volumeId;
+
+    @Parameter(name = "snapshotpolicyid", type = CommandType.UUID, entityType = SnapshotPolicyResponse.class,
+            description = "approved policy for a scheduled recovery snapshot")
+    private Long snapshotPolicyId;
+
     @Parameter(name = "operationid", type = CommandType.STRING, required = true, description = "client operation UUID for safe retry")
     private String operationId;
 
@@ -54,7 +64,7 @@ public class ExecuteFtctlChangePlanCmd extends BaseAsyncCmd {
 
     @Override
     public void execute() {
-        FtctlChangePlanResponse result = ftctlService.executeFtctlChangePlan(virtualMachineId, operationId, generation, Boolean.TRUE.equals(confirm));
+        FtctlChangePlanResponse result = ftctlService.executeFtctlChangePlan(virtualMachineId, volumeId, snapshotPolicyId, operationId, generation, Boolean.TRUE.equals(confirm));
         result.setResponseName(getCommandName());
         setResponseObject(result);
     }

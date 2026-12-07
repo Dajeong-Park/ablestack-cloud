@@ -2261,6 +2261,20 @@ public class SnapshotManagerImpl extends MutualExclusiveIdsManagerBase implement
         // Completed jobs receive a removed timestamp immediately, before their retained rows expire.
         List<org.apache.cloudstack.framework.jobs.impl.AsyncJobVO> jobs = snapshotAsyncJobDao.searchIncludingRemoved(sc,
             new Filter(org.apache.cloudstack.framework.jobs.impl.AsyncJobVO.class, "id", false, 0L, 50L), null, false);
+        SearchBuilder<org.apache.cloudstack.framework.jobs.impl.AsyncJobVO> planned = snapshotAsyncJobDao.createSearchBuilder();
+        planned.and("owner", planned.entity().getAccountId(), SearchCriteria.Op.EQ);
+        planned.and("command", planned.entity().getCmd(), SearchCriteria.Op.EQ);
+        planned.and("resource", planned.entity().getInstanceType(), SearchCriteria.Op.EQ);
+        planned.and("volume", planned.entity().getInstanceId(), SearchCriteria.Op.EQ);
+        planned.done();
+        SearchCriteria<org.apache.cloudstack.framework.jobs.impl.AsyncJobVO> plannedCriteria = planned.create();
+        plannedCriteria.setParameters("owner", policy.getAccountId());
+        plannedCriteria.setParameters("command", FtctlLifecyclePolicy.PLANNED_SNAPSHOT_COMMAND);
+        plannedCriteria.setParameters("resource", "Volume");
+        plannedCriteria.setParameters("volume", volume.getId());
+        jobs = new ArrayList<>(jobs);
+        jobs.addAll(snapshotAsyncJobDao.searchIncludingRemoved(plannedCriteria,
+                new Filter(org.apache.cloudstack.framework.jobs.impl.AsyncJobVO.class, "id", false, 0L, 50L), null, false));
         org.apache.cloudstack.framework.jobs.impl.AsyncJobVO current = schedule != null && schedule.getAsyncJobId() != null
             ? snapshotAsyncJobDao.findByIdIncludingRemoved(schedule.getAsyncJobId()) : null;
         return SnapshotPolicyContext.read(policy, volume, schedule, current, jobs, _snapshotDao,

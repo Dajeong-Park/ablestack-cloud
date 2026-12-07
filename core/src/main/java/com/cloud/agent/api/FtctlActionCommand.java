@@ -44,6 +44,7 @@ public class FtctlActionCommand extends Command {
         CHANGE_STATUS("planned-change-status"),
         CHANGE_STANDALONE("planned-change-standalone"),
         CHANGE_SNAPSHOT("planned-change-snapshot"),
+        CHANGE_RESTORE("planned-change-restore"),
         CHANGE_COMPLETE("planned-change-complete"),
         PLANNED_STOP("planned-stop"),
         PLANNED_SWITCHOVER("planned-switchover"),
@@ -66,7 +67,7 @@ public class FtctlActionCommand extends Command {
 
         public boolean isPlannedChange() {
             return this == CHANGE_BEGIN || this == CHANGE_STATUS || this == CHANGE_STANDALONE
-                    || this == CHANGE_SNAPSHOT || this == CHANGE_COMPLETE;
+                    || this == CHANGE_SNAPSHOT || this == CHANGE_COMPLETE || this == CHANGE_RESTORE;
         }
 
         public String getCliCommand() {

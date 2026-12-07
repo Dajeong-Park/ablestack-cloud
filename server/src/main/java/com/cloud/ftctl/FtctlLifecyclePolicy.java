@@ -41,6 +41,9 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 
 /** Protects Mold-managed FT pairs from ordinary VM and host operations. */
 public class FtctlLifecyclePolicy {
+    public static final String PLANNED_SNAPSHOT_COMMAND = "org.apache.cloudstack.api.command.admin.ftctl.ExecuteFtctlChangePlanCmd";
+    public static final String SNAPSHOT_POLICY_APPROVAL = "ftctl.snapshot.approved.";
+
     public static final String REGISTERED_PRIMARY_HOST_DETAIL = "ftctl.lifecycle.guard.primary.host.id";
 
     @Inject
@@ -62,6 +65,25 @@ public class FtctlLifecyclePolicy {
     public boolean isProtectedVm(long vmId) {
         return isFt(protectionDao.findActiveByPrimaryVmId(vmId))
                 || isFt(protectionDao.findActiveBySecondaryVmId(vmId));
+    }
+
+    public boolean isScheduledSnapshotApproved(long vmId, long policyId, long volumeId) {
+        VMInstanceDetailVO approval = vmDetailsDao.findDetail(vmId, SNAPSHOT_POLICY_APPROVAL + policyId);
+        return approval != null && Long.toString(volumeId).equals(approval.getValue());
+    }
+
+    public String scheduledSnapshotGeneration(Long vmId, long policyId, long volumeId) {
+        if (vmId == null || !isScheduledSnapshotApproved(vmId, policyId, volumeId)) {
+            return null;
+        }
+        FtctlProtectionVO registration = protectionDao.findActiveByPrimaryVmId(vmId);
+        if (!isFt(registration) || !"primary".equals(registration.getActiveSide())
+                || !"active".equals(registration.getAdminState()) || !"clear".equals(registration.getFencingState())
+                || !"mirroring".equals(registration.getTransportState())) {
+            return null;
+        }
+        VMInstanceDetailVO generation = vmDetailsDao.findDetail(vmId, "ftctl.last.protected.generation");
+        return generation == null ? null : generation.getValue();
     }
 
     public boolean isProtectedVolume(long volumeId, Long attachedVmId) {

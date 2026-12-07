@@ -575,6 +575,7 @@
         v-if="showChangePlan"
         :vm-id="resource.id"
         :vm-name="resource.displayname || resource.name"
+        :zone-id="resource.zoneid"
         @closed="showChangePlan = false"
         @updated="fetchAll" />
     </div>

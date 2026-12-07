@@ -53,12 +53,26 @@ import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
+import com.cloud.storage.DiskOfferingVO;
+import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.Storage;
 import com.cloud.storage.StoragePoolStatus;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.StoragePoolHostDao;
+import com.cloud.storage.dao.SnapshotPolicyDao;
+import com.cloud.storage.SnapshotPolicyVO;
+import com.cloud.storage.StoragePoolHostVO;
+import com.cloud.user.Account;
+import com.cloud.user.dao.AccountDao;
+import com.cloud.projects.ProjectVO;
+import com.cloud.projects.dao.ProjectDao;
+import org.apache.cloudstack.storage.volume.VolumeImportUnmanageService;
+import org.apache.cloudstack.api.command.admin.volume.ImportVolumeCmd;
+import org.apache.cloudstack.api.ResponseGenerator;
+import org.apache.cloudstack.api.ResponseObject;
+import org.apache.cloudstack.api.response.VolumeResponse;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
@@ -353,6 +367,19 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private PrimaryDataStoreDao primaryDataStoreDao;
     @Inject
     private StoragePoolHostDao storagePoolHostDao;
+
+    @Inject
+    private AccountDao recoveryAccountDao;
+    @Inject
+    private DiskOfferingDao recoveryDiskOfferingDao;
+    @Inject
+    private SnapshotPolicyDao plannedSnapshotPolicyDao;
+    @Inject
+    private ProjectDao recoveryProjectDao;
+    @Inject
+    private ResponseGenerator recoveryResponses;
+    @Inject
+    private VolumeImportUnmanageService recoveryVolumes;
     @Inject
     private OutOfBandManagementDao outOfBandManagementDao;
     @Inject
@@ -3726,9 +3753,16 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     @Override
-    public FtctlChangePlanResponse executeFtctlChangePlan(long vmId, String operationId, String expectedGeneration, boolean confirmed) {
+    public FtctlChangePlanResponse executeFtctlChangePlan(long vmId, Long volumeId, Long policyId, String operationId, String expectedGeneration, boolean confirmed) {
         if (!confirmed) {
             throw new CloudRuntimeException("The planned FT protection gap must be acknowledged");
+        }
+        if (policyId != null) {
+            SnapshotPolicyVO policy = plannedSnapshotPolicyDao.findById(policyId);
+            if (policy == null || volumeId == null || policy.getVolumeId() != volumeId || !policy.isActive() || !policy.isDisplay()
+                    || !ftctlLifecyclePolicy.isScheduledSnapshotApproved(vmId, policyId, volumeId)) {
+                throw new CloudRuntimeException("The scheduled FT snapshot approval is unavailable");
+            }
         }
         String id;
         try {
@@ -3741,6 +3775,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             validatePrimaryProtectionTarget(primary);
             JsonObject plan = readChangePlan(vmId);
             if (plan != null && id.equals(changeField(plan, "operation_id"))) {
+                if (!Objects.equals(volumeId == null ? null : volumeId.toString(), changeField(plan, "volume_db_id"))) {
+                    throw new CloudRuntimeException("The approved FT snapshot target cannot change on retry");
+                }
                 if (!Objects.equals(expectedGeneration, changeField(plan, "generation"))) {
                     throw new CloudRuntimeException("FT change operation generation was changed");
                 }
@@ -3777,6 +3814,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 plan.addProperty("protection_id", protection.getId());
                 plan.addProperty("approved_by", CallContext.current().getCallingUserId());
                 plan.addProperty("approved_at", System.currentTimeMillis());
+                addChangeSnapshotTargets(primary, protection, expectedGeneration, volumeId, plan);
                 saveChangePhase(vmId, plan, "approved");
             }
             try {
@@ -3810,7 +3848,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     || capture.getAsJsonObject("images").size() == 0) {
                 throw new CloudRuntimeException("FT runtime did not confirm a complete disk capture");
             }
-            plan.addProperty("captureddisks", capture.getAsJsonObject("images").size());
+            JsonObject images = capture.getAsJsonObject("images");
+            if (!images.keySet().equals(plan.getAsJsonObject("approved_volumes").keySet())) {
+                throw new CloudRuntimeException("The captured disks differ from the approved volumes");
+            }
+            plan.add("images", images.deepCopy());
+            plan.addProperty("captureddisks", images.size());
             saveChangePhase(vmId, plan, "reprotecting");
         }
         if ("reprotecting".equals(changeField(plan, "phase"))) {
@@ -3824,9 +3867,106 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             }
             plan.addProperty("replacement_generation", generation);
             sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_COMPLETE, "completed");
+            archiveChangeSnapshot(primary, plan);
             saveChangePhase(vmId, plan, "completed");
         }
         return changePlanResponse(primary, plan);
+    }
+
+    @Override
+    public void approveFtctlSnapshotPolicy(long vmId, long policyId, boolean enabled) {
+        UserVmVO primary = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(primary);
+        String key = FtctlLifecyclePolicy.SNAPSHOT_POLICY_APPROVAL + policyId;
+        if (!enabled) {
+            vmInstanceDetailsDao.removeDetail(vmId, key);
+            return;
+        }
+        SnapshotPolicyVO policy = plannedSnapshotPolicyDao.findById(policyId);
+        FtctlProtectionVO registration = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+        if (policy == null || !policy.isActive() || !policy.isDisplay() || !canApproveChange(primary, registration)
+                || !supportsPlannedDiskSnapshot(primary)
+                || protectedSnapshotVolumes(vmId, registration).stream().noneMatch(volume -> volume.getId() == policy.getVolumeId())) {
+            throw new CloudRuntimeException("Select an active policy for a protected volume on a supported host");
+        }
+        vmInstanceDetailsDao.addDetail(vmId, key, Long.toString(policy.getVolumeId()), false);
+    }
+
+    private List<VolumeVO> protectedSnapshotVolumes(long vmId, FtctlProtectionVO protection) {
+        if (!isCloudManagedFtRuntime(protection)) {
+            return List.of();
+        }
+        return ftctlProtectionVolumeDao.listActiveByProtectionId(protection.getId()).stream()
+                .map(mapping -> volumeDao.findById(mapping.getPrimaryVolumeId()))
+                .filter(volume -> volume != null && volume.getRemoved() == null && Volume.State.Ready.equals(volume.getState())
+                        && Objects.equals(vmId, volume.getInstanceId()) && StringUtils.isNotBlank(volume.getPath()))
+                .collect(Collectors.toList());
+    }
+
+    private void addChangeSnapshotTargets(UserVmVO primary, FtctlProtectionVO protection, String generation, Long selectedVolumeId, JsonObject plan) {
+        List<VolumeVO> registered = protectedSnapshotVolumes(primary.getId(), protection);
+        List<VolumeVO> scope = registered.stream().filter(volume -> selectedVolumeId == null || volume.getId() == selectedVolumeId)
+                .collect(Collectors.toList());
+        if (scope.isEmpty() || selectedVolumeId != null && scope.size() != 1) {
+            throw new CloudRuntimeException("The selected volume does not belong to this fault protection pair");
+        }
+        FtctlStatusAnswer status = fetchRuntimeStatus(primary);
+        JsonObject runtime = status == null ? null : parseJsonObject(status.getDetails());
+        String map = changeField(runtime, "xcolo_disk_plan");
+        if (StringUtils.isBlank(map) || !generation.equals(changeField(runtime, "xcolo_overlay_generation"))) {
+            throw new CloudRuntimeException("The current generation does not contain a verified FT disk map");
+        }
+        Map<String, String> writers = new java.util.LinkedHashMap<>();
+        for (String disk : map.split(";")) {
+            String[] values = disk.split("\\|", 5);
+            if (values.length != 5 || !values[0].matches("[a-zA-Z0-9_-]{1,10}") || !values[1].startsWith("/")
+                    || writers.putIfAbsent(values[0], values[1]) != null) {
+                throw new CloudRuntimeException("The current FT disk map is ambiguous");
+            }
+        }
+        JsonObject approved = new JsonObject();
+        for (VolumeVO volume : scope) {
+            String volumePath = volume.getPath();
+            List<String> targets = writers.entrySet().stream()
+                    .filter(entry -> entry.getValue().equals(volumePath)
+                            || ("/" + volumePath).equals(entry.getValue().substring(entry.getValue().lastIndexOf('/'))))
+                    .map(Map.Entry::getKey).collect(Collectors.toList());
+            if (targets.size() != 1 || approved.has(targets.get(0))) {
+                throw new CloudRuntimeException("The active writer for volume " + volume.getUuid() + " is ambiguous");
+            }
+            JsonObject disk = new JsonObject();
+            disk.addProperty("id", volume.getUuid());
+            disk.addProperty("name", volume.getName());
+            approved.add(targets.get(0), disk);
+        }
+        if (selectedVolumeId == null && !approved.keySet().equals(writers.keySet())) {
+            throw new CloudRuntimeException("The registered volumes differ from the current FT writers");
+        }
+        if (selectedVolumeId != null) {
+            com.google.gson.JsonArray targets = new com.google.gson.JsonArray();
+            targets.add(approved.keySet().iterator().next());
+            plan.add("disk_targets", targets);
+            plan.addProperty("volume_db_id", selectedVolumeId);
+            plan.addProperty("volumeid", scope.get(0).getUuid());
+        }
+        plan.add("approved_volumes", approved);
+    }
+
+    private void archiveChangeSnapshot(UserVmVO primary, JsonObject plan) {
+        String key = "ftctl.recovery.snapshot." + changeField(plan, "operation_id");
+        if (vmInstanceDetailsDao.findDetail(primary.getId(), key) != null) {
+            return;
+        }
+        JsonObject archive = new JsonObject();
+        for (String field : List.of("operation_id", "source_host_uuid", "approved_at", "volumeid",
+                "approved_volumes", "replacement_generation", "images")) {
+            if (plan.has(field)) {
+                archive.add(field, plan.get(field).deepCopy());
+            }
+        }
+        if (vmInstanceDetailsDao.persist(new VMInstanceDetailVO(primary.getId(), key, archive.toString(), false)) == null) {
+            throw new CloudRuntimeException("Unable to archive the FT recovery snapshot");
+        }
     }
 
     private void runPlannedChangeTransition(Runnable transition) {
@@ -3898,7 +4038,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         Map<String, Object> display = new java.util.LinkedHashMap<>();
         if (plan != null) {
             for (String name : List.of("operation_id", "operation", "phase", "generation",
-                    "replacement_generation", "error")) {
+                    "replacement_generation", "volumeid", "error")) {
                 String value = changeField(plan, name);
                 if (value != null) {
                     display.put(name, value);
@@ -3911,7 +4051,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         boolean available = !changeInProgress(plan)
                 && canApproveChange(primary, ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId()))
                 && supportsPlannedDiskSnapshot(primary);
-        return new FtctlChangePlanResponse(primary.getUuid(), getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION), available, display);
+        List<Map<String, String>> volumes = protectedSnapshotVolumes(primary.getId(), ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId()))
+                .stream().map(volume -> Map.of("id", volume.getUuid(), "name", StringUtils.defaultIfBlank(volume.getName(), volume.getUuid())))
+                .collect(Collectors.toList());
+        return new FtctlChangePlanResponse(primary.getUuid(), getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION),
+                available, display, volumes, recoveryCopies(primary.getId()));
     }
 
     private boolean supportsPlannedDiskSnapshot(UserVmVO primary) {
@@ -3927,6 +4071,114 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             return "ok".equals(changeField(result, "result")) && "true".equals(changeField(result, "snapshot"));
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             return false;
+        }
+    }
+
+    private List<FtctlChangePlanResponse.RecoveryCopy> recoveryCopies(long vmId) {
+        List<JsonObject> copies = vmInstanceDetailsDao.listDetails(vmId).stream()
+                .filter(detail -> detail.getName().startsWith("ftctl.recovery.snapshot."))
+                .map(detail -> parseJsonObject(detail.getValue()))
+                .filter(copy -> copy != null && copy.has("approved_at") && copy.has("approved_volumes") && copy.has("images"))
+                .sorted((first, second) -> Long.compare(second.get("approved_at").getAsLong(), first.get("approved_at").getAsLong()))
+                .collect(Collectors.toList());
+        List<FtctlChangePlanResponse.RecoveryCopy> result = new ArrayList<>();
+        for (JsonObject copy : copies) {
+            List<FtctlChangePlanResponse.RecoveryDisk> disks = new ArrayList<>();
+            JsonObject volumes = copy.getAsJsonObject("approved_volumes");
+            JsonObject images = copy.getAsJsonObject("images");
+            for (Map.Entry<String, JsonElement> disk : volumes.entrySet()) {
+                JsonObject volume = disk.getValue().getAsJsonObject();
+                JsonObject image = images.getAsJsonObject(disk.getKey());
+                if (image != null) {
+                    disks.add(new FtctlChangePlanResponse.RecoveryDisk(changeField(volume, "id"), changeField(volume, "name"),
+                            image.get("virtual_size").getAsLong()));
+                }
+            }
+            result.add(new FtctlChangePlanResponse.RecoveryCopy(changeField(copy, "operation_id"), copy.get("approved_at").getAsLong(),
+                    disks, copy.has("volumeid") ? "volume" : "vm"));
+        }
+        return result;
+    }
+
+    @Override
+    public VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId, String requestId,
+            long poolId, long offeringId) {
+        String copyId = UUID.fromString(snapshotId).toString();
+        String restoreId = UUID.fromString(requestId).toString();
+        UserVmVO sourceVm = validateVirtualMachineExists(vmId);
+        try (var lease = ftctlLifecyclePolicy.lockRegistration(vmId)) {
+            JsonObject archive = parseJsonObject(getDetailValue(vmId, "ftctl.recovery.snapshot." + copyId));
+            if (!copyId.equals(changeField(archive, "operation_id"))) {
+                throw new CloudRuntimeException("The requested FT recovery snapshot is unavailable");
+            }
+            String target = archive.getAsJsonObject("approved_volumes").entrySet().stream()
+                    .filter(disk -> diskVolumeId.equals(changeField(disk.getValue().getAsJsonObject(), "id")))
+                    .map(Map.Entry::getKey).findFirst()
+                    .orElseThrow(() -> new CloudRuntimeException("The selected disk is not part of this FT recovery snapshot"));
+            HostVO host = hostDao.findByUuid(changeField(archive, "source_host_uuid"));
+            StoragePoolVO pool = primaryDataStoreDao.findById(poolId);
+            StoragePoolHostVO mounted = host == null ? null : storagePoolHostDao.findByPoolHost(poolId, host.getId());
+            DiskOfferingVO offering = recoveryDiskOfferingDao.findById(offeringId);
+            if (host == null || host.getStatus() != Status.Up || pool == null || mounted == null
+                    || pool.getDataCenterId() != sourceVm.getDataCenterId() || pool.isInMaintenance() || offering == null
+                    || !Set.of(Storage.StoragePoolType.Filesystem, Storage.StoragePoolType.SharedMountPoint).contains(pool.getPoolType())
+                    || !volumeApiService.doesStoragePoolSupportDiskOffering(pool, offering)) {
+                throw new CloudRuntimeException("Select compatible file-based storage accessible from the recovery snapshot host");
+            }
+            Account owner = recoveryAccountDao.findById(sourceVm.getAccountId());
+            if (owner == null || owner.getRemoved() != null) {
+                throw new CloudRuntimeException("The owner of the recovery volume is unavailable");
+            }
+            ProjectVO project = owner.getType() == Account.Type.PROJECT ?
+                    recoveryProjectDao.findByProjectAccountId(owner.getId()) : null;
+            if (owner.getType() == Account.Type.PROJECT && project == null) {
+                throw new CloudRuntimeException("The project owning the recovery volume is unavailable");
+            }
+            String fileName = restoreId + ".qcow2";
+            String requestKey = "ftctl.recovery.restore." + restoreId;
+            String identity = copyId + "/" + target + "/" + poolId + "/" + offeringId;
+            String previous = getDetailValue(vmId, requestKey);
+            if (previous != null && !previous.equals(identity)) {
+                throw new CloudRuntimeException("A recovery request cannot change its snapshot, disk or destination");
+            }
+            VolumeVO restored = volumeDao.findByPoolIdAndPath(poolId, fileName);
+            if (restored != null) {
+                if (previous == null || !Objects.equals(restored.getAccountId(), owner.getId()) || restored.getInstanceId() != null
+                        || restored.getState() != Volume.State.Ready) {
+                    throw new CloudRuntimeException("The isolated volume path is already in use");
+                }
+                return recoveryResponses.createVolumeResponse(ResponseObject.ResponseView.Full, restored);
+            }
+            if (previous == null && vmInstanceDetailsDao.persist(new VMInstanceDetailVO(vmId, requestKey, identity, false)) == null) {
+                throw new CloudRuntimeException("Unable to record the recovery volume request");
+            }
+            JsonObject request = new JsonObject();
+            request.addProperty("snapshot_id", copyId);
+            request.addProperty("restore_id", restoreId);
+            request.addProperty("source_vm_uuid", sourceVm.getUuid());
+            request.addProperty("disk_target", target);
+            request.addProperty("pool_uuid", pool.getUuid());
+            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_RESTORE, sourceVm.getInstanceName());
+            command.setMode("ft");
+            command.setWait(750);
+            command.setContextParam(FtctlActionCommand.FT_PLANNED_CHANGE_REQUEST, request.toString());
+            JsonObject result;
+            try {
+                FtctlActionAnswer answer = sendFtctlActionWithLockRetry(host.getId(), command, sourceVm);
+                result = parseJsonObject(answer.getOutput());
+            } catch (AgentUnavailableException | OperationTimedoutException e) {
+                throw new CloudRuntimeException("The recovery host reply is unavailable. Retry the same restore request.", e);
+            }
+            if (!restoreId.equals(changeField(result, "restore_id")) || !"ok".equals(changeField(result, "result"))
+                    || !pool.getUuid().equals(changeField(result, "pool_uuid"))
+                    || !StringUtils.endsWith(changeField(result, "path"), "/" + fileName)) {
+                throw new CloudRuntimeException("The recovery host did not confirm the isolated volume");
+            }
+            String name = "FT recovery " + restoreId.substring(0, 8);
+            var importCommand = ImportVolumeCmd.forRecoveryCopy(fileName, name, poolId, offeringId,
+                    project == null ? owner.getAccountName() : null, project == null ? owner.getDomainId() : null,
+                    project == null ? null : project.getId());
+            return recoveryVolumes.importVolume(importCommand);
         }
     }
 
@@ -7019,6 +7271,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.PlannedStandbyFtctlMaintenanceCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.GetFtctlChangePlanCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ExecuteFtctlChangePlanCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.RestoreFtctlSnapshotVolumeCmd.class);
+        cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ApproveFtctlSnapshotPolicyCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.host.PrepareForFtctlHostMaintenanceCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.FailbackFtctlProtectionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.ftctl.ConfirmFtctlFenceCmd.class);
