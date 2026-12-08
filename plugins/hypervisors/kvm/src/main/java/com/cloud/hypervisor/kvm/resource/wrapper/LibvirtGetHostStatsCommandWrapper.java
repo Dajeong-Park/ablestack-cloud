@@ -19,7 +19,10 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.lang.management.ManagementFactory;
+
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.PhysicalHostCapacity;
 import com.cloud.agent.api.GetHostStatsAnswer;
 import com.cloud.agent.api.GetHostStatsCommand;
 import com.cloud.agent.api.HostStatsEntry;
@@ -44,6 +47,12 @@ public final class LibvirtGetHostStatsCommandWrapper extends CommandWrapper<GetH
         final Pair<Double, Double> nicStats = libvirtComputingResource.getNicStats(libvirtComputingResource.getPublicBridgeName());
 
         final HostStatsEntry hostStats = new HostStatsEntry(command.getHostId(), cpuUtil, nicStats.first() / 1024, nicStats.second() / 1024, "host", memStat.getTotal() / 1024, memStat.getAvailable() / 1024, 0, loadAvg);
+        double[] admissionCpu = cpuStat.getAdmissionCpu();
+        long[] admissionMemory = memStat.getAdmissionMemory();
+        PhysicalHostCapacity physical = admissionCpu == null || admissionMemory == null ? null : new PhysicalHostCapacity(
+                admissionCpu[0], (int) admissionCpu[1], (long) admissionCpu[2], admissionMemory[0], admissionMemory[1],
+                ManagementFactory.getRuntimeMXBean().getStartTime());
+        hostStats.setPhysicalCapacity(physical);
         return new GetHostStatsAnswer(command, hostStats);
     }
 }

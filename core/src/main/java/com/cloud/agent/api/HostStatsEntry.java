@@ -137,4 +137,20 @@ public class HostStatsEntry implements HostStats {
     public void setHostVo(HostVO hostVo) {
         this.hostVo = hostVo;
     }
+
+    private boolean physicalCapacitySupported;
+    private PhysicalHostCapacity physicalCapacity;
+
+    public void setPhysicalCapacity(PhysicalHostCapacity physicalCapacity) {
+        physicalCapacitySupported = true;
+        this.physicalCapacity = physicalCapacity;
+    }
+
+    public boolean isPhysicalCapacitySupported() {
+        return physicalCapacitySupported;
+    }
+
+    public PhysicalHostCapacity getPhysicalCapacity() {
+        return physicalCapacity;
+    }
 }
