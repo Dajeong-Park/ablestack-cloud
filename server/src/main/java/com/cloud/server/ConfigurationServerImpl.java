@@ -468,8 +468,8 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
                 // insert admin user, but leave the account disabled until we set a
                 // password with the user authenticator
                 long id = 2;
-                String username = "admin";
-                String firstname = "admin";
+                String username = "ablestack";
+                String firstname = "ablestack";
                 String lastname = "cloud";
 
                 // create an account for the admin user first
@@ -514,7 +514,7 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
                                     + "VALUES (UUID(), 'default', 'Default Security Group', 2, 1)";
                         } else {
                             insertSql = "INSERT INTO " + tableName + " (name, description, account_id, domain_id, account_name) "
-                                    + "VALUES ('default', 'Default Security Group', 2, 1, 'admin')";
+                                    + "VALUES ('default', 'Default Security Group', 2, 1, '" + username + "')";
                         }
 
                         try {

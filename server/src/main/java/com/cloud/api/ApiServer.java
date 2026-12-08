@@ -1570,7 +1570,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             User _user = userDao.getUserByName(username, domainId);
             List<DataCenterVO> dcList = new ArrayList<>();
             dcList = ApiDBUtils.listZones();
-            if (validatePassword(_user, "password") && "admin".equals(username) && (dcList == null || dcList.size() == 0)) {
+            if (validatePassword(_user, "password") && _user != null && _user.getId() == User.UID_ADMIN && (dcList == null || dcList.size() == 0)) {
                 session.setAttribute(ApiConstants.FIRST_LOGIN, true);
             } else {
                 session.setAttribute(ApiConstants.FIRST_LOGIN, false);
