@@ -323,7 +323,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
                 && (StringUtils.equalsAnyIgnoreCase(planRuntime.getReconciliationState(),
                         "RECONCILING", "DEAD_CONFIRMING")
                         || planRuntime.getOwnedProcessCount() > 0
-                        && !isOnlyLiveReplicationScheduler(planRuntime)
+                        && !isOnlyLiveReplicationScheduler(planRuntime, testRunning)
                         && !StringUtils.equalsIgnoreCase(planRuntime.getReconciliationState(), "TERMINAL"));
         DrProtectionAuthoritySnapshot authority = ftctlDrPlan && drProtectionAuthorityService != null
                 ? drProtectionAuthorityService.getAuthority(planId) : null;
@@ -480,9 +480,15 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
     // A persistent scheduler is expected to survive a completed control Run.
     // Other owned processes still require reconciliation before new actions.
     static boolean isOnlyLiveReplicationScheduler(DrPlanRuntimeVO runtime) {
+        return isOnlyLiveReplicationScheduler(runtime, false);
+    }
+
+    static boolean isOnlyLiveReplicationScheduler(DrPlanRuntimeVO runtime, boolean activeTest) {
         if (runtime == null || runtime.getOwnedProcessCount() != 1
                 || !StringUtils.equalsIgnoreCase(runtime.getReconciliationState(), "LIVE")
-                || !StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
+                || !(StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
+                    || (activeTest && StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "PAUSED")
+                        && StringUtils.equalsIgnoreCase(runtime.getCurrentCycleState(), "IDLE")))
                 || !StringUtils.equalsIgnoreCase(runtime.getSchedulerUnitActiveState(), "active")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerIdentityState(), "MATCHED")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerLivenessState(), "ALIVE")
