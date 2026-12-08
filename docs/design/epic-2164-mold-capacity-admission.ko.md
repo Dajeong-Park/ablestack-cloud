@@ -1,18 +1,18 @@
 <!--
 Licensed to the Apache Software Foundation (ASF) under one
-or more contributor license agreements. See the NOTICE file
+or more contributor license agreements.  See the NOTICE file
 distributed with this work for additional information
-regarding copyright ownership. The ASF licenses this file
+regarding copyright ownership.  The ASF licenses this file
 to you under the Apache License, Version 2.0 (the
 "License"); you may not use this file except in compliance
-with the License. You may obtain a copy of the License at
+with the License.  You may obtain a copy of the License at
 
   http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing,
 software distributed under the License is distributed on an
 "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-KIND, either express or implied. See the License for the
+KIND, either express or implied.  See the License for the
 specific language governing permissions and limitations
 under the License.
 -->
@@ -28,7 +28,7 @@ under the License.
 | `allocated` · 할당량 기준 · 기본값 | 기존 할당·예약 및 물리 용량에 계수를 적용한 한도와 클러스터 할당 Threshold | 기존 풀 실사용률 검사와 할당량 검사 및 예외 설정 |
 | `actual` · 실사용량 기준 | 대상 호스트와 클러스터의 실사용량, 시작 예상 수요, 진행 중 예약 및 운영 여유 | 풀의 실사용량, 요청이 새로 차지할 물리 공간, 진행 중 예약, 풀·백엔드의 쓰기 가능 용량 |
 
-전역 설정 키는 `capacity.admission.mode`를 제안한다. 루트 관리자가 설정하며 신규 설치와 업그레이드는 `allocated`로 시작한다. 변경은 이후 배치 요청부터 적용한다. 작업이 이미 예약을 획득했다면 그 작업은 기록된 정책과 설정 세대로 마무리하고, 재시도에서 후보를 바꾸면 최신 설정을 평가한다. 되돌리면 이후 요청부터 기존 정책으로 판정한다. 초기에 큰 부하를 허용하기 전에 같은 요청에서 두 판정 결과를 관찰 모드로 수집한다.
+전역 설정 키는 `capacity.admission.mode`다. 루트 관리자가 설정하며 신규 설치와 업그레이드는 `allocated`로 시작한다. 변경은 이후 배치 요청부터 적용한다. 작업이 이미 예약을 획득했다면 그 작업은 기록된 정책과 설정 세대로 마무리하고, 재시도에서 후보를 바꾸면 최신 설정을 평가한다. 되돌리면 이후 요청부터 기존 정책으로 판정한다. 초기에 큰 부하를 허용하기 전에 같은 요청에서 두 판정 결과를 관찰 모드로 수집한다.
 
 두 모드에서 계정·프로젝트·도메인 한도 및 청구, CPU/vCPU·메모리·디스크 오퍼링과 보장, 태그·어피니티·GPU·IOPS·접근성·호스트/풀 상태 제약을 적용한다. 할당량 원장은 실사용량 모드에서도 유지한다. 계수는 기존 할당량 모드의 정책과 기존 하이퍼바이저의 최소 자원 계산에 쓰인다. 실사용량 Threshold의 분모에는 물리 또는 백엔드에서 실제로 사용할 수 있는 용량을 쓴다.
 
@@ -115,3 +115,10 @@ CPU는 각 호스트에서 `/proc/stat`의 5초 차분 세 번으로 계산한 b
 | P1-2 | 31·32번 통합 검증과 원복 | 전용 VM·풀에서 기존 기준과 실사용 기준을 같은 오퍼링으로 비교한다. KVM 에이전트와 풀 원본, 관리 서버 판정, Mold 작업 상태를 같은 작업 ID로 기록한다. 기존 VM/볼륨, 계정 한도, 시스템 VM·HA·DR 영향을 확인하고 설정을 되돌린다. |
 
 실환경 실험은 두 사이트의 전용 테스트 자원에서 한다. 자원 고갈, 백엔드 건강 저하, 에이전트 버전 차이처럼 기존 워크로드에 영향을 줄 수 있는 실패 조건은 격리한 시험 대상 또는 재현 가능한 테스트로 먼저 검증한다. 최종 인수 자료에는 비교 조건, 예상·실제 결과, 테스트 대상과 커밋, 예약 회수 및 원복 결과를 남긴다.
+
+
+## 변경 모듈 및 클러스터 검증
+
+31번 GFS2와 32번 RBD Primary에서 각각 동일 오퍼링·동일 풀로 신규 VM과 기존 VM의 시작을 비교했다. 클러스터의 CPU 할당 임계치를 1%로 제한하면 할당량 모드는 배치를 차단하고 실사용량 모드는 VM을 실행했다. 실사용 호스트 CPU 임계치를 별도로 낮추면 지정 호스트는 `CAPACITY_ADMISSION_HOST_CPU_MHZ`로 시작을 거절했다. 두 사이트에 기존 모드로 복귀한 뒤 기존 VM의 재시작도 확인했다. [CPU 및 RAM 검증 #2172](https://github.com/ablecloud-team/ablestack-cloud/issues/2172)
+
+관리자가 풀을 지정한 경우에도 선택 단계와 실행 단계에 같은 기준을 적용한다. 기존 볼륨 재사용과 신규 데이터 디스크의 수요는 분리하고, 여러 볼륨이 공유하는 풀과 Ceph 백엔드는 최종 실행 직전에 합산한다. 현장 검증의 작업 ID와 정리 결과는 이슈에 기록한다. [스토리지 검증 #2173](https://github.com/ablecloud-team/ablestack-cloud/issues/2173) · [31·32번 통합 검증 #2175](https://github.com/ablecloud-team/ablestack-cloud/issues/2175)
