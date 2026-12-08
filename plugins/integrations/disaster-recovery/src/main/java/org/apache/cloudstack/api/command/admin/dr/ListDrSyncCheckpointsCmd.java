@@ -17,7 +17,6 @@
 package org.apache.cloudstack.api.command.admin.dr;
 
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -36,6 +35,7 @@ import com.cloud.dr.DrConstants;
 import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrProjectionService;
 import com.cloud.dr.DrSyncCycleVO;
+import com.cloud.dr.DrSyncHistoryRetentionService;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.DrRestorePointVO;
@@ -58,6 +58,9 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     @Inject
     private DrPlanDao plans;
 
+    @Inject
+    private DrSyncHistoryRetentionService syncHistoryRetention;
+
     @Parameter(name = "planid", type = CommandType.UUID, entityType = DrPlanResponse.class, required = true,
             description = "the DR plan ID")
     private Long planId;
@@ -68,8 +71,9 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
         DrPlanVO plan = plans.findById(planId);
         long count;
         if (plan != null && DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
-            Date cutoff = Date.from(Instant.now().minus(DrConstants.SYNC_HISTORY_MAX_DAYS, ChronoUnit.DAYS));
-            count = Math.min(DrConstants.SYNC_HISTORY_MAX_ROWS, syncCycles.countCompletedHistory(planId, cutoff));
+            var policy = syncHistoryRetention.policyForPlan(planId);
+            Date cutoff = policy.cutoff(Instant.now());
+            count = Math.min(policy.maxEntries(), syncCycles.countCompletedHistory(planId, cutoff));
             long pageSize = Math.min(getPageSizeVal(), count - getStartIndex());
             if (pageSize > 0) {
                 for (DrSyncCycleVO cycle : syncCycles.listCompletedHistory(planId, cutoff, getStartIndex(), pageSize)) {
