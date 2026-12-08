@@ -34,6 +34,7 @@ import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.Storage;
+import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.user.Account;
 import com.cloud.user.AccountVO;
@@ -49,6 +50,7 @@ import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.command.admin.network.CloneNetworkOfferingCmd;
 import org.apache.cloudstack.api.command.admin.offering.CloneDiskOfferingCmd;
 import org.apache.cloudstack.api.command.admin.offering.CloneServiceOfferingCmd;
+import org.apache.cloudstack.api.command.admin.offering.CreateServiceOfferingCmd;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao;
 import org.apache.cloudstack.vm.lease.VMLeaseManager;
@@ -57,12 +59,14 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.Spy;
 import org.mockito.junit.MockitoJUnitRunner;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -77,8 +81,10 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -190,6 +196,85 @@ public class ConfigurationManagerCloneIntegrationTest {
         when(serviceOfferingDao.findById(999L)).thenReturn(null);
 
         configurationManager.cloneServiceOffering(cmd);
+    }
+
+    private CreateServiceOfferingCmd localComputeCommand(String format, String policy) {
+        CreateServiceOfferingCmd command = new CreateServiceOfferingCmd();
+        ReflectionTestUtils.setField(command, "serviceOfferingName", "local-compute");
+        ReflectionTestUtils.setField(command, "displayText", "Local compute offering");
+        ReflectionTestUtils.setField(command, "cpuNumber", 2);
+        ReflectionTestUtils.setField(command, "cpuSpeed", 1000);
+        ReflectionTestUtils.setField(command, "memory", 2048);
+        ReflectionTestUtils.setField(command, "storageType", "local");
+        ReflectionTestUtils.setField(command, "allocationFormat", format);
+        ReflectionTestUtils.setField(command, "allocationPolicy", policy);
+        return command;
+    }
+
+    private void assertLocalComputeRootPersisted(String format, String policy) {
+        ArgumentCaptor<DiskOfferingVO> root = ArgumentCaptor.forClass(DiskOfferingVO.class);
+        verify(diskOfferingDao).persist(root.capture());
+        Assert.assertTrue(root.getValue().isUseLocalStorage());
+        Assert.assertTrue(root.getValue().isComputeOnly());
+        verify(diskOfferingDetailsDao).saveDetails(argThat(details ->
+                details.stream().anyMatch(detail -> VolumeAllocationPolicy.FORMAT.equals(detail.getName()) && format.equals(detail.getValue()))
+                && details.stream().anyMatch(detail -> VolumeAllocationPolicy.POLICY.equals(detail.getName()) && policy.equals(detail.getValue()))));
+    }
+
+    @Test
+    public void testCreateComputeOfferingWithDirectLocalRawRoot() {
+        when(diskOfferingDao.persist(any(DiskOfferingVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(serviceOfferingDao.persist(any(ServiceOfferingVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Assert.assertNotNull(configurationManager.createServiceOffering(localComputeCommand("raw", "off")));
+
+        assertLocalComputeRootPersisted("raw", "off");
+    }
+
+    @Test
+    public void testCreateComputeOfferingWithDirectLocalQcow2Root() {
+        when(diskOfferingDao.persist(any(DiskOfferingVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(serviceOfferingDao.persist(any(ServiceOfferingVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Assert.assertNotNull(configurationManager.createServiceOffering(localComputeCommand("qcow2", "metadata")));
+
+        assertLocalComputeRootPersisted("qcow2", "metadata");
+    }
+
+    @Test
+    public void testCloneComputeOfferingKeepsDirectLocalQcow2Root() {
+        ServiceOfferingVO source = new ServiceOfferingVO("local-compute", 2, 2048, 1000, null, null, false,
+                "Local compute offering", false, VirtualMachine.Type.User, false);
+        source.setId(10L);
+        source.setDiskOfferingId(20L);
+        DiskOfferingVO root = new DiskOfferingVO(20L, "local-root", "Local root", Storage.ProvisioningType.SPARSE, false, null, false, true, false, false, null, null);
+        when(serviceOfferingDao.findById(10L)).thenReturn(source);
+        when(diskOfferingDao.findById(20L)).thenReturn(root);
+        when(diskOfferingDetailsDao.listDetailsKeyPairs(20L)).thenReturn(VolumeAllocationPolicy.request("metadata", "qcow2", null));
+        when(diskOfferingDao.persist(any(DiskOfferingVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(serviceOfferingDao.persist(any(ServiceOfferingVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        CloneServiceOfferingCmd command = new CloneServiceOfferingCmd();
+        ReflectionTestUtils.setField(command, "sourceOfferingId", 10L);
+        ReflectionTestUtils.setField(command, "serviceOfferingName", "cloned-local-compute");
+        Assert.assertNotNull(configurationManager.cloneServiceOffering(command));
+
+        assertLocalComputeRootPersisted("qcow2", "metadata");
+    }
+
+    @Test
+    public void testDirectLocalComputeOfferingRejectsUnsupportedAllocationBeforePersisting() {
+        for (CreateServiceOfferingCmd command : List.of(localComputeCommand("raw", "full"), localComputeCommand("qcow2", "falloc"))) {
+            InvalidParameterValueException error = Assert.assertThrows(InvalidParameterValueException.class,
+                    () -> configurationManager.createServiceOffering(command));
+            Assert.assertEquals("Host-local disk offerings support RAW off and QCOW2 metadata", error.getMessage());
+        }
+        CreateServiceOfferingCmd encrypted = localComputeCommand("qcow2", "metadata");
+        ReflectionTestUtils.setField(encrypted, "encryptRoot", true);
+        InvalidParameterValueException error = Assert.assertThrows(InvalidParameterValueException.class,
+                () -> configurationManager.createServiceOffering(encrypted));
+        Assert.assertTrue(error.getMessage().contains("Encrypted host-local root disks"));
+        verify(diskOfferingDao, never()).persist(any(DiskOfferingVO.class));
     }
 
     @Test
