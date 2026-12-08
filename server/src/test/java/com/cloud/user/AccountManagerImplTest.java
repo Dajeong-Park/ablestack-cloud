@@ -68,6 +68,7 @@ import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.webhook.WebhookHelper;
 import org.apache.cloudstack.resourcedetail.UserDetailVO;
+import org.apache.cloudstack.storage.datastore.db.ObjectStoreAccountCredentialDao;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -171,6 +172,9 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
 
     @Mock
     ApiKeyPairDao apiKeyPairDaoMock;
+
+    @Mock
+    private ObjectStoreAccountCredentialDao objectStoreAccountCredentialDao;
 
     @Mock
     RegisterUserKeysCmd registerCmdMock;
@@ -283,6 +287,7 @@ public class AccountManagerImplTest extends AccountManagentImplTestBase {
         Mockito.doNothing().when(accountManagerImpl).deleteWebhooksForAccount(Mockito.anyLong());
 
         Assert.assertTrue(accountManagerImpl.deleteUserAccount(42L));
+        Mockito.verify(objectStoreAccountCredentialDao).removeByAccount(42L);
         // assert that this was a clean delete
         Mockito.verify(_accountDao, Mockito.never()).markForCleanup(Mockito.eq(42L));
     }

@@ -66,6 +66,87 @@ public class AblestackCommvaultClientTest {
     public WireMockRule wireMockRule = new WireMockRule(WireMockConfiguration.wireMockConfig().dynamicPort());
 
     @Test
+    public void importAllowsPrimaryDestinationsAndTheSourceSnapshotCopy() throws Exception {
+        stubTokenRenewal();
+        AblestackCommvaultClient client = newClient();
+        String[] plans = {
+                "{\"backupDestinationIds\":[6],\"backupDestinations\":[{\"planBackupDestination\":{\"id\":6}}]}",
+                "{\"backupDestinationIds\":[3],\"backupDestinations\":["
+                        + "{\"planBackupDestination\":{\"id\":3},\"copyPrecedence\":2},"
+                        + "{\"planBackupDestination\":{\"id\":4},\"copyPrecedence\":1,"
+                        + "\"isSnapCopy\":true,\"copyTypeName\":\"SNAPSHOT_PRIMARY\",\"isSourceBackupCopy\":true}]}",
+                "{\"backupDestinationIds\":[6,8],\"backupDestinations\":["
+                        + "{\"planBackupDestination\":{\"id\":6}},{\"planBackupDestination\":{\"id\":8}}]}"
+        };
+        for (String plan : plans) {
+            stubPlanDestinations(plan);
+            client.validatePlanBackupDestinations("2");
+        }
+        wireMockRule.verify(plans.length, getRequestedFor(urlEqualTo("/api/V4/ServerPlan/2")));
+    }
+
+    @Test
+    public void importRejectsSecondaryCopiesRegardlessOfNamePrecedenceOrMaintenanceMode() throws Exception {
+        stubTokenRenewal();
+        AblestackCommvaultClient client = newClient();
+        String[] secondaryOptions = {
+                "\"copyType\":\"SYNCHRONOUS\"",
+                "\"copyType\":\"SELECTIVE\"",
+                "\"copyType\":\"SYNCHRONOUS\",\"isCopyInMaintenanceMode\":true",
+                "\"isSnapCopy\":true,\"copyTypeName\":\"SNAPSHOT_SECONDARY\""
+        };
+        for (String options : secondaryOptions) {
+            stubPlanDestinations("{\"backupDestinationIds\":[6],\"backupDestinations\":["
+                    + "{\"planBackupDestination\":{\"id\":6},\"storagePool\":{\"id\":3}},"
+                    + "{\"planBackupDestination\":{\"id\":7,\"name\":\"Primary\"},"
+                    + "\"copyPrecedence\":1,\"storagePool\":{\"id\":3}," + options + "}]}");
+
+            CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                    () -> client.validatePlanBackupDestinations("2"));
+            assertTrue(error.getMessage().contains("Secondary Copy / Auxiliary Copy"));
+        }
+    }
+
+    @Test
+    public void importRejectsUnconfirmedOrIncompleteDestinationLists() throws Exception {
+        stubTokenRenewal();
+        AblestackCommvaultClient client = newClient();
+        String[] plans = {
+                "", "null", "[]", "{}", "not json",
+                "{\"backupDestinationIds\":[],\"backupDestinations\":[]}",
+                "{\"backupDestinationIds\":[6],\"backupDestinations\":[]}",
+                "{\"backupDestinationIds\":[null],\"backupDestinations\":[{\"planBackupDestination\":{\"id\":6}}]}",
+                "{\"backupDestinationIds\":[6],\"backupDestinations\":[{}]}",
+                "{\"backupDestinationIds\":[6,8],\"backupDestinations\":[{\"planBackupDestination\":{\"id\":6}}]}",
+                "{\"errorCode\":1,\"backupDestinationIds\":[6],\"backupDestinations\":[{\"planBackupDestination\":{\"id\":6}}]}"
+        };
+        for (String plan : plans) {
+            stubPlanDestinations(plan);
+            CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                    () -> client.validatePlanBackupDestinations("2"));
+            assertTrue(error.getMessage().contains("Unable to verify the Commvault Plan backup destinations"));
+        }
+    }
+
+    @Test
+    public void importRejectsFailedOrNoContentPlanQueries() throws Exception {
+        stubTokenRenewal();
+        AblestackCommvaultClient client = newClient();
+        wireMockRule.stubFor(get(urlEqualTo("/api/V4/ServerPlan/2"))
+                .willReturn(aResponse().withStatus(500)));
+        assertThrows(ServerApiException.class, () -> client.validatePlanBackupDestinations("2"));
+
+        wireMockRule.stubFor(get(urlEqualTo("/api/V4/ServerPlan/2"))
+                .willReturn(aResponse().withStatus(204)));
+        assertThrows(CloudRuntimeException.class, () -> client.validatePlanBackupDestinations("2"));
+    }
+
+    private void stubPlanDestinations(String response) {
+        wireMockRule.stubFor(get(urlEqualTo("/api/V4/ServerPlan/2"))
+                .willReturn(aResponse().withStatus(200).withBody(response)));
+    }
+
+    @Test
     public void getJobRetentionInfoReadsAllCopiesWithOneAdvancedDetailsRequest() throws Exception {
         wireMockRule.stubFor(post(urlEqualTo("/api/Login"))
                 .willReturn(aResponse().withStatus(200).withBody("{\"token\":\"test-token\"}")));
