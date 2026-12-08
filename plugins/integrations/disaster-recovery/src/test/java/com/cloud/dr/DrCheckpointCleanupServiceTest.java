@@ -77,6 +77,18 @@ public class DrCheckpointCleanupServiceTest {
         when(events.persist(any(DrEventVO.class))).thenAnswer(invocation -> invocation.getArgument(0));
     }
 
+    @Test public void historyPurgeAttemptsToAcquireThePlanLock() throws Exception {
+        DrPlanVO source = new DrPlanVO("history", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        source.setActiveSide(DrConstants.AUTHORITY_SIDE_SOURCE);
+        DrPlanDao plans = mock(DrPlanDao.class);
+        inject("plans", plans);
+
+        service.purgeSyncHistory(source);
+
+        // Merovingian2 skips acquisition when the wait time is zero.
+        verify(plans).acquireInLockTable(source.getId(), 1);
+    }
+
     @Test public void unregisterSnapshotIsIndependentAndHasNoCredentialPayload() {
         service.preserveUnregistered(plan);
         ArgumentCaptor<DrEventVO> event = ArgumentCaptor.forClass(DrEventVO.class);

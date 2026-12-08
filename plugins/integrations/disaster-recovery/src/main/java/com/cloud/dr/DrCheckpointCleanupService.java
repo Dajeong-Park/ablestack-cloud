@@ -65,6 +65,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
     private static final int DEFAULT_INTERVAL_MINUTES = 1440;
     private static final int DEFAULT_MAX_SETS = 1;
     private static final int HISTORY_PURGE_BATCH_SIZE = 1000;
+    private static final int HISTORY_PLAN_LOCK_SECONDS = 1;
     private static final long RETRY_MILLIS = TimeUnit.SECONDS.toMillis(30);
     private ScheduledExecutorService autoExecutor;
 
@@ -121,7 +122,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
     void purgeSyncHistory(DrPlanVO plan) {
         if (!DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())
                 || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide())
-                || plans.acquireInLockTable(plan.getId(), 0) == null) {
+                || plans.acquireInLockTable(plan.getId(), HISTORY_PLAN_LOCK_SECONDS) == null) {
             return;
         }
         try {
