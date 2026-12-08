@@ -487,8 +487,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         if (runtime == null || runtime.getOwnedProcessCount() != 1
                 || !StringUtils.equalsIgnoreCase(runtime.getReconciliationState(), "LIVE")
                 || !(StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
-                    || (activeTest && StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "PAUSED")
-                        && StringUtils.equalsIgnoreCase(runtime.getCurrentCycleState(), "IDLE")))
+                    || (activeTest && StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "PAUSED")))
                 || !StringUtils.equalsIgnoreCase(runtime.getSchedulerUnitActiveState(), "active")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerIdentityState(), "MATCHED")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerLivenessState(), "ALIVE")
@@ -498,7 +497,11 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         }
         try {
             JsonObject status = JsonParser.parseString(runtime.getStatusJson()).getAsJsonObject();
-            return status.has("worker_pid") && !status.get("worker_pid").isJsonNull()
+            boolean live = StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING");
+            boolean safelyPaused = activeTest && status.has("cycle_state")
+                    && "IDLE".equals(status.get("cycle_state").getAsString()) && status.has("step")
+                    && "sync-paused".equals(status.get("step").getAsString());
+            return (live || safelyPaused) && status.has("worker_pid") && !status.get("worker_pid").isJsonNull()
                     && status.get("worker_pid").getAsLong() == runtime.getSchedulerUnitMainPid()
                     && (!status.has("reconciliation_required")
                         || !status.get("reconciliation_required").getAsBoolean());

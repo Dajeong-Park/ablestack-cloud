@@ -609,16 +609,16 @@ public class DrPlanServiceImplTest {
         runtime.setOwnedProcessCount(1);
         runtime.setReconciliationState("LIVE");
         runtime.setSchedulerState("PAUSED");
-        runtime.setCurrentCycleState("IDLE");
+        runtime.setCurrentCycleState("TRANSFERRING");
         runtime.setSchedulerUnitActiveState("active");
         runtime.setWorkerIdentityState("MATCHED");
         runtime.setWorkerLivenessState("ALIVE");
         runtime.setSchedulerUnitMainPid(123L);
         runtime.setActiveWorkerPid(123L);
-        runtime.setStatusJson("{\"worker_pid\":123,\"reconciliation_required\":false}");
+        runtime.setStatusJson("{\"worker_pid\":123,\"reconciliation_required\":false,\"cycle_state\":\"IDLE\",\"step\":\"sync-paused\"}");
         org.junit.Assert.assertTrue(DrPlanServiceImpl.isOnlyLiveReplicationScheduler(runtime, true));
         org.junit.Assert.assertFalse(DrPlanServiceImpl.isOnlyLiveReplicationScheduler(runtime, false));
-        runtime.setCurrentCycleState("TRANSFERRING");
+        runtime.setStatusJson("{\"worker_pid\":123,\"reconciliation_required\":false,\"cycle_state\":\"TRANSFERRING\",\"step\":\"sync-paused\"}");
         org.junit.Assert.assertFalse(DrPlanServiceImpl.isOnlyLiveReplicationScheduler(runtime, true));
     }
 }
