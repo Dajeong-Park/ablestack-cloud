@@ -47,7 +47,6 @@ import com.cloud.agent.api.FtctlDrActionAnswer;
 import com.cloud.agent.api.FtctlDrActionCommand;
 import com.cloud.agent.api.FtctlDrCapabilitiesAnswer;
 import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
-import com.cloud.domain.Domain;
 import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard;
@@ -1611,12 +1610,9 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                 }
             }
         }
-        Account admin = accountDao.findActiveAccount("admin", Domain.ROOT_DOMAIN);
-        if (admin != null) {
-            AccountVO adminVo = accountDao.findById(admin.getId());
-            if (adminVo != null) {
-                return adminVo;
-            }
+        AccountVO adminVo = accountDao.findById(Account.ACCOUNT_ID_ADMIN);
+        if (adminVo != null && adminVo.getRemoved() == null && adminVo.getState() == Account.State.ENABLED) {
+            return adminVo;
         }
         AccountVO system = accountDao.findById(Account.ACCOUNT_ID_SYSTEM);
         if (system == null) {

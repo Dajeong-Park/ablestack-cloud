@@ -2323,7 +2323,7 @@ public class AccountManagerImpl extends ManagerBase implements AccountManager, M
             List<DataCenterVO> dcList = new ArrayList<>();
             dcList = ApiDBUtils.listZones();
             logger.trace("Admin account [{}] executing password update for user [{}] ", callingAccount, user);
-            if (validatePassword(user, "password") && "admin".equals(user.getUsername()) && (dcList == null || dcList.size() == 0)) {
+            if (validatePassword(user, "password") && user.getId() == User.UID_ADMIN && (dcList == null || dcList.size() == 0)) {
                 ActionEventUtils.onActionEvent(user.getId(), user.getAccountId(), getAccount(user.getAccountId()).getDomainId(), EventTypes.EVENT_USER_UPDATE, "The initial default password for the administrator account has been changed.", user.getId(), ApiCommandResourceType.User.toString());
             }
         }
