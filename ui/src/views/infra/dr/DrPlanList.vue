@@ -201,6 +201,7 @@
                     :key="detailId"
                     :planId="detailId"
                     :planReady="Boolean(detailPlan.id)"
+                    :planDirection="detailPlan.direction"
                     :refreshKey="operationHistoryRefreshKey" />
                 </a-tab-pane>
                 <a-tab-pane key="events" :tab="$t('label.events')">

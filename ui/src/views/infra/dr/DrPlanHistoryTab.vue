@@ -18,7 +18,12 @@
 -->
 <template>
   <div class="cross-dr-history">
-    <component v-if="mode !== 'operations' || planReady" :is="historyComponent" :planId="planId" :refreshKey="refreshKey">
+    <component
+      v-if="mode !== 'operations' || planReady"
+      :is="historyComponent"
+      :planId="planId"
+      :refreshKey="refreshKey"
+      v-bind="mode === 'checkpoints' ? { planDirection } : {}">
       <template #filters>
         <a-select
           class="cross-dr-history__filter"
@@ -42,6 +47,7 @@ export default {
   props: {
     planId: { type: String, required: true },
     planReady: Boolean,
+    planDirection: { type: String, default: '' },
     refreshKey: { type: Number, default: 0 }
   },
   computed: {

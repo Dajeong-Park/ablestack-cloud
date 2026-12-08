@@ -37,6 +37,7 @@ const objectKeys = {
   getDrProtectionView: ['getdrprotectionviewresponse', 'drprotectionview'],
   getDrVmProtectionView: ['getdrvmprotectionviewresponse', 'drvmprotectionview'],
   getDrRun: ['getdrrunresponse', 'drrun'],
+  manageDrSyncHistoryRetention: ['managedrsynchistoryretentionresponse', 'synchistoryretention'],
   createDrSite: ['createdrsiteresponse', 'drsite'],
   discoverDrSiteInventory: ['discoverdrsiteinventoryresponse', 'drsiteinventory'],
   discoverDrPlanInventory: ['discoverdrplaninventoryresponse', 'drplaninventory'],
@@ -302,6 +303,16 @@ export function listDrRestorePoints (params = {}) {
 
 export function listDrSyncCheckpoints (params = {}) {
   return getAPI('listDrSyncCheckpoints', params, { preserveOnFailure: true }).then(response => extractDrList(response, 'listDrSyncCheckpoints'))
+}
+
+export function getDrSyncHistoryRetention (planId) {
+  return getAPI('manageDrSyncHistoryRetention', { planid: planId }, { preserveOnFailure: true })
+    .then(response => extractDrObject(response, 'manageDrSyncHistoryRetention'))
+}
+
+export function saveDrSyncHistoryRetention (planId, policy) {
+  return postAPI('manageDrSyncHistoryRetention', { planid: planId, savepolicy: true, ...policy })
+    .then(response => extractDrObject(response, 'manageDrSyncHistoryRetention'))
 }
 
 export function normalizeAcceptedDrRun (run = {}) {

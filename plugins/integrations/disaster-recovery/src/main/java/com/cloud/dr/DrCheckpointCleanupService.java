@@ -19,7 +19,6 @@ package com.cloud.dr;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
 import java.util.LinkedHashSet;
@@ -110,6 +109,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
     @Inject private DrRunDao runs;
     @Inject private DrTestSessionDao tests;
     @Inject private DrSyncCycleDao syncCycles;
+    @Inject private DrSyncHistoryRetentionService syncHistoryRetention;
     @Inject private DrRestorePointDao checkpoints;
     @Inject private DrEventDao events;
     @Inject private DrWorkerPlacementService placement;
@@ -134,9 +134,10 @@ public class DrCheckpointCleanupService extends ManagerBase {
                 }
                 DrSyncCycleVO latest = syncCycles.findLatestCompletedByPlanId(plan.getId());
                 if (latest != null) {
-                    Date cutoff = Date.from(Instant.now().minus(DrConstants.SYNC_HISTORY_MAX_DAYS, ChronoUnit.DAYS));
+                    var policy = syncHistoryRetention.policyForPlan(plan.getId());
+                    Date cutoff = policy.cutoff(Instant.now());
                     List<DrSyncCycleVO> boundary = syncCycles.listCompletedHistory(
-                            plan.getId(), cutoff, DrConstants.SYNC_HISTORY_MAX_ROWS - 1L, 1);
+                            plan.getId(), cutoff, policy.maxEntries() - 1L, 1);
                     long sequence = boundary.isEmpty() ? 0 : boundary.get(0).getSequence();
                     syncCycles.purgeCompletedHistory(plan.getId(), cutoff, sequence, latest.getSequence(), HISTORY_PURGE_BATCH_SIZE);
                 }

@@ -23,6 +23,7 @@
         <template #icon><ReloadOutlined /></template>
         {{ $t('label.refresh') }}
       </a-button>
+      <dr-sync-history-retention v-if="hasHistoryRetention" :key="planId" :plan-id="planId" @saved="refreshHistory" />
       <dr-checkpoint-manager :planId="planId" toolbar />
       <slot name="filters" />
     </div>
@@ -91,6 +92,7 @@ import { drNumericValue, hasDrValue } from '@/utils/dr/displayValue'
 import { listRefreshMixin } from '@/utils/listRefreshMixin'
 import DrCheckpointManager from '@/components/dr/DrCheckpointManager.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
+import DrSyncHistoryRetention from '@/components/dr/DrSyncHistoryRetention.vue'
 import { listDrRestorePoints, listDrSyncCheckpoints } from '@/api/dr'
 
 export default {
@@ -98,9 +100,10 @@ export default {
     scopeKey: vm => [vm.checkpointContext, vm.requestedPage]
   })],
   name: 'DrSyncCheckpointsTab',
-  components: { MoldListTable, DrStatusPill, DrCheckpointManager },
+  components: { MoldListTable, DrStatusPill, DrCheckpointManager, DrSyncHistoryRetention },
   props: {
     planId: { type: String, required: true },
+    planDirection: { type: String, default: '' },
     refreshKey: { type: Number, default: 0 }
   },
   data () {
@@ -141,6 +144,9 @@ export default {
     checkpointContext () {
       return JSON.stringify([detailTabContext(this, ['listDrSyncCheckpoints', 'listDrRestorePoints']), this.planId])
     },
+    hasHistoryRetention () {
+      return this.planDirection.toUpperCase() === 'KVM_TO_KVM' && 'manageDrSyncHistoryRetention' in this.$store.getters.apis
+    },
     availableRead () {
       const apis = this.$store.getters.apis
       return 'listDrSyncCheckpoints' in apis || 'listDrRestorePoints' in apis
@@ -168,6 +174,10 @@ export default {
   created () { this.fetchData() },
   methods: {
     hasDrValue,
+    refreshHistory () {
+      this.requestedPage = 1
+      this.fetchData()
+    },
     changePage ({ current }) {
       if (current === this.requestedPage) return
       this.requestedPage = current
