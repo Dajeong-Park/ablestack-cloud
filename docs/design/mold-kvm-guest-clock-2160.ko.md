@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # Mold KVM 게스트 시계 정책 개선 계획
 
 관련 이슈 [#2160](https://github.com/ablecloud-team/ablestack-cloud/issues/2160)
@@ -186,3 +205,20 @@ Mold의 Ubuntu 24.04, Rocky Linux 9.5 및 Windows Server 2022 템플릿에서 �
 | VM 라이프사이클 | 중지 후 시작, 재부팅, 일시정지/재개, 메모리 상태 복원, 지원하는 경로의 라이브 마이그레이션 전후 RTC 정책과 게스트-호스트 편차를 기록한다. 31·32 간 DR 복구에서는 대상 호스트의 시간대와 시간 원본 조건을 함께 확인한다. |
 | 시각 수렴과 예외 | 통제된 실험실에서 호스트와 게스트 시간 원본이 정상인 경우 안정화 후 편차 1초 이내를 검증 목표로 잡는다. 중단 후 편차는 재개 직후와 60초 경과 시점에 기록한다. 보정 기능을 적용하는 경우 이전·이후 편차, 허용 조건을 만족하지 않았을 때의 생략 및 중복 이벤트에서의 동작을 검증한다. |
 | 적용과 되돌리기 | 영향받는 Maven 모듈만 WSL ext4에서 빌드·테스트한다. 테스트 클러스터에서 변경 배포 전후를 비교하고 기존 VM과 시스템 VM까지 확인한다. 문제가 있으면 에이전트 설정 또는 변경 빌드를 되돌리고, 검증 VM을 다시 시작해 이전 XML과 시각 동작을 확인한다. |
+
+## 구현과 배포 검증
+
+관리 서버는 선택한 게스트 OS 카테고리를 우선 사용하고, 일반 카테고리에서는 확인 가능한 OS 표시명으로 Windows와 Linux를 분류한다. 관리 서버가 전달한 분류를 KVM 에이전트가 시계 XML에 적용한다. `Other Linux`도 지원하는 x86 KVM에서는 디스크 버스와 무관하게 `kvmclock`을 명시하고, 호스트의 `kvmclock.disable`을 적용한다. 정책 정보가 없는 이전 관리 서버와 미확인 게스트는 기존 호환 경로를 사용한다.
+
+Windows 템플릿의 RTC 설정은 기존 템플릿 상세 정보에 `kvm.windows.rtc`로 기록한다. 템플릿 생성 시 `details[0].kvm.windows.rtc=America/Los_Angeles`와 같이 전달할 수 있다. 값이 `utc`면 UTC RTC, IANA 시간대면 해당 시간대의 로컬 RTC, `localtime`이거나 값이 없으면 호스트 시간대의 로컬 RTC를 생성한다. IANA 시간대가 확인된 이미지는 호스트 시간대에 의존하지 않도록 XML에 명시한다. 가져온 이미지의 RTC 값을 추정할 정보가 없으면 호환 기본값을 적용한다. 이 값은 VM 생성 화면에서 별도로 입력할 필요가 없다.
+
+2026-12-08에 변경 클래스를 31·32번의 관리 서버 2대와 KVM 호스트 6대에 배포했다. 관리 서버의 `WEB-INF`와 `/client/` HTTP 200, 각 에이전트의 기존 실행 VM 유지, Mold API에서 전체 호스트 `Up`을 확인했다.
+
+| Mold 라이브 마이그레이션 | Ubuntu 24.04 | Rocky Linux 9.5 | Windows Server 2022 |
+| --- | --- | --- | --- |
+| 31번 GFS2, 호스트 1 → 2 | 6.7초, `utc + kvmclock` | 6.6초, `utc + kvmclock` | 6.6초, `localtime + hypervclock` |
+| 32번 RBD, 호스트 2 → 3 | 15.9초, `utc + kvmclock` | 13.0초, `utc + kvmclock` | 13.0초, `localtime + hypervclock` |
+
+6대 모두 XML의 시계 속성 및 타이머가 이동 전후 동일했고 목적지에서 실행을 계속했다. Rocky의 이동 직후 QGA 실측 UTC 편차는 31번 약 0.022초, 32번 약 0.168초였다. 이 표는 Mold가 생성한 기본 XML과 실제 제품 마이그레이션 경로에 대한 결과다. 앞의 격리 실험은 게스트 시간 서비스의 강제 편차 복구를 검증했다. 32번에서는 Pacific 설정을 가진 검증용 Windows 템플릿을 별도로 만들고, VM 생성 시 `timezone='America/Los_Angeles' + hypervclock`이 자동으로 붙는 것을 확인했다. 같은 VM을 호스트 2에서 3으로 다시 이동했을 때도 해당 XML이 보존됐다. 이동 시간은 15.8초였다.
+
+WSL ext4에서 API·서버·KVM 모듈과 기준 브랜치의 변경에 필요한 utils 의존 모듈을 빌드했다. 서버·KVM 시계 테스트 37개가 통과했다. 전체 KVM 테스트 클래스의 333개 중 실패한 PVLAN DHCP 삭제와 호스트 메모리 테스트 2개는 같은 환경의 변경 전 기준 커밋에서도 각각 재현했다.
