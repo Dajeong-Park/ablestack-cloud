@@ -159,6 +159,7 @@ import com.cloud.alert.AlertManager;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.query.dao.NetworkOfferingJoinDao;
 import com.cloud.api.query.vo.NetworkOfferingJoinVO;
+import com.cloud.capacity.CapacityAdmissionPolicy;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.cluster.ManagementServerHostVO;
@@ -1259,6 +1260,10 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
     @Override
     @ActionEvent(eventType = EventTypes.EVENT_CONFIGURATION_VALUE_EDIT, eventDescription = "resetting configuration")
     public Pair<Configuration, String> resetConfiguration(final ResetCfgCmd cmd) throws InvalidParameterValueException {
+        if (CapacityAdmissionPolicy.isSetting(cmd.getCfgName()) &&
+                !_accountMgr.isRootAdmin(CallContext.current().getCallingAccount().getId())) {
+            throw new PermissionDeniedException("Only Root Admin is allowed to reset this configuration.");
+        }
         boolean hookTimeout = org.apache.cloudstack.backup.BackupManager.NetBackupHookTimeout.key().equals(cmd.getCfgName());
         if (hookTimeout || org.apache.cloudstack.backup.NetBackupScheduleModeGuard.isSetting(cmd.getCfgName())) {
             if (cmd.getZoneId() != null || cmd.getClusterId() != null || cmd.getAccountId() != null || cmd.getDomainId() != null
@@ -1495,6 +1500,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
 
         validateSpecificConfigurationValues(name, value, type);
+        CapacityAdmissionPolicy.validateSetting(name, value);
 
         boolean isTypeValid = validateValueType(value, type);
         if (!isTypeValid) {
