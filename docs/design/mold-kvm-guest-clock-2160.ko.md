@@ -29,7 +29,7 @@ KVM 호스트 6대에서 `virsh dumpxml`로 확인한 활성 도메인을 각 Mo
 
 - 31번의 타이머 미지정 VM 2대는 `Other (64-bit)`였다. 32번의 타이머 미지정 VM 12대 중 10대는 `Other Linux (64-bit)`였다. 그중 한 대는 Guest Agent의 OS 조회 결과 Rocky Linux 9.5였다. XML 생략 시 QEMU와 게스트가 선택하는 실제 clocksource는 게스트에서 확인해야 한다.
 - 게스트 시각은 QEMU Guest Agent의 `guest-get-time`으로 읽고 호출 전후 호스트 시각의 중간값과 비교했다. 31번의 Rocky Linux 9.5·10.2 및 Debian 12는 표본 3대 모두 호스트 시각과의 최대 차이가 10ms 이내였다(호출 전후 시각 기준). 32번의 Linux 표본 3대는 각각 약 +47.1초, −7.4초, −7.1초였고 반복 조회에서도 같은 수준이었다. +47.1초 및 −7.4초 표본의 XML에는 `kvmclock`이 명시돼 있었다. 편차 원인과 게스트의 NTP 설정은 후속 조사에서 확인한다.
-- Windows 16대에는 QEMU Guest Agent 채널이 설정됐으나 모두 미연결 상태였다. Windows의 시각 오차 및 W32Time 상태와 신규 VM의 최초 부팅, 재개, 복원은 후속 검증 대상이다.
+- 기존 Windows 16대의 Guest Agent 채널은 모두 미연결 상태였다. 별도의 템플릿 기반 Windows VM에서 최초 부팅, 게스트 내부 시각과 라이브 마이그레이션을 검증했다. 재개와 복원은 후속 검증 대상이다.
 
 ## 실적용 검증 결과
 
@@ -43,7 +43,7 @@ Mold DB에서 두 검증용 복제 VM이 실행 중이며 활성 DR/FTCTL 보호
 | `kvmclock`이 명시된 Rocky Linux 9 검증 복제 VM | 약 −7,443ms | 명령이 허용으로 표시됐으나 호출이 `unsupported`로 실패 | 약 −7,445ms |
 | Rocky Linux 9 관측 대조 VM | 약 +47,099ms | 시각 읽기만 수행 | 약 +47,103ms |
 
-두 보정 대상은 QEMU Guest Agent 9.0.0을 보고했고, 테스트 후에도 실행 상태였다. 업스트림 QGA 9.0.0 POSIX 구현은 `/sbin/hwclock`을 실행할 수 없으면 같은 오류를 반환한다. 실패한 VM의 게스트 파일·명령 조회는 비활성 상태여서 실제 바이너리와 권한은 미확인이다. 구현은 `guest-info.enabled`를 사전 조건으로만 사용하고, RPC 응답과 적용 후 편차로 성공을 판단해야 한다. [QGA 9.0.0 POSIX 구현](https://github.com/qemu/qemu/blob/v9.0.0/qga/commands-posix.c#L145-L217)
+두 보정 대상은 QEMU Guest Agent 9.0.0을 보고했고, 테스트 후에도 실행 상태였다. 업스트림 QGA 9.0.0 POSIX 구현은 `/sbin/hwclock`을 실행할 수 없으면 같은 오류를 반환한다. 원본의 허용 목록과 실행 바이너리를 읽기 전용으로 확인하고 복제 VM에서 동일 오류를 재현했다. 아래 Rocky Linux 항목을 참고한다. 구현은 `guest-info.enabled`를 사전 조건으로만 사용하고, RPC 응답과 적용 후 편차로 성공을 판단해야 한다. [QGA 9.0.0 POSIX 구현](https://github.com/qemu/qemu/blob/v9.0.0/qga/commands-posix.c#L145-L217)
 
 ### 31·32번에서 실제 libvirt VM을 부팅한 XML 비교
 
@@ -58,7 +58,59 @@ Mold DB에서 두 검증용 복제 VM이 실행 중이며 활성 DR/FTCTL 보호
 | Windows용 `utc + hypervclock` | 가상 RTC가 UTC를 사용 |
 | Windows용 `timezone=America/Los_Angeles + hypervclock` | 가상 RTC가 지정 시간대(측정일 UTC−8)를 사용 |
 
-Linux에서 `kvmclock` 명시는 타이머 제공을 제어하는 정책으로 적용한다. 두 호스트의 기본값도 `kvm-clock`이었으며, 어떤 타이머 조합도 인위적으로 만든 시스템 시각 편차를 보정하지 않았다. Windows 행은 같은 격리 실험에서 **가상 RTC 값**을 검증한 결과다. 실제 Windows OS의 부팅 시각과 W32Time 검증은 구현 완료 기준으로 유지한다. 실험 VM 12대는 검증 후 정리했다.
+Linux에서 `kvmclock` 명시는 타이머 제공을 제어하는 정책으로 적용한다. 두 호스트의 기본값도 `kvm-clock`이었으며, 어떤 타이머 조합도 인위적으로 만든 시스템 시각 편차를 보정하지 않았다. Windows 행은 같은 격리 실험에서 **가상 RTC 값**을 검증한 결과다. 실제 Windows Server 2022의 부팅 시각과 W32Time은 아래 라이브 마이그레이션 시험에서 별도로 확인했다. 실험 VM 12대는 검증 후 정리했다.
+
+## Ubuntu·Windows 실적용 라이브 마이그레이션
+
+Mold의 Ubuntu 24.04, Rocky Linux 9.5 및 Windows Server 2022 템플릿에서 복제한 일회용 VM에 아래 XML을 적용했다. 검증용 공유 NFS와 격리 네트워크에서 libvirt 라이브 마이그레이션을 수행했다. 호스트 NTP 서버를 격리 네트워크의 동일 주소로 제공해 Ubuntu 내부의 UTC·clocksource·NTP와 Windows 내부의 UTC·시간대·`w32tm /query /source`·`/status`를 전후 대조했다. 이 범위는 **시계 태그와 게스트 시간 동작**이며 Mold UI 호출 및 GFS2/RBD 데이터 경로 검증은 별도다.
+
+| 클러스터와 게스트 | 실제 적용한 시계 XML | 라이브 마이그레이션 후 결과 |
+| --- | --- | --- |
+| 31번 Ubuntu, 호스트 1 → 2 | `utc + kvmclock present='yes'` | XML 동일, `kvm-clock` 및 NTP 동기화 유지 |
+| 32번 Ubuntu, 호스트 2 → 3 | `utc + kvmclock present='yes'` | XML 동일, `kvm-clock` 및 NTP 동기화 유지 |
+| 31번 Rocky Linux, 호스트 1 → 2 | `utc + kvmclock present='yes'` | XML 동일, `kvm-clock` 유지. 이동 후 오차 복구 시험도 수행 |
+| 32번 Rocky Linux, 호스트 2 → 3 | `utc + kvmclock present='yes'` | XML 동일, `kvm-clock` 유지. 이동 후 오차 복구 시험도 수행 |
+| 31번 Windows, 호스트 1 → 2 | `localtime + hypervclock present='yes'` | XML 유지. Seoul 호스트와 Pacific 이미지의 해석이 달라 약 +16시간 차이가 유지됐고 W32Time이 필요한 변경 폭이 너무 크다고 응답 |
+| 31번 Windows, 호스트 1 → 2 | `utc + hypervclock present='yes'`, 게스트 복제본 `RealTimeIsUniversal=1` | XML 유지. W32Time이 시험 NTP 원본으로 동기화했고 마지막 성공 시각이 이동 전 12:46:00 → 이동 후 12:46:17 KST로 갱신 |
+| 32번 Windows, 호스트 2 → 3 | `timezone='America/Los_Angeles' + hypervclock present='yes'` | XML 유지. 첫 콜드 부팅에서 약 −1시간 편차가 났다. W32Time 수렴 후 이동 전후 Leap Indicator 0을 확인했고 마지막 성공 시각이 12:49:12 → 12:49:28 KST로 갱신 |
+
+- 두 Windows 원본 템플릿은 `Pacific Standard Time`을 쓰고 `Bias=480`, `DaylightBias=-60`, `ActiveTimeBias=420`을 저장하고 있었다. 12월 시험에서 관측한 편차(+16시간, −1시간)는 기존에 저장한 UTC−7 편향을 사용한 경우와 일치한다. 명시 시간대는 호스트와 게스트의 시간대 차이를 해소할 수 있고, DST 편향 전환과 실제 부팅 UTC는 게스트에서 확인해야 한다.
+- Windows 로컬 RTC 이미지의 시간대가 확인되면 호스트 시간대와 독립적으로 IANA 시간대를 명시한다. `localtime`은 호스트와 이미지 RTC 시간대가 같은 경우에 사용한다. 이미지가 확인된 UTC RTC 모드일 때는 `utc`를 설정한다. 가져온 이미지의 RTC 정보가 미확인이면 운영자가 확인할 수 있도록 하고, Windows 내부 시각 검증에서 W32Time의 실행 여부와 실제 동기화 여부를 별도로 판정한다.
+- 라이브 마이그레이션의 성공 기준은 이동 후 가동 상태와 시계 XML 보존, 게스트 내부 UTC·clocksource 확인이다. 시간 동기화 검증은 목적지에서 게스트가 정상 NTP 원본을 사용하고 수렴하는지 확인한다. Windows는 Stratum과 Leap Indicator를 함께 보고, 새 동기화를 검증하는 경우 `Last Successful Sync Time`의 갱신도 확인한다. [libvirt 마이그레이션](https://libvirt.org/migration.html) · [W32Time 진단](https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings)
+
+## 라이브 마이그레이션 후 자동 수렴 시험
+
+31·32번에서 Ubuntu, Rocky Linux, Windows를 실제 라이브 마이그레이션한 뒤 목적지에서 게스트 시스템 시각만 약 8초 늦췄다. 호스트 시각은 그대로 유지했고 목적지 NTP의 접근과 정상 상태를 확인했다. 오차 유도 이후 QGA 시간 설정, `chronyc makestep`, `w32tm /resync` 같은 수동 보정 없이 최대 150초 관측했다. 두 클러스터의 6개 시험 모두 목적지에서 실행을 계속했고 적용한 시계 XML을 유지했다.
+
+| 게스트 | 31번 · 호스트 1 → 2 | 32번 · 호스트 2 → 3 |
+| --- | --- | --- |
+| Ubuntu 24.04 · systemd-timesyncd | 약 7.83초 → **0.12초**, 약 3초에 자동 동기화 확인 | 약 7.88초 → **0.17초**, 약 3초에 자동 동기화 확인 |
+| Rocky Linux 9.5 · chrony | 관측 끝에도 약 **8.02초** 뒤처짐, 선택된 NTP 원본 없음 | 관측 끝에도 약 **8.05초** 뒤처짐, 선택된 NTP 원본 없음 |
+| Windows Server 2022 · W32Time | 약 8.08초 → **0.14초**, 약 97초에 자동 동기화 확인(Stratum 3, Leap 0) | 약 8.12초 → **0.24초**까지 시각 회복. 마지막 성공 시각은 갱신됐으나 관측 종료에도 **Stratum 0, Leap 3**로 서비스 수렴 판정은 미충족 |
+
+표의 편차는 게스트 시각과 목적지 호스트의 관측 시각을 비교한 값으로, 시리얼 전달과 수집 지연이 포함된다. Rocky 템플릿은 `makestep 1.0 3`을 사용했다. 이 정책의 초기 갱신 조건만으로 VM의 생명주기 전반에서 큰 오차가 즉시 정정된다고 가정하지 않는다. 32번 Windows 사례처럼 실제 시각과 서비스 동기화 상태가 다른 경우를 따로 기록한다. 위 값은 관측 창의 결과이며 그 이후 시간 서비스의 수렴은 미측정이다.
+
+### 라이브 마이그레이션 후 시각 처리 설계
+
+- 마이그레이션 성공과 시각 검증 결과를 각각 기록한다. 목적지에서 도메인이 실행 중이고 원본과 동일한 RTC·타이머 설정을 유지하는지 확인한 뒤, 호스트와 게스트의 UTC 편차를 읽는다. 목적지 호스트의 시간 원본이 정상일 때만 그 시각을 보정 기준으로 사용한다.
+- 일반 운용에서 Ubuntu는 systemd-timesyncd, Rocky Linux는 chrony, Windows는 W32Time/AD의 정책을 따른다. 이들의 정상 여부는 설정된 NTP 원본이나 서비스 실행 여부만으로 판정하지 않는다. 최근 동기화 결과와 실제 UTC 편차를 함께 읽고 목표 범위(검증 기준 1초 이내)에 연속으로 들어올 때 복구 완료로 판단한다.
+- 호스트 기준 보정을 명시적으로 사용하는 VM에 한해, 마이그레이션 후 허용 편차를 벗어나면 목적지 에이전트에서 QGA `guest-set-time`을 검토한다. 중복 이벤트는 같은 보정으로 처리하고, 게스트 시간 정책과 보정 방향을 확인한다. 명령 사용 가능 여부는 허용 목록, 실제 RPC 결과와 적용 후 재측정을 순서대로 확인한다. QGA 미연결·미지원·오류는 별도 진단 결과로 남긴다.
+- 목적지 NTP 경로에 장애가 있는 경우 게스트 서비스의 자동 수렴 검증은 별도 상태로 표시한다. 재시험은 정상적인 NTP 왕복 통신과 목적지 호스트 시각 정상 상태에서 실시한다. [chrony](https://chrony-project.org/doc/4.6/chrony.conf.html#makestep) · [W32Time 조정 정책](https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings)
+
+## Rocky Linux 9.5 QGA 실패 경로 재현
+
+실패한 32번 원본 VM의 실행 중 QGA는 `guest-set-time`을 `enabled=true`로 응답했다. RBD 루트 볼륨의 읽기 전용 스냅샷에서 `/etc/sysconfig/qemu-ga`의 `--allow-rpcs`에 `guest-set-time`이 포함되고, 활성 `--block-rpcs` 설정은 없음을 확인했다. `/sbin/hwclock`은 디스크에서 실행 권한이 있었고, 원본 QGA 바이너리도 이 경로를 사용했다. 실행 중 원본 QGA의 루트 사용자 조회는 `Input/output error`였고, 하이퍼바이저의 블록 장치 상태에는 오류가 표시되지 않았다.
+
+원본의 루트 스냅샷을 사용한 격리 복제 VM에서 같은 QGA 9.0.0으로 다음 동작을 재현했다.
+
+| 복제 VM의 조건 | `guest-info.enabled` | `guest-set-time` |
+| --- | --- | --- |
+| `hwclock` 실행 가능, 새 QGA | `true` | 성공 |
+| `hwclock` 실행 권한 제거 후 QGA 재시작 | `true` | 원본과 동일한 `unsupported` |
+| 실행 권한 복원, QGA 프로세스 유지 | `true` | `unsupported` 유지 |
+| 실행 권한 복원 후 QGA 재시작 | `true` | 성공 |
+
+명령 차단 가설은 원본의 허용 목록과 실행 중 응답을 근거로 배제했다. 같은 바이너리에서 `hwclock` 실행 가능 여부를 첫 호출 시 검사하고 프로세스에 캐시하는 실패 경로를 재현했다. 원본 디스크 파일이 현재 실행 가능한 것과 별개로, 원본의 실행 중 QGA가 처음 검사할 때 접근하지 못한 이유는 미확인이다. 원본의 파일 접근 오류와 QGA 로그를 점검하고, 게스트 운영자가 파일 접근을 복구한 뒤 필요 시 QGA를 재시작하도록 진단 절차에 기록한다. Mold는 `enabled=true` 외에도 호출 결과와 보정 후 편차를 확인하고, `unsupported`를 호스트의 타이머 설정 실패나 게스트 명령 차단과 구별해 보고한다. [QGA 9.0.0 실행 가능 여부 검사와 캐시](https://github.com/qemu/qemu/blob/v9.0.0/qga/commands-posix.c#L145-L162)
 
 ## `kvmclock.disable` 설정과 적용 시점
 
@@ -79,14 +131,14 @@ Linux에서 `kvmclock` 명시는 타이머 제공을 제어하는 정책으로 �
 | 시스템 VM | `utc` | 현재 시스템 VM의 `kvmclock` 적용 조건을 회귀 검증한다. |
 | 레거시·미확인 게스트 | 기존 호환 기본값 | 명시적인 OS 또는 이미지 설정이 생길 때까지 기존 타이머 선택을 적용한다. |
 
-- Windows RTC 설정 후보는 호스트 시간대 기준, UTC, 또는 이미지에 지정한 IANA 시간대다. `Asia/Seoul`의 정상 동작 외에 호스트·게스트 시간대가 다른 경우와 DST 전환을 검증한다. 기존 가져오기 경로에서 원본 RTC 정보를 신뢰할 수 있는 경우의 상속 규칙을 먼저 확인한다.
+- 로컬 RTC 이미지에 시간대가 명시돼 있으면 그 IANA 시간대를 XML에 기록한다. 호스트와 이미지가 같은 시간대임을 확인했을 때 호스트 시간대 기준을 사용한다. UTC RTC 설정이 확인된 이미지에 UTC 기준을 적용한다. `Asia/Seoul`의 정상 동작 외에 호스트·게스트 시간대가 다른 경우와 DST 전환을 검증한다. 기존 가져오기 경로에서 원본 RTC 정보를 신뢰할 수 있는 경우의 상속 규칙을 먼저 확인한다.
 - 기존 에이전트 옵션 `kvmclock.disable`을 정책에서 존중한다. 지원 여부는 libvirt·QEMU와 CPU 아키텍처에 맞춰 검증한다. `rtc`·`pit`·`hpet` 옵션은 재현 가능한 문제와 지원 버전 근거가 있는 경우에 추가한다.
 - 새 정책 필드를 전달한다면 구버전 관리 서버와 에이전트 조합에서 누락된 필드를 처리하는 경로를 단위 테스트한다. 기존 VM의 전환 시점은 관리자가 선택하는 재정의 또는 중지 후 시작으로 설계하고, 라이브 마이그레이션에서는 전달받은 RTC 의미를 보존한다.
 
 ### 2. 시각 오차를 진단하고 검증된 보정 경로를 적용한다
 
 - 32번의 실측 사례에서 Linux의 실제 clocksource, `chronyc tracking/sources` 또는 동등한 시간 동기화 상태, 기준 서버 도달성, 최근 VM 중단·마이그레이션 이력을 함께 확인한다. Windows는 `w32tm /query /status`와 `/source`로 AD 또는 NTP 원본을 확인한다.
-- 정상 운용은 게스트 chrony/NTP와 W32Time/AD를 기준으로 검증한다. VM 일시정지/재개와 메모리 상태 복원 이후 장시간 차이가 재현되면, 호스트 시각을 신뢰하도록 명시적으로 설정한 VM을 대상으로 QEMU Guest Agent 보정을 적용한다.
+- 정상 운용은 게스트 chrony/NTP와 W32Time/AD를 기준으로 검증한다. 라이브 마이그레이션, VM 일시정지/재개 또는 메모리 상태 복원 이후 장시간 차이가 재현되면, 호스트 시각을 신뢰하도록 명시적으로 설정한 VM을 대상으로 QEMU Guest Agent 보정을 적용한다.
 - 보정을 구현할 경우 호스트 NTP 정상 여부, 게스트 에이전트 연결 및 명령 허용, 편차 임계값과 정정 방향, 게스트의 시간 정책, 이벤트 중복 여부를 먼저 확인한다. 타임아웃을 둔 비동기 호출로 RPC 응답과 재측정 편차를 함께 기록한다. 지원 목록에 노출됐어도 실제 호출이 `unsupported`를 반환하면 보정 미적용으로 처리한다. Windows를 포함한 지원 게스트에는 명시적인 UTC epoch 값을 전달하는 방식을 검증한다. 에이전트 미설치·미연결·명령 비허용 시에는 보정 생략 상태를 기록하고 VM 작업의 성공 여부는 원래 작업의 결과로 판단한다.
 
 [QEMU Guest Agent `guest-get-time`·`guest-set-time`](https://www.qemu.org/docs/master/interop/qemu-ga-ref.html#command-guest-set-time) · [Windows Time Service](https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-top)
