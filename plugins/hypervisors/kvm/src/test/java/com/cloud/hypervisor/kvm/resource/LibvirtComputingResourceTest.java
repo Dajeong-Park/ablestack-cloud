@@ -736,6 +736,46 @@ public class LibvirtComputingResourceTest {
     }
 
     @Test
+    public void testCreateClockDefForLinuxWithIdeDiskAndHostOverride() {
+        VirtualMachineTO to = createDefaultVM(false);
+        to.setType(VirtualMachine.Type.User);
+        to.setOs("Other Linux (64-bit)");
+        to.setGuestOsDetails(Map.of(VmDetailConstants.KVM_CLOCK_OS_FAMILY, "Linux"));
+        libvirtComputingResourceSpy.guestCpuArch = "x86_64";
+        libvirtComputingResourceSpy.hypervisorLibvirtVersion = 9020;
+        doReturn(false).when(libvirtComputingResourceSpy).isGuestPVEnabled(to.getOs());
+
+        Document clock = parse(libvirtComputingResourceSpy.createClockDef(to).toString());
+        assertXpath(clock, "/clock/@offset", "utc");
+        assertXpath(clock, "/clock/timer[@name='kvmclock']/@present", "yes");
+
+        libvirtComputingResourceSpy.noKvmClock = true;
+        clock = parse(libvirtComputingResourceSpy.createClockDef(to).toString());
+        assertXpath(clock, "/clock/timer[@name='kvmclock']/@present", "no");
+
+        libvirtComputingResourceSpy.guestCpuArch = "aarch64";
+        clock = parse(libvirtComputingResourceSpy.createClockDef(to).toString());
+        assertXpath(clock, "/clock/@offset", "utc");
+        assertXpath(clock, "count(/clock/timer)", "0");
+    }
+
+    @Test
+    public void testCreateClockDefForWindowsImageRtc() {
+        VirtualMachineTO to = createDefaultVM(false);
+        to.setOs("Custom Windows image");
+        libvirtComputingResourceSpy.guestCpuArch = "x86_64";
+        Map<String, String> expectedOffsets = Map.of("utc", "utc", "America/Los_Angeles", "timezone",
+                "localtime", "localtime", "invalid-zone", "localtime");
+        expectedOffsets.forEach((rtc, offset) -> {
+            to.setGuestOsDetails(Map.of(VmDetailConstants.KVM_CLOCK_OS_FAMILY, "Windows", VmDetailConstants.KVM_WINDOWS_RTC, rtc));
+            Document clock = parse(libvirtComputingResourceSpy.createClockDef(to).toString());
+            assertXpath(clock, "/clock/@offset", offset);
+            assertXpath(clock, "/clock/timer[@name='hypervclock']/@present", "yes");
+            assertXpath(clock, "/clock/@timezone", "timezone".equals(offset) ? rtc : "");
+        });
+    }
+
+    @Test
     public void testCreateTermPolicy() {
         TermPolicy termPolicy = libvirtComputingResourceSpy.createTermPolicy();
 

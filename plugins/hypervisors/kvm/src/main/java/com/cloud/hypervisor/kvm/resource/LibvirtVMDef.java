@@ -703,6 +703,7 @@ public class LibvirtVMDef {
         }
 
         private ClockOffset _offset;
+        private String _timezone;
         private String _timerName;
         private String _tickPolicy;
         private String _track;
@@ -714,6 +715,11 @@ public class LibvirtVMDef {
 
         public void setClockOffset(ClockOffset offset) {
             _offset = offset;
+        }
+
+        public void setTimezone(String timezone) {
+            _offset = ClockOffset.TIMEZONE;
+            _timezone = timezone;
         }
 
         public void setTimer(String timerName, String tickPolicy, String track) {
@@ -732,7 +738,11 @@ public class LibvirtVMDef {
             StringBuilder clockBuilder = new StringBuilder();
             clockBuilder.append("<clock offset='");
             clockBuilder.append(_offset.toString());
-            clockBuilder.append("'>\n");
+            clockBuilder.append("'");
+            if (_offset == ClockOffset.TIMEZONE) {
+                clockBuilder.append(" timezone='").append(_timezone).append("'");
+            }
+            clockBuilder.append(">\n");
             if (_timerName != null) {
                 clockBuilder.append("<timer name='");
                 clockBuilder.append(_timerName);
@@ -743,6 +753,9 @@ public class LibvirtVMDef {
                 } else if (_timerName.equals("hypervclock")) {
                     clockBuilder.append("present='yes' />");
                 } else {
+                    if (_timerName.equals("kvmclock")) {
+                        clockBuilder.append("present='yes' ");
+                    }
                     if (_tickPolicy != null) {
                         clockBuilder.append("tickpolicy='");
                         clockBuilder.append(_tickPolicy);

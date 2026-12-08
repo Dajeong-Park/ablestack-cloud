@@ -46,13 +46,18 @@ import com.cloud.service.ServiceOfferingDetailsVO;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.service.dao.ServiceOfferingDetailsDao;
+import com.cloud.storage.GuestOSCategoryVO;
 import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.GuestOSVO;
+import com.cloud.storage.VMTemplateDetailVO;
+import com.cloud.storage.dao.GuestOSCategoryDao;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.storage.dao.VMTemplateDetailsDao;
 import com.cloud.utils.Pair;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
+import com.cloud.vm.VmDetailConstants;
 import org.apache.cloudstack.framework.config.impl.ConfigDepotImpl;
 
 import java.math.BigDecimal;
@@ -108,6 +113,10 @@ public class KVMGuruTest {
 
     @Mock
     GuestOSDao guestOsDaoMock;
+    @Mock
+    GuestOSCategoryDao guestOsCategoryDao;
+    @Mock
+    VMTemplateDetailsDao templateDetailsDao;
 
     private static final long hostId = 1L;
     private static final Long offeringId = 1L;
@@ -433,6 +442,38 @@ public class KVMGuruTest {
         guru.configureVmOsDescription(virtualMachineMock, virtualMachineTo, host);
 
         Assert.assertEquals(platformEmulator, virtualMachineTo.getPlatformEmulator());
+    }
+
+    @Test
+    public void testWindowsClockUsesSelectedOsCategoryAndImageRtc() {
+        VirtualMachineTO to = new VirtualMachineTO() {};
+        long templateId = 42L;
+        long categoryId = 6L;
+        VMTemplateDetailVO rtc = Mockito.mock(VMTemplateDetailVO.class);
+        Mockito.when(virtualMachineMock.getType()).thenReturn(VirtualMachine.Type.User);
+        Mockito.when(virtualMachineMock.getTemplateId()).thenReturn(templateId);
+        Mockito.when(guestOsDaoMock.findByIdIncludingRemoved(Mockito.any())).thenReturn(guestOsVoMock);
+        Mockito.when(guestOsVoMock.getDisplayName()).thenReturn("Custom server image");
+        Mockito.when(guestOsVoMock.getCategoryId()).thenReturn(categoryId);
+        Mockito.when(guestOsCategoryDao.findByIdIncludingRemoved(categoryId))
+                .thenReturn(new GuestOSCategoryVO("Windows", true));
+        Mockito.when(templateDetailsDao.findDetail(templateId, VmDetailConstants.KVM_WINDOWS_RTC)).thenReturn(rtc);
+        Mockito.when(rtc.getValue()).thenReturn("America/Los_Angeles");
+
+        guru.configureVmOsDescription(virtualMachineMock, to, null);
+
+        Assert.assertEquals("Windows", to.getGuestOsDetails().get(VmDetailConstants.KVM_CLOCK_OS_FAMILY));
+        Assert.assertEquals("America/Los_Angeles", to.getGuestOsDetails().get(VmDetailConstants.KVM_WINDOWS_RTC));
+    }
+
+    @Test
+    public void testGuestClockOsFamilyUsesCategoryAndKnownOsNames() {
+        Assert.assertEquals("Windows", KVMGuru.guestClockOsFamily("Other", "windows Server 2022"));
+        Assert.assertEquals("Linux", KVMGuru.guestClockOsFamily("Ubuntu", "Custom image"));
+        Assert.assertEquals("Linux", KVMGuru.guestClockOsFamily("Other", "Other Linux (64-bit)"));
+        Assert.assertEquals("Linux", KVMGuru.guestClockOsFamily("Other", "Rocky Linux 9.5"));
+        Assert.assertNull(KVMGuru.guestClockOsFamily("Other", "Other (64-bit)"));
+        Assert.assertNull(KVMGuru.guestClockOsFamily("Unix", "Oracle Solaris 11"));
     }
 
     @Test
