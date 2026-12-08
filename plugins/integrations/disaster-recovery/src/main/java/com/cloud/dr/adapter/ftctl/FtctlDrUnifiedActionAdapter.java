@@ -1717,6 +1717,9 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         profile.add("quiescePolicy", parseObject(plan.getQuiescePolicyJson()));
         if ("ABLESTACK".equalsIgnoreCase(firstString(profile.getAsJsonObject("target"), "provider"))) {
             request.addProperty("durableCheckpointProtocol", 1);
+            if (DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+                request.addProperty("checkpointRetentionProtocol", DrConstants.CHECKPOINT_RETENTION_PROTOCOL);
+            }
         }
         if (DrConstants.DIRECTION_NUTANIX_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
             DrRestorePointVO latest = drRestorePointDao.findLatestTargetReadyByPlanId(plan.getId());

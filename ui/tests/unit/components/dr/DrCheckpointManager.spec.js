@@ -34,9 +34,9 @@ describe('checkpoint cleanup selection', () => {
 
 test('preview uses GET and parses the actual API response', async () => {
   getAPI.mockResolvedValue({ managedrcheckpointsresponse: { checkpointmanagement: { details: JSON.stringify({ sets: [{ sequence: 1 }], policy: { keepCount: 3, keepDays: 2 } }) } } })
-  const vm = { planId: 'plan', keepCount: 5, keepDays: 0, selected: [], sets: [] }
+  const vm = { ...DrCheckpointManager.data(), planId: 'plan', keepCount: 5, keepDays: 0, selected: [], sets: [] }
   await DrCheckpointManager.methods.fetch.call(vm, false, true)
-  expect(getAPI).toHaveBeenCalledWith('manageDrCheckpoints', { planuuid: 'plan', savepolicy: false })
+  expect(getAPI).toHaveBeenCalledWith('manageDrCheckpoints', { planuuid: 'plan', savepolicy: false, inventoryview: 'active', inventorypage: 1, inventorypagesize: 10 })
   expect(vm.sets).toEqual([{ sequence: 1 }])
   expect(vm.keepCount).toBe(3)
   expect(vm.error).toBe('')
@@ -45,6 +45,7 @@ test('preview uses GET and parses the actual API response', async () => {
 test('policy save uses POST and never sends a deletion selection', async () => {
   postAPI.mockResolvedValue({ managedrcheckpointsresponse: { checkpointmanagement: { details: '{"sets":[]}' } } })
   const vm = {
+    ...DrCheckpointManager.data(),
     planId: 'plan',
     keepCount: 4,
     keepDays: 7,
@@ -60,13 +61,16 @@ test('policy save uses POST and never sends a deletion selection', async () => {
     savepolicy: true,
     automaticcleanup: true,
     automaticintervalminutes: 60,
-    automaticmaxsets: 2
+    automaticmaxsets: 2,
+    inventoryview: 'active',
+    inventorypage: 1,
+    inventorypagesize: 10
   })
 })
 
 test('inventory errors remain visible and do not enable deletion', async () => {
   getAPI.mockRejectedValue(new Error('target unavailable'))
-  const vm = { planId: 'plan', keepCount: 5, keepDays: 0, selected: ['old'] }
+  const vm = { ...DrCheckpointManager.data(), planId: 'plan', keepCount: 5, keepDays: 0, selected: ['old'] }
   await DrCheckpointManager.methods.fetch.call(vm)
   expect(vm.error).toBe('target unavailable')
   expect(vm.selected).toEqual([])
@@ -74,7 +78,26 @@ test('inventory errors remain visible and do not enable deletion', async () => {
 
 test('Cloud command error response displays the actual reason', async () => {
   getAPI.mockRejectedValue({ response: { data: { managedrcheckpointsresponse: { errortext: 'DR_CHECKPOINT_IN_USE' } } } })
-  const vm = { planId: 'plan', keepCount: 5, keepDays: 0 }
+  const vm = { ...DrCheckpointManager.data(), planId: 'plan', keepCount: 5, keepDays: 0 }
   await DrCheckpointManager.methods.fetch.call(vm)
   expect(vm.error).toBe('DR_CHECKPOINT_IN_USE')
+})
+
+test('keeps the newest inventory page when earlier requests finish later', async () => {
+  let finishFirst
+  const first = new Promise(resolve => { finishFirst = resolve })
+  const response = sequence => ({
+    managedrcheckpointsresponse: {
+      checkpointmanagement: { details: JSON.stringify({ sets: [{ sequence }] }) }
+    }
+  })
+  getAPI.mockImplementationOnce(() => first).mockResolvedValueOnce(response(2))
+  const vm = { ...DrCheckpointManager.data(), planId: 'plan' }
+  const pending = DrCheckpointManager.methods.fetch.call(vm, false, true)
+  vm.inventoryPage = 2
+  await DrCheckpointManager.methods.fetch.call(vm, false)
+  finishFirst(response(1))
+  await pending
+  expect(vm.sets).toEqual([{ sequence: 2 }])
+  expect(vm.loading).toBe(false)
 })

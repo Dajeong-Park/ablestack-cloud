@@ -17,6 +17,9 @@
 
 package com.cloud.dr.dao;
 
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.util.Date;
 import java.util.List;
 
@@ -26,7 +29,9 @@ import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
+import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.db.UpdateBuilder;
+import com.cloud.utils.exception.CloudRuntimeException;
 
 @DB
 public class DrSyncCycleDaoImpl extends GenericDaoBase<DrSyncCycleVO, Long> implements DrSyncCycleDao {
@@ -37,6 +42,7 @@ public class DrSyncCycleDaoImpl extends GenericDaoBase<DrSyncCycleVO, Long> impl
     private final SearchBuilder<DrSyncCycleVO> byPlanSearch;
     private final SearchBuilder<DrSyncCycleVO> activeByPlanSearch;
     private final SearchBuilder<DrSyncCycleVO> completedByPlanSearch;
+    private final SearchBuilder<DrSyncCycleVO> completedHistorySearch;
     private final SearchBuilder<DrSyncCycleVO> completedByRunAndRequestedModeSearch;
     private final SearchBuilder<DrSyncCycleVO> incompleteBeforeSequenceSearch;
     private final SearchBuilder<DrSyncCycleVO> incompleteAtOrBeforeSequenceSearch;
@@ -88,6 +94,12 @@ public class DrSyncCycleDaoImpl extends GenericDaoBase<DrSyncCycleVO, Long> impl
         completedByPlanSearch.and("completed", completedByPlanSearch.entity().getCompleted(), SearchCriteria.Op.NNULL);
         completedByPlanSearch.and("removed", completedByPlanSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
         completedByPlanSearch.done();
+
+        completedHistorySearch = createSearchBuilder();
+        completedHistorySearch.and("planId", completedHistorySearch.entity().getPlanId(), SearchCriteria.Op.EQ);
+        completedHistorySearch.and("cutoff", completedHistorySearch.entity().getCompleted(), SearchCriteria.Op.GTEQ);
+        completedHistorySearch.and("removed", completedHistorySearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+        completedHistorySearch.done();
 
         completedByRunAndRequestedModeSearch = createSearchBuilder();
         completedByRunAndRequestedModeSearch.and("runId", completedByRunAndRequestedModeSearch.entity().getRunId(), SearchCriteria.Op.EQ);
@@ -152,7 +164,9 @@ public class DrSyncCycleDaoImpl extends GenericDaoBase<DrSyncCycleVO, Long> impl
 
     @Override
     public DrSyncCycleVO findLatestByPlanId(long planId) {
-        List<DrSyncCycleVO> rows = listByPlanId(planId);
+        SearchCriteria<DrSyncCycleVO> sc = byPlanSearch.create();
+        sc.setParameters("planId", planId);
+        List<DrSyncCycleVO> rows = listBy(sc, new Filter(DrSyncCycleVO.class, "sequence", false, 0L, 1L));
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -215,6 +229,53 @@ public class DrSyncCycleDaoImpl extends GenericDaoBase<DrSyncCycleVO, Long> impl
         SearchCriteria<DrSyncCycleVO> sc = byPlanSearch.create();
         sc.setParameters("planId", planId);
         return listBy(sc, new Filter(DrSyncCycleVO.class, "sequence", false, null, null));
+    }
+
+    @Override
+    public List<DrSyncCycleVO> listCompletedHistory(long planId, Date cutoff, long startIndex, long pageSize) {
+        SearchCriteria<DrSyncCycleVO> sc = completedHistorySearch.create();
+        sc.setParameters("planId", planId);
+        sc.setParameters("cutoff", cutoff);
+        Filter filter = new Filter(DrSyncCycleVO.class, "sequence", false, startIndex, pageSize);
+        filter.addOrderBy(DrSyncCycleVO.class, "id", false);
+        return listBy(sc, filter);
+    }
+
+    @Override
+    public long countCompletedHistory(long planId, Date cutoff) {
+        SearchCriteria<DrSyncCycleVO> sc = completedHistorySearch.create();
+        sc.setParameters("planId", planId);
+        sc.setParameters("cutoff", cutoff);
+        return getCount(sc);
+    }
+
+    @Override
+    public int purgeCompletedHistory(long planId, Date cutoff, long oldestRetainedSequence, long latestSequence, int limit) {
+        // Explicit run and cutover anchors are control-plane evidence. Ordinary completed cycles are history.
+        String sql = "DELETE FROM dr_sync_cycle WHERE plan_id=? AND removed IS NULL AND completed IS NOT NULL "
+                + "AND sequence<? AND (completed<? OR sequence<?) "
+                + "AND (run_id IS NULL OR COALESCE(requested_mode,'') NOT IN ('FULL_SEED','FULL_RESEED')) "
+                + "AND NOT EXISTS (SELECT 1 FROM dr_run r WHERE r.plan_id=dr_sync_cycle.plan_id "
+                + "AND r.removed IS NULL AND (r.completed IS NULL OR r.accepted_cycle_sequence=dr_sync_cycle.sequence "
+                + "OR r.accepted_cycle_token=dr_sync_cycle.cycle_token)) "
+                + "AND NOT EXISTS (SELECT 1 FROM dr_cutover_session c WHERE c.plan_id=dr_sync_cycle.plan_id "
+                + "AND c.removed IS NULL AND (c.run_id=dr_sync_cycle.run_id OR c.checkpoint_sequence=dr_sync_cycle.sequence "
+                + "OR dr_sync_cycle.cycle_token=CONCAT((SELECT p.uuid FROM dr_plan p WHERE p.id=c.plan_id),':',c.checkpoint_sequence) "
+                + "OR CAST(dr_sync_cycle.sequence AS CHAR)=CASE WHEN JSON_VALID(c.details_json) "
+                + "THEN JSON_UNQUOTE(JSON_EXTRACT(c.details_json,'$.plan_cycle_sequence')) END)) "
+                + "ORDER BY sequence LIMIT ?";
+        TransactionLegacy txn = TransactionLegacy.currentTxn();
+        try {
+            PreparedStatement statement = txn.prepareAutoCloseStatement(sql);
+            statement.setLong(1, planId);
+            statement.setLong(2, latestSequence);
+            statement.setTimestamp(3, new Timestamp(cutoff.getTime()));
+            statement.setLong(4, oldestRetainedSequence);
+            statement.setInt(5, limit);
+            return statement.executeUpdate();
+        } catch (SQLException e) {
+            throw new CloudRuntimeException("Unable to purge completed DR synchronization history for plan " + planId, e);
+        }
     }
 
     @Override

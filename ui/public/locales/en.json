@@ -1,4 +1,5 @@
 {
+  "label.dr.checkpoint.reused": "No change · recovery point reused",
   "label.backup.image.source.job.id": "Backup creation Job ID",
   "label.backup.image.source.jobs": "Backup files and creation jobs by image",
   "label.backup.copy.job.id": "SLP reference Job ID",
@@ -8832,6 +8833,10 @@
   "label.dr.checkpoint.management": "Manage checkpoints",
   "label.dr.checkpoint.sequence": "Sequence",
   "label.dr.sync.history": "Synchronization history",
+  "label.dr.sync.history.retention": "History retention",
+  "label.dr.sync.history.retention.days": "Retention period (days)",
+  "label.dr.sync.history.retention.max.entries": "Maximum entries",
+  "message.dr.sync.history.retention": "Completed synchronization history outside either limit is automatically removed from this plan.",
   "label.dr.effective.mode": "Effective mode",
   "label.dr.requested.mode": "Requested mode",
   "label.dr.automatic.reseed": "Automatic full reseed",

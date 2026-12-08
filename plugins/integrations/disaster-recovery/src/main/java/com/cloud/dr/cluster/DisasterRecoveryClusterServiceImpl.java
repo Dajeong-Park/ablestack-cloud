@@ -128,6 +128,7 @@ import org.apache.cloudstack.api.command.admin.dr.ListDrProtectionGroupRunsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrReplicasCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrRestorePointsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrSyncCheckpointsCmd;
+import org.apache.cloudstack.api.command.admin.dr.ManageDrSyncHistoryRetentionCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrRunStepsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrRunsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrSiteHealthChecksCmd;
@@ -3354,6 +3355,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
         cmdList.add(CancelDrRunCmd.class);
         cmdList.add(ListDrRestorePointsCmd.class);
         cmdList.add(ListDrSyncCheckpointsCmd.class);
+        cmdList.add(ManageDrSyncHistoryRetentionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.dr.ManageDrCheckpointsCmd.class);
         cmdList.add(ListDrReplicasCmd.class);
         cmdList.add(ListDrRunsCmd.class);

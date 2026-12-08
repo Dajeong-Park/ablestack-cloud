@@ -84,7 +84,7 @@ public class DrProjectionServiceImpl extends ManagerBase implements DrProjection
     @Override
     public List<DrRestorePointVO> listRestorePoints(long planId) {
         requirePlan(planId);
-        return drRestorePointDao.listActiveByPlanId(planId);
+        return drRestorePointDao.listRecoverableByPlanId(planId, null, null);
     }
 
     @Override
