@@ -192,7 +192,7 @@ public class CloudianConnectorImpl extends ComponentLifecycleBase implements Clo
         String user = caller.getUuid();
         String group = domain.getUuid();
 
-        if (caller.getAccountName().equals("admin") && caller.getRoleId() == RoleType.Admin.getId()) {
+        if ((caller.getId() == Account.ACCOUNT_ID_ADMIN || caller.getAccountName().equals("admin")) && caller.getRoleId() == RoleType.Admin.getId()) {
             user = CloudianCmcAdminUser.value();
             group = "0";
         }

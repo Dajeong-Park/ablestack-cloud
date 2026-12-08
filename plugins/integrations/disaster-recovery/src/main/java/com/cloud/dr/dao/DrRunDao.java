@@ -35,4 +35,6 @@ public interface DrRunDao extends GenericDao<DrRunVO, Long> {
     List<DrRunVO> listAcceptedTestFailoverRuns();
 
     List<DrRunVO> listByPlanId(long planId);
+
+    List<DrRunVO> listSuccessfulByPlanAndType(long planId, String runType);
 }

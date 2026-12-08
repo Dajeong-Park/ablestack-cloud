@@ -17,7 +17,7 @@
 
 export function accountTransitionAllowed (action, record, getters) {
   if (!record?.id || !record.domainid || !record.name || record.isdefault || record.id === getters.userInfo?.accountid ||
-      (record.domain === 'ROOT' && record.name === 'admin' && record.accounttype === 1) ||
+      (record.domain === 'ROOT' && ['admin', 'ablestack'].includes(record.name) && record.accounttype === 1) ||
       !['Admin', 'DomainAdmin'].includes(getters.userInfo?.roletype) || !(action.api in (getters.apis || {}))) return false
   return action.accountState === 'enabled' ? ['locked', 'disabled'].includes(record.state) : record.state === 'enabled'
 }

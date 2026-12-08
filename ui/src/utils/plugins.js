@@ -37,6 +37,11 @@ function errorDescription (description) {
   if (typeof description === 'string') {
     if (description.startsWith('BACKUP_VM_NOT_STOPPED:')) return i18n.global.t('message.backup.vm.must.be.stopped')
     if (description.startsWith('RESTORE_VM_NOT_STOPPED:')) return i18n.global.t('message.backup.restore.vm.must.be.stopped')
+    const snapshotError = description.match(/^DR_USER_SNAPSHOT_([A-Z_]+):/)
+    if (snapshotError) {
+      const key = 'message.dr.user.snapshot.' + snapshotError[1].toLowerCase().replace(/_/g, '.')
+      return i18n.global.te(key) ? i18n.global.t(key) : description
+    }
   }
   const key = autoScaleLifecycleErrorKey(description)
   return key ? i18n.global.t(key) : description

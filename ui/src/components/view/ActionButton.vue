@@ -452,13 +452,13 @@ export default {
     drOperationTooltip (action) {
       const rows = action.groupAction && this.selectedItems?.length > 1 ? this.selectedItems : [this.actionResource(action)]
       return rows.map(row => {
-        const volumeReason = drVolumeOperationReason(row, action.api)
+        const volumeReason = drVolumeOperationReason(row, action.drVolumeOperation || action.api)
         if (volumeReason) {
           const plan = row.drvolumeoperationrestrictions.plan
           const text = this.$t(volumeReason)
           return plan ? text + ' ' + this.$t('message.dr.volume.operation.plan', { plan }) : text
         }
-        const vmReason = drVmOperationReason(row, action.api)
+        const vmReason = drVmOperationReason(row, action.drVmOperation || action.api)
         return vmReason ? this.$t(vmReason) : ''
       }).filter(Boolean).join(' · ')
     },

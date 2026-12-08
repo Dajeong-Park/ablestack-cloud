@@ -130,6 +130,19 @@ public class ImportVolumeCmd extends ImportWorkspaceCommand {
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
 
+    public static ImportVolumeCmd forRecoveryCopy(String path, String name, long poolId, Long diskOfferingId,
+            String accountName, Long domainId, Long projectId) {
+        ImportVolumeCmd command = new ImportVolumeCmd();
+        command.path = path;
+        command.name = name;
+        command.storageId = poolId;
+        command.diskOfferingId = diskOfferingId;
+        command.accountName = accountName;
+        command.domainId = domainId;
+        command.projectId = projectId;
+        return command;
+    }
+
     public String getPath() {
         return path;
     }

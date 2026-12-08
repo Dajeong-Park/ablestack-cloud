@@ -33,6 +33,19 @@ import com.google.gson.annotations.SerializedName;
 @EntityReference(value = Volume.class)
 @SuppressWarnings("unused")
 public class VolumeResponse extends BaseResponseWithTagInformation implements ControlledViewEntityResponse {
+
+    @SerializedName("ftctlprotected")
+    @Param(description = "whether the source belongs to an active fault protection pair")
+    private boolean ftctlProtected;
+
+    public boolean isFtctlProtected() {
+        return ftctlProtected;
+    }
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
+
     @SerializedName("drvolumeoperationrestrictions")
     @Param(description = "Disaster recovery restrictions for ordinary volume operations")
     private Map<String, String> drVolumeOperationRestrictions;

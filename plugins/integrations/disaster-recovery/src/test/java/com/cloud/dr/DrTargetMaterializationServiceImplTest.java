@@ -76,6 +76,7 @@ public class DrTargetMaterializationServiceImplTest {
     @Mock private com.cloud.dr.dao.DrRunDao drRunDao;
     @Mock private com.cloud.dr.dao.DrRunStepDao drRunStepDao;
     @Mock private com.cloud.dr.dao.DrEventDao drEventDao;
+    @Mock private DrVmOperationPolicy drVmOperationPolicy;
     @InjectMocks private DrTargetMaterializationServiceImpl service;
 
     @Test

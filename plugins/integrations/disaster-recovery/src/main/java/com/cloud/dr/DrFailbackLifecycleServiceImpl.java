@@ -106,6 +106,8 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
     @Inject private DrVmwareInventoryClient drVmwareInventoryClient;
     @Inject private UserVmDao userVmDao;
     @Inject private UserVmManager userVmManager;
+    @Inject private DrVmSourceAuthorityService sourceAuthorityService;
+    @Inject private DrVmOperationPolicy drVmOperationPolicy;
     @Inject private AgentManager agentManager;
     @Inject private DrEventDao drEventDao;
     @Inject private DrCutoverSessionDao drCutoverSessionDao;
@@ -465,7 +467,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             updateSession(session, "FORWARD_TRANSPORT_READY", null);
 
             updateSession(session, "SOURCE_STARTING", null);
-            String sourceState = ensureSourcePowerState(plan, true);
+            String sourceState = ensureSourcePowerState(plan, run, true);
             sourceStarted = true;
             session.setSourcePowerState(sourceState);
             session.setSourcePoweredOnAt(new Date());
@@ -581,7 +583,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         }
         UserVmVO localVm = replica.getTargetVmId() != null ? userVmDao.findById(replica.getTargetVmId()) : null;
         if (localVm != null && localVm.getRemoved() == null) {
-            try (var grant = DrVmOperationGuard.internal(plan.getId(), runId, localVm.getId(),
+            try (var grant = drVmOperationPolicy.targetGrant(plan, runId, localVm.getId(),
                     poweredOn ? Operation.START : Operation.STOP)) {
                 return ensureLocalPowerState(localVm, null, poweredOn);
             }
@@ -590,10 +592,29 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
         return ensureRemotePowerState(site, replica.getTargetExternalRef(), poweredOn);
     }
 
-    private String ensureSourcePowerState(DrPlanVO plan, boolean poweredOn) throws Exception {
+    @Inject private DrProtectedComputeChange protectedComputeChange;
+
+    private String ensureSourcePowerState(DrPlanVO plan, DrRunVO run, boolean poweredOn) throws Exception {
+        if (poweredOn && DrVmSourceAuthorityService.isAblestackDr(plan)) {
+            protectedComputeChange.verifyOriginalSpec(plan);
+        }
         UserVmVO localVm = plan.getSourceVmId() != null ? userVmDao.findById(plan.getSourceVmId()) : null;
+        boolean ablestack = DrVmSourceAuthorityService.isAblestackDr(plan);
         if (localVm != null && localVm.getRemoved() == null) {
-            return ensureLocalPowerState(localVm, null, poweredOn);
+            if (!ablestack) {
+                return ensureLocalPowerState(localVm, null, poweredOn);
+            }
+            var authority = sourceAuthorityService.local(plan, localVm.getUuid());
+            Operation operation = poweredOn ? Operation.START : Operation.STOP;
+            if (!authority.permits(plan.getUuid(), localVm.getUuid(), run.getUuid(), authority.getGeneration(), operation)) {
+                throw new CloudRuntimeException("DR_SOURCE_VM_OPERATION_DENIED: the current run does not own source power");
+            }
+            try (var grant = DrVmOperationGuard.sourceInternal(localVm.getId(), authority, operation)) {
+                return ensureLocalPowerState(localVm, null, poweredOn);
+            }
+        }
+        if (ablestack && drRemoteAgentClient != null && drRemoteAgentClient.isRemoteKvmSource(plan)) {
+            return drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), poweredOn);
         }
         DrSiteVO site = drSiteDao.findById(plan.getSourceSiteId());
         return ensureRemotePowerState(site, plan.getSourceExternalRef(), poweredOn);
@@ -856,7 +877,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             updateSession(session, "ROLLBACK_POWER_RESTORING", null);
 
             if (sourceStarted) {
-                session.setSourcePowerState(ensureSourcePowerState(plan, false));
+                session.setSourcePowerState(ensureSourcePowerState(plan, run, false));
             }
             stopForwardPlanOwnedExportForTargetRecovery(plan, run);
             if (targetStopped) {
@@ -940,7 +961,7 @@ public class DrFailbackLifecycleServiceImpl extends ManagerBase implements DrFai
             }
             session.setRollbackState("FENCED");
             updateSession(session, "ROLLBACK_POWER_RESTORING", null);
-            session.setSourcePowerState(ensureSourcePowerState(plan, false));
+            session.setSourcePowerState(ensureSourcePowerState(plan, run, false));
             stopForwardPlanOwnedExportForTargetRecovery(plan, run);
             session.setTargetPowerState(ensureTargetPowerState(plan, session.getRunId(), true));
             Answer commit = sendEngineCommand(plan, run, session,

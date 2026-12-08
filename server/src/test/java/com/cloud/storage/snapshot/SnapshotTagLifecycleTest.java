@@ -12,6 +12,8 @@
 // limitations under the License.
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -62,6 +64,9 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class SnapshotTagLifecycleTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Spy @InjectMocks private SnapshotManagerImpl manager = new SnapshotManagerImpl();
     @Mock private SnapshotDao _snapshotDao;
     @Mock private SnapshotDataStoreDao _snapshotStoreDao;

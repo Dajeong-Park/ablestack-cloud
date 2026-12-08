@@ -20,10 +20,21 @@ public class VmWorkDetachVolume extends VmWork {
     private static final long serialVersionUID = -8722243207385263101L;
 
     private Long volumeId;
+    private String ftShapeOperationId;
 
     public VmWorkDetachVolume(long userId, long accountId, long vmId, String handlerName, Long volumeId) {
+        this(userId, accountId, vmId, handlerName, volumeId, null);
+    }
+
+    public VmWorkDetachVolume(long userId, long accountId, long vmId, String handlerName, Long volumeId,
+            String ftShapeOperationId) {
         super(userId, accountId, vmId, handlerName);
         this.volumeId = volumeId;
+        this.ftShapeOperationId = ftShapeOperationId;
+    }
+
+    public String getFtShapeOperationId() {
+        return ftShapeOperationId;
     }
 
     public Long getVolumeId() {

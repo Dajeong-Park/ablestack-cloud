@@ -18,6 +18,8 @@
  */
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertFalse;
 import static org.mockito.Mockito.mock;
@@ -59,6 +61,9 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 @RunWith(MockitoJUnitRunner.class)
 public class AccountSnapshotCleanupTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Spy @InjectMocks private SnapshotManagerImpl manager = new SnapshotManagerImpl();
     @Mock private VolumeDao _volsDao;
     @Mock private SnapshotDao _snapshotDao;

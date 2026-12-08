@@ -27,6 +27,7 @@ import java.util.Map;
 
 import javax.inject.Inject;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.ApiResponseHelper;
@@ -57,6 +58,9 @@ import org.apache.cloudstack.query.QueryService;
 import org.apache.commons.collections.CollectionUtils;
 
 public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<SnapshotJoinVO, SnapshotResponse> implements SnapshotJoinDao {
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Inject
     private AccountService accountService;
@@ -171,18 +175,20 @@ public class SnapshotJoinDaoImpl extends GenericDaoBaseWithTagInformation<Snapsh
             snapshotResponse.setVolumeId(snapshot.getVolumeUuid());
             Map<String, String> restrictions = DrVolumeOperationGuard.restrictions(snapshot.getVolumeId());
             if (!restrictions.isEmpty()) {
-                Map<String, String> revertRestriction = new LinkedHashMap<>();
-                revertRestriction.put("revert", restrictions.get("revert"));
-                if (restrictions.containsKey("plan")) {
-                    revertRestriction.put("plan", restrictions.get("plan"));
+                Map<String, String> snapshotRestrictions = new LinkedHashMap<>();
+                for (String key : java.util.List.of("revert", "snapshot_delete", "snapshot_force_delete", "plan")) {
+                    if (restrictions.containsKey(key)) {
+                        snapshotRestrictions.put(key, restrictions.get(key));
+                    }
                 }
-                snapshotResponse.setDrVolumeOperationRestrictions(revertRestriction);
+                snapshotResponse.setDrVolumeOperationRestrictions(snapshotRestrictions);
             }
             snapshotResponse.setVolumeName(snapshot.getVolumeName());
             snapshotResponse.setVolumeType(snapshot.getVolumeType().name());
             snapshotResponse.setVolumeState(snapshot.getVolumeState().name());
             snapshotResponse.setVirtualSize(snapshot.getSize());
             VolumeVO volume = ApiDBUtils.findVolumeById(snapshot.getVolumeId());
+            snapshotResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVolume(snapshot.getVolumeId(), volume == null ? null : volume.getInstanceId()));
             if (volume != null && volume.getVolumeType() == Type.ROOT && volume.getInstanceId() != null) {
                 VMInstanceVO vm = ApiDBUtils.findVMInstanceById(volume.getInstanceId());
                 if (vm != null) {

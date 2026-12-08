@@ -30,6 +30,8 @@ public interface FtctlProtectionProvisioningService extends Manager {
     String STATE_STANDBY_ALLOCATED = "StandbyAllocated";
     String STATE_PROVISIONING_FAILED = "ProvisioningFailed";
 
+    void validateStandbyOffering(FtctlProtectionProvisioningRequest request);
+
     FtctlProtectionProvisioningContext prepareProtection(FtctlProtectionProvisioningRequest request) throws CloudRuntimeException;
 
     FtctlDrReplicaResourcesResponse prepareDrReplicaResources(PrepareFtctlDrReplicaResourcesCmd cmd) throws CloudRuntimeException;

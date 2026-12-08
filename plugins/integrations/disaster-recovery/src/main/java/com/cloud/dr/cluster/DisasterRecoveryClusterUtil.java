@@ -47,6 +47,7 @@ import org.apache.cloudstack.api.response.NetworkResponse;
 import org.apache.cloudstack.api.response.ServiceOfferingResponse;
 import org.apache.cloudstack.utils.security.SSLUtils;
 import org.apache.commons.codec.binary.Base64;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 import org.json.JSONArray;
@@ -2121,17 +2122,33 @@ public class DisasterRecoveryClusterUtil {
         }
     }
 
-    /**
-     * Mold listAccounts API 요청
-     * @param region
-     *  <url>/client/api/
-     * @param command
-     *  listAccounts
-     * @param method
-     *  GET
-     * @return true = 200, 이외 코드는 false 처리
-     */
-    protected static String moldListAccountsAPI(String region, String command, String method, String apiKey, String secretKey) {
+    private static JSONObject findDefaultAdminAccount(JSONArray array) {
+        if (array == null || array.length() == 0) {
+            return null;
+        }
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject obj = array.getJSONObject(i);
+            if (obj.optBoolean("isdefault", false) && "1".equals(String.valueOf(obj.opt("accounttype")))) {
+                return obj;
+            }
+        }
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject obj = array.getJSONObject(i);
+            String name = obj.optString("name");
+            if ("1".equals(String.valueOf(obj.opt("accounttype"))) && ("ablestack".equals(name) || "admin".equals(name))) {
+                return obj;
+            }
+        }
+        for (int i = 0; i < array.length(); i++) {
+            JSONObject obj = array.getJSONObject(i);
+            if ("1".equals(String.valueOf(obj.opt("accounttype")))) {
+                return obj;
+            }
+        }
+        return null;
+    }
+
+    private static JSONObject fetchRemoteDefaultAdminAccount(String region, String command, String method, String apiKey, String secretKey) {
         try {
             String readLine = null;
             StringBuffer sb = null;
@@ -2182,9 +2199,8 @@ public class DisasterRecoveryClusterUtil {
                 }
             }
             JSONObject jObject = XML.toJSONObject(sb.toString());
-            JSONObject response = (JSONObject) jObject.get("listaccountsresponse");
-            String result = "";
-            if (response.has("account")) {
+            JSONObject response = jObject.optJSONObject("listaccountsresponse");
+            if (response != null && response.has("account")) {
                 Object object = response.get("account");
                 JSONArray array;
                 if (object instanceof JSONArray) {
@@ -2193,19 +2209,53 @@ public class DisasterRecoveryClusterUtil {
                     array = new JSONArray();
                     array.put(object);
                 }
-                for (int i = 0; i < array.length(); i++) {
-                    JSONObject jSONObject = array.getJSONObject(i);
-                    if (jSONObject.get("name").equals("admin")) {
-                        result = jSONObject.get("domainid").toString();
-                        break;
-                    }
-                }
+                return findDefaultAdminAccount(array);
             }
-            return result;
+            return new JSONObject();
         } catch (Exception e) {
             LOGGER.error(String.format("Mold API endpoint not available"), e);
             return null;
         }
+    }
+
+    /**
+     * Mold listAccounts API 요청
+     * @param region
+     *  <url>/client/api/
+     * @param command
+     *  listAccounts
+     * @param method
+     *  GET
+     * @return default root admin account domainid, empty string if absent, or null on request error
+     */
+    protected static String moldListAccountsAPI(String region, String command, String method, String apiKey, String secretKey) {
+        JSONObject adminAccount = fetchRemoteDefaultAdminAccount(region, command, method, apiKey, secretKey);
+        if (adminAccount == null) {
+            return null;
+        }
+        return adminAccount.optString("domainid", "");
+    }
+
+    /**
+     * Mold listAccounts API 요청을 통해 원격 기본 관리자 Account 이름 조회
+     */
+    protected static String moldGetDefaultAdminAccountName(String region, String method, String apiKey, String secretKey) {
+        JSONObject adminAccount = fetchRemoteDefaultAdminAccount(region, "listAccounts", method, apiKey, secretKey);
+        if (adminAccount == null) {
+            return null;
+        }
+        return adminAccount.optString("name", "");
+    }
+
+    /**
+     * Mold listAccounts API 요청을 통해 원격 기본 관리자 Account의 [domainid, name] 조회
+     */
+    protected static String[] moldGetDefaultAdminAccountInfo(String region, String command, String method, String apiKey, String secretKey) {
+        JSONObject adminAccount = fetchRemoteDefaultAdminAccount(region, command, method, apiKey, secretKey);
+        if (adminAccount == null) {
+            return null;
+        }
+        return new String[] {adminAccount.optString("domainid", ""), adminAccount.optString("name", "")};
     }
 
     /**
@@ -2726,12 +2776,17 @@ public class DisasterRecoveryClusterUtil {
                         networksArray = new JSONArray();
                         networksArray.put(networkObject);
                     }
+                    String remoteAdminAccount = networksArray.length() > 0 ? moldGetDefaultAdminAccountName(region, "GET", apiKey, secretKey) : null;
                     for (int i = 0; i < networksArray.length(); i++) {
                         JSONObject networkJSONObject = networksArray.getJSONObject(i);
                         NetworkResponse networkResponse = new NetworkResponse();
                         networkResponse.setId(networkJSONObject.get("id").toString());
                         networkResponse.setName(networkJSONObject.get("name").toString());
-                        if (networkJSONObject.get("account").toString().equals("admin")) {
+                        String networkAccount = networkJSONObject.optString("account");
+                        boolean isDefaultAdminNetwork = StringUtils.isNotBlank(remoteAdminAccount)
+                                ? remoteAdminAccount.equals(networkAccount)
+                                : ("ablestack".equals(networkAccount) || "admin".equals(networkAccount));
+                        if (isDefaultAdminNetwork) {
                             networkResponsesList.add(networkResponse);
                         }
                     }

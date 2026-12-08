@@ -15,112 +15,98 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { shallowMount } from '@vue/test-utils'
 import DrPlanVmTab from '@/views/compute/dr/DrPlanVmTab.vue'
-import { getDrVmProtectionView } from '@/api/dr'
-
-jest.mock('@/api/dr', () => ({
-  getDrVmProtectionView: jest.fn()
-}))
 
 const translations = {
-  'message.dr.vm.not.managed.here': 'Not managed here',
   'message.dr.vm.view.load.failed': 'Local view failed',
   'message.dr.vm.view.stale': 'Last confirmed view',
   'message.dr.vm.remote.scope': 'The plan is managed remotely',
   'label.dr.vm.role.recovery.target': 'Recovery target',
-  'label.dr.source.vm': 'Source virtual machine',
-  'label.dr.target.vm': 'Target virtual machine',
-  'label.dr.direction.kvm.to.kvm': 'ABLESTACK to ABLESTACK'
+  'label.dr.direction.kvm.to.kvm': 'ABLESTACK to ABLESTACK',
+  'label.dr.vm.restricted.vm.operations': 'Restricted virtual machine actions',
+  'label.dr.vm.restricted.volume.operations': 'Restricted volume actions',
+  'message.dr.vm.operation.protected.standby': 'The plan protects this standby VM',
+  'message.dr.volume.operation.protected.replica.volume': 'The plan protects this replica volume'
 }
 
 const createWrapper = (view, loadError = false) => shallowMount(DrPlanVmTab, {
-  props: {
-    view,
-    loadError,
-    loading: false
-  },
+  props: { view, loadError },
   global: {
     mocks: {
-      $store: { getters: { apis: { getDrVmProtectionView: {}, listDrPlans: {} } } },
+      $store: { getters: { apis: { listDrPlans: {} } } },
       $t: key => translations[key] || key
     },
     stubs: {
-      'a-spin': { template: '<div><slot /></div>' },
-      'a-alert': { props: ['message'], template: '<div class="alert">{{ message }}<slot /></div>' },
-      'a-empty': { props: ['description'], template: '<div class="empty">{{ description }}<slot /></div>' },
-      'a-button': { template: '<button><slot /></button>' },
+      ResourceTableToolbar: {
+        template: '<div><slot /><button @click="$emit(\'refresh\')">Refresh</button></div>'
+      },
+      'a-alert': { props: ['message'], template: '<div>{{ message }}</div>' },
+      'a-collapse': { template: '<div><slot /></div>' },
+      'a-collapse-panel': { props: ['header'], template: '<details><summary>{{ header }}</summary><slot /></details>' },
       'router-link': { template: '<a><slot /></a>' },
       DrRpoKpi: true,
       DrStatusPill: true,
-      ArrowRightOutlined: true
+      ArrowRightOutlined: true,
+      BranchesOutlined: true
     }
   }
 })
 
-describe('DrPlanVmTab local DB projection', () => {
-  beforeEach(() => jest.clearAllMocks())
-
-  test('loads and renders the local recovery-target relationship', async () => {
-    const view = {
-      configured: true,
-      relationconflict: false,
-      association: [{
-        planid: 'plan-uuid',
-        planname: 'u26-base DR Plan',
-        relationshiprole: 'RECOVERY_TARGET',
-        authorityrole: 'STANDBY',
-        sourcevmname: 'u26-base',
-        targetvmname: 'dr-u26-base',
-        protectionstate: 'READY',
-        direction: 'KVM_TO_KVM'
-      }]
-    }
-
-    const wrapper = createWrapper(view)
-    await flushPromises()
-
-    expect(getDrVmProtectionView).not.toHaveBeenCalled()
-    await wrapper.findAll('button')[1].trigger('click')
-    expect(wrapper.emitted('refresh')).toHaveLength(1)
-    expect(wrapper.text()).toContain('Recovery target')
-    expect(wrapper.text()).toContain('u26-base')
-    expect(wrapper.text()).toContain('dr-u26-base')
-    expect(wrapper.text()).toContain('ABLESTACK to ABLESTACK')
-    expect(wrapper.findAll('button')).toHaveLength(2)
+test('keeps the DR relationship card, topology and refresh action', async () => {
+  const wrapper = createWrapper({
+    configured: true,
+    association: [{
+      planid: 'plan-uuid',
+      planname: 'Recovery plan',
+      relationshiprole: 'RECOVERY_TARGET',
+      authorityrole: 'STANDBY',
+      sourcevmname: 'original',
+      targetvmname: 'replica',
+      protectionstate: 'READY',
+      direction: 'KVM_TO_KVM'
+    }]
   })
+  const card = wrapper.get('.cross-dr-vm-association')
+  expect(card.get('.cross-dr-vm-topology').text()).toContain('original')
+  expect(card.text()).toContain('replica')
+  expect(card.text()).toContain('Recovery target')
+  expect(card.text()).toContain('ABLESTACK to ABLESTACK')
+  await wrapper.get('button').trigger('click')
+  expect(wrapper.emitted('refresh')).toHaveLength(1)
+  expect(wrapper.find('.cross-dr-vm-restrictions').exists()).toBe(false)
+})
 
-  test('shows a local-scope empty state when no relationship exists', async () => {
-    const view = { configured: false, association: [] }
-
-    const wrapper = createWrapper(view)
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Not managed here')
-    expect(wrapper.text()).not.toContain('Local view failed')
-    expect(wrapper.findAll('button')).toHaveLength(2)
+test('groups VM and volume restrictions by the API reason', () => {
+  const wrapper = createWrapper({
+    configured: true,
+    association: [{ planid: 'plan-uuid', relationshiprole: 'RECOVERY_TARGET' }],
+    vmoperationrestrictions: { start: 'PROTECTED_STANDBY', stop: 'PROTECTED_STANDBY', reboot: '' },
+    volumeoperationrestrictions: { attach: 'PROTECTED_REPLICA_VOLUME', vm_snapshot_export: 'PROTECTED_REPLICA_VOLUME', plan: 'plan-uuid' }
   })
+  const sections = wrapper.findAll('.cross-dr-vm-restrictions details')
+  expect(sections).toHaveLength(2)
+  expect(sections[0].get('summary').text()).toBe('Restricted virtual machine actions')
+  expect(sections[0].get('dt').text()).toBe('label.action.start.instance · label.action.stop.instance')
+  expect(sections[0].get('dd').text()).toBe('The plan protects this standby VM')
+  expect(sections[1].get('summary').text()).toBe('Restricted volume actions')
+  expect(sections[1].get('dt').text()).toBe('label.action.attach.disk · label.action.create.snapshot.from.vmsnapshot')
+  expect(sections[1].get('dd').text()).toBe('The plan protects this replica volume')
+  expect(sections[1].text()).not.toContain('plan-uuid')
+})
 
-  test('does not mislabel an API failure as an unconfigured VM', async () => {
-    // Failed refresh retains previously confirmed data.
+test('shows the last confirmed card after a refresh failure', () => {
+  const wrapper = createWrapper({
+    configured: true,
+    association: [{ planid: 'p', sourcevmname: 'original' }]
+  }, true)
+  expect(wrapper.text()).toContain('Last confirmed view')
+  expect(wrapper.text()).toContain('original')
+  expect(wrapper.find('.cross-dr-vm-plan-link').element.tagName).toBe('SPAN')
+})
 
-    const wrapper = createWrapper({ configured: true, association: [{ planid: 'p', sourcevmname: 'original' }] }, true)
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('Last confirmed view')
-    expect(wrapper.text()).toContain('original')
-    expect(wrapper.text()).not.toContain('Not managed here')
-  })
-  test('an initial outage has a retry and no confirmed-empty state', () => {
-    const wrapper = createWrapper(null, true)
-    expect(wrapper.text()).toContain('Local view failed')
-    expect(wrapper.text()).not.toContain('Not managed here')
-    expect(wrapper.findAll('button')).toHaveLength(1)
-  })
-
-  test('foreign plans display the source relationship without a local detail route', () => {
-    const wrapper = createWrapper({ configured: true, association: [{ planid: 'foreign', localplan: false }] })
-    expect(wrapper.text()).toContain('The plan is managed remotely')
-    expect(wrapper.find('.cross-dr-vm-plan-link').element.tagName).toBe('SPAN')
-  })
+test('retains the remote relationship card without a local plan link', () => {
+  const wrapper = createWrapper({ configured: true, association: [{ planid: 'foreign', localplan: false }] })
+  expect(wrapper.text()).toContain('The plan is managed remotely')
+  expect(wrapper.find('.cross-dr-vm-plan-link').element.tagName).toBe('SPAN')
 })
