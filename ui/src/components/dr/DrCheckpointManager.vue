@@ -87,6 +87,7 @@ under the License.
           {{ formatBytes(inventorySummary.storageAvailableBytes) }} / {{ formatBytes(inventorySummary.storageCapacityBytes) }}
         </a-descriptions-item>
         <a-descriptions-item v-if="inventorySummary.invalidManifests" label="매니페스트 확인 필요">{{ inventorySummary.invalidManifests }}개</a-descriptions-item>
+        <a-descriptions-item v-if="inventorySummary.legacyOwnership" label="구형 RBD 세트 소유권 확인 필요">{{ inventorySummary.legacyOwnership }}개</a-descriptions-item>
       </a-descriptions>
       <a-alert v-if="retentionPolicy.inputCapacityInsufficient" type="warning" show-icon message="설정된 정리 예산이 복제 주기의 최대 산출량 이하입니다." />
       <a-descriptions
@@ -118,6 +119,13 @@ under the License.
       </a-descriptions>
     </a-card>
     <a-alert v-if="error" type="error" show-icon :message="error" style="margin: 12px 0" />
+    <a-alert
+      v-if="lastManualCleanup.state === 'RETRY'"
+      type="warning"
+      show-icon
+      message="선택 정리 결과를 확인 중입니다."
+      :description="lastManualCleanup.lastFailure"
+      style="margin: 12px 0" />
     <a-table
 v-if="planId"
 size="small"
@@ -131,7 +139,7 @@ rowKey="checkpointRef"
 @change="changeInventoryPage">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'bytes'">{{ formatBytes(record.logicalBytes) }} / {{ record.allocatedBytes == null ? '측정 불가' : formatBytes(record.allocatedBytes) }}</template>
-        <template v-else-if="column.key === 'reason'">{{ (record.protectedReasons || []).join(', ') || (record.state === 'DELETED' ? '정리 완료' : '정리 가능') }}</template>
+        <template v-else-if="column.key === 'reason'">{{ record.protectedReasons?.length ? formatProtectionReasons(record.protectedReasons) : checkpointInventoryState(record) }}</template>
         <template v-else-if="column.key === 'disks'">
           <div v-for="disk in record.disks" :key="disk.device">
             <div>{{ disk.device }}: {{ disk.locator }}</div>
@@ -246,6 +254,8 @@ export default {
       automaticIntervalMinutes: 1440,
       automaticMaxSets: 1,
       lastAutomaticCleanup: {},
+      lastManualCleanup: {},
+      inventoryRequest: 0,
       retentionPolicy: {},
       inventorySummary: null,
       inventoryView: 'active',
@@ -381,9 +391,16 @@ export default {
         ACTIVE_REFERENCE: '최신 복구 지점',
         TEST_OVERLAY: '테스트에 사용 중',
         RBD_CLONE: '복제에 사용 중',
-        ARTIFACT_UNVERIFIED: '소유권 확인 불가'
+        ARTIFACT_UNVERIFIED: '소유권 확인 불가',
+        RBD_OWNERSHIP_LEGACY: '구형 RBD 스냅샷의 소유권 증거 없음',
+        RECOVERABLE_FLOOR_UNVERIFIED: '최소 보존 세트 확인 대기'
       }
       return (reasons || []).map(reason => labels[reason] || reason).join(', ') || '—'
+    },
+    checkpointInventoryState (record) {
+      if (record.state === 'DELETED') return '정리 완료'
+      if (record.state === 'DELETING') return '정리 중'
+      return record.eligible ? '정리 가능' : '확인 필요'
     },
     open () {
       this.visible = true
@@ -405,6 +422,7 @@ export default {
       this.automaticMaxSets = this.retentionPolicy.recommendedMaxSets
     },
     async fetch (savePolicy = false, initial = false) {
+      const request = ++this.inventoryRequest
       this.loading = true
       this.error = ''
       this.selected = []
@@ -423,6 +441,7 @@ export default {
           params.automaticmaxsets = this.automaticMaxSets || 1
         }
         const response = await (savePolicy ? postAPI : getAPI)('manageDrCheckpoints', params)
+        if (request !== this.inventoryRequest) return
         const details = JSON.parse(response.managedrcheckpointsresponse.checkpointmanagement.details)
         if (details.policy) {
           this.keepCount = details.policy.keepCount
@@ -434,12 +453,17 @@ export default {
           }
         }
         this.lastAutomaticCleanup = details.lastAutomaticCleanup || {}
+        this.lastManualCleanup = details.lastManualCleanup || {}
         this.retentionPolicy = details.policy || {}
         this.inventorySummary = details.summary || null
         this.sets = details.sets || []
         this.records = details.records || []
         this.error = details.inventoryError || ''
-      } catch (e) { this.error = e?.response?.data?.managedrcheckpointsresponse?.errortext || e?.response?.data?.errorresponse?.errortext || e.message || String(e) } finally { this.loading = false }
+      } catch (e) {
+        if (request === this.inventoryRequest) this.error = e?.response?.data?.managedrcheckpointsresponse?.errortext || e?.response?.data?.errorresponse?.errortext || e.message || String(e)
+      } finally {
+        if (request === this.inventoryRequest) this.loading = false
+      }
     },
     async remove () {
       this.loading = true
