@@ -188,6 +188,9 @@ public class UpdateDrPlanCmd extends BaseAsyncCmd {
     @Parameter(name = "retrycount", type = CommandType.INTEGER, description = "the retry count")
     private Integer retryCount;
 
+    @Inject
+    private com.cloud.dr.DrCheckpointCleanupService checkpointCleanup;
+
     @Override
     public void execute() throws ServerApiException {
         try {
@@ -210,6 +213,10 @@ public class UpdateDrPlanCmd extends BaseAsyncCmd {
             applyGuidedSpec(update);
             validateDraftPolicy(update);
             DrPlanVO plan = drPlanService.updatePlan(id, update);
+            if (checkpointCleanup != null && (retentionCount != null || scheduleJson != null)) {
+                checkpointCleanup.updateScheduledCount(plan, retentionCount, scheduleJson,
+                        CallContext.current().getCallingUserId());
+            }
             DrPlanMutationResponse response = new DrPlanMutationResponse();
             response.setId(plan.getUuid());
             response.setName(plan.getName());

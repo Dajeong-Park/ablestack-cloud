@@ -24,6 +24,10 @@ import com.cloud.utils.db.GenericDao;
 public interface DrRestorePointDao extends GenericDao<DrRestorePointVO, Long> {
     List<DrRestorePointVO> listActiveByPlanId(long planId);
 
+    List<DrRestorePointVO> listRecoverableByPlanId(long planId, Long startIndex, Long pageSize);
+
+    boolean transitionState(long pointId, String from, String to);
+
     List<DrRestorePointVO> listActiveByPlanId(long planId, long startIndex, long pageSize);
 
     long countActiveByPlanId(long planId);

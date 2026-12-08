@@ -17,6 +17,8 @@
 package com.cloud.dr;
 
 public final class DrConstants {
+    public static final int SYNC_HISTORY_MAX_ROWS = 10_080;
+    public static final int SYNC_HISTORY_MAX_DAYS = 7;
     public static final String ERROR_FENCE_CLEAR_INTERNAL_ONLY = "DR_FENCE_CLEAR_INTERNAL_ONLY";
     public static final String ERROR_TRANSITION_PREFLIGHT_INVALID = "DR_TRANSITION_PREFLIGHT_INVALID";
     public static final String ERROR_TRANSITION_AUTHORITY_INVALID = "DR_TRANSITION_AUTHORITY_INVALID";
@@ -301,6 +303,13 @@ public final class DrConstants {
     public static final String ERROR_CBT_LOCAL_COMMIT_FAILED = "DR_CBT_LOCAL_COMMIT_FAILED";
     public static final String ERROR_VDDK_LIBDIR_UNRESOLVED = "DR_VDDK_LIBDIR_UNRESOLVED";
     public static final String ERROR_VDDK_LIBRARY_LOAD_FAILED = "DR_VDDK_LIBRARY_LOAD_FAILED";
+    public static final String RESTORE_POINT_READY = "READY";
+    public static final String RESTORE_POINT_EXPIRING = "EXPIRING";
+    public static final String RESTORE_POINT_EXPIRED = "EXPIRED";
+    public static final String RESTORE_POINT_UNVERIFIED = "UNVERIFIED";
+    public static final String CHECKPOINT_REUSED = "REUSED_VERIFIED";
+    public static final int CHECKPOINT_RETENTION_PROTOCOL = 2;
+
     public static final String ERROR_RESTORE_POINT_NOT_FOUND = "DR_RESTORE_POINT_NOT_FOUND";
     public static final String ERROR_DURABLE_CHECKPOINT_NOT_FOUND = "DR_DURABLE_CHECKPOINT_NOT_FOUND";
     public static final String ERROR_CREDENTIAL_INVALID = "DR_CREDENTIAL_INVALID";

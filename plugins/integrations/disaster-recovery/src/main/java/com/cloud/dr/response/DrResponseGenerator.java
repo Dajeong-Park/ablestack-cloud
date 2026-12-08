@@ -163,6 +163,9 @@ public class DrResponseGenerator extends ManagerBase {
         return response;
     }
 
+    @Inject
+    private com.cloud.dr.DrCheckpointCleanupService checkpointCleanup;
+
     public DrPlanResponse createPlanResponse(DrPlanVO plan, Map<String, Boolean> actionEligibility) {
         return createPlanResponse(plan, actionEligibility, null);
     }
@@ -192,7 +195,7 @@ public class DrResponseGenerator extends ManagerBase {
         response.setOperatingSide(StringUtils.defaultIfBlank(plan.getActiveSide(), "SOURCE"));
         response.setRpoSeconds(plan.getRpoSeconds());
         response.setRtoSeconds(plan.getRtoSeconds());
-        response.setScheduleJson(plan.getScheduleJson());
+        response.setScheduleJson(checkpointCleanup == null ? plan.getScheduleJson() : checkpointCleanup.effectiveSchedule(plan));
         response.setPolicyJson(plan.getPolicyJson());
         response.setMappingJson(plan.getMappingJson());
         response.setQuiescePolicyJson(plan.getQuiescePolicyJson());
@@ -1256,6 +1259,38 @@ public class DrResponseGenerator extends ManagerBase {
         response.setBaselineGeneration(restorePoint.getBaselineGeneration());
         response.setCycleToken(restorePoint.getCycleToken());
         response.setCreated(restorePoint.getCreated());
+        return response;
+    }
+
+    public DrRestorePointResponse createSyncCheckpointResponse(com.cloud.dr.DrSyncCycleVO cycle) {
+        DrRestorePointResponse response = new DrRestorePointResponse();
+        response.setObjectName("drrestorepoint");
+        response.setId(cycle.getUuid());
+        response.setPlanId(cycle.getPlanId());
+        response.setRunId(cycle.getRunId());
+        response.setCheckpointSequence(cycle.getCheckpointSequence());
+        response.setSourceCreated(cycle.getSourceCheckpointAt());
+        response.setTargetReadyAt(cycle.getTargetDurableAt());
+        response.setState(cycle.getState());
+        response.setEffectiveMode(cycle.getEffectiveMode());
+        response.setRequestedMode(cycle.getRequestedMode());
+        response.setAutomaticReseed(cycle.getAutomaticReseed());
+        response.setModeDecisionCode(cycle.getModeDecisionCode());
+        response.setReseedReason(cycle.getReseedReason());
+        response.setInvalidBaselineDiskCount(cycle.getInvalidBaselineDiskCount());
+        response.setIncrementalVerified(cycle.getIncrementalVerified());
+        response.setMetricsEstimated(cycle.getMetricsEstimated());
+        response.setVirtualBytes(cycle.getVirtualBytes());
+        response.setChangedBytes(cycle.getChangedBytes());
+        response.setSourceReadBytes(cycle.getSourceReadBytes());
+        response.setTargetWrittenBytes(cycle.getTargetWrittenBytes());
+        response.setTransferPayloadBytes(cycle.getTransferPayloadBytes());
+        response.setChangedExtentCount(cycle.getChangedExtentCount());
+        response.setDurationMs(cycle.getDurationMs());
+        response.setThroughputBps(cycle.getThroughputBps());
+        response.setBaselineGeneration(cycle.getBaselineGeneration());
+        response.setCycleToken(cycle.getCycleToken());
+        response.setCreated(cycle.getCreated());
         return response;
     }
 
