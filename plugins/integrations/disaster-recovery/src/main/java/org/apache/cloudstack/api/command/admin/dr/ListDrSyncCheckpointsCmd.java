@@ -45,6 +45,11 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     @Inject
     private DrResponseGenerator drResponseGenerator;
 
+    @Inject
+    private com.cloud.dr.dao.DrSyncCycleDao syncCycles;
+    @Inject
+    private com.cloud.dr.dao.DrPlanDao plans;
+
     @Parameter(name = "planid", type = CommandType.UUID, entityType = DrPlanResponse.class, required = true,
             description = "the DR plan ID")
     private Long planId;
@@ -52,11 +57,21 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     @Override
     public void execute() {
         List<DrRestorePointResponse> responses = new ArrayList<DrRestorePointResponse>();
-        for (DrRestorePointVO checkpoint : drProjectionService.listRestorePoints(planId, getStartIndex(), getPageSizeVal())) {
-            responses.add(drResponseGenerator.createRestorePointResponse(checkpoint));
+        com.cloud.dr.DrPlanVO plan = plans.findById(planId);
+        long count = plan != null && com.cloud.dr.DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                ? syncCycles.countCompletedByPlanId(planId) : 0;
+        if (count > 0) {
+            for (com.cloud.dr.DrSyncCycleVO cycle : syncCycles.listCompletedByPlanId(planId, getStartIndex(), getPageSizeVal())) {
+                responses.add(drResponseGenerator.createSyncCheckpointResponse(cycle));
+            }
+        } else {
+            for (DrRestorePointVO checkpoint : drProjectionService.listRestorePoints(planId, getStartIndex(), getPageSizeVal())) {
+                responses.add(drResponseGenerator.createRestorePointResponse(checkpoint));
+            }
+            count = drProjectionService.countRestorePoints(planId);
         }
         ListResponse<DrRestorePointResponse> response = new ListResponse<DrRestorePointResponse>();
-        response.setResponses(responses, (int) drProjectionService.countRestorePoints(planId));
+        response.setResponses(responses, (int) count);
         response.setResponseName(getCommandName());
         setResponseObject(response);
     }

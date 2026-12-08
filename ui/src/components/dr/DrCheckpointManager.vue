@@ -44,12 +44,17 @@ under the License.
     <a-space v-if="planId" style="margin: 16px 0">
       <span>최근 보존 개수</span><a-input-number v-model:value="keepCount" :min="2" :max="10000" />
       <span>보존 기간(일)</span><a-input-number v-model:value="keepDays" :min="0" :max="36500" />
+      <a-select v-if="inventorySummary" v-model:value="inventoryView" aria-label="체크포인트 목록" @change="changeInventoryView">
+        <a-select-option value="active">활성·정리 중</a-select-option>
+        <a-select-option value="candidates">정리 후보</a-select-option>
+        <a-select-option value="deleted">정리 완료</a-select-option>
+      </a-select>
       <a-button :loading="loading" @click="fetch(false)">미리보기</a-button>
       <a-button danger :disabled="!selected.length || loading" @click="confirm = true">선택한 세트 정리</a-button>
     </a-space>
     <a-card v-if="planId" size="small" style="margin-bottom: 12px">
       <a-space wrap>
-        <span>자동 정리</span>
+        <span>{{ automaticCleanup ? '자동 정리 사용 중' : '자동 정리 중지' }}</span>
         <a-switch v-model:checked="automaticCleanup" aria-label="자동 정리" />
         <span>실행 간격(분)</span>
         <a-input-number
@@ -69,7 +74,21 @@ under the License.
           :loading="loading"
           :disabled="automaticCleanup && (!automaticIntervalMinutes || !automaticMaxSets)"
           @click="fetch(true)">정책 저장</a-button>
+        <a-button v-if="retentionPolicy.recommendedMaxSets && !automaticCleanup" @click="useRecommendedBudget">권장 예산 적용</a-button>
       </a-space>
+      <a-descriptions v-if="inventorySummary" size="small" :column="{ xs: 1, sm: 2 }" style="margin-top: 12px">
+        <a-descriptions-item label="보존 수량 출처">{{ retentionPolicy.keepCountSource === 'SAVED_POLICY' ? '저장된 정리 정책' : '계획의 복제 일정' }}</a-descriptions-item>
+        <a-descriptions-item label="정리 후보 추정">{{ inventorySummary.candidateEstimate }}개</a-descriptions-item>
+        <a-descriptions-item label="정리 중 / 정리 완료">{{ inventorySummary.deleting }} / {{ inventorySummary.deleted }}개</a-descriptions-item>
+        <a-descriptions-item v-if="inventorySummary.oldestCandidateEpoch" label="가장 오래된 후보">
+          {{ formatCheckTime(inventorySummary.oldestCandidateEpoch * 1000) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="inventorySummary.storageAvailableBytes != null" label="파일시스템 가용 / 전체">
+          {{ formatBytes(inventorySummary.storageAvailableBytes) }} / {{ formatBytes(inventorySummary.storageCapacityBytes) }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="inventorySummary.invalidManifests" label="매니페스트 확인 필요">{{ inventorySummary.invalidManifests }}개</a-descriptions-item>
+      </a-descriptions>
+      <a-alert v-if="retentionPolicy.inputCapacityInsufficient" type="warning" show-icon message="설정된 정리 예산이 복제 주기의 최대 산출량 이하입니다." />
       <a-descriptions
         v-if="lastAutomaticCleanup.state"
         size="small"
@@ -80,6 +99,12 @@ under the License.
         </a-descriptions-item>
         <a-descriptions-item v-if="lastAutomaticCleanup.reason" label="대기 또는 재시도 사유">
           {{ lastAutomaticCleanup.reason }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="lastAutomaticCleanup.lastFailure" label="최근 정리 실패">
+          {{ lastAutomaticCleanup.lastFailure }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="lastAutomaticCleanup.nextAttemptAt && lastAutomaticCleanup.state !== 'COMPLETED'" label="다음 재시도">
+          {{ formatCheckTime(lastAutomaticCleanup.nextAttemptAt) }}
         </a-descriptions-item>
         <a-descriptions-item v-if="lastAutomaticCleanup.receipt" label="실행 결과" :span="2">
           <div>정리 {{ automaticDeletedCount }}개 / 선택 {{ lastAutomaticCleanup.receipt.selected.length }}개</div>
@@ -101,8 +126,9 @@ size="small"
 :dataSource="sets"
 rowKey="checkpointRef"
 :row-selection="rowSelection"
-:pagination="{ pageSize: 10 }"
-:scroll="{ x: 900 }">
+:pagination="inventoryPagination"
+:scroll="{ x: 900 }"
+@change="changeInventoryPage">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'bytes'">{{ formatBytes(record.logicalBytes) }} / {{ record.allocatedBytes == null ? '측정 불가' : formatBytes(record.allocatedBytes) }}</template>
         <template v-else-if="column.key === 'reason'">{{ (record.protectedReasons || []).join(', ') || (record.state === 'DELETED' ? '정리 완료' : '정리 가능') }}</template>
@@ -220,6 +246,11 @@ export default {
       automaticIntervalMinutes: 1440,
       automaticMaxSets: 1,
       lastAutomaticCleanup: {},
+      retentionPolicy: {},
+      inventorySummary: null,
+      inventoryView: 'active',
+      inventoryPage: 1,
+      inventoryPageSize: 10,
       sets: [],
       records: [],
       selected: [],
@@ -253,6 +284,11 @@ export default {
     }
   },
   computed: {
+    inventoryPagination () {
+      return this.inventorySummary
+        ? { current: this.inventoryPage, pageSize: this.inventoryPageSize, total: this.inventorySummary.total, showSizeChanger: false }
+        : { pageSize: 10 }
+    },
     automaticDeletedCount () {
       return (this.lastAutomaticCleanup.receipt?.results || []).filter(item => item.state === 'DELETED').length
     },
@@ -349,13 +385,38 @@ export default {
       }
       return (reasons || []).map(reason => labels[reason] || reason).join(', ') || '—'
     },
-    open () { this.visible = true; this.fetch(false, true) },
+    open () {
+      this.visible = true
+      this.inventoryPage = 1
+      this.inventoryView = 'active'
+      this.fetch(false, true)
+    },
+    changeInventoryView () {
+      this.inventoryPage = 1
+      this.fetch(false)
+    },
+    changeInventoryPage ({ current }) {
+      if (!this.inventorySummary || current === this.inventoryPage) return
+      this.inventoryPage = current
+      this.fetch(false)
+    },
+    useRecommendedBudget () {
+      this.automaticIntervalMinutes = this.retentionPolicy.recommendedIntervalMinutes
+      this.automaticMaxSets = this.retentionPolicy.recommendedMaxSets
+    },
     async fetch (savePolicy = false, initial = false) {
       this.loading = true
       this.error = ''
       this.selected = []
       try {
-        const params = this.planId ? { planuuid: this.planId, ...(initial ? {} : { keepcount: this.keepCount, keepdays: this.keepDays }), savepolicy: savePolicy } : {}
+        const params = this.planId ? {
+          planuuid: this.planId,
+          ...(initial ? {} : { keepcount: this.keepCount, keepdays: this.keepDays }),
+          savepolicy: savePolicy,
+          inventoryview: this.inventoryView,
+          inventorypage: this.inventoryPage,
+          inventorypagesize: this.inventoryPageSize
+        } : {}
         if (savePolicy) {
           params.automaticcleanup = this.automaticCleanup
           params.automaticintervalminutes = this.automaticIntervalMinutes || 1440
@@ -373,6 +434,8 @@ export default {
           }
         }
         this.lastAutomaticCleanup = details.lastAutomaticCleanup || {}
+        this.retentionPolicy = details.policy || {}
+        this.inventorySummary = details.summary || null
         this.sets = details.sets || []
         this.records = details.records || []
         this.error = details.inventoryError || ''

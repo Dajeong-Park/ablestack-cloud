@@ -123,7 +123,6 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     private static final int STEP_ORDER_ENGINE_ACK = 70;
     private static final int STEP_ORDER_FINAL = 90;
     private static final int STATUS_REFRESH_WAIT_SECONDS = 5;
-    private static final int DEFAULT_CHECKPOINT_RETENTION = 24;
     private static final int SCHEDULER_HEARTBEAT_STALE_SECONDS = 90;
     private static final int SUPERSEDED_CYCLE_RECONCILE_LIMIT = 100;
 
@@ -1473,7 +1472,9 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         cycle.setBaselineState(StringUtils.defaultIfBlank(baselineState, "LOCAL_DURABLE"));
         cycle.setReseedReason(status.getLatestCompletedReseedReason());
         cycle.setAutomaticReseed(status.getLatestCompletedAutomaticReseed());
-        cycle.setModeDecisionCode(status.getLatestCompletedModeDecisionCode());
+        String publication = stringValue(parseObject(status.getStatusJson()), "checkpoint_publication");
+        cycle.setModeDecisionCode(DrConstants.CHECKPOINT_REUSED.equals(publication) ? publication
+                : status.getLatestCompletedModeDecisionCode());
         cycle.setInvalidBaselineDiskCount(status.getLatestCompletedInvalidBaselineDiskCount());
         cycle.setIncrementalVerified(snapshot.getIncrementalVerified());
         cycle.setMetricsEstimated(snapshot.getMetricsEstimated());
@@ -5047,6 +5048,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             return;
         }
 
+        if (DrConstants.CHECKPOINT_REUSED.equals(stringValue(runtime, "checkpoint_publication"))) {
+            projectReusedRestorePoint(plan, protectionProducerRun, completedRef, runtime);
+            return;
+        }
+
         Date targetDurableAt = parseDate(status.getLatestCompletedTargetDurableAt());
         if (targetDurableAt == null) {
             targetDurableAt = parseDate(stringValue(runtime, "latest_completed_target_durable_at"));
@@ -5074,6 +5080,9 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 restorePoint.setSourceSnapshotRef(sourceSnapshotRef);
                 restorePoint.setCheckpointRefHash(checkpointRefHash);
                 restorePoint.setConsistencyLevel("CRASH_CONSISTENT");
+            } else if (!DrConstants.RESTORE_POINT_READY.equals(restorePoint.getState())
+                    && restorePoint.getTargetReadyAt() != null) {
+                return;
             } else if (restorePoint.getTargetReadyAt() != null
                     && restorePoint.getBaselineGeneration() != null
                     && restorePoint.getBaselineGeneration().equals(completedSequence)
@@ -5137,31 +5146,49 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             restorePoint.setCycleToken(StringUtils.defaultIfBlank(completedCycle != null
                             ? completedCycle.getCycleToken() : status.getLatestCompletedCycleToken(),
                     stringValue(runtime, "latest_completed_cycle_token")));
-            restorePoint.setState("READY");
+            restorePoint.setState(DrConstants.RESTORE_POINT_READY);
             restorePoint.markUpdated();
             if (restorePoint.getId() > 0) {
                 drRestorePointDao.update(restorePoint.getId(), restorePoint);
             } else {
                 drRestorePointDao.persist(restorePoint);
             }
-            enforceCheckpointRetention(plan);
         } finally {
             drPlanDao.releaseFromLockTable(plan.getId());
         }
     }
 
-    private void enforceCheckpointRetention(DrPlanVO plan) {
-        int retention = DEFAULT_CHECKPOINT_RETENTION;
-        JsonObject schedule = parseObject(plan.getScheduleJson());
-        Integer configured = firstInteger(integerValue(schedule, "retentionCount"), integerValue(schedule, "retention_count"));
-        if (configured != null && configured > 0) {
-            retention = Math.min(configured, 1000);
+    private void projectReusedRestorePoint(DrPlanVO plan, DrRunVO producer, String ref, JsonObject runtime) {
+        Long physicalSequence = longValue(runtime, "immutable_checkpoint_sequence");
+        JsonObject times = runtime.has("immutable_checkpoint_times") && runtime.get("immutable_checkpoint_times").isJsonObject()
+                ? runtime.getAsJsonObject("immutable_checkpoint_times") : new JsonObject();
+        Date sourceAt = parseDate(stringValue(times, "sourceCheckpointAt"));
+        Date durableAt = parseDate(stringValue(times, "targetDurableAt"));
+        if (producer == null || physicalSequence == null || sourceAt == null || durableAt == null
+                || !StringUtils.equals(ref, "ftctl:" + plan.getUuid() + ":" + producer.getUuid() + ":" + physicalSequence)
+                || !StringUtils.equals(ref, stringValue(runtime, "immutable_checkpoint_ref"))
+                || !StringUtils.equals(ref, stringValue(times, "checkpointRef"))
+                || !StringUtils.isNotBlank(stringValue(runtime, "immutable_checkpoint_manifest_sha256"))) {
+            return;
         }
-        List<DrRestorePointVO> checkpoints = drRestorePointDao.listActiveByPlanId(plan.getId());
-        for (int index = retention; index < checkpoints.size(); index++) {
-            DrRestorePointVO expired = checkpoints.get(index);
-            expired.markRemoved();
-            drRestorePointDao.update(expired.getId(), expired);
+        if (drPlanDao.acquireInLockTable(plan.getId(), 10) == null) {
+            return;
+        }
+        try {
+            if (drRestorePointDao.findByPlanIdAndSourceSnapshotRef(plan.getId(), ref) == null) {
+                DrRestorePointVO point = new DrRestorePointVO(plan.getId(), "FTCTL_DR_IMMUTABLE_CHECKPOINT");
+                point.setRunId(producer.getId());
+                point.setSourceSnapshotRef(ref);
+                point.setCheckpointRefHash(sha256(ref));
+                point.setCheckpointSequence(physicalSequence);
+                point.setConsistencyLevel("CRASH_CONSISTENT");
+                point.setSourceCreated(sourceAt);
+                point.setTargetReadyAt(durableAt);
+                point.setState(DrConstants.RESTORE_POINT_READY);
+                drRestorePointDao.persist(point);
+            }
+        } finally {
+            drPlanDao.releaseFromLockTable(plan.getId());
         }
     }
 

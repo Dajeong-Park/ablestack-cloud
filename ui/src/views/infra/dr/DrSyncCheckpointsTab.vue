@@ -43,10 +43,13 @@
       :scroll="{ x: 1320 }"
       :pagination="pagination"
       @change="changePage">
-      <template #bodyCell="{ column, text }">
+      <template #bodyCell="{ column, text, record }">
         <template v-if="column.key === 'state'">
           <dr-status-pill v-if="hasDrValue(text)" :status="text" />
           <span v-else>{{ $t('label.dr.value.unreported') }}</span>
+        </template>
+        <template v-else-if="column.key === 'effectivemode' && record.modedecisioncode === 'REUSED_VERIFIED'">
+          {{ $t('label.dr.checkpoint.reused') }}
         </template>
         <template v-else-if="column.key === 'targetreadyrposeconds' || column.key === 'sourcerposeconds'">
           {{ formatSeconds(text) }}

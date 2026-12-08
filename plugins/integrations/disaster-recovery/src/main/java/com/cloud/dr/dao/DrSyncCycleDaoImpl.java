@@ -218,6 +218,22 @@ public class DrSyncCycleDaoImpl extends GenericDaoBase<DrSyncCycleVO, Long> impl
     }
 
     @Override
+    public List<DrSyncCycleVO> listCompletedByPlanId(long planId, long startIndex, long pageSize) {
+        SearchCriteria<DrSyncCycleVO> sc = completedByPlanSearch.create();
+        sc.setParameters("planId", planId);
+        Filter filter = new Filter(DrSyncCycleVO.class, "sequence", false, startIndex, pageSize);
+        filter.addOrderBy(DrSyncCycleVO.class, "id", false);
+        return listBy(sc, filter);
+    }
+
+    @Override
+    public long countCompletedByPlanId(long planId) {
+        SearchCriteria<DrSyncCycleVO> sc = completedByPlanSearch.create();
+        sc.setParameters("planId", planId);
+        return getCount(sc);
+    }
+
+    @Override
     public int removeByPlanId(long planId) {
         SearchCriteria<DrSyncCycleVO> sc = byPlanSearch.create();
         sc.setParameters("planId", planId);
