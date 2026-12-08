@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <a-space direction="vertical" :size="16" class="capacity-admission">
+  <a-space direction="vertical" :size="16" class="capacity-admission" v-if="capacity">
     <a-descriptions size="small" :column="{ xs: 1, sm: 2, lg: 3 }" bordered>
       <a-descriptions-item :label="$t('label.capacity.admission.mode')">
         {{ $t('label.capacity.admission.mode.' + capacity.mode) }}
@@ -58,6 +58,9 @@ export default {
   computed: {
     capacity () {
       return this.resource.capacityadmission
+    },
+    numberLocale () {
+      return this.$i18n.locale.replace('_', '-')
     },
     columns () {
       return [
@@ -108,10 +111,10 @@ export default {
       if (value == null || !Number.isFinite(Number(value))) return '—'
       const factor = resource === 'cpu' ? 1000 : 1024 ** 3
       const unit = resource === 'cpu' ? 'GHz' : 'GiB'
-      return new Intl.NumberFormat(this.$i18n.locale, { maximumFractionDigits: 2 }).format(value / factor) + ' ' + unit
+      return new Intl.NumberFormat(this.numberLocale, { maximumFractionDigits: 2 }).format(value / factor) + ' ' + unit
     },
     percent (value) {
-      return value == null ? '—' : new Intl.NumberFormat(this.$i18n.locale, {
+      return value == null ? '—' : new Intl.NumberFormat(this.numberLocale, {
         style: 'percent',
         maximumFractionDigits: 1
       }).format(value)
