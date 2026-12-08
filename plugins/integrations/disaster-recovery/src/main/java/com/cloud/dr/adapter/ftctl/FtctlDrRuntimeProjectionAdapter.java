@@ -43,6 +43,7 @@ import com.cloud.agent.api.FtctlDrCycleSnapshot;
 import com.cloud.agent.api.FtctlDrStatusAnswer;
 import com.cloud.agent.api.FtctlDrStatusCommand;
 import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrSourceMigrationService;
 import com.cloud.dr.DrCutoverCommitEnvelope;
 import com.cloud.dr.DrCutoverDiskVO;
 import com.cloud.dr.DrCutoverSessionVO;
@@ -310,6 +311,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     @Override
     public DrAdapterResult refreshPlanProjection(DrPlanVO plan) {
         DrRunVO projectionRun = resolveRefreshProjectionRun(plan);
+        if (DrSourceMigrationService.hasMigrationReservation(projectionRun)
+                || projectionRun != null && com.cloud.dr.DrProtectedComputeChange.RUN_TYPE.equals(projectionRun.getRunType())) {
+            // Continue publishing the existing worker's checkpoints while Cloud holds the next Run.
+            projectionRun = null;
+        }
         if (projectionRun == null && DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
                 && DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())
                 && drRemoteAgentClient != null && drRemoteAgentClient.isRemoteKvmSource(plan)) {
@@ -2017,7 +2023,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                         "Remote KVM source scheduler did not quiesce"));
             }
             try {
-                sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, false);
+                sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), false);
             } catch (RuntimeException e) {
                 resumeRemoteKvmSourceAfterIsolationFailure(plan, run);
                 throw e;
@@ -4210,7 +4216,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         if (isRemoteKvmToKvmPlan(plan) && !disasterFailover) {
             try {
                 restorePlanOwnedTargetExportAfterAbort(plan, run);
-                String sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, true);
+                String sourcePowerState = drRemoteAgentClient.ensureSourceVmPowerState(plan, run.getUuid(), true);
                 if (!StringUtils.equalsIgnoreCase(sourcePowerState, "POWERED_ON")) {
                     throw new CloudRuntimeException("Remote KVM source VM did not reach POWERED_ON after failover abort");
                 }

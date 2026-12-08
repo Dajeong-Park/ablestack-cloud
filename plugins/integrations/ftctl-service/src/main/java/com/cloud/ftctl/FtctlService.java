@@ -32,7 +32,10 @@ import org.apache.cloudstack.api.command.admin.ftctl.PrepareFtctlDrRemoteSshAcce
 import org.apache.cloudstack.api.command.admin.ftctl.RegisterFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.RelocateFtctlProtectionCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.ValidateFtctlRemoteMoldConnectionCmd;
+import org.apache.cloudstack.api.response.VolumeResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
+import org.apache.cloudstack.api.response.ftctl.FtctlChangePlanResponse;
+import org.apache.cloudstack.api.response.ftctl.FtctlMemoryRecoveryResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlCheckResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlDrReplicaResourcesResponse;
 import org.apache.cloudstack.api.response.ftctl.FtctlEventsResponse;
@@ -90,6 +93,31 @@ public interface FtctlService extends PluggableService, Configurable {
             false);
 
     FtctlProtectionResponse getFtctlProtection(GetFtctlProtectionCmd cmd) throws CloudRuntimeException;
+
+    FtctlChangePlanResponse getFtctlChangePlan(long vmId);
+
+    FtctlChangePlanResponse getFtctlShapePlan(long vmId);
+
+    FtctlChangePlanResponse executeFtctlShapePlan(long vmId, Long offering, Long attach, Long detach,
+            String operationId, String expectedGeneration, boolean confirmed);
+
+    FtctlChangePlanResponse executeFtctlChangePlan(long vmId, Long volumeId, Long policyId, String operationId, String expectedGeneration,
+            boolean confirmed, boolean includeMemory);
+
+    void approveFtctlSnapshotPolicy(long vmId, long policyId, boolean enabled);
+
+    FtctlMemoryRecoveryResponse restoreFtctlMemorySnapshot(long vmId, String snapshotId, String requestId);
+
+    org.apache.cloudstack.api.response.ftctl.FtctlRetentionResponse getFtctlRetention(long vmId);
+
+    org.apache.cloudstack.api.response.ftctl.FtctlRetentionResponse updateFtctlRetention(long vmId, String action, Long poolId, Integer days, Integer copies, String setId);
+
+    default VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId,
+            String requestId, long poolId, long offeringId) {
+        return restoreFtctlSnapshotVolume(vmId, snapshotId, diskVolumeId, requestId, poolId, offeringId, false);
+    }
+
+    VolumeResponse restoreFtctlSnapshotVolume(long vmId, String snapshotId, String diskVolumeId, String requestId, long poolId, long offeringId, boolean failbackCopy);
 
     FtctlProtectionResponse registerFtctlProtection(RegisterFtctlProtectionCmd cmd) throws CloudRuntimeException;
 

@@ -117,6 +117,44 @@ import java.util.Map;
 
 @RunWith(MockitoJUnitRunner.class)
 public class FtctlServiceImplTest {
+    @Test
+    public void updatingStoredChangePlanUsesTheDaoUpdateObject() throws Exception {
+        VMInstanceDetailVO existing = Mockito.mock(VMInstanceDetailVO.class);
+        VMInstanceDetailVO update = Mockito.mock(VMInstanceDetailVO.class);
+        Mockito.when(existing.getId()).thenReturn(71L);
+        Mockito.when(vmInstanceDetailsDao.findDetail(5L, "ftctl.planned.change")).thenReturn(existing);
+        Mockito.when(vmInstanceDetailsDao.createForUpdate(71L)).thenReturn(update);
+        Mockito.when(vmInstanceDetailsDao.update(71L, update)).thenReturn(true);
+
+        com.google.gson.JsonObject plan = new com.google.gson.JsonObject();
+        plan.addProperty("phase", "standalone");
+        Method method = FtctlServiceImpl.class.getDeclaredMethod("writeChangePlan", long.class, com.google.gson.JsonObject.class);
+        method.setAccessible(true);
+        method.invoke(ftctlService, 5L, plan);
+
+        Mockito.verify(update).setValue(plan.toString());
+        Mockito.verify(vmInstanceDetailsDao).update(71L, update);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(5L, "ftctl.planned.change");
+    }
+
+    @Test
+    public void plannedTransitionRetriesTemporaryControllerLock() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        Runnable transition = () -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new com.cloud.utils.exception.CloudRuntimeException("Another FT operation is already in progress");
+            }
+        };
+        Method method = FtctlServiceImpl.class.getDeclaredMethod("runPlannedChangeTransition", Runnable.class);
+        method.setAccessible(true);
+        method.invoke(ftctlService, transition);
+
+        org.junit.Assert.assertEquals(2, attempts.get());
+    }
+
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Mock
     private VMInstanceDetailsDao vmInstanceDetailsDao;
@@ -276,6 +314,42 @@ public class FtctlServiceImplTest {
         } finally {
             allowFirstCommit.countDown();
             executor.shutdownNow();
+        }
+    }
+
+    @Test
+    public void testProtectionReleasePreservesRecoveryAndActiveShapeApproval() throws Exception {
+        long vmId = 101L;
+        String copy = "ftctl.recovery.snapshot.example";
+        String restore = "ftctl.recovery.restore.example";
+        String shape = "ftctl.planned.shape";
+        String registration = "ftctl.enabled";
+        Mockito.when(vmInstanceDetailsDao.listDetails(vmId)).thenReturn(List.of(
+                new VMInstanceDetailVO(vmId, copy, "{}", false), new VMInstanceDetailVO(vmId, restore, "{}", false),
+                new VMInstanceDetailVO(vmId, shape, "{}", false), new VMInstanceDetailVO(vmId, registration, "true", false)));
+        Method clear = FtctlServiceImpl.class.getDeclaredMethod("clearReleasedProtectionDetails", long.class);
+        clear.setAccessible(true);
+        clear.invoke(ftctlService, vmId);
+        Mockito.verify(vmInstanceDetailsDao).removeDetail(vmId, registration);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, copy);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, restore);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, shape);
+    }
+
+    @Test
+    public void testXcoloAutomaticPortsDoNotOverlapAcrossRoles() throws Exception {
+        Method build = FtctlServiceImpl.class.getDeclaredMethod("buildAutomaticXcoloPortAllocation", String.class, int.class);
+        build.setAccessible(true);
+        java.lang.reflect.Field count = FtctlServiceImpl.class.getDeclaredField("FTCTL_XCOLO_AUTO_SLOT_COUNT");
+        count.setAccessible(true);
+        int slots = count.getInt(null);
+        java.util.Set<Integer> ports = new java.util.HashSet<>();
+        for (int slot = 0; slot < slots; slot++) {
+            Object allocation = build.invoke(ftctlService, "192.0.2.10", slot);
+            for (String role : List.of("proxyPort", "controlPort", "mirrorPort", "comparePort", "compareLocalPort", "compareOutPort")) {
+                int port = (Integer) getFieldValue(allocation, role);
+                Assert.assertTrue("Duplicate automatic port for " + role + " on slot " + slot, ports.add(port));
+            }
         }
     }
 
@@ -765,6 +839,34 @@ public class FtctlServiceImplTest {
         Assert.assertNotNull(vmDetails.get("101:ftctl.failover.ready.updated"));
         Assert.assertNull(vmDetails.get("101:ftctl.failover.ready.sync.percent"));
         Assert.assertNull(vmDetails.get("101:ftctl.failover.ready.sync.json"));
+    }
+
+    @Test
+    public void testStandbyMaintenanceDoesNotStopPeerWhenPrimaryDetachFails() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend("cloud-managed");
+        protection.setActiveSide("primary");
+        protection.setTransportState("mirroring");
+        protection.setSecondaryVmId(102L);
+        protection.setPeerHostId(202L);
+        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-current");
+        UserVmVO standby = Mockito.mock(UserVmVO.class);
+        Mockito.when(standby.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(standby.getHostId()).thenReturn(202L);
+        Mockito.when(userVmDao.findById(102L)).thenReturn(standby);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class))).thenAnswer(invocation -> {
+            FtctlActionCommand command = invocation.getArgument(1);
+            Assert.assertEquals(FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, command.getAction());
+            return new FtctlActionAnswer(command, false, "primary detach unconfirmed");
+        });
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
+                101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false));
+
+        Mockito.verify(userVmService, Mockito.never()).stopFtctlSecondaryVm(102L);
+        Assert.assertNull(vmDetails.get("101:" + FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL));
     }
 
     @Test
@@ -1494,7 +1596,26 @@ public class FtctlServiceImplTest {
     }
 
     @Test
-    public void testCloudManagedFtFailbackUsesXcoloAction() throws Exception {
+    public void testStandbyResumeDoesNotPromoteThePreviousGeneration() throws Exception {
+        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
+        protection.setMode("ft");
+        protection.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        protection.setProtectionState("pairing");
+        protection.setActiveSide("primary");
+        protection.setAdminState("active");
+        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-previous");
+        vmDetails.put("101:" + FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL, "peer:202:protect-vm-name-previous");
+
+        java.lang.reflect.Method method = FtctlServiceImpl.class.getDeclaredMethod(
+                "reconcileCloudManagedFtPromotion", FtctlProtectionVO.class);
+        method.setAccessible(true);
+        method.invoke(ftctlService, protection);
+
+        Mockito.verifyNoInteractions(hostDao, agentManager);
+    }
+
+    @Test
+    public void testCloudManagedFtFailbackRequiresLiveXcoloAction() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         setField(protection, "id", 804L);
         protection.setMode("ft");
@@ -1508,7 +1629,7 @@ public class FtctlServiceImplTest {
             Command command = invocation.getArgument(1);
             if (command instanceof FtctlActionCommand) {
                 FtctlActionCommand action = (FtctlActionCommand) command;
-                Assert.assertEquals(FtctlActionCommand.Action.FAILBACK, action.getAction());
+                Assert.assertEquals(FtctlActionCommand.Action.FAILBACK_LIVE, action.getAction());
                 return new FtctlActionAnswer(action, true, "OK", action.getAction(), "ok", 0, "xcolo-failback");
             }
             return null;

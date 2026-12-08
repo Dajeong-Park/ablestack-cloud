@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { ftctlOperationReason } from '@/utils/ftctlOperationPolicy'
 import { reactive } from 'vue'
 import { drVolumeOperationReason } from '@/utils/dr/volumeOperationPolicy'
 export const volumeOperations = reactive({})
@@ -30,6 +31,10 @@ export function volumeBackupReason (vm) {
 }
 
 export function volumeActionReason (api, volume, vm) {
+  if (['createVolume', 'attachVolume', 'detachVolume'].includes(api)) {
+    const reason = ftctlOperationReason(vm) || ftctlOperationReason(volume)
+    if (reason) return reason
+  }
   const drReason = drVolumeOperationReason(volume, api)
   if (drReason) return drReason
   if (['createVolume', 'attachVolume', 'detachVolume'].includes(api) && volumeBackupReason(vm)) return volumeBackupReason(vm)

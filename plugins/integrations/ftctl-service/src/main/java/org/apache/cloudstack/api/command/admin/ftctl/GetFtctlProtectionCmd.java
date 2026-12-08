@@ -44,6 +44,14 @@ public class GetFtctlProtectionCmd extends BaseCmd {
             required = true, description = "the virtual machine ID")
     private Long virtualMachineId;
 
+    @Parameter(name = "refresh", type = CommandType.BOOLEAN,
+            description = "read the current FT runtime from the registered primary host")
+    private Boolean refresh;
+
+    public boolean isRefresh() {
+        return Boolean.TRUE.equals(refresh);
+    }
+
     public Long getVirtualMachineId() {
         return virtualMachineId;
     }

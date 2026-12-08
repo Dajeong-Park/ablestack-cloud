@@ -48,6 +48,14 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         }
 
         final long timeout = (long) (command.getWait() > 0 ? command.getWait() : DEFAULT_TIMEOUT_SECONDS) * 1000;
+        String plannedChange = command.getContextParam(FtctlActionCommand.FT_PLANNED_CHANGE_REQUEST);
+        if (plannedChange != null || command.getAction().isPlannedChange()) {
+            if (!command.getAction().isPlannedChange() || !"ft".equals(command.getMode())
+                    || StringUtils.isBlank(plannedChange)) {
+                return new FtctlActionAnswer(command, false, "Invalid FT planned change action");
+            }
+            return executeWithRequest(command, command.getAction().getCliCommand(), plannedChange, timeout);
+        }
         String promotionRequest = command.getContextParam(FtctlActionCommand.FT_TARGET_PROMOTION_REQUEST);
         if (promotionRequest != null) {
             if (command.getAction() != FtctlActionCommand.Action.FAILOVER || !"ft".equalsIgnoreCase(command.getMode())) {

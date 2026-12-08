@@ -5059,7 +5059,20 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         String original = ConfigDriveDiskUtil.mediaXml(media, false);
         String empty = ConfigDriveDiskUtil.mediaXml(media, true);
         try {
-            updateConfigDriveMedia(conn, vmName, empty);
+            try {
+                updateConfigDriveMedia(conn, vmName, empty);
+            } catch (LibvirtException trayError) {
+                if (!StringUtils.containsIgnoreCase(trayError.getMessage(), "tray")) {
+                    throw trayError;
+                }
+                // This device has already been identified as the generated read-only ConfigDrive.
+                Domain domain = getDomain(conn, vmName);
+                try {
+                    domain.updateDeviceFlags(empty, Domain.DeviceModifyFlags.LIVE | Domain.DeviceModifyFlags.FORCE);
+                } finally {
+                    domain.free();
+                }
+            }
             updateConfigDriveMedia(conn, vmName, original);
         } catch (LibvirtException | InternalErrorException e) {
             try {

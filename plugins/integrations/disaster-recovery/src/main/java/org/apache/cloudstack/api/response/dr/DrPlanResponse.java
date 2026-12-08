@@ -25,10 +25,20 @@ import org.apache.cloudstack.api.EntityReference;
 
 import com.cloud.dr.DrPlanVO;
 import com.cloud.serializer.Param;
+import com.google.gson.JsonObject;
 import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = DrPlanVO.class)
 public class DrPlanResponse extends BaseResponse {
+
+    @SerializedName("computespecifications")
+    @Param(description = "DR compute and disk sizing evidence")
+    private JsonObject computeSpecifications;
+
+    public void setComputeSpecifications(JsonObject value) {
+        computeSpecifications = value;
+    }
+
     @SerializedName("id")
     @Param(description = "the DR plan ID")
     private String id;

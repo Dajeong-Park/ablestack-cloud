@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.storage.snapshot;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import com.cloud.utils.Pair;
 import com.cloud.event.UsageEventUtils;
 import com.cloud.vm.VmCreationSourceService;
@@ -121,6 +123,9 @@ import static org.mockito.Mockito.when;
 
 @RunWith(MockitoJUnitRunner.class)
 public class SnapshotManagerTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @InjectMocks
     SnapshotManagerImpl _snapshotMgr = new SnapshotManagerImpl();

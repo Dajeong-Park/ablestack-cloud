@@ -82,6 +82,18 @@ allow-clear
             </a-select-option>
           </a-select>
         </a-form-item>
+        <a-form-item
+v-if="showFtFields && offeringChoices.length > 1"
+name="secondaryserviceofferingid"
+          :label="$t('label.ftctl.secondary.offering')">
+          <a-select
+            id="ft-secondary-offering"
+            v-model:value="form.secondaryserviceofferingid"
+            :loading="offeringChoicesLoading"
+            :options="offeringChoices"
+            show-search
+            option-filter-prop="label" />
+        </a-form-item>
         <a-form-item name="targetstoragepoolid" v-if="showLocalStorageFields">
           <template #label>
             <tooltip-label :title="$t('label.ftctl.target.storage.scope')" :tooltip="$t('placeholder.ftctl.target.storage.scope')" />
@@ -391,6 +403,8 @@ export default {
       storagePoolsLoading: false,
       storagePoolRequestVersion: 0,
       storagePools: [],
+      offeringChoices: [],
+      offeringChoicesLoading: false,
       networksLoading: false,
       networks: [],
       remoteMoldLoading: false,
@@ -527,6 +541,7 @@ export default {
     this.initForm()
     this.fetchHosts()
     this.fetchStoragePools()
+    this.fetchSecondaryOfferings()
   },
   methods: {
     initForm () {
@@ -539,6 +554,7 @@ export default {
         backendmode: null,
         targetstoragescope: 'shared',
         targetstoragepoolid: null,
+        secondaryserviceofferingid: this.protection?.secondaryserviceofferingid || '',
         networkids: [],
         fencingpolicy: 'manual-block',
         peerhostid: null,
@@ -616,6 +632,31 @@ export default {
         this.form.remotenbdexportaddr = null
       } else if (backendMode === 'remote-nbd') {
         this.applyPeerHostDefaults(this.form.peerhostid)
+      }
+    },
+    async fetchSecondaryOfferings () {
+      if (!this.showFtFields || !this.$store?.getters?.apis?.listServiceOfferings) return
+      this.offeringChoicesLoading = true
+      try {
+        const result = await getAPI('listServiceOfferings', { page: 1, pagesize: 100 })
+        const candidates = result.listserviceofferingsresponse?.serviceoffering || []
+        const cpus = Number(this.resource.cpunumber)
+        const memory = Number(this.resource.memory)
+        this.offeringChoices = [{
+          label: this.$t('label.ftctl.secondary.offering.default'),
+          value: ''
+        }, ...candidates.filter(item => !item.issystem).map(item => {
+          const details = item.serviceofferingdetails || {}
+          const cpuMatches = item.cpunumber ? Number(item.cpunumber) === cpus
+            : cpus >= Number(details.mincpunumber || 1) && cpus <= Number(details.maxcpunumber || Number.MAX_SAFE_INTEGER)
+          const memoryMatches = item.memory ? Number(item.memory) === memory
+            : memory >= Number(details.minmemory || 1) && memory <= Number(details.maxmemory || Number.MAX_SAFE_INTEGER)
+          return { label: item.name, value: item.id, disabled: !cpuMatches || !memoryMatches || Number(item.gpucount || 0) > 0 }
+        })]
+      } catch (exception) {
+        this.$notifyError(exception)
+      } finally {
+        this.offeringChoicesLoading = false
       }
     },
     fetchStoragePools (peerHostId = this.form?.peerhostid) {
@@ -1184,6 +1225,13 @@ export default {
           mode: values.mode,
           provisioningbackend: 'cloud-managed',
           fencingpolicy: values.fencingpolicy
+        }
+        if (this.showFtFields && this.offeringChoices.length > 1) {
+          if (values.secondaryserviceofferingid) {
+            params.secondaryserviceofferingid = values.secondaryserviceofferingid
+          } else {
+            params.usedefaultsecondaryoffering = true
+          }
         }
         if (this.relocating && values.destinationhostid) {
           params.destinationhostid = values.destinationhostid

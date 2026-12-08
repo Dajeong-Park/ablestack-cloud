@@ -36,7 +36,7 @@
           </template>
         </a-alert>
         <a-alert
-          v-else-if="protectionLookupPending && currentTab === 'ftctl'"
+          v-else-if="(currentTab === 'ftctl' && ftEligibility === 'pending') || (currentTab === 'drplans' && drEligibility === 'pending')"
           type="info"
           show-icon
           class="protection-tab-notice"

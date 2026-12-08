@@ -39,6 +39,7 @@ import org.apache.cloudstack.api.response.VolumeResponse;
 import org.apache.cloudstack.api.response.ZoneResponse;
 import org.apache.commons.collections.MapUtils;
 
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.event.EventTypes;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
@@ -270,6 +271,10 @@ public class CreateSnapshotBackupCmd extends BaseAsyncCreateCmd {
                 throw new ServerApiException(ApiErrorCode.INTERNAL_ERROR, String.format("Snapshot from volume [%s] was not found in database.", getVolumeUuid()));
             }
         } catch (Exception e) {
+            String rejection = DrVolumeOperationGuard.snapshotRejection(e);
+            if (rejection != null) {
+                throw new ServerApiException(ApiErrorCode.PARAM_ERROR, rejection);
+            }
             if (e.getCause() instanceof UnsupportedOperationException) {
                 throw new ServerApiException(ApiErrorCode.UNSUPPORTED_ACTION_ERROR, String.format("Failed to create snapshot due to unsupported operation: %s", e.getCause().getMessage()));
             }

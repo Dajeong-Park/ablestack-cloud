@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.storage;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
@@ -66,6 +68,9 @@ import com.cloud.vm.VirtualMachineManager;
 /** Attachment placement must work before the VM's first start without inventing a pod. */
 @RunWith(MockitoJUnitRunner.class)
 public class VolumeAttachStoragePlacementTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @InjectMocks private VolumeApiServiceImpl service = new VolumeApiServiceImpl();
     @Mock private DataCenterDao zoneDao;
     @Mock private ClusterDao clusterDao;

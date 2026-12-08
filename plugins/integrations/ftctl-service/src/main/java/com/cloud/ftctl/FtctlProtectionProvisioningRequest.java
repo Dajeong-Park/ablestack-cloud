@@ -31,6 +31,7 @@ public class FtctlProtectionProvisioningRequest {
     private final String fencingPolicy;
     private final String secondaryVmName;
     private final String networkIds;
+    private Long secondaryOfferingId;
 
     public FtctlProtectionProvisioningRequest(UserVmVO primaryVm, Long peerHostId, StoragePoolVO targetStoragePool,
                                                String mode, String backendMode, String provisioningBackend,
@@ -82,6 +83,14 @@ public class FtctlProtectionProvisioningRequest {
 
     public String getSecondaryVmName() {
         return secondaryVmName;
+    }
+
+    public Long getSecondaryOfferingId() {
+        return secondaryOfferingId;
+    }
+
+    public void setSecondaryOfferingId(Long secondaryOfferingId) {
+        this.secondaryOfferingId = secondaryOfferingId;
     }
 
     public String getNetworkIds() {

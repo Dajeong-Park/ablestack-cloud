@@ -24,6 +24,10 @@ const VOLUME_OPERATIONS = Object.freeze({
   changeOfferingForVolume: 'resize',
   migrateVolume: 'migrate',
   createSnapshot: 'snapshot',
+  deleteSnapshot: 'snapshot_delete',
+  forceDeleteSnapshot: 'snapshot_force_delete',
+  createSnapshotPolicy: 'snapshot_policy',
+  resumeSnapshotPolicy: 'snapshot_policy',
   revertSnapshot: 'revert'
 })
 

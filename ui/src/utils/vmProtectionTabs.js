@@ -48,7 +48,8 @@ export default {
       return JSON.stringify([getters.userInfo?.id, getters.project?.id, this.$store.state?.user?.token])
     },
     showDrTab () {
-      return this.protectionVmId === this.resource.id && this.canReadDr
+      return this.protectionVmId === this.resource.id && this.canReadDr &&
+        this.drViewScope === this.drScope && this.drView?.configured === true && hasDrRelationship(this.drView)
     },
     protectionLookupFailed () { return this.ftEligibility === 'error' || this.drEligibility === 'error' },
     protectionLookupPending () { return this.ftEligibility === 'pending' || this.drEligibility === 'pending' },
@@ -108,7 +109,7 @@ export default {
           const view = await getDrVmProtectionView(id)
           // Do not mistake a malformed response or a different VM for an empty relation.
           if (!view || view.virtualmachineid !== id || ![true, false].includes(view.configured)) throw new Error('Invalid DR view')
-          if (view.configured && !hasDrRelationship(view)) throw new Error('Missing DR relationship')
+          if (view.configured !== hasDrRelationship(view)) throw new Error('Inconsistent DR relationship')
           if (!current()) return
           this.drView = view
           this.drEligibility = 'ready'
@@ -124,7 +125,7 @@ export default {
       if (this.$route?.path !== '/vm/' + this.resource?.id) return
       const tab = this.resolveCurrentTabFromRoute()
       const hidden = (tab === 'ftctl' && (!this.canReadFt || (this.ftEligibility === 'ready' && !this.ftCompatible))) ||
-        (tab === 'drplans' && !this.canReadDr)
+        (tab === 'drplans' && (!this.canReadDr || (this.drEligibility === 'ready' && !this.showDrTab)))
       if (!hidden) return
       this.currentTab = 'details'
       const hash = window.location.hash
