@@ -48,8 +48,8 @@ public final class WallConfigKeys {
             new ConfigKey<>("Advanced", Integer.class, "wall.read.timeout.ms", "10000",
                     "HTTP read timeout in milliseconds.", true, WALL_ALERT_ENABLED.key());
 
-    public static final ConfigKey<Integer> WALL_ADMIN_USER =
-            new ConfigKey<>("Advanced", Integer.class, "wall.admin.user", "admin",
+    public static final ConfigKey<String> WALL_ADMIN_USER =
+            new ConfigKey<>("Advanced", String.class, "wall.admin.user", "ablestack",
                     "Service account for Create Wall User.", true, WALL_ALERT_ENABLED.key());
 
     public static final ConfigKey<Integer> WALL_ADMIN_PASSWORD =
