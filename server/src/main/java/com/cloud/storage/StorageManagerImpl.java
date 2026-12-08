@@ -178,6 +178,9 @@ import com.cloud.api.query.dao.TemplateJoinDao;
 import com.cloud.api.query.vo.TemplateJoinVO;
 import com.cloud.capacity.Capacity;
 import com.cloud.capacity.CapacityManager;
+import com.cloud.capacity.StorageAdmissionScope;
+import com.cloud.capacity.StorageCapacityAdmission;
+import com.cloud.capacity.StorageCapacityAdmissionImpl;
 import com.cloud.capacity.CapacityState;
 import com.cloud.capacity.CapacityVO;
 import com.cloud.capacity.dao.CapacityDao;
@@ -3469,6 +3472,22 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         }
     }
 
+    @Inject
+    private StorageCapacityAdmission storageCapacityAdmission;
+
+    private boolean measuredStorageEnabled(StoragePool pool) {
+        return StorageAdmissionScope.isMeasured() && storageCapacityAdmission.supports(pool);
+    }
+
+    private boolean checkMeasuredStorage(StoragePool pool, long bytes) {
+        String reason = storageCapacityAdmission.check(pool, bytes);
+        if (reason != null) {
+            StorageAdmissionScope.noteFailure(reason);
+            logger.debug("Measured storage check failed for pool {}: {}", pool.getId(), reason);
+        }
+        return reason == null;
+    }
+
     private boolean checkUsagedSpace(StoragePool pool) {
         // Managed storage does not currently deal with accounting for physically used space (only provisioned space). Just return true if "pool" is managed.
         if (pool.isManaged() && !canPoolProvideStorageStats(pool)) {
@@ -3581,6 +3600,9 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         if (size == null || size == 0) {
             return true;
         }
+        if (measuredStorageEnabled(pool)) {
+            return checkMeasuredStorage(pool, size);
+        }
         final StoragePoolVO poolVO = _storagePoolDao.findById(pool.getId());
         long allocatedSizeWithTemplate = _capacityMgr.getAllocatedPoolCapacity(poolVO, null);
         return checkPoolforSpace(pool, allocatedSizeWithTemplate, size);
@@ -3596,6 +3618,25 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
         if (CollectionUtils.isEmpty(volumeDiskProfilesList)) {
             logger.debug(String.format("Cannot check if pool [%s] has enough space to allocate volumes because the volumes list is empty.", pool));
             return false;
+        }
+
+        if (measuredStorageEnabled(pool)) {
+            long required = 0;
+            Set<Long> countedTemplates = new HashSet<>();
+            for (Pair<Volume, DiskProfile> requested : volumeDiskProfilesList) {
+                VolumeVO volume = volumeDao.findById(requested.first().getId());
+                if (volume == null) {
+                    return false;
+                }
+                required = Math.addExact(required, StorageCapacityAdmissionImpl.volumeDemand(volume, pool, true));
+                Long templateId = volume.getTemplateId();
+                if (templateId != null && countedTemplates.add(templateId)
+                        && (volume.getState() != Volume.State.Ready || !Objects.equals(volume.getPoolId(), pool.getId()))) {
+                    required = Math.addExact(required, getAskingSizeForTemplateBasedOnClusterAndStoragePool(templateId,
+                            clusterId, _storagePoolDao.findById(pool.getId())));
+                }
+            }
+            return checkMeasuredStorage(pool, required);
         }
 
         if (!checkUsagedSpace(pool)) {
@@ -3656,6 +3697,9 @@ public class StorageManagerImpl extends ManagerBase implements StorageManager, C
 
     @Override
     public boolean storagePoolHasEnoughSpaceForResize(StoragePool pool, long currentSize, long newSize) {
+        if (measuredStorageEnabled(pool)) {
+            return newSize <= currentSize || checkMeasuredStorage(pool, newSize - currentSize);
+        }
         if (!checkUsagedSpace(pool)) {
             return false;
         }

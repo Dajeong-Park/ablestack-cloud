@@ -36,6 +36,10 @@ import java.util.stream.Collectors;
 import javax.inject.Inject;
 
 import com.cloud.resourcelimit.CheckedReservation;
+import com.cloud.capacity.CapacityAdmissionPolicy;
+import com.cloud.capacity.StorageAdmissionScope;
+import com.cloud.capacity.StorageCapacityAdmission;
+import com.cloud.capacity.StorageCapacityAdmissionImpl;
 import com.cloud.resourcelimit.ReservationHelper;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import org.apache.cloudstack.api.ApiConstants;
@@ -1180,6 +1184,41 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         return true;
     }
 
+    @Inject
+    private StorageCapacityAdmission storageCapacityAdmission;
+
+    private boolean isMeasuredStorageMode() {
+        return CapacityAdmissionPolicy.currentMode() == CapacityAdmissionPolicy.Mode.ACTUAL;
+    }
+
+    private boolean isMeasuredStoragePool(StoragePool pool) {
+        return isMeasuredStorageMode() && storageCapacityAdmission.supports(pool);
+    }
+
+    private boolean checkPoolForResize(StoragePool pool, long oldSize, long newSize) {
+        try (StorageAdmissionScope scope = StorageAdmissionScope.enter(isMeasuredStorageMode())) {
+            return storageMgr.storagePoolHasEnoughSpaceForResize(pool, oldSize, newSize);
+        }
+    }
+
+    private String reserveVolumeCapacity(String operation, StoragePool pool, long bytes) {
+        String reason = storageCapacityAdmission.reserve(operation, pool, bytes);
+        if (reason != null) {
+            throw new InvalidParameterValueException(reason);
+        }
+        return operation;
+    }
+
+    private void completeVolumeCapacity(String operation) {
+        if (operation != null) {
+            try {
+                storageCapacityAdmission.complete(operation);
+            } catch (RuntimeException e) {
+                logger.warn("Unable to settle physical volume capacity reservation {}", operation, e);
+            }
+        }
+    }
+
     private VolumeVO createVolumeOnStoragePool(Long volumeId, Long storageId) throws ExecutionException, InterruptedException {
         VolumeVO volume = _volsDao.findById(volumeId);
         StoragePool storagePool = (StoragePool) dataStoreMgr.getDataStore(storageId, DataStoreRole.Primary);
@@ -1200,15 +1239,19 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             throw new InvalidParameterValueException(String.format("Disk offering: %s is not compatible with the storage pool", diskOffering.getUuid()));
         }
 
-        if (!storageMgr.storagePoolHasEnoughSpace(volume.getSize(), storagePool) ||
+        boolean measured = isMeasuredStoragePool(storagePool);
+        if ((!measured && !storageMgr.storagePoolHasEnoughSpace(volume.getSize(), storagePool)) ||
                 !storageMgr.storagePoolHasEnoughIops(volume.getMinIops(), storagePool)) {
             throw new InvalidParameterValueException("Selected storage has insufficient capacity or IOPS");
         }
-        _volsDetailsDao.addDetail(volumeId, VmStorageSelectionService.REQUIRED_POOL, storagePool.getUuid(), false);
         DataStore dataStore = dataStoreMgr.getDataStore(storageId, DataStoreRole.Primary);
         VolumeInfo volumeInfo = volFactory.getVolume(volumeId, dataStore);
+        String physicalClaim = measured ? reserveVolumeCapacity("storage/volume/" + volumeId + "/create",
+                storagePool, StorageCapacityAdmissionImpl.volumeDemand(volume, storagePool, false)) : null;
+        _volsDetailsDao.addDetail(volumeId, VmStorageSelectionService.REQUIRED_POOL, storagePool.getUuid(), false);
         AsyncCallFuture<VolumeApiResult> createVolumeFuture = volService.createVolumeAsync(volumeInfo, dataStore);
         VolumeApiResult createVolumeResult = createVolumeFuture.get();
+        completeVolumeCapacity(physicalClaim);
         if (createVolumeResult.isFailed()) {
             throw new CloudRuntimeException("Volume creation on storage failed: " + createVolumeResult.getResult());
         }
@@ -1305,7 +1348,10 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
 
         // sync old snapshots to region store if necessary
 
-        createdVolume = _volumeMgr.createVolumeFromSnapshot(volume, snapshot, vm);
+        boolean measured = snapshot.getHypervisorType() == HypervisorType.KVM && isMeasuredStorageMode();
+        try (StorageAdmissionScope scope = StorageAdmissionScope.enter(measured)) {
+            createdVolume = _volumeMgr.createVolumeFromSnapshot(volume, snapshot, vm);
+        }
         VolumeVO volumeVo = _volsDao.findById(createdVolume.getId());
         creationSourceService.captureRestoredVolume(snapshot, volumeVo);
         UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_CREATE, createdVolume.getAccountId(), createdVolume.getDataCenterId(), createdVolume.getId(), createdVolume.getName(),
@@ -1569,7 +1615,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         boolean volumeMigrateRequired = false;
         List<? extends StoragePool> suitableStoragePoolsWithEnoughSpace = null;
         StoragePoolVO storagePool = _storagePoolDao.findById(volume.getPoolId());
-        if (!storageMgr.storagePoolHasEnoughSpaceForResize(storagePool, currentSize, newSize)) {
+        if (!checkPoolForResize(storagePool, currentSize, newSize)) {
             if (!autoMigrateVolume) {
                 throw new CloudRuntimeException(String.format("Failed to resize volume %s since the storage pool does not have enough space to accommodate new size for the volume %s, try with automigrate set to true in order to check in the other suitable pools for the new size and then migrate & resize volume there.", volume.getUuid(), volume.getName()));
             }
@@ -1767,7 +1813,7 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
         Long currentDiskOfferingId = volume.getDiskOfferingId();
         boolean isManaged = storagePool.isManaged();
 
-        if (!storageMgr.storagePoolHasEnoughSpaceForResize(storagePool, currentSize, newSize)) {
+        if (!checkPoolForResize(storagePool, currentSize, newSize)) {
             throw new CloudRuntimeException("Storage pool " + storagePool.getName() + " does not have enough space to resize volume " + volume.getName());
         }
 
@@ -1829,8 +1875,12 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
             // if managed, this is the chance for the plug-in to change the size and/or IOPS values
             // if not managed, this is the chance for the plug-in to talk to the hypervisor layer
             // to change the size of the disk
+            String physicalClaim = newSize > currentSize && isMeasuredStoragePool(storagePool) ?
+                    reserveVolumeCapacity("storage/volume/" + volumeId + "/resize/" + currentSize + "/" + newSize,
+                            storagePool, newSize - currentSize) : null;
             AsyncCallFuture<VolumeApiResult> future = resizeWithAllocationGuard(volService, vol);
             VolumeApiResult result = future.get();
+            completeVolumeCapacity(physicalClaim);
 
             if (result.isFailed()) {
                 logger.warn("Failed to resize the volume " + volume);
@@ -2869,6 +2919,13 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
     }
 
     protected VolumeInfo createVolumeOnPrimaryForAttachIfNeeded(final VolumeInfo volumeToAttach, final UserVmVO vm, VolumeVO existingVolumeOfVm) {
+        boolean measured = vm.getHypervisorType() == HypervisorType.KVM && isMeasuredStorageMode();
+        try (StorageAdmissionScope scope = StorageAdmissionScope.enter(measured)) {
+            return createVolumeForAttachUnderCapacityPolicy(volumeToAttach, vm, existingVolumeOfVm);
+        }
+    }
+
+    private VolumeInfo createVolumeForAttachUnderCapacityPolicy(VolumeInfo volumeToAttach, UserVmVO vm, VolumeVO existingVolumeOfVm) {
         VolumeInfo newVolumeOnPrimaryStorage = volumeToAttach;
         boolean volumeOnSecondary = volumeToAttach.getState() == Volume.State.Uploaded;
         if (!Arrays.asList(Volume.State.Allocated, Volume.State.Uploaded).contains(volumeToAttach.getState())) {

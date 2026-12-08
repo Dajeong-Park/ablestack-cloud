@@ -157,6 +157,7 @@
     <bean id="capacityManagerImpl" class="com.cloud.capacity.CapacityManagerImpl" />
     <bean id="capacityReservationCoordinator" class="com.cloud.capacity.CapacityReservationCoordinator" />
     <bean id="computeCapacityAdmission" class="com.cloud.capacity.ComputeCapacityAdmissionImpl" />
+    <bean id="storageCapacityAdmission" class="com.cloud.capacity.StorageCapacityAdmissionImpl" />
 
     <bean id="configurationManagerImpl" class="com.cloud.configuration.ConfigurationManagerImpl" >
         <property name="secChecker" value="#{securityCheckersRegistry.registered}" />
