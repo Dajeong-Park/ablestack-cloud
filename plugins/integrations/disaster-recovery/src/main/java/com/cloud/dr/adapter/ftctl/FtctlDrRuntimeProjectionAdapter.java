@@ -1400,7 +1400,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String engineRunUuid = schemaSafeRuntimeRunUuid(
                 resolveProtectionProducerRunUuid(status, parseObject(status.getStatusJson())));
         String cycleToken = plan.getUuid() + ":" + sequence;
-        DrSyncCycleVO cycle = resolveCycleForProjection(plan, status, engineRunUuid, sequence, cycleToken);
+        DrSyncCycleVO cycle = resolveSchedulerCycle(plan, status, engineRunUuid, sequence, cycleToken);
+        if (cycle == null) {
+            return;
+        }
         if (cycle.getStarted() == null) {
             cycle.setStarted(new Date());
         }
@@ -1446,7 +1449,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String engineRunUuid = schemaSafeRuntimeRunUuid(
                 resolveProtectionProducerRunUuid(status, parseObject(status.getStatusJson())));
         String cycleToken = StringUtils.defaultIfBlank(snapshot.getCycleToken(), plan.getUuid() + ":" + sequence);
-        DrSyncCycleVO cycle = resolveCycleForProjection(plan, status, engineRunUuid, sequence, cycleToken);
+        DrSyncCycleVO cycle = resolveSchedulerCycle(plan, status, engineRunUuid, sequence, cycleToken);
+        if (cycle == null) {
+            return null;
+        }
         if (cycle.getStarted() == null) {
             cycle.setStarted(parseDate(status.getLatestCompletedSourceCheckpointAt()));
         }
@@ -1503,6 +1509,23 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         cycle.setErrorMessage(null);
         persistSyncCycle(cycle);
         bindAcceptedCycleIfEligible(projectionRun, cycle);
+        return cycle;
+    }
+
+    private DrSyncCycleVO resolveSchedulerCycle(DrPlanVO plan, FtctlDrStatusAnswer status,
+            String engineRunUuid, long sequence, String token) {
+        DrSyncCycleVO cycle = resolveCycleForProjection(plan, status, engineRunUuid, sequence, token);
+        if (cycle.getId() != 0 || !DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            return cycle;
+        }
+        DrSyncCycleVO latest = drSyncCycleDao.findLatestCompletedByPlanId(plan.getId());
+        if (latest != null && latest.getCheckpointSequence() > sequence
+                && StringUtils.equals(latest.getEngineRunUuid(), engineRunUuid)
+                && StringUtils.equals(latest.getSchedulerSessionUuid(), status.getSchedulerSessionUuid())
+                && Objects.equals(latest.getSchedulerLeaseEpoch(), status.getSchedulerLeaseEpoch())) {
+            // A delayed response must not allocate a new canonical sequence for purged history.
+            return null;
+        }
         return cycle;
     }
 

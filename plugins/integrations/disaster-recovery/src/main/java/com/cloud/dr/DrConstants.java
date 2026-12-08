@@ -17,6 +17,8 @@
 package com.cloud.dr;
 
 public final class DrConstants {
+    public static final int SYNC_HISTORY_MAX_ROWS = 10_080;
+    public static final int SYNC_HISTORY_MAX_DAYS = 7;
     public static final String ERROR_FENCE_CLEAR_INTERNAL_ONLY = "DR_FENCE_CLEAR_INTERNAL_ONLY";
     public static final String ERROR_TRANSITION_PREFLIGHT_INVALID = "DR_TRANSITION_PREFLIGHT_INVALID";
     public static final String ERROR_TRANSITION_AUTHORITY_INVALID = "DR_TRANSITION_AUTHORITY_INVALID";

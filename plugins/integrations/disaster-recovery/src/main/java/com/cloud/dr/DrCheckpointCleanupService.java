@@ -19,6 +19,9 @@ package com.cloud.dr;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
+import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -37,6 +40,7 @@ import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.host.HostVO;
@@ -44,6 +48,8 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.db.GlobalLock;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -58,6 +64,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
     private static final int DEFAULT_KEEP_COUNT = 24;
     private static final int DEFAULT_INTERVAL_MINUTES = 1440;
     private static final int DEFAULT_MAX_SETS = 1;
+    private static final int HISTORY_PURGE_BATCH_SIZE = 1000;
     private static final long RETRY_MILLIS = TimeUnit.SECONDS.toMillis(30);
     private ScheduledExecutorService autoExecutor;
 
@@ -74,6 +81,11 @@ public class DrCheckpointCleanupService extends ManagerBase {
                                 cleanupDue(plan, System.currentTimeMillis());
                             } catch (RuntimeException e) {
                                 logger.warn("Failed to reconcile automatic checkpoint cleanup for " + plan.getUuid(), e);
+                            }
+                            try {
+                                purgeSyncHistory(plan);
+                            } catch (RuntimeException e) {
+                                logger.warn("Failed to purge synchronization history for " + plan.getUuid(), e);
                             }
                         }
                     }
@@ -96,6 +108,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
     @Inject private DrPlanDao plans;
     @Inject private DrRunDao runs;
     @Inject private DrTestSessionDao tests;
+    @Inject private DrSyncCycleDao syncCycles;
     @Inject private DrRestorePointDao checkpoints;
     @Inject private DrEventDao events;
     @Inject private DrWorkerPlacementService placement;
@@ -104,6 +117,34 @@ public class DrCheckpointCleanupService extends ManagerBase {
     @Inject private HostDao hosts;
     @Inject private DrExportOwnershipStore exportOwnership;
     @Inject private DrRemoteAgentClient remote;
+
+    void purgeSyncHistory(DrPlanVO plan) {
+        if (!DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide())
+                || plans.acquireInLockTable(plan.getId(), 0) == null) {
+            return;
+        }
+        try {
+            Transaction.execute((TransactionCallback<Void>) status -> {
+                DrPlanVO current = plans.findById(plan.getId());
+                if (current == null || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(current.getActiveSide())
+                        || runs.findActiveByPlanId(plan.getId()) != null) {
+                    return null;
+                }
+                DrSyncCycleVO latest = syncCycles.findLatestCompletedByPlanId(plan.getId());
+                if (latest != null) {
+                    Date cutoff = Date.from(Instant.now().minus(DrConstants.SYNC_HISTORY_MAX_DAYS, ChronoUnit.DAYS));
+                    List<DrSyncCycleVO> boundary = syncCycles.listCompletedHistory(
+                            plan.getId(), cutoff, DrConstants.SYNC_HISTORY_MAX_ROWS - 1L, 1);
+                    long sequence = boundary.isEmpty() ? 0 : boundary.get(0).getSequence();
+                    syncCycles.purgeCompletedHistory(plan.getId(), cutoff, sequence, latest.getSequence(), HISTORY_PURGE_BATCH_SIZE);
+                }
+                return null;
+            });
+        } finally {
+            plans.releaseFromLockTable(plan.getId());
+        }
+    }
 
     public JsonObject records() {
         JsonArray records = new JsonArray();

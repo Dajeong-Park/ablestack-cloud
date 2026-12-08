@@ -37,7 +37,8 @@ public interface DrSyncCycleDao extends GenericDao<DrSyncCycleVO, Long> {
     List<DrSyncCycleVO> listIncompleteAtOrBeforeSequence(long planId, long sequence, int limit);
     void terminalize(long cycleId, String state, String commitState, Date completedAt);
     List<DrSyncCycleVO> listByPlanId(long planId);
-    List<DrSyncCycleVO> listCompletedByPlanId(long planId, long startIndex, long pageSize);
-    long countCompletedByPlanId(long planId);
+    List<DrSyncCycleVO> listCompletedHistory(long planId, Date cutoff, long startIndex, long pageSize);
+    long countCompletedHistory(long planId, Date cutoff);
+    int purgeCompletedHistory(long planId, Date cutoff, long oldestRetainedSequence, long latestSequence, int limit);
     int removeByPlanId(long planId);
 }

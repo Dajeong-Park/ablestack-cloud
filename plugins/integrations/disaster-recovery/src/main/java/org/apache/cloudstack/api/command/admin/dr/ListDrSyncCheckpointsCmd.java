@@ -16,7 +16,10 @@
 // under the License.
 package org.apache.cloudstack.api.command.admin.dr;
 
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 import javax.inject.Inject;
@@ -29,7 +32,12 @@ import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.dr.DrPlanResponse;
 import org.apache.cloudstack.api.response.dr.DrRestorePointResponse;
 
+import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrProjectionService;
+import com.cloud.dr.DrSyncCycleVO;
+import com.cloud.dr.dao.DrPlanDao;
+import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.response.DrResponseGenerator;
 import com.cloud.user.Account;
@@ -46,9 +54,9 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     private DrResponseGenerator drResponseGenerator;
 
     @Inject
-    private com.cloud.dr.dao.DrSyncCycleDao syncCycles;
+    private DrSyncCycleDao syncCycles;
     @Inject
-    private com.cloud.dr.dao.DrPlanDao plans;
+    private DrPlanDao plans;
 
     @Parameter(name = "planid", type = CommandType.UUID, entityType = DrPlanResponse.class, required = true,
             description = "the DR plan ID")
@@ -57,12 +65,16 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     @Override
     public void execute() {
         List<DrRestorePointResponse> responses = new ArrayList<DrRestorePointResponse>();
-        com.cloud.dr.DrPlanVO plan = plans.findById(planId);
-        long count = plan != null && com.cloud.dr.DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())
-                ? syncCycles.countCompletedByPlanId(planId) : 0;
-        if (count > 0) {
-            for (com.cloud.dr.DrSyncCycleVO cycle : syncCycles.listCompletedByPlanId(planId, getStartIndex(), getPageSizeVal())) {
-                responses.add(drResponseGenerator.createSyncCheckpointResponse(cycle));
+        DrPlanVO plan = plans.findById(planId);
+        long count;
+        if (plan != null && DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            Date cutoff = Date.from(Instant.now().minus(DrConstants.SYNC_HISTORY_MAX_DAYS, ChronoUnit.DAYS));
+            count = Math.min(DrConstants.SYNC_HISTORY_MAX_ROWS, syncCycles.countCompletedHistory(planId, cutoff));
+            long pageSize = Math.min(getPageSizeVal(), count - getStartIndex());
+            if (pageSize > 0) {
+                for (DrSyncCycleVO cycle : syncCycles.listCompletedHistory(planId, cutoff, getStartIndex(), pageSize)) {
+                    responses.add(drResponseGenerator.createSyncCheckpointResponse(cycle));
+                }
             }
         } else {
             for (DrRestorePointVO checkpoint : drProjectionService.listRestorePoints(planId, getStartIndex(), getPageSizeVal())) {
