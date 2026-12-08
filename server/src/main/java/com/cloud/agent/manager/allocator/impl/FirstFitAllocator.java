@@ -228,7 +228,8 @@ public class FirstFitAllocator extends BaseAllocator {
             Collections.shuffle(hosts);
         } else if (userdispersing.toString().equals(vmAllocationAlgorithm)) {
             hosts = reorderHostsByNumberOfVms(plan, hosts, account);
-        } else if (firstfitleastconsumed.toString().equals(vmAllocationAlgorithm)) {
+        } else if (firstfitleastconsumed.toString().equals(vmAllocationAlgorithm) &&
+                !Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))) {
             hosts = reorderHostsByCapacity(plan, hosts);
         }
 
@@ -266,7 +267,7 @@ public class FirstFitAllocator extends BaseAllocator {
                 continue;
             }
 
-            if (hostHasCpuCapabilityAndCapacity(considerReservedCapacity, offering, host)) {
+            if (hostHasCpuCapabilityAndCapacity(vmProfile, considerReservedCapacity, offering, host)) {
                 suitableHosts.add(host);
                 continue;
             }

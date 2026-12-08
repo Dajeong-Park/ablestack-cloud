@@ -63,10 +63,17 @@ public class RandomAllocator extends BaseAllocator {
             return null;
         }
 
-        return filterAvailableHosts(avoid, returnUpTo, considerReservedCapacity, availableHosts, offering);
+        return Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))
+                ? filterAvailableHosts(vmProfile, avoid, returnUpTo, considerReservedCapacity, availableHosts, offering)
+                : filterAvailableHosts(avoid, returnUpTo, considerReservedCapacity, availableHosts, offering);
     }
 
     protected List<Host> filterAvailableHosts(ExcludeList avoid, int returnUpTo, boolean considerReservedCapacity, List<? extends Host> availableHosts, ServiceOffering offering) {
+        return filterAvailableHosts(null, avoid, returnUpTo, considerReservedCapacity, availableHosts, offering);
+    }
+
+    private List<Host> filterAvailableHosts(VirtualMachineProfile vmProfile, ExcludeList avoid, int returnUpTo,
+            boolean considerReservedCapacity, List<? extends Host> availableHosts, ServiceOffering offering) {
         logger.debug("Random Allocator found [{}] available hosts. They will be checked if they are in the avoid set and for CPU capability and capacity.", availableHosts::size);
         List<Host> suitableHosts = new ArrayList<>();
 
@@ -81,7 +88,7 @@ public class RandomAllocator extends BaseAllocator {
                 continue;
             }
 
-            if (!hostHasCpuCapabilityAndCapacity(considerReservedCapacity, offering, host)) {
+            if (!hostHasCpuCapabilityAndCapacity(vmProfile, considerReservedCapacity, offering, host)) {
                 continue;
             }
 

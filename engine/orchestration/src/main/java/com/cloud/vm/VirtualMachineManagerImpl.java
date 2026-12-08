@@ -50,6 +50,8 @@ import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 import javax.persistence.EntityExistsException;
 
+import com.cloud.capacity.CapacityAdmissionPolicy;
+import com.cloud.capacity.ComputeCapacityAdmission;
 import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.agent.api.PostMigrationCommand;
 import com.cloud.storage.clvm.ClvmPoolManager;
@@ -1429,6 +1431,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
+    @Inject
+    private ComputeCapacityAdmission computeCapacityAdmission;
+
     private void orchestrateStartAfterClonePause(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params,
             final DeploymentPlan planToDeploy, final DeploymentPlanner planner)
             throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
@@ -1544,7 +1549,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 }
 
-                VirtualMachineProfileImpl vmProfile = new VirtualMachineProfileImpl(vm, template, offering, owner, params);
+                Map<VirtualMachineProfile.Param, Object> attemptParams = params == null ? new HashMap<>() : new HashMap<>(params);
+                if (CapacityAdmissionPolicy.supportsCompute(CapacityAdmissionPolicy.Operation.START_VM, vm.getType(), vm.getHypervisorType())
+                        && !Boolean.TRUE.equals(attemptParams.get(VirtualMachineProfile.Param.HaOperation))
+                        && !Boolean.TRUE.equals(attemptParams.get(VirtualMachineProfile.Param.ReturnAfterVolumePrepare))
+                        && CapacityAdmissionPolicy.currentMode() == CapacityAdmissionPolicy.Mode.ACTUAL) {
+                    attemptParams.put(VirtualMachineProfile.Param.MeasuredComputeAdmission, true);
+                }
+                VirtualMachineProfileImpl vmProfile = new VirtualMachineProfileImpl(vm, template, offering, owner, attemptParams);
                 logBootModeParameters(params);
                 DeployDestination dest = null;
                 try {
@@ -1562,6 +1574,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         continue;
                     }
                     String message = String.format("Unable to create a deployment for %s after %s attempts", vmProfile, attemptNumber);
+                    Object capacityReason = vmProfile.getParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure);
+                    if (capacityReason != null) {
+                        message += ". " + capacityReason;
+                    }
                     if (canExposeError(account) && lastKnownError != null) {
                         message += String.format(" Last known error: %s", lastKnownError.getMessage());
                         throw new CloudRuntimeException(message, lastKnownError);
@@ -1581,6 +1597,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 updateOverCommitRatioForVmProfile(vmProfile, clusterId);
 
                 StartAnswer startAnswer = null;
+                String measuredClaim = null;
+                boolean agentAttempted = false;
 
                 try {
                     if (!changeState(vm, Event.OperationRetry, destHostId, work, Step.Prepare)) {
@@ -1715,8 +1733,19 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         throw new ConcurrentOperationException("Work steps have been changed: " + work);
                     }
 
+                    if (Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))) {
+                        String claim = "vm/" + vm.getId() + "/work/" + work.getId() + "/attempt/" + attemptNumber;
+                        String reason = computeCapacityAdmission.reserve(vmProfile, dest.getHost(), claim);
+                        if (reason != null) {
+                            lastKnownError = new CloudRuntimeException(reason);
+                            logger.info("Cannot reserve physical capacity for VM {}: {}", vm.getId(), reason);
+                            continue;
+                        }
+                        measuredClaim = claim;
+                    }
                     _workDao.updateStep(work, Step.Starting);
 
+                    agentAttempted = true;
                     _agentMgr.send(destHostId, cmds);
 
                     _workDao.updateStep(work, Step.Started);
@@ -1844,6 +1873,17 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 } catch (final StorageAccessException e) {
                     logger.warn("Unable to access storage on host", e);
                 } finally {
+                    if (measuredClaim != null) {
+                        try {
+                            if (startAnswer != null && startAnswer.getResult()) {
+                                computeCapacityAdmission.complete(measuredClaim);
+                            } else if (!agentAttempted || startAnswer != null) {
+                                computeCapacityAdmission.cancel(measuredClaim);
+                            }
+                        } catch (RuntimeException e) {
+                            logger.warn("Unable to settle physical capacity reservation {}", measuredClaim, e);
+                        }
+                    }
                     if (startedVm == null && canRetry) {
                         final Step prevStep = work.getStep();
                         _workDao.updateStep(work, Step.Release);
