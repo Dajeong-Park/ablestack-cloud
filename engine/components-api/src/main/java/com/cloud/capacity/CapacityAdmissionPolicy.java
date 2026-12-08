@@ -31,7 +31,7 @@ public final class CapacityAdmissionPolicy {
     private static final String[] MODES = {"allocated", "actual"};
 
     public static final ConfigKey<String> MODE = new ConfigKey<>(ConfigKey.CATEGORY_SYSTEM, String.class,
-            PREFIX + "mode", MODES[0],
+            PREFIX + "mode", Mode.ACTUAL.configValue(),
             "Use allocated capacity or measured physical usage for supported KVM VM and primary storage operations.",
             true, ConfigKey.Kind.Select, String.join(",", MODES));
     public static final ConfigKey<Double> HOST_CPU_LIMIT = fraction("host.cpu.disablethreshold", "0.85", ConfigKey.Scope.Global,

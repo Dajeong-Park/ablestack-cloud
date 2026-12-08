@@ -34,10 +34,10 @@ import com.cloud.vm.VirtualMachine;
 
 public class CapacityAdmissionPolicyTest {
     @Test
-    public void allocatedIsTheDynamicGlobalDefault() {
-        assertEquals("allocated", CapacityAdmissionPolicy.MODE.defaultValue());
-        assertEquals(Mode.ALLOCATED, Mode.parse(CapacityAdmissionPolicy.MODE.defaultValue()));
-        assertEquals(Mode.ACTUAL, Mode.parse("actual"));
+    public void actualIsTheDynamicGlobalDefault() {
+        assertEquals("actual", CapacityAdmissionPolicy.MODE.defaultValue());
+        assertEquals(Mode.ACTUAL, Mode.parse(CapacityAdmissionPolicy.MODE.defaultValue()));
+        assertEquals(Mode.ALLOCATED, Mode.parse("allocated"));
         assertEquals("actual", Mode.ACTUAL.configValue());
         assertTrue(CapacityAdmissionPolicy.MODE.isDynamic());
         assertEquals(java.util.List.of(ConfigKey.Scope.Global), CapacityAdmissionPolicy.MODE.getScopes());
