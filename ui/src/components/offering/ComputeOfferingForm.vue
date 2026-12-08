@@ -155,7 +155,7 @@
             </template>
             <a-input v-model:value="form.rootdisksize" :placeholder="organized ? $t('message.offering.root.size.default') : apiParams.rootdisksize.description"/>
           </a-form-item>
-          <AllocationPolicyEditor ref="allocationEditor" :form="form" :api-params="apiParams" @change="Object.assign(form, $event)" />
+          <AllocationPolicyEditor ref="allocationEditor" :allow-local="!isSystem" :form="form" :api-params="apiParams" @change="Object.assign(form, $event)" />
           <fieldset class="offering-placement">
             <legend>{{ $t('label.offering.placement') }}</legend>
             <div class="offering-placement-grid">
@@ -165,7 +165,7 @@
                 </template>
                 <a-radio-group v-model:value="form.storagetype" buttonStyle="solid" @change="selected => { handleStorageTypeChange(selected.target.value) }">
                   <a-radio-button value="shared">{{ $t(organized ? 'label.offering.storage.shared' : 'label.shared') }}</a-radio-button>
-                  <a-radio-button value="local" :disabled="form.allocationmode === 'explicit'">{{ $t('label.local') }}</a-radio-button>
+                  <a-radio-button value="local" :disabled="isSystem && form.allocationmode === 'explicit'">{{ $t(organized ? 'label.offering.storage.local' : 'label.local') }}</a-radio-button>
                 </a-radio-group>
               </a-form-item>
               <a-form-item v-if="isAdmin() || isDomainAdminAllowedToInformTags" name="storagetags" ref="storagetags">
@@ -241,7 +241,7 @@
           </a-row>
           <a-row :gutter="12">
             <a-col :md="12" :lg="12">
-              <a-form-item name="offerha" ref="offerha" :validate-status="systemLocalHa ? 'error' : undefined" :help="systemLocalHa ? $t('message.system.offering.local.ha') : undefined">
+              <a-form-item name="offerha" ref="offerha" :validate-status="localHaConflict ? 'error' : undefined" :help="localHaConflict ? $t('message.system.offering.local.ha') : undefined">
                 <template #label>
                   <tooltip-label :title="$t('label.offerha')" :tooltip="apiParams.offerha.description"/>
                 </template>
@@ -410,7 +410,7 @@
               <template #label>
                 <tooltip-label :title="$t('label.encrypt')" :tooltip="apiParams.encryptroot.description" />
               </template>
-              <a-switch :disabled="form.allocationmode === 'explicit'" v-model:checked="form.encryptdisk" :checked="encryptdisk" @change="val => { encryptdisk = val }" />
+              <a-switch :disabled="form.allocationmode === 'explicit' && (isSystem || !form.encryptdisk)" v-model:checked="form.encryptdisk" :checked="encryptdisk" @change="val => { encryptdisk = val }" />
               <p v-if="organized && form.allocationmode === 'explicit'" class="offering-help">{{ $t('message.offering.encryption.unsupported') }}</p>
             </a-form-item>
           </div>
@@ -669,8 +669,11 @@ export default {
     }
   },
   computed: {
-    systemLocalHa () {
-      return this.isSystem && !this.lockSystemVmType && this.form.storagetype === 'local' && this.form.offerha === true
+    localHaConflict () {
+      const appliesToLocalRoot = this.isSystem
+        ? !this.lockSystemVmType
+        : this.form.computeonly && this.form.allocationmode === 'explicit'
+      return appliesToLocalRoot && this.form.storagetype === 'local' && this.form.offerha === true
     },
     systemVmTypes () { return Array.from(systemOfferingTypes) },
     zoneOptions () { return this.isSystem ? this.zones.filter(zone => zone.id) : this.zones },
@@ -845,7 +848,8 @@ export default {
     onToggleLeaseData () { if (this.showLeaseOptions === false) { this.leaseduration = undefined; this.leaseexpiryaction = undefined } else { this.leaseduration = this.leaseduration !== undefined ? this.leaseduration : this.defaultLeaseDuration; this.leaseexpiryaction = this.leaseexpiryaction !== undefined ? this.leaseexpiryaction : this.defaultLeaseExpiryAction } this.form.leaseduration = this.leaseduration; this.form.leaseexpiryaction = this.leaseexpiryaction },
 
     async validate () {
-      if (this.systemLocalHa) {
+      if (this.localHaConflict) {
+        await this.$refs.sections?.revealField('offerha')
         if (this.$refs.internalFormRef) this.$refs.internalFormRef.scrollToField('offerha')
         const error = new Error(this.$t('message.system.offering.local.ha'))
         error.errorFields = [{ name: ['offerha'], errors: [error.message] }]

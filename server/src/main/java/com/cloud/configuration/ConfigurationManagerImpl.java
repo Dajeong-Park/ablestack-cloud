@@ -3722,7 +3722,16 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         }
 
         final ProvisioningType typedProvisioningType = ProvisioningType.getProvisioningType(provisioningType);
-        VolumeAllocationPolicy.validateStored(details);
+        final Map<String, String> allocation = VolumeAllocationPolicy.validateStored(details);
+        if (!isSystem && diskOfferingId == null && localStorageRequired && !allocation.isEmpty()) {
+            if (offerHA) {
+                throw new InvalidParameterValueException("HA offering with local storage is not supported.");
+            }
+            if (encryptRoot) {
+                throw new InvalidParameterValueException("Encrypted host-local root disks do not support Europa allocation policies");
+            }
+            validateHostLocalOfferingAllocation(allocation);
+        }
 
         tags = com.cloud.utils.StringUtils.cleanupTags(tags);
 
@@ -3782,7 +3791,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         serviceOffering.setGpuDisplay(gpuDisplay);
 
         VolumeAllocationPolicy.resolve(
-                VolumeAllocationPolicy.validateStored(details),
+                allocation,
                 diskOfferingId == null ? null : diskOfferingDetailsDao.listDetailsKeyPairs(diskOfferingId), diskOfferingId != null);
         DiskOfferingVO diskOffering = null;
         if (diskOfferingId == null) {
@@ -3867,6 +3876,13 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
         if (!detailName.equals(DpdkHelper.DPDK_NUMA) && !detailName.equals(DpdkHelper.DPDK_HUGE_PAGES)
                 && !detailName.startsWith(DpdkHelper.DPDK_INTERFACE_PREFIX)) {
             throw new InvalidParameterValueException("Only extraconfig for DPDK are supported in service offering details");
+        }
+    }
+
+    private static void validateHostLocalOfferingAllocation(final Map<String, String> allocation) {
+        final String supportedPolicy = "raw".equals(allocation.get(VolumeAllocationPolicy.FORMAT)) ? "off" : "metadata";
+        if (!supportedPolicy.equals(allocation.get(VolumeAllocationPolicy.POLICY))) {
+            throw new InvalidParameterValueException("Host-local disk offerings support RAW off and QCOW2 metadata");
         }
     }
 
@@ -4771,11 +4787,7 @@ public class ConfigurationManagerImpl extends ManagerBase implements Configurati
             throw new InvalidParameterValueException("Encrypted disk offerings do not support Europa allocation policies");
         }
         if (localStorageRequired && !allocation.isEmpty()) {
-            final String policy = allocation.get(VolumeAllocationPolicy.POLICY);
-            final String supported = "raw".equals(allocation.get(VolumeAllocationPolicy.FORMAT)) ? "off" : "metadata";
-            if (!supported.equals(policy)) {
-                throw new InvalidParameterValueException("Host-local disk offerings support RAW off and QCOW2 metadata");
-            }
+            validateHostLocalOfferingAllocation(allocation);
         }
 
         if (numGibibytes != null) {
