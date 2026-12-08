@@ -323,7 +323,7 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
                 && (StringUtils.equalsAnyIgnoreCase(planRuntime.getReconciliationState(),
                         "RECONCILING", "DEAD_CONFIRMING")
                         || planRuntime.getOwnedProcessCount() > 0
-                        && !isOnlyLiveReplicationScheduler(planRuntime, testRunning)
+                        && !isOnlyLiveReplicationScheduler(planRuntime)
                         && !StringUtils.equalsIgnoreCase(planRuntime.getReconciliationState(), "TERMINAL"));
         DrProtectionAuthoritySnapshot authority = ftctlDrPlan && drProtectionAuthorityService != null
                 ? drProtectionAuthorityService.getAuthority(planId) : null;
@@ -408,7 +408,10 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
             eligibility.put("cancelRun", activeRun);
         }
         if (runtimeReconciliationRequired) {
+            boolean canStopTest = Boolean.TRUE.equals(eligibility.get("stopTestFailover"))
+                    && syncPaused && isOnlyLiveReplicationScheduler(planRuntime, testRunning);
             eligibility.replaceAll((action, allowed) -> false);
+            eligibility.put("stopTestFailover", canStopTest);
             eligibility.put("cancelRun", activeRun);
         }
         DrPlanActionAvailabilityContext context = new DrPlanActionAvailabilityContext();
