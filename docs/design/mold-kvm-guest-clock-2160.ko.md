@@ -97,6 +97,29 @@ Mold의 Ubuntu 24.04, Rocky Linux 9.5 및 Windows Server 2022 템플릿에서 �
 - 호스트 기준 보정을 명시적으로 사용하는 VM에 한해, 마이그레이션 후 허용 편차를 벗어나면 목적지 에이전트에서 QGA `guest-set-time`을 검토한다. 중복 이벤트는 같은 보정으로 처리하고, 게스트 시간 정책과 보정 방향을 확인한다. 명령 사용 가능 여부는 허용 목록, 실제 RPC 결과와 적용 후 재측정을 순서대로 확인한다. QGA 미연결·미지원·오류는 별도 진단 결과로 남긴다.
 - 목적지 NTP 경로에 장애가 있는 경우 게스트 서비스의 자동 수렴 검증은 별도 상태로 표시한다. 재시험은 정상적인 NTP 왕복 통신과 목적지 호스트 시각 정상 상태에서 실시한다. [chrony](https://chrony-project.org/doc/4.6/chrony.conf.html#makestep) · [W32Time 조정 정책](https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings)
 
+## 미수렴 원인 확인과 보정 재검증
+
+### Rocky Linux · 테스트망 IPv4 소실
+
+31·32번의 초기 Rocky 검증 복제 VM에서 `System ens2` DHCP 프로필이 다시 활성화됐다. DHCP를 제공하지 않는 격리망에서 45초 뒤 `ip-config-unavailable`과 `no lease`가 기록됐다. QGA 네트워크 조회에서도 NIC에 IPv4가 사라졌고, NTP 서버에 신규 요청이 들어오지 않았다. 앞선 시험의 Rocky 미수렴은 이 NTP 경로 불안정을 포함해 해석해야 한다.
+
+복제 VM의 테스트 NIC를 NetworkManager와 cloud-init의 자동 네트워크 구성에서 제외하고 검증용 IPv4를 유지하도록 구성했다. 같은 Rocky 9.5 템플릿, 목적지 NTP, `utc + kvmclock present='yes'` 조건에서 다시 이동했다. 네트워크가 유지된 재시험에서는 chrony가 31번 약 **73.2초**, 32번 약 **73.4초**에 8초 편차를 자동 보정했다. 실제 게스트 로그에는 선택된 NTP 원본과 약 8초의 clock step이 기록됐다. 테스트 NIC의 구성은 격리 실험을 위한 조치다.
+
+수동 시각 보정 재검증에서 초기 `chronyc online`, `makestep`, `burst` 호출은 해당 실행 환경에서 `501 Not authorised`로 거부됐다. 이 호출은 사용할 수 없는 제어 경로로 분류했다. 이어 다른 격리 복제 VM을 다시 이동시켜 약 8초 편차를 측정한 뒤 게스트 내부에서 `systemctl restart chronyd.service`를 적용했다. 검증된 NTP 원본과 기존 `iburst`·`makestep 1.0 3`을 유지한 상태에서 31번 **27.2초 후 0.23초**, 32번 **27.0초 후 0.04초**로 수렴했고 양쪽에서 `NTPSynchronized=yes`와 선택된 NTP 원본을 확인했다. 두 시험의 시계 XML도 이동 전후 같았다. [chronyc의 로컬 제어 권한과 시간 보정](https://chrony-project.org/doc/4.6/chronyc.html)
+
+### Windows · 시각 보정 후 동기화 상태 전환
+
+32번 Windows의 W32Time 디버그 로그에서 약 8초 시각 보정에 해당하는 `*SET*TIME*` 직후 `TimeSlip ... SetUnsync: LI:3 S:0`이 발생했다. 약 16초 뒤 새 유효 NTP 표본을 처리했고, 이어 다시 Stratum 4·Leap 0을 보고했다. 따라서 앞선 32번의 약 0.24초 편차와 미동기화 표시는 동시에 발생할 수 있다. 같은 조건의 재현에서 시간 서비스의 실제 자동 회복을 31번 **98.0초**, 32번 **94.4초**에 확인했다.
+
+두 Windows 복제 VM을 다시 이동하고, 실제로 호스트보다 8초 이상 뒤처진 것이 관측된 뒤 `w32tm /resync /rediscover`를 한 번 적용했다. 양쪽 모두 명령은 종료 코드 0과 함께 `no time data was available`을 출력했다. 이후 목적지 NTP 요청·응답을 확인했고, 31번 **20.6초 후 0.22초**·Stratum 3·Leap 0, 32번 **20.4초 후 0.12초**·Stratum 4·Leap 0을 연속 관측했다. 서비스의 재탐색과 새 표본 획득, 실제 UTC 편차 및 동기화 상태를 함께 평가해야 한다. [W32Time 구성·진단](https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings)
+
+### 설계 반영 사항
+
+- 라이브 마이그레이션 후 목적지에서 VM 실행과 시계 XML을 확인한 뒤 게스트 IPv4, 승인된 NTP 원본에 대한 경로·응답, 게스트 UTC 편차, 시간 서비스 상태를 함께 확인한다. NTP 포트 또는 주소가 사라지면 먼저 연결을 복구하고 시각 문제와 구분한다.
+- 시간 서비스가 보정하는 동안 W32Time의 Leap 3·Stratum 0 또는 chrony의 원본 미선택 상태를 별도 진단 결과로 기록한다. `Last Successful Sync Time` 또는 프로세스 종료 코드 하나만으로 성공을 판정할 수 없다. 실제 편차 1초 이내와 정상 시간 원본을 연속으로 관측해 완료를 판정한다.
+- 승인된 원본의 재획득이 필요한 Windows에서는 게스트 내부 관리자 경로로 `w32tm /resync /rediscover`를 한 번 요청하고 실제 수신, 동기화 상태와 편차를 재확인한다. Rocky에서는 게스트 시간 서비스 정책이 초기 재획득 시 clock step을 허용하고 운영자가 승인한 경우에 `chronyd.service`의 재시작을 복구 수단으로 사용한다. `chronyc` 제어 권한이나 QGA 명령 지원 여부는 실제 호출 결과로 확인한다.
+- 위 보정은 게스트 운영 절차의 검증이다. 향후 Mold 기능은 마이그레이션 성공을 유지한 채 시간 확인의 진행·완료·보정 불가 상태를 별도로 기록한다. 자동 호스트 기준 보정은 관리자가 선택한 VM에서 검증된 권한과 동기화된 목적지 시간을 바탕으로 실행한다.
+
 ## Rocky Linux 9.5 QGA 실패 경로 재현
 
 실패한 32번 원본 VM의 실행 중 QGA는 `guest-set-time`을 `enabled=true`로 응답했다. RBD 루트 볼륨의 읽기 전용 스냅샷에서 `/etc/sysconfig/qemu-ga`의 `--allow-rpcs`에 `guest-set-time`이 포함되고, 활성 `--block-rpcs` 설정은 없음을 확인했다. `/sbin/hwclock`은 디스크에서 실행 권한이 있었고, 원본 QGA 바이너리도 이 경로를 사용했다. 실행 중 원본 QGA의 루트 사용자 조회는 `Input/output error`였고, 하이퍼바이저의 블록 장치 상태에는 오류가 표시되지 않았다.
