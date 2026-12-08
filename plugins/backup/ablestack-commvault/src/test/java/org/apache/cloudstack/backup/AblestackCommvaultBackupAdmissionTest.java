@@ -60,6 +60,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 public class AblestackCommvaultBackupAdmissionTest {
     private final AblestackCommvaultClient client = mock(AblestackCommvaultClient.class);
@@ -81,6 +83,7 @@ public class AblestackCommvaultBackupAdmissionTest {
     private final PrimaryDataStoreTO poolTo = mock(PrimaryDataStoreTO.class);
     private final HostVO host = mock(HostVO.class);
     private final BackupVolumeAllocationService allocation = mock(BackupVolumeAllocationService.class);
+    private final BackupOfferingVO offering = mock(BackupOfferingVO.class);
     private ConfigDepotImpl originalDepot;
 
     @Before public void setup() {
@@ -99,7 +102,6 @@ public class AblestackCommvaultBackupAdmissionTest {
         ReflectionTestUtils.setField(provider, "vmSnapshotDao", mock(VMSnapshotDao.class));
         ReflectionTestUtils.setField(provider, "backupDetailsDao", mock(BackupDetailsDao.class));
         BackupOfferingDao offerings = mock(BackupOfferingDao.class);
-        BackupOfferingVO offering = mock(BackupOfferingVO.class);
         when(offering.getExternalId()).thenReturn("7");
         when(offerings.findById(2L)).thenReturn(offering);
         ReflectionTestUtils.setField(provider, "backupOfferingDao", offerings);
@@ -146,6 +148,69 @@ public class AblestackCommvaultBackupAdmissionTest {
     }
 
     @After public void restoreConfigurationDepot() { ConfigKey.init(originalDepot); }
+
+    @Test public void newStoppedVmAssignmentDefersBackupSetCreationUntilItsFirstBackupAfterProvisioning() {
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vm.getHostId()).thenReturn(null);
+        when(vm.getLastHostId()).thenReturn(null);
+        when(root.getState()).thenReturn(Volume.State.Allocated);
+        when(root.getPoolId()).thenReturn(null);
+        when(root.getPath()).thenReturn(null);
+
+        assertTrue(provider.assignVMToBackupOffering(vm, offering));
+        verifyNoInteractions(client, hosts, pools, volumes, jobs);
+
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vm.getHostId()).thenReturn(30L);
+        when(root.getState()).thenReturn(Volume.State.Ready);
+        when(root.getPoolId()).thenReturn(20L);
+        when(root.getPath()).thenReturn("root-volume");
+
+        assertTrue(provider.takeBackup(vm, false, false, null).first());
+
+        org.mockito.InOrder order = inOrder(client, jobs);
+        order.verify(client).prepareVmBackupSet("host-test", "i-2-10-VM", "7");
+        order.verify(jobs).persistBackupPlan(any());
+        order.verify(jobs).dispatchBackup(any(BackupVO.class), eq(host), any(), any());
+        verify(backups).persist(any(BackupVO.class));
+    }
+
+    @Test public void unprovisionedStoppedVmBackupRejectsBeforeCommvaultCallsAndReleasesTheLease() {
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vm.getHostId()).thenReturn(null);
+        when(vm.getLastHostId()).thenReturn(null);
+        when(root.getState()).thenReturn(Volume.State.Allocated);
+        when(root.getPoolId()).thenReturn(null);
+        when(root.getPath()).thenReturn(null);
+        ThirdPartyBackupVolumeService.Lease lease = mock(ThirdPartyBackupVolumeService.Lease.class);
+        when(jobs.acquireLifecycle(10L)).thenReturn(lease);
+
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                () -> provider.takeBackup(vm, false, false, null));
+
+        assertTrue(error.getMessage().contains("not yet provisioned"));
+        assertTrue(error.getMessage().contains("root-volume"));
+        verifyNoInteractions(client, hosts, pools);
+        verify(backups, never()).persist(any(BackupVO.class));
+        verify(jobs, never()).persistBackupPlan(any());
+        verify(jobs, never()).dispatchBackup(any(BackupVO.class), any(), any(), any());
+        verify(lease).close();
+    }
+
+    @Test public void provisionedStoppedRbdVmWithoutAnAssignedHostUsesABackupWorker() {
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vm.getHostId()).thenReturn(null);
+        when(vm.getLastHostId()).thenReturn(null);
+        when(pool.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        when(poolTo.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        when(jobs.selectBackupHost(vm, "ablestack-commvault", List.of(20L), 10L << 30)).thenReturn(host);
+
+        assertTrue(provider.takeBackup(vm, false, false, null).first());
+
+        verify(jobs).selectBackupHost(vm, "ablestack-commvault", List.of(20L), 10L << 30);
+        verify(client).prepareVmBackupSet("host-test", "i-2-10-VM", "7");
+        verify(jobs).dispatchBackup(any(BackupVO.class), eq(host), any(), any());
+    }
 
     @Test public void sourceOutageRejectsBeforeRegistrationReleasesTheLeaseAndAllowsRecovery() {
         ThirdPartyBackupVolumeService.Lease lease = mock(ThirdPartyBackupVolumeService.Lease.class);

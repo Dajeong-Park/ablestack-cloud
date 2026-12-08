@@ -55,6 +55,7 @@ import com.cloud.host.HostVO;
 import com.cloud.host.Host;
 import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor;
+import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.db.SearchCriteria;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -205,16 +206,20 @@ public class AblestackCommvaultBackupProviderTest {
             AblestackCommvaultClient getOrCreateClient(Long zoneId, ClientSettings settings) {
                 return client;
             }
-            @Override
-            protected Host getVMHypervisorHostForBackup(VirtualMachine vm) {
-                return host;
-            }
         };
         ReflectionTestUtils.setField(provider, "vmSnapshotDao", mock(VMSnapshotDao.class));
+        HostDao hosts = mock(HostDao.class);
+        ReflectionTestUtils.setField(provider, "hostDao", hosts);
+        when(hosts.findById(4L)).thenReturn(host);
+        when(host.getId()).thenReturn(4L);
+        when(host.getStatus()).thenReturn(com.cloud.host.Status.Up);
+        when(host.getHypervisorType()).thenReturn(Hypervisor.HypervisorType.KVM);
         BackupOfferingDetailsDao details = mock(BackupOfferingDetailsDao.class);
         ReflectionTestUtils.setField(provider, "backupOfferingDetailsDao", details);
         VirtualMachine vm = mock(VirtualMachine.class);
         when(vm.getInstanceName()).thenReturn("i-2-220-VM");
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vm.getHostId()).thenReturn(4L);
         BackupOffering offering = mock(BackupOffering.class);
         when(offering.getExternalId()).thenReturn("7");
         when(client.prepareVmBackupSet("ablecube4", "i-2-220-VM", "7")).thenReturn("9");
@@ -222,8 +227,51 @@ public class AblestackCommvaultBackupProviderTest {
         assertTrue(provider.assignVMToBackupOffering(vm, offering));
 
         verify(client).prepareVmBackupSet("ablecube4", "i-2-220-VM", "7");
-        verify(details).addDetail(eq(0L), eq("commvault.managed.backupset.0.0"), any(), eq(false));
+        verify(details).addDetail(eq(0L), eq("commvault.managed.backupset.4.0"), any(), eq(false));
         verify(client, never()).createBackupSet(any(), any(), any(), any());
+    }
+
+    @Test
+    public void stoppedVmAssignmentPreparesBackupSetOnLastHostWithoutInspectingVolumesOrSelectingAWorker() {
+        CleanupFixture fixture = new CleanupFixture();
+        ReflectionTestUtils.setField(fixture.provider, "vmSnapshotDao", mock(VMSnapshotDao.class));
+        VolumeDao volumes = mock(VolumeDao.class);
+        ThirdPartyBackupVolumeService jobs = mock(ThirdPartyBackupVolumeService.class);
+        ReflectionTestUtils.setField(fixture.provider, "volumeDao", volumes);
+        ReflectionTestUtils.setField(fixture.provider, "thirdPartyBackupVolumeService", jobs);
+        VMInstanceVO vm = fixture.vm("i-2-501-VM", 1L);
+        when(vm.getId()).thenReturn(501L);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vm.getHostId()).thenReturn(null);
+        when(vm.getLastHostId()).thenReturn(4L);
+        HostVO host = fixture.host("ablecube4", 1L);
+        when(host.getId()).thenReturn(4L);
+        when(host.getStatus()).thenReturn(com.cloud.host.Status.Up);
+        when(fixture.hosts.findById(4L)).thenReturn(host);
+        when(fixture.client.prepareVmBackupSet("ablecube4", "i-2-501-VM", "7")).thenReturn("22");
+
+        assertTrue(fixture.provider.assignVMToBackupOffering(vm, fixture.offering));
+
+        verify(fixture.client).prepareVmBackupSet("ablecube4", "i-2-501-VM", "7");
+        verify(fixture.details).addDetail(eq(3L), eq("commvault.managed.backupset.4.501"), any(), eq(false));
+        verifyNoInteractions(volumes, jobs);
+    }
+
+    @Test
+    public void assignmentDoesNotDeferErrorsForAnUnavailableKnownHost() {
+        CleanupFixture fixture = new CleanupFixture();
+        ReflectionTestUtils.setField(fixture.provider, "vmSnapshotDao", mock(VMSnapshotDao.class));
+        VMInstanceVO vm = fixture.vm("i-2-501-VM", 1L);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        when(vm.getHostId()).thenReturn(null);
+        when(vm.getLastHostId()).thenReturn(4L);
+        HostVO host = fixture.host("ablecube4", 1L);
+        when(host.getStatus()).thenReturn(com.cloud.host.Status.Disconnected);
+        when(fixture.hosts.findById(4L)).thenReturn(host);
+
+        assertThrows(CloudRuntimeException.class, () -> fixture.provider.assignVMToBackupOffering(vm, fixture.offering));
+
+        verifyNoInteractions(fixture.client, fixture.details);
     }
 
     @Test

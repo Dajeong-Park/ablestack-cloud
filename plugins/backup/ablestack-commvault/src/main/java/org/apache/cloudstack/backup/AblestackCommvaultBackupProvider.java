@@ -312,7 +312,25 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         return resourceManager.findOneRandomRunningHostByHypervisor(Hypervisor.HypervisorType.KVM, vm.getDataCenterId());
     }
 
-   protected Host getVMHypervisorHostForBackup(VirtualMachine vm) {
+    private Host getVMHypervisorHostForOfferingAssignment(VirtualMachine vm) {
+        Long hostId = vm.getHostId();
+        if (hostId == null && VirtualMachine.State.Stopped.equals(vm.getState())) {
+            hostId = vm.getLastHostId();
+            if (hostId == null) {
+                return null;
+            }
+        }
+        if (hostId == null) {
+            throw new CloudRuntimeException(String.format("Unable to find the hypervisor host for %s. Make sure the virtual machine is running", vm.getName()));
+        }
+        final Host host = hostDao.findById(hostId);
+        if (host == null || !Status.Up.equals(host.getStatus()) || !Hypervisor.HypervisorType.KVM.equals(host.getHypervisorType())) {
+            throw new CloudRuntimeException("Unable to contact backend control plane to initiate backup");
+        }
+        return host;
+    }
+
+    protected Host getVMHypervisorHostForBackup(VirtualMachine vm) {
         if (VirtualMachine.State.Stopped.equals(vm.getState())) {
             final List<VolumeVO> disks = volumeDao.findByInstance(vm.getId());
             if (!disks.isEmpty() && areAllVolumesOnRbdPool(getVolumePoolsAndPaths(disks).first())) {
@@ -352,6 +370,16 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
 
     private Pair<Boolean, Backup> takeVolumeBackup(VirtualMachine vm, Boolean quiesceVM, Long backupScheduleId) {
         thirdPartyBackupStagingService.requireEnabled();
+        final List<VolumeVO> vmVolumes = volumeDao.findByInstance(vm.getId());
+        if (CollectionUtils.isEmpty(vmVolumes)) {
+            throw new CloudRuntimeException(String.format("Unable to back up VM [%s] because it has no volumes", vm.getInstanceName()));
+        }
+        for (VolumeVO volume : vmVolumes) {
+            if (volume.getPoolId() == null || StringUtils.isBlank(volume.getPath())) {
+                throw new CloudRuntimeException(String.format("Unable to back up VM [%s] because volume [%s] is not yet provisioned. "
+                        + "Start the VM to provision its disks before taking a backup.", vm.getInstanceName(), volume.getUuid()));
+            }
+        }
         final Host vmHost = getVMHypervisorHostForBackup(vm);
         final HostVO vmHostVO = hostDao.findById(vmHost.getId());
         validateNoKvmFileBasedVmSnapshots(vm);
@@ -377,7 +405,6 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
 
         final String backupPath = buildBackupPath(vm);
         final String backupContentPath = buildBackupContentPath(vm);
-        List<VolumeVO> vmVolumes = volumeDao.findByInstance(vm.getId());
         vmVolumes.sort(Comparator.comparing(Volume::getDeviceId));
         Pair<List<PrimaryDataStoreTO>, List<String>> volumePoolsAndPaths = getVolumePoolsAndPaths(vmVolumes);
         validateVolumePoolTypes(volumePoolsAndPaths.first());
@@ -2162,8 +2189,14 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         if (hasKvmFileBasedVmSnapshots(vm)) {
             logger.warn("Allowing Commvault backup offering assignment for VM [{}] with KVM file-based VM snapshots for snapshot coexistence testing.", vm);
         }
+        // BackupSet creation only needs the target client, not provisioned disks or a backup worker.
+        final Host host = getVMHypervisorHostForOfferingAssignment(vm);
+        if (host == null) {
+            // A VM created without starting has no host yet. takeVolumeBackup prepares its BackupSet later.
+            LOG.debug("Deferring Commvault BackupSet preparation for VM [{}] until its backup host is available", vm.getInstanceName());
+            return true;
+        }
         final AblestackCommvaultClient client = getClient(vm.getDataCenterId());
-        final Host host = getVMHypervisorHostForBackup(vm);
         return prepareManagedBackupSet(client, host, vm, backupOffering);
     }
 
