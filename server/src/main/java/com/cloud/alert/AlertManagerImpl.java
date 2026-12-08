@@ -60,6 +60,8 @@ import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 import com.cloud.alert.dao.AlertDao;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.capacity.Capacity;
+import com.cloud.capacity.CapacityAdmissionObservation;
+import com.cloud.capacity.CapacityAdmissionPolicy;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.capacity.CapacityState;
 import com.cloud.capacity.CapacityVO;
@@ -628,7 +630,15 @@ public class AlertManagerImpl extends ManagerBase implements AlertManager, Confi
 
         // Generate Alerts for Cluster Level capacities
         for (ClusterVO cluster : clusterList) {
+            boolean measured = cluster.getHypervisorType() == com.cloud.hypervisor.Hypervisor.HypervisorType.KVM &&
+                    CapacityAdmissionPolicy.currentMode() == CapacityAdmissionPolicy.Mode.ACTUAL;
+            if (measured) {
+                evaluateMeasuredComputeAlerts(cluster);
+            }
             for (Short capacityType : clusterCapacityTypes) {
+                if (measured && (capacityType == Capacity.CAPACITY_TYPE_CPU || capacityType == Capacity.CAPACITY_TYPE_MEMORY)) {
+                    continue;
+                }
                 List<SummedCapacity> capacity = new ArrayList<SummedCapacity>();
                 capacity = _capacityDao.findCapacityBy(capacityType.intValue(), cluster.getDataCenterId(), null, cluster.getId());
 
@@ -664,6 +674,29 @@ public class AlertManagerImpl extends ManagerBase implements AlertManager, Confi
             }
         }
 
+    }
+
+    private void evaluateMeasuredComputeAlerts(ClusterVO cluster) {
+        Map<String, Object> usage = CapacityAdmissionObservation.cluster(cluster.getId(),
+                hostDao.findByClusterId(cluster.getId(), Host.Type.Routing));
+        if (!"READY".equals(usage.get("state"))) {
+            return;
+        }
+        sendMeasuredAlert(cluster, usage, "cpu", Capacity.CAPACITY_TYPE_CPU,
+                Math.min(CapacityAdmissionPolicy.CPU_NOTIFICATION_LIMIT.valueIn(cluster.getId()),
+                        CapacityAdmissionPolicy.CLUSTER_CPU_LIMIT.valueIn(cluster.getId())));
+        sendMeasuredAlert(cluster, usage, "memory", Capacity.CAPACITY_TYPE_MEMORY,
+                Math.min(CapacityAdmissionPolicy.MEMORY_NOTIFICATION_LIMIT.valueIn(cluster.getId()),
+                        CapacityAdmissionPolicy.CLUSTER_MEMORY_LIMIT.valueIn(cluster.getId())));
+    }
+
+    private void sendMeasuredAlert(ClusterVO cluster, Map<String, Object> usage, String dimension, short type, double threshold) {
+        double total = ((Number) usage.get("physical" + dimension)).doubleValue();
+        double used = ((Number) usage.get("physical" + dimension + "used")).doubleValue();
+        if (total > 0 && used / total > threshold) {
+            generateEmailAlert(ApiDBUtils.findZoneById(cluster.getDataCenterId()), ApiDBUtils.findPodById(cluster.getPodId()),
+                    cluster, total, used, type);
+        }
     }
 
     private SummedCapacity getUsedStats(short capacityType, long zoneId, Long podId, Long clusterId) {

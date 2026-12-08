@@ -35,6 +35,18 @@ import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = Host.class)
 public class HostResponse extends BaseResponseWithAnnotations {
+    @SerializedName("capacityadmission")
+    @Param(description = "Physical and allocated capacity used for VM and volume placement")
+    private Map<String, Object> capacityAdmission;
+
+    public Map<String, Object> getCapacityAdmission() {
+        return capacityAdmission;
+    }
+
+    public void setCapacityAdmission(Map<String, Object> capacityAdmission) {
+        this.capacityAdmission = capacityAdmission;
+    }
+
     @SerializedName(ApiConstants.ID)
     @Param(description = "The ID of the host")
     private String id;

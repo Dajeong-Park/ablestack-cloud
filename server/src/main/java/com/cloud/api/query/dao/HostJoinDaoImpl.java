@@ -45,6 +45,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
+import com.cloud.capacity.CapacityAdmissionObservation;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.query.vo.HostJoinVO;
 import com.cloud.cluster.ManagementServerHostVO;
@@ -366,6 +367,23 @@ public class HostJoinDaoImpl extends GenericDaoBase<HostJoinVO, Long> implements
         hostResponse.setFtctlProtected(host.getHypervisorType() == Hypervisor.HypervisorType.KVM
                 && ftctlLifecyclePolicy.isProtectedHost(host.getId()));
         setNewHostResponseBase(host, details, hostResponse);
+        if (host.getHypervisorType() == Hypervisor.HypervisorType.KVM && host.getType() == Host.Type.Routing) {
+            Map<String, Object> capacity = CapacityAdmissionObservation.host(host.getId(), host.getSpeed(),
+                    host.getDisconnectedOn(), host.getClusterId());
+            capacity.put("cpuallocated", host.getCpuUsedCapacity());
+            capacity.put("cpureserved", host.getCpuReservedCapacity());
+            capacity.put("memoryallocated", host.getMemUsedCapacity());
+            capacity.put("memoryreserved", host.getMemReservedCapacity());
+            if (host.getCpus() != null && host.getSpeed() != null) {
+                double limit = (long) host.getCpus() * host.getSpeed() * (double) ApiDBUtils.getCpuOverprovisioningFactor(host.getClusterId());
+                capacity.put("cpuallocatedlimit", (long) limit);
+            }
+            if (host.getTotalMemory() > 0) {
+                capacity.put("memoryallocatedlimit", (long) (host.getTotalMemory() *
+                        (double) ApiDBUtils.getMemOverprovisioningFactor(host.getClusterId())));
+            }
+            hostResponse.setCapacityAdmission(capacity);
+        }
         return hostResponse;
     }
 

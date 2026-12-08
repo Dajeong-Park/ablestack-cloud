@@ -37,10 +37,13 @@
         </a-select-option>
       </a-select>
     </div>
+    <a-tag v-if="admissionMode" class="capacity-dashboard-mode">
+      {{ $t('label.capacity.admission.mode') }} · {{ $t('label.capacity.admission.mode.' + admissionMode) }}
+    </a-tag>
     <div class="capacity-dashboard-button">
       <a-button
         shape="round"
-        @click="() => { updateData(zoneSelected, true); listAlerts(); listEvents(); }">
+        @click="() => { updateData(zoneSelected, true); listAlerts(); listEvents(); fetchAdmissionMode(); }">
         <reload-outlined/>
         {{ $t('label.fetch.latest') }}
       </a-button>
@@ -332,6 +335,7 @@
 
 <script>
 import dashboardReadMixin from '@/utils/dashboardReadMixin'
+import { getAPI } from '@/api'
 
 import ResourceIcon from '@/components/view/ResourceIcon'
 import ChartCard from '@/components/widgets/ChartCard'
@@ -357,6 +361,7 @@ export default {
       zones: [],
       zoneSelected: {},
       statsMap: {},
+      admissionMode: null,
       displayAllocatedCompute: false,
       data: {
         pods: 0,
@@ -413,7 +418,20 @@ export default {
       }
     }
   },
+  mounted () {
+    this.fetchAdmissionMode()
+  },
   methods: {
+    async fetchAdmissionMode () {
+      if (!this.$store.getters.apis.listConfigurations) return
+      try {
+        const result = await getAPI('listConfigurations', { name: 'capacity.admission.mode' })
+        const value = result.listconfigurationsresponse?.configuration?.find(item => item.name === 'capacity.admission.mode')?.value
+        this.admissionMode = ['allocated', 'actual'].includes(value) ? value : null
+      } catch {
+        this.admissionMode = null
+      }
+    },
     getStatus (value) {
       if (value > 85) {
         return 'exception'

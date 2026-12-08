@@ -51,6 +51,10 @@ export default {
     name: 'details',
     component: shallowRef(defineAsyncComponent(() => import('@/components/view/DetailsTab.vue')))
   }, {
+    name: 'capacity.admission',
+    component: shallowRef(defineAsyncComponent(() => import('@/views/infra/CapacityAdmissionTab.vue'))),
+    show: resource => !!resource.capacityadmission
+  }, {
     name: 'metrics',
     component: shallowRef(defineAsyncComponent(() => import('@/views/plugins/IFrameWall.vue')))
   }, {
