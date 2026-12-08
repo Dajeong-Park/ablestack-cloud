@@ -29,6 +29,18 @@ import java.util.Map;
 
 @EntityReference(value = StoragePool.class)
 public class StoragePoolResponse extends BaseResponseWithAnnotations {
+    @SerializedName("capacityadmission")
+    @Param(description = "Physical and allocated capacity used for VM and volume placement")
+    private Map<String, Object> capacityAdmission;
+
+    public Map<String, Object> getCapacityAdmission() {
+        return capacityAdmission;
+    }
+
+    public void setCapacityAdmission(Map<String, Object> capacityAdmission) {
+        this.capacityAdmission = capacityAdmission;
+    }
+
     @SerializedName("id")
     @Param(description = "The ID of the storage pool")
     private String id;

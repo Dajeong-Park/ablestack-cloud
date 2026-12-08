@@ -38,6 +38,8 @@ import java.util.stream.Collectors;
 import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 
+import com.cloud.capacity.StorageAdmissionScope;
+import com.cloud.capacity.StorageCapacityAdmission;
 import com.cloud.agent.AgentManager;
 import com.cloud.deploy.DeploymentClusterPlanner;
 import com.cloud.exception.ResourceAllocationException;
@@ -649,6 +651,31 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
     }
 
+    @Inject
+    private StorageCapacityAdmission storageCapacityAdmission;
+
+    private String reserveMeasuredStorage(Volume volume, StoragePool pool, String operation) {
+        if (!StorageAdmissionScope.isMeasured() || !storageCapacityAdmission.supports(pool)) {
+            return null;
+        }
+        String claim = "storage/volume/" + volume.getId() + "/" + operation + "/" + pool.getId();
+        String reason = storageCapacityAdmission.reserve(claim, pool, volume.getSize());
+        if (reason != null) {
+            throw new CloudRuntimeException(reason);
+        }
+        return claim;
+    }
+
+    private void completeMeasuredStorage(String claim) {
+        if (claim != null) {
+            try {
+                storageCapacityAdmission.complete(claim);
+            } catch (RuntimeException e) {
+                logger.warn("Unable to settle physical storage reservation {}", claim, e);
+            }
+        }
+    }
+
     @DB
     @Override
     public VolumeInfo createVolumeFromSnapshot(Volume volume, Snapshot snapshot, UserVm vm) throws StorageUnavailableException {
@@ -781,11 +808,13 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
 
         // create volume on primary from snapshot
-        AsyncCallFuture<VolumeApiResult> future = volService.createVolumeFromSnapshot(vol, store, snapInfo);
         String snapshotToString = getReflectOnlySelectedFields(snapInfo.getSnapshotVO());
 
         try {
+            String claim = store instanceof StoragePool ? reserveMeasuredStorage(vol, (StoragePool) store, "snapshot") : null;
+            AsyncCallFuture<VolumeApiResult> future = volService.createVolumeFromSnapshot(vol, store, snapInfo);
             VolumeApiResult result = future.get();
+            completeMeasuredStorage(claim);
             if (result.isFailed()) {
                 String logMsg = String.format("Failed to create volume from Snapshot [%s] due to [%s].", snapshotToString, result.getResult());
                 logger.error(logMsg);
@@ -929,6 +958,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         }
 
         for (int i = 0; i < 2; i++) {
+            String measuredClaim = reserveMeasuredStorage(volumeInfo, pool, "create");
             // retry one more time in case of template reload is required for Vmware case
             AsyncCallFuture<VolumeApiResult> future = null;
             boolean isNotCreatedFromTemplate = (volumeInfo.getTemplateId() == null);
@@ -940,6 +970,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             }
             try {
                 VolumeApiResult result = future.get();
+                completeMeasuredStorage(measuredClaim);
                 if (result.isFailed()) {
                     if (result.getResult().contains(REQUEST_TEMPLATE_RELOAD) && (i == 0)) {
                         logger.debug("Retrying to deploy Template [{}] for VMware, attempt 2/2. ", templateToString);

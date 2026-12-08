@@ -287,6 +287,7 @@ import com.cloud.api.response.ApiResponseSerializer;
 import com.cloud.bgp.ASNumber;
 import com.cloud.bgp.ASNumberRange;
 import com.cloud.capacity.Capacity;
+import com.cloud.capacity.CapacityAdmissionObservation;
 import com.cloud.capacity.CapacityVO;
 import com.cloud.capacity.dao.CapacityDaoImpl.SummedCapacity;
 import com.cloud.configuration.ConfigurationManager;
@@ -321,6 +322,7 @@ import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.host.ControlState;
 import com.cloud.host.Host;
+import com.cloud.host.dao.HostDao;
 import com.cloud.host.HostVO;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.hypervisor.HypervisorCapabilities;
@@ -1663,6 +1665,9 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         return clusterResponse;
     }
 
+    @Inject
+    private HostDao capacityObservationHosts;
+
     @Override
     public ClusterResponse createClusterResponse(Cluster cluster, Boolean showCapacities) {
         ClusterResponse clusterResponse = new ClusterResponse();
@@ -1726,6 +1731,19 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         }
         clusterResponse.setHasAnnotation(annotationDao.hasAnnotations(cluster.getUuid(), AnnotationService.EntityType.CLUSTER.name(),
                 _accountMgr.isRootAdmin(CallContext.current().getCallingAccount().getId())));
+        if (cluster.getHypervisorType() == Hypervisor.HypervisorType.KVM) {
+            Map<String, Object> capacity = CapacityAdmissionObservation.cluster(cluster.getId(),
+                    capacityObservationHosts.findByClusterId(cluster.getId(), Host.Type.Routing));
+            for (SummedCapacity row : ApiDBUtils.getCapacityByClusterPodZone(null, null, cluster.getId())) {
+                String resource = row.getCapacityType() == Capacity.CAPACITY_TYPE_CPU ? "cpu" :
+                        row.getCapacityType() == Capacity.CAPACITY_TYPE_MEMORY ? "memory" : null;
+                if (resource != null) {
+                    capacity.put(resource + "allocated", row.getUsedCapacity());
+                    capacity.put(resource + "reserved", row.getReservedCapacity());
+                }
+            }
+            clusterResponse.setCapacityAdmission(capacity);
+        }
         clusterResponse.setObjectName("cluster");
         return clusterResponse;
     }

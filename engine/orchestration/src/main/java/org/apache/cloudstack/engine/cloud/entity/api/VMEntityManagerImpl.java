@@ -34,6 +34,8 @@ import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
 import org.springframework.stereotype.Component;
 
+import com.cloud.capacity.CapacityAdmissionPolicy;
+import com.cloud.capacity.StorageAdmissionScope;
 import com.cloud.dc.DataCenter;
 import com.cloud.deploy.DataCenterDeployment;
 import com.cloud.deploy.DeployDestination;
@@ -209,10 +211,22 @@ public class VMEntityManagerImpl implements VMEntityManager {
 
         }
 
+        Map<String, String> details = vmEntityVO.getDetails() == null ? Map.of() : vmEntityVO.getDetails();
+        boolean measured = CapacityAdmissionPolicy.supportsCompute(CapacityAdmissionPolicy.Operation.START_VM,
+                vm.getType(), vm.getHypervisorType())
+                && !Boolean.parseBoolean(details.get(VirtualMachineProfile.Param.HaOperation.getName()))
+                && CapacityAdmissionPolicy.currentMode() == CapacityAdmissionPolicy.Mode.ACTUAL;
+        if (measured && !Boolean.parseBoolean(details.get(VirtualMachineProfile.Param.ReturnAfterVolumePrepare.getName()))) {
+            vmProfile.setParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission, true);
+        }
+
         while (true) {
             DeployDestination dest = null;
-            try {
+            try (StorageAdmissionScope admission = StorageAdmissionScope.enter(measured)) {
                 dest = _dpMgr.planDeployment(vmProfile, plan, exclude, plannerToUse);
+                if (dest == null && admission.failure() != null) {
+                    vmProfile.setParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure, admission.failure());
+                }
             } catch (AffinityConflictException e) {
                 throw new CloudRuntimeException("Unable to create deployment, affinity rules associated to the VM conflict");
             }
@@ -231,8 +245,13 @@ public class VMEntityManagerImpl implements VMEntityManager {
                 // call retry it.
                 return UUID.randomUUID().toString();
             } else {
-                throw new InsufficientServerCapacityException("No destination found for a deployment for " + vmProfile, DataCenter.class, plan.getDataCenterId(),
-                    areAffinityGroupsAssociated(vmProfile));
+                Object reason = vmProfile.getParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure);
+                String message = "No destination found for a deployment for " + vmProfile;
+                if (reason != null) {
+                    message += ". " + reason;
+                }
+                throw new InsufficientServerCapacityException(message, DataCenter.class, plan.getDataCenterId(),
+                        areAffinityGroupsAssociated(vmProfile));
             }
         }
     }

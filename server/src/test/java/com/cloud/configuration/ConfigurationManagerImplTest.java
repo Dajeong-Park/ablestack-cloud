@@ -17,6 +17,7 @@
 package com.cloud.configuration;
 
 import com.cloud.alert.AlertManager;
+import com.cloud.capacity.CapacityAdmissionPolicy;
 import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.dc.DataCenterVO;
 import com.cloud.dc.VlanVO;
@@ -532,6 +533,21 @@ public class ConfigurationManagerImplTest {
         String result = configurationManagerImplSpy.validateConfigurationValue(configKey.key(), "11", configKey.getScopes().get(0));
 
         Assert.assertNotNull(result);
+    }
+
+    @Test
+    public void measuredCapacityModeUsesTheGlobalConfigurationValidationPath() {
+        ConfigKey<String> key = CapacityAdmissionPolicy.MODE;
+        ConfigurationVO cfg = mock(ConfigurationVO.class);
+        when(cfg.getScopes()).thenReturn(key.getScopes());
+        when(configDao.findByName(key.key())).thenReturn(cfg);
+        Mockito.doReturn(key).when(configurationManagerImplSpy._configDepot).get(key.key());
+
+        Assert.assertNull(configurationManagerImplSpy.validateConfigurationValue(key.key(), "actual", ConfigKey.Scope.Global));
+        Assert.assertNull(configurationManagerImplSpy.validateConfigurationValue(key.key(), "allocated", ConfigKey.Scope.Global));
+        Assert.assertNotNull(configurationManagerImplSpy.validateConfigurationValue(key.key(), "actual", ConfigKey.Scope.Cluster));
+        Assert.assertThrows(InvalidParameterValueException.class, () ->
+                configurationManagerImplSpy.validateConfigurationValue(key.key(), "unsupported", ConfigKey.Scope.Global));
     }
 
     @Test

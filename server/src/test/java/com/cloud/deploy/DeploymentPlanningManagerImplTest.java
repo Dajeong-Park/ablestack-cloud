@@ -19,6 +19,7 @@ package com.cloud.deploy;
 
 import com.cloud.agent.AgentManager;
 import com.cloud.capacity.CapacityManager;
+import com.cloud.capacity.ComputeCapacityAdmission;
 import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.configuration.ConfigurationManagerImpl;
 import com.cloud.cpu.CPU;
@@ -1002,6 +1003,11 @@ public class DeploymentPlanningManagerImplTest {
                    includeFilters = {@Filter(value = TestConfiguration.Library.class,
                                              type = FilterType.CUSTOM)}, useDefaultFilters = false)
     public static class TestConfiguration extends SpringUtils.CloudStackTestConfiguration {
+        @Bean
+        public ComputeCapacityAdmission computeCapacityAdmission() {
+            return Mockito.mock(ComputeCapacityAdmission.class);
+        }
+
 
         @Bean
         public FirstFitPlanner firstFitPlanner() {

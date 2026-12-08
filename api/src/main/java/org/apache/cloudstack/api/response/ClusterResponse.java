@@ -31,6 +31,18 @@ import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = Cluster.class)
 public class ClusterResponse extends BaseResponseWithAnnotations {
+    @SerializedName("capacityadmission")
+    @Param(description = "Physical and allocated capacity used for VM and volume placement")
+    private Map<String, Object> capacityAdmission;
+
+    public Map<String, Object> getCapacityAdmission() {
+        return capacityAdmission;
+    }
+
+    public void setCapacityAdmission(Map<String, Object> capacityAdmission) {
+        this.capacityAdmission = capacityAdmission;
+    }
+
     private transient long internalId;
 
     @SerializedName(ApiConstants.ID)

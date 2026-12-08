@@ -72,4 +72,20 @@ public class GetStorageStatsAnswer extends Answer implements StorageStats {
     public GetStorageStatsAnswer(GetStorageStatsCommand cmd, String details) {
         super(cmd, false, details);
     }
+
+    private boolean physicalCapacitySupported;
+    private PhysicalStorageCapacity physicalCapacity;
+
+    public void setPhysicalCapacity(PhysicalStorageCapacity physicalCapacity) {
+        physicalCapacitySupported = true;
+        this.physicalCapacity = physicalCapacity;
+    }
+
+    public boolean isPhysicalCapacitySupported() {
+        return physicalCapacitySupported;
+    }
+
+    public PhysicalStorageCapacity getPhysicalCapacity() {
+        return physicalCapacity;
+    }
 }
