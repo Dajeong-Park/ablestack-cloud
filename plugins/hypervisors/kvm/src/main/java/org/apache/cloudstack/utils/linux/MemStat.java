@@ -53,6 +53,15 @@ public class MemStat {
         }
     }
 
+    public synchronized long[] getAdmissionMemory() {
+        Long total = _memStats.get(TOTAL_KEY);
+        Long available = _memStats.get("MemAvailable");
+        if (total == null || total <= 0 || available == null || available < 0 || available > total) {
+            return null;
+        }
+        return new long[]{total, available};
+    }
+
     public long getTotal() {
         return _memStats.get(TOTAL_KEY) - reservedMemory + overCommitMemory;
     }
@@ -73,7 +82,7 @@ public class MemStat {
         return _memStats.get(BUFFER_KEY);
     }
 
-    public void refresh() {
+    public synchronized void refresh() {
         File f = new File(MEMINFO_FILE);
         try (Scanner scanner = new Scanner(f,"UTF-8")) {
             parseFromScanner(scanner);

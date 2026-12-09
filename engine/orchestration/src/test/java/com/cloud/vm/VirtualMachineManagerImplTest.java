@@ -55,6 +55,7 @@ import com.cloud.agent.api.UnmanageInstanceCommand;
 import com.cloud.agent.api.to.DataTO;
 import com.cloud.agent.api.to.DiskTO;
 import com.cloud.api.ApiDBUtils;
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.event.ActionEventUtils;
 import com.cloud.exception.ConcurrentOperationException;
 import com.cloud.ha.HighAvailabilityManager;
@@ -384,6 +385,35 @@ public class VirtualMachineManagerImplTest {
             "updateClvmLockHostForVmVolumes", long.class, long.class);
         method.setAccessible(true);
         return method;
+    }
+
+    @Test
+    public void maintenanceEvacuationChecksDrBeforeSendingMigrationCommands() throws Exception {
+        HostVO destination = mock(HostVO.class);
+        DeployDestination placement = mock(DeployDestination.class);
+        DeploymentPlanner planner = mock(DeploymentPlanner.class);
+        long destinationId = 22L;
+        when(vmInstanceDaoMock.findByUuid(vmMockUuid)).thenReturn(vmInstanceMock);
+        when(vmInstanceMock.getId()).thenReturn(vmInstanceVoMockId);
+        when(vmInstanceMock.getType()).thenReturn(VirtualMachine.Type.User);
+        when(vmInstanceMock.getHostId()).thenReturn(hostMockId);
+        when(hostDaoMock.findById(hostMockId)).thenReturn(hostMock);
+        when(destination.getId()).thenReturn(destinationId);
+        when(placement.getHost()).thenReturn(destination);
+        doReturn(dataCenterDeploymentMock).when(virtualMachineManagerImpl)
+                .getMigrationDeployment(eq(vmInstanceMock), eq(hostMock), Mockito.isNull(), any(ExcludeList.class));
+        when(_dpMgr.planDeployment(any(VirtualMachineProfile.class), eq(dataCenterDeploymentMock),
+                any(ExcludeList.class), eq(planner))).thenReturn(placement);
+
+        try (MockedStatic<DrVmOperationGuard> drGuard = Mockito.mockStatic(DrVmOperationGuard.class)) {
+            drGuard.when(() -> DrVmOperationGuard.beginLiveMigration(vmInstanceVoMockId, hostMockId, destinationId, false))
+                    .thenThrow(new InvalidParameterValueException("DR_MIGRATION_WORKER_BUSY"));
+            InvalidParameterValueException rejected = Assert.assertThrows(InvalidParameterValueException.class,
+                    () -> ReflectionTestUtils.invokeMethod(virtualMachineManagerImpl,
+                            "orchestrateMigrateAwayWithoutSharedFSDeletionGuard", vmMockUuid, hostMockId, planner));
+            assertEquals("DR_MIGRATION_WORKER_BUSY", rejected.getMessage());
+        }
+        Mockito.verifyNoInteractions(agentManagerMock);
     }
 
     @Test

@@ -50,6 +50,7 @@ import com.cloud.storage.VolumeApiService;
 import com.cloud.offering.DiskOffering;
 import com.cloud.user.Account;
 import com.cloud.user.AccountService;
+import com.cloud.user.User;
 import com.cloud.user.UserAccount;
 import com.cloud.user.dao.AccountDao;
 import com.cloud.uservm.UserVm;
@@ -80,6 +81,7 @@ import com.google.gson.JsonElement;
 
 import org.apache.cloudstack.acl.apikeypair.ApiKeyPair;
 import org.apache.cloudstack.api.ApiConstants;
+import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.api.command.admin.dr.GetDisasterRecoveryClusterListCmd;
 import org.apache.cloudstack.api.command.admin.dr.UpdateDisasterRecoveryClusterCmd;
 import org.apache.cloudstack.api.command.admin.dr.UpdateDisasterRecoveryClusterVmCmd;
@@ -120,11 +122,13 @@ import org.apache.cloudstack.api.command.admin.dr.GetDrVmProtectionViewCmd;
 import org.apache.cloudstack.api.command.admin.dr.GetDrRunCmd;
 import org.apache.cloudstack.api.command.admin.dr.GetDrSiteCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrEventsCmd;
+import org.apache.cloudstack.api.command.admin.dr.ChangeDrSourceVmPowerCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrPlansCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrProtectionGroupRunsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrReplicasCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrRestorePointsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrSyncCheckpointsCmd;
+import org.apache.cloudstack.api.command.admin.dr.ManageDrSyncHistoryRetentionCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrRunStepsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrRunsCmd;
 import org.apache.cloudstack.api.command.admin.dr.ListDrSiteHealthChecksCmd;
@@ -177,7 +181,19 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
     private DiskOfferingDao diskOfferingDao;
 
     private String[] getServiceUserKeys() {
-        UserAccount user = accountService.getActiveUserAccount("admin", 1L);
+        User user = accountService.getActiveUser(User.UID_ADMIN);
+        if (user == null) {
+            Account adminAccount = accountDao.findById(Account.ACCOUNT_ID_ADMIN);
+            if (adminAccount != null) {
+                UserAccount adminUserAccount = accountService.getActiveUserAccount(adminAccount.getAccountName(), adminAccount.getDomainId());
+                if (adminUserAccount != null) {
+                    user = accountService.getActiveUser(adminUserAccount.getId());
+                }
+            }
+        }
+        if (user == null) {
+            throw new CloudRuntimeException("Unable to find active default admin user for DR service keys");
+        }
         ApiKeyPair keyPair = accountService.getLatestUserKeyPair(user.getId());
         String apiKey = keyPair != null ? keyPair.getApiKey() : null;
         String secretKey = keyPair != null ? keyPair.getSecretKey() : null;
@@ -229,7 +245,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < array.length; i++) {
                 String glueIp = array[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/glue";
                 String glueMethod = "GET";
                 String glueStatus = DisasterRecoveryClusterUtil.glueStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -331,7 +347,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < array.length; i++) {
                 String glueIp = array[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/mirror";
                 String glueMethod = "GET";
                 String daemonHealth = DisasterRecoveryClusterUtil.glueMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -404,7 +420,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < array.length; i++) {
                 String glueIp = array[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/mirror";
                 String glueMethod = "GET";
                 daemonHealth = DisasterRecoveryClusterUtil.glueMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -469,7 +485,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < arrays.length; i++) {
                 String glueIp = arrays[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/mirror/image/rbd";
                 String glueMethod = "GET";
                 String response = DisasterRecoveryClusterUtil.glueImageMirrorAPI(glueUrl, glueCommand, glueMethod);
@@ -624,7 +640,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror";
                     String glueMethod = "PUT";
                     Map<String, String> glueParams = new HashMap<>();
@@ -675,7 +691,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror";
                     String glueMethod = "PUT";
                     Map<String, String> glueParams = new HashMap<>();
@@ -829,7 +845,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror";
                     String glueMethod = "POST";
                     Map<String, String> glueParams = new HashMap<>();
@@ -862,7 +878,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                             for (int j=0; j < arrays.length; j++) {
                                 glueIp = arrays[j];
                                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                                glueUrl = "https://" + glueIp + ":8080/api/v1";
+                                glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                                 glueCommand = "/mirror";
                                 glueMethod = "PUT";
                                 glueParams = new HashMap<>();
@@ -986,7 +1002,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror";
                     String glueMethod = "DELETE";
                     Map<String, String> glueParams = new HashMap<>();
@@ -1120,7 +1136,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < array.length; i++) {
                 String glueIp = array[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/mirror/rbd";
                 String glueMethod = "POST";
                 Map<String, String> glueParams = new HashMap<>();
@@ -1205,7 +1221,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < array.length; i++) {
                 String glueIp = array[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/mirror/rbd";
                 String glueMethod = "DELETE";
                 Map<String, String> glueParams = new HashMap<>();
@@ -1300,7 +1316,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         glueCommand = "/mirror/image/status/rbd/" +imageName;
                         glueMethod = "GET";
                         mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -1391,7 +1407,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                         for (int i=0; i < array.length; i++) {
                             glueIp = array[i];
                             ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                            glueUrl = "https://" + glueIp + ":8080/api/v1";
+                            glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                             glueCommand = "/mirror/image/demote/rbd/" + imageName;
                             glueMethod = "DELETE";
                             Map<String, String> glueParams = new HashMap<>();
@@ -1445,7 +1461,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                                             for (int j=0; j < priScvmList.length; j++) {
                                                 glueIp = priScvmList[j];
                                                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                                                glueUrl = "https://" + glueIp + ":8080/api/v1";
+                                                glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                                                 glueCommand = "/mirror/image/snapshot/rbd/" + vmName;
                                                 glueMethod = "POST";
                                                 glueParams = new HashMap<>();
@@ -1516,7 +1532,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int j=0; j < array.length; j++) {
                 glueIp = array[j];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                glueUrl = "https://" + glueIp + ":8080/api/v1";
+                glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 glueCommand = "/service/rbd-mirror";
                 glueMethod = "POST";
                 String daemon = DisasterRecoveryClusterUtil.glueServiceControlAPI(glueUrl, glueCommand, glueMethod);
@@ -1544,7 +1560,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         glueCommand = "/mirror/image/status/rbd/" +imageName;
                         glueMethod = "GET";
                         String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -1639,7 +1655,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         glueCommand = "/mirror/image/rbd/" + imageName;
                         glueMethod = "DELETE";
                         glueParams = new HashMap<>();
@@ -1657,7 +1673,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             }
             for (int j=0; j < array.length; j++) {
                 glueIp = array[j];
-                glueUrl = "https://" + glueIp + ":8080/api/v1";
+                glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 glueCommand = "/mirror/garbage";
                 glueMethod = "DELETE";
                 glueParams = new HashMap<>();
@@ -1705,7 +1721,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/rbd/" + volumeUuid + "/" + hostName + "/" + vmName;
                     String glueMethod = "POST";
                     Map<String, String> glueParams = new HashMap<>();
@@ -1748,7 +1764,13 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
         String zoneId = new JsonParser().parse(psInfo).getAsJsonObject().get("zoneid").getAsString();
         String poolId = new JsonParser().parse(psInfo).getAsJsonObject().get("id").getAsString();
         moldCommand = "listAccounts";
-        String domainId = DisasterRecoveryClusterUtil.moldListAccountsAPI(moldUrl, moldCommand, moldMethod, apiKey, secretKey);
+        String[] remoteAdminInfo = DisasterRecoveryClusterUtil.moldGetDefaultAdminAccountInfo(moldUrl, moldCommand, moldMethod, apiKey, secretKey);
+        String domainId = remoteAdminInfo != null ? remoteAdminInfo[0] : null;
+        String remoteAdminAccountName = (remoteAdminInfo != null && StringUtils.isNotBlank(remoteAdminInfo[1])) ? remoteAdminInfo[1] : null;
+        if (StringUtils.isBlank(remoteAdminAccountName)) {
+            Account localAdmin = accountDao.findById(Account.ACCOUNT_ID_ADMIN);
+            remoteAdminAccountName = (localAdmin != null && StringUtils.isNotBlank(localAdmin.getAccountName())) ? localAdmin.getAccountName() : "ablestack";
+        }
         moldCommand = "listDiskOfferings";
         String jobId = null;
         int jobStatus = 0;
@@ -1834,7 +1856,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 vmParams.put("displayname", userVM.getDisplayName());
                 vmParams.put("domainid", domainId);
                 vmParams.put("iptonetworklist[0].networkid", networkId);
-                vmParams.put("account", "admin");
+                vmParams.put("account", remoteAdminAccountName);
                 vmParams.put("startvm", "false");
                 vmParams.put("hypervisor", "KVM");
                 vmParams.put("keypairs", "");
@@ -1860,7 +1882,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                         for (int j=0; j < array.length; j++) {
                             String glueIp = array[j];
                             ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                            String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                            String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                             String glueCommand = "/mirror/image/rbd/" + rootVolumeUuid;
                             String glueMethod = "DELETE";
                             Map<String, String> glueParams = new HashMap<>();
@@ -2004,7 +2026,10 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                                 List<VolumeVO> dataVolumes = volsDao.findByInstanceAndType(userVM.getId(), Volume.Type.DATADISK);
                                 if (!dataVolumes.isEmpty()) {
                                     for (VolumeVO dataVolume : dataVolumes) {
-                                        Account account = accountDao.findActiveAccount("admin", 1L);
+                                        Account account = accountDao.findById(Account.ACCOUNT_ID_ADMIN);
+                                        if (account == null) {
+                                            account = accountDao.findById(Account.ACCOUNT_ID_SYSTEM);
+                                        }
                                         volumeService.detachVolumeViaDestroyVM(dataVolume.getInstanceId(), dataVolume.getId());
                                         Volume result = volumeService.destroyVolume(dataVolume.getId(), account, true, false);
                                     }
@@ -2052,7 +2077,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         String glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         String glueCommand = "/mirror/image/rbd/" + volumeUuid;
                         String glueMethod = "DELETE";
                         Map<String, String> glueParams = new HashMap<>();
@@ -2127,7 +2152,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                         String volumeUuid = vol.getPath();
                         String glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         String glueCommand = "/mirror/image/status/rbd/" +volumeUuid;
                         String glueMethod = "GET";
                         String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -2263,7 +2288,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int j=0; j < array.length; j++) {
                     String glueIp = array[j];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/demote/peer/rbd/" + volumeUuid;
                     String glueMethod = "DELETE";
                     Map<String, String> glueParams = new HashMap<>();
@@ -2343,7 +2368,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/status/rbd/" +volumeUuid;
                     String glueMethod = "GET";
                     String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -2390,7 +2415,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int j=0; j < array.length; j++) {
                     String glueIp = array[j];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/demote/rbd/" + volumeUuid;
                     String glueMethod = "DELETE";
                     Map<String, String> glueParams = new HashMap<>();
@@ -2459,7 +2484,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
             for (int i=0; i < array.length; i++) {
                 String glueIp = array[i];
                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                 String glueCommand = "/mirror/image/snapshot/rbd/" + vmName;
                 String glueMethod = "POST";
                 Map<String, String> glueParams = new HashMap<>();
@@ -2524,7 +2549,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     String volumeUuid = vol.getPath();
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/status/rbd/" +volumeUuid;
                     String glueMethod = "GET";
                     String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -2651,7 +2676,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         String glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         String glueCommand = "/mirror/image/promote/rbd/" + imageName;
                         String glueMethod = "POST";
                         Map<String, String> glueParams = new HashMap<>();
@@ -2694,7 +2719,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         glueCommand = "/mirror/image/demote/rbd/" + imageName;
                         glueMethod = "DELETE";
                         Map<String, String> glueParams = new HashMap<>();
@@ -2757,7 +2782,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         glueCommand = "/mirror/image/status/rbd/" +imageName;
                         glueMethod = "GET";
                         String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -2829,7 +2854,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/info/rbd/" +map.getMirroredVmVolumePath();
                     String glueMethod = "GET";
                     while(glueStep < 100) {
@@ -2876,7 +2901,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                 for (int i=0; i < array.length; i++) {
                     String glueIp = array[i];
                     ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                    String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                    String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                     String glueCommand = "/mirror/image/info/rbd/" +map.getMirroredVmVolumePath();
                     String glueMethod = "GET";
                     while(glueStep < 100) {
@@ -2962,7 +2987,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                     for (int i=0; i < array.length; i++) {
                         String glueIp = array[i];
                         ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                        String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                        String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                         String glueCommand = "/mirror/image/status/rbd/" +imageName;
                         String glueMethod = "GET";
                         String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -3003,7 +3028,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                         for (int j=0; j < array.length; j++) {
                             String glueIp = array[j];
                             ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                            String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                            String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                             String glueCommand = "/mirror/image/status/rbd/" +imageName;
                             String glueMethod = "GET";
                             String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -3065,7 +3090,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
                         for (int i=0; i < array.length; i++) {
                             String glueIp = array[i];
                             ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                            String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                            String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                             String glueCommand = "/mirror/image/snapshot/rbd/" + vmName;
                             String glueMethod = "POST";
                             Map<String, String> glueParams = new HashMap<>();
@@ -3306,6 +3331,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
         cmdList.add(StartDrProtectionGroupActionCmd.class);
         cmdList.add(ListDrProtectionGroupRunsCmd.class);
         cmdList.add(ListDrPlansCmd.class);
+        cmdList.add(ChangeDrSourceVmPowerCmd.class);
         cmdList.add(GetDrPlanCmd.class);
         cmdList.add(GetDrFailbackPreflightCmd.class);
         cmdList.add(GetDrProtectionViewCmd.class);
@@ -3329,6 +3355,7 @@ public class DisasterRecoveryClusterServiceImpl extends ManagerBase implements D
         cmdList.add(CancelDrRunCmd.class);
         cmdList.add(ListDrRestorePointsCmd.class);
         cmdList.add(ListDrSyncCheckpointsCmd.class);
+        cmdList.add(ManageDrSyncHistoryRetentionCmd.class);
         cmdList.add(org.apache.cloudstack.api.command.admin.dr.ManageDrCheckpointsCmd.class);
         cmdList.add(ListDrReplicasCmd.class);
         cmdList.add(ListDrRunsCmd.class);

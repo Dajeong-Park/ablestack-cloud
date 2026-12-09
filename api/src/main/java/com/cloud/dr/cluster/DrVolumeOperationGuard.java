@@ -33,7 +33,7 @@ public final class DrVolumeOperationGuard {
     public static final String SOURCE_PROTECTION_RELEASED = "released";
 
     public enum Operation {
-        ATTACH, DETACH, DESTROY, EXPUNGE, RESIZE, MIGRATE, SNAPSHOT, REVERT, REPLACE_ROOT
+        ATTACH, DETACH, DESTROY, EXPUNGE, RESIZE, MIGRATE, SNAPSHOT, SNAPSHOT_DELETE, SNAPSHOT_FORCE_DELETE, SNAPSHOT_POLICY, VM_SNAPSHOT_EXPORT, REVERT, REPLACE_ROOT
     }
 
     public static final class CleanupGrant {
@@ -81,9 +81,27 @@ public final class DrVolumeOperationGuard {
         return helper == null ? () -> { } : helper.enterVolumeOperation(volumeId, vmId, operation, grantFor(volumeId));
     }
 
+    public static RunnableScope enterUserSnapshot(long volumeId, Operation operation, String snapshotName) {
+        DisasterRecoveryHelper helper = helper();
+        return helper == null ? () -> { } : helper.enterUserVolumeSnapshot(volumeId, operation, snapshotName);
+    }
+
     public static RunnableScope enterVm(long vmId, Collection<Long> volumeIds, Operation operation) {
         DisasterRecoveryHelper helper = helper();
         return helper == null ? () -> { } : helper.enterVmDiskOperation(vmId, volumeIds, operation);
+    }
+
+    public static String snapshotRejection(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message != null && (message.startsWith("DR_USER_SNAPSHOT_") || message.startsWith("DR_VOLUME_OPERATION_BLOCKED:"))) {
+                return message;
+            }
+            if (cause == cause.getCause()) {
+                break;
+            }
+        }
+        return null;
     }
 
     public static Map<String, String> restrictions(long volumeId) {

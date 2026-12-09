@@ -35,6 +35,18 @@ import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = Host.class)
 public class HostResponse extends BaseResponseWithAnnotations {
+    @SerializedName("capacityadmission")
+    @Param(description = "Physical and allocated capacity used for VM and volume placement")
+    private Map<String, Object> capacityAdmission;
+
+    public Map<String, Object> getCapacityAdmission() {
+        return capacityAdmission;
+    }
+
+    public void setCapacityAdmission(Map<String, Object> capacityAdmission) {
+        this.capacityAdmission = capacityAdmission;
+    }
+
     @SerializedName(ApiConstants.ID)
     @Param(description = "The ID of the host")
     private String id;
@@ -42,6 +54,18 @@ public class HostResponse extends BaseResponseWithAnnotations {
     @SerializedName(ApiConstants.NAME)
     @Param(description = "The name of the host")
     private String name;
+
+    @SerializedName("ftctlprotected")
+    @Param(description = "Whether the host is used by an FT pair")
+    private Boolean ftctlProtected;
+
+    public boolean isFtctlProtected() {
+        return Boolean.TRUE.equals(ftctlProtected);
+    }
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
 
     @SerializedName(ApiConstants.STATE)
     @Param(description = "The state of the host")

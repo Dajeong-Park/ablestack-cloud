@@ -39,7 +39,12 @@ import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.springframework.stereotype.Component;
 
+import com.cloud.agent.api.PhysicalStorageCapacity;
+import com.cloud.capacity.CapacityAdmissionPolicy;
 import com.cloud.capacity.CapacityManager;
+import com.cloud.capacity.StorageAdmissionScope;
+import com.cloud.capacity.StorageCapacityAdmission;
+import com.cloud.capacity.StorageCapacityAdmissionImpl;
 import com.cloud.configuration.ConfigurationManager;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.dao.DataCenterDao;
@@ -55,6 +60,8 @@ import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.offering.DiskOffering;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.resource.ResourceState;
+import com.cloud.server.CapacitySample;
+import com.cloud.server.StatsCollector;
 import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.VolumeDao;
@@ -97,6 +104,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
     @Inject private ConfigurationManager configurationManager;
     @Inject private CapacityManager capacityManager;
     @Inject private StorageManager storageManager;
+    @Inject private StorageCapacityAdmission storageCapacityAdmission;
     @Inject private VolumeAllocationService allocationService;
     @Inject private com.cloud.vm.VmCreationSourceService creationSources;
     @Inject private com.cloud.storage.dao.SnapshotDao snapshots;
@@ -152,6 +160,7 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             throw new InvalidParameterValueException("Invalid disk or VM count / requested capacity");
         }
         HypervisorType hypervisor = hypervisor(template, cmd.getHypervisor());
+        boolean measured = useMeasuredCapacity(hypervisor) && sourceVolume == null && sourceSnapshot == null;
         Long size;
         if (cmd.isRootDisk() && sourceVolume != null) {
             size = sourceVolume.getSize();
@@ -180,13 +189,18 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             Long requested = required;
             if (other != null && other.getId() == pool.getId() && required != null) { requested = add(required, cmd.getOtherRequiredBytes()); }
             long allocated = capacityManager.getAllocatedPoolCapacity(pool, null);
-            Long available = availableBytes(pool, allocated);
-            Long physical = reportedPhysicalAvailable(pool);
+            boolean measuredPool = measured && storageCapacityAdmission.supports(pool);
+            PhysicalStorageCapacity measurement = measuredPool ? currentPhysicalCapacity(pool) : null;
+            Long available = measuredPool ? measuredAvailable(pool, measurement) : availableBytes(pool, allocated);
+            Long physical = measuredPool ? (measurement == null ? null : measurement.getWritableBytes()) : reportedPhysicalAvailable(pool);
             DeploymentStoragePoolResponse response = new DeploymentStoragePoolResponse();
             response.setPool(pool, allocated, physical, available, requested, new ArrayList<>(hosts), pool.getScope().toString());
             Long perDiskIops = cmd.getMinIops() == null ? offering.getMinIops() : cmd.getMinIops();
             long requiredIops = perDiskIops == null ? 0 : multiply(perDiskIops, (long) cmd.getDiskCount() * cmd.getVmCount());
             if (other != null && other.getId() == pool.getId()) { requiredIops = add(requiredIops, cmd.getOtherRequiredIops()); }
+            if (measuredPool && requested != null && storageCapacityAdmission.check(pool, requested) != null) {
+                response.setInsufficientPhysicalCapacity();
+            }
             response.setIopsSufficient(storageManager.storagePoolHasEnoughIops(requiredIops, pool));
             if (required != null && sourceVolume == null && sourceSnapshot == null
                     && isLocalTemplateRootCopy(localIntent, cmd.isRootDisk(), template)
@@ -224,6 +238,30 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
 
     private boolean isLocalTemplateRootCopy(Map<String, String> localIntent, boolean root, VMTemplateVO template) {
         return root && !localIntent.isEmpty() && template.getFormat() != ImageFormat.ISO;
+    }
+
+    private static boolean useMeasuredCapacity(HypervisorType type) {
+        return type == HypervisorType.KVM && CapacityAdmissionPolicy.currentMode() == CapacityAdmissionPolicy.Mode.ACTUAL;
+    }
+
+    private PhysicalStorageCapacity currentPhysicalCapacity(StoragePool pool) {
+        StatsCollector collector = StatsCollector.getInstance();
+        CapacitySample<PhysicalStorageCapacity> sample = collector == null ? null : collector.getPoolCapacitySample(pool.getId());
+        if (sample == null || sample.state(System.currentTimeMillis(), collector.getPoolCapacitySampleMaxAge(), 0) != CapacitySample.State.READY) {
+            return null;
+        }
+        return sample.getMeasurement();
+    }
+
+    private Long measuredAvailable(StoragePool pool, PhysicalStorageCapacity sample) {
+        if (sample == null) {
+            return null;
+        }
+        if (!sample.isWritable()) {
+            return 0L;
+        }
+        long limit = (long) Math.floor(sample.getTotalBytes() * CapacityManager.StorageCapacityDisableThreshold.valueIn(pool.getId()));
+        return Math.max(0L, Math.min(sample.getWritableBytes(), limit - sample.getUsedBytes()));
     }
 
     private Long reportedPhysicalAvailable(StoragePool pool) {
@@ -408,8 +446,11 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
         Long rootSize = !selections.containsKey(0L) ? null : storedTemplate.getFormat() == ImageFormat.ISO
                 ? cmd.getSize() : requestedRootSize == null ? null : Long.valueOf(requestedRootSize);
         Long sourceBytes = adopting != null ? Long.valueOf(adopting.getSize()) : restoring != null ? Long.valueOf(restoring.getSize()) : null;
-        validateSelections(selections, zone, owner, storedTemplate, type, vmProfile, cmd.getHostId(),
-                adopting == null ? rootOffering : Long.valueOf(adopting.getDiskOfferingId()), rootSize, sourceBytes, disks);
+        boolean measured = adopting == null && restoring == null && useMeasuredCapacity(type);
+        try (StorageAdmissionScope admission = StorageAdmissionScope.enter(measured)) {
+            validateSelections(selections, zone, owner, storedTemplate, type, vmProfile, cmd.getHostId(),
+                    adopting == null ? rootOffering : Long.valueOf(adopting.getDiskOfferingId()), rootSize, sourceBytes, disks, admission);
+        }
         return selections;
     }
 
@@ -419,12 +460,14 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
         VMTemplateVO storedTemplate = templateDao.findById(template.getId());
         templateDao.loadDetails(storedTemplate);
         HypervisorType type = hypervisor(storedTemplate, null);
-        validateSelections(selections, zone, owner, storedTemplate, type, vmProfile(zone, compute, storedTemplate, type, owner), null,
-                rootOfferingId, rootSize, null, disks);
+        try (StorageAdmissionScope admission = StorageAdmissionScope.enter(useMeasuredCapacity(type))) {
+            validateSelections(selections, zone, owner, storedTemplate, type, vmProfile(zone, compute, storedTemplate, type, owner), null,
+                    rootOfferingId, rootSize, null, disks, admission);
+        }
     }
 
     private void validateSelections(Map<Long, Long> selections, DataCenter zone, Account owner, VMTemplateVO template, HypervisorType type,
-                                    VirtualMachineProfile vmProfile, Long hostId, Long rootOfferingId, Long rootSize, Long sourceBytes, List<VmDiskInfo> disks) {
+                                    VirtualMachineProfile vmProfile, Long hostId, Long rootOfferingId, Long rootSize, Long sourceBytes, List<VmDiskInfo> disks, StorageAdmissionScope admission) {
         Map<Long, Long> totals = new HashMap<>();
         Set<String> commonHosts = null;
         for (Map.Entry<Long, Long> choice : selections.entrySet()) {
@@ -458,15 +501,27 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             totals.put(choice.getValue(), add(totals.getOrDefault(choice.getValue(), 0L), bytes));
         }
         if (commonHosts == null || commonHosts.isEmpty()) { throw new InvalidParameterValueException("Selected disks require a common deployment host"); }
+        validateRequestedSpace(totals, admission);
+    }
+    private void validateRequestedSpace(Map<Long, Long> totals, StorageAdmissionScope admission) {
         for (Map.Entry<Long, Long> total : totals.entrySet()) {
             if (!storageManager.storagePoolHasEnoughSpace(total.getValue(), poolDao.findById(total.getKey()))) {
-                throw new InvalidParameterValueException("Selected storage has insufficient capacity for all requested disks");
+                String reason = admission.failure();
+                throw new InvalidParameterValueException(reason == null
+                        ? "Selected storage has insufficient capacity for all requested disks" : reason);
             }
         }
     }
+
     @Override
     public void bind(UserVm vm, Map<Long, Long> selections) {
         if (selections == null || selections.isEmpty()) { return; }
+        try (StorageAdmissionScope admission = StorageAdmissionScope.enter(useMeasuredCapacity(vm.getHypervisorType()))) {
+            bindSelectedPools(vm, selections, admission);
+        }
+    }
+
+    private void bindSelectedPools(UserVm vm, Map<Long, Long> selections, StorageAdmissionScope admission) {
         Account owner = accountManager.getAccount(vm.getAccountId());
         DataCenter zone = zoneDao.findById(vm.getDataCenterId());
         ServiceOffering compute = computeDao.findById(vm.getServiceOfferingId());
@@ -505,17 +560,16 @@ public class VmStorageSelectionManager extends ManagerBase implements VmStorageS
             Set<String> hosts = available.get(poolId);
             if (hosts == null || hosts.isEmpty()) { throw new InvalidParameterValueException("Selected storage is incompatible with disk " + device + " or deployment hosts"); }
             if (commonHosts == null) { commonHosts = new HashSet<>(hosts); } else { commonHosts.retainAll(hosts); }
-            totals.put(poolId, add(totals.getOrDefault(poolId, 0L), volume.getSize()));
+            StoragePool selectedPool = poolDao.findById(poolId);
+            long demand = StorageAdmissionScope.isMeasured() && storageCapacityAdmission.supports(selectedPool)
+                    ? StorageCapacityAdmissionImpl.volumeDemand(volume, selectedPool, true) : volume.getSize();
+            totals.put(poolId, add(totals.getOrDefault(poolId, 0L), demand));
             if (volume.getMinIops() != null) { iopsTotals.put(poolId, add(iopsTotals.getOrDefault(poolId, 0L), volume.getMinIops())); }
         }
         if (!matched.equals(selections.keySet()) || commonHosts == null || commonHosts.isEmpty()) {
             throw new InvalidParameterValueException("Selected disks cannot be deployed together on a common host");
         }
-        for (Map.Entry<Long, Long> total : totals.entrySet()) {
-            if (!storageManager.storagePoolHasEnoughSpace(total.getValue(), poolDao.findById(total.getKey()))) {
-                throw new InvalidParameterValueException("Selected storage has insufficient capacity for all requested disks");
-            }
-        }
+        validateRequestedSpace(totals, admission);
         for (Map.Entry<Long, Long> entry : iopsTotals.entrySet()) {
             if (!storageManager.storagePoolHasEnoughIops(entry.getValue(), poolDao.findById(entry.getKey()))) {
                 throw new InvalidParameterValueException("Selected storage has insufficient IOPS for all requested disks");

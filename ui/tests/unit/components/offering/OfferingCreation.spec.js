@@ -20,6 +20,7 @@ import DiskForm from '@/components/offering/DiskOfferingForm'
 import ComputeForm from '@/components/offering/ComputeOfferingForm'
 import AddDisk from '@/views/offering/AddDiskOffering'
 import AddCompute from '@/views/offering/AddComputeOffering'
+import CloneCompute from '@/views/offering/CloneComputeOffering'
 import { newOfferingAllocation, allocationParams } from '@/utils/volumeAllocation'
 import { storageDialogSize } from '@/utils/storageUi'
 import { getAPI, postAPI } from '@/api'
@@ -157,6 +158,68 @@ test.each([AddDisk, AddCompute])('$name sends the Europa definition once with se
   expect(options).toEqual({ preserveOnFailure: true })
   complete({}); await flushPromises()
   expect(context.closeAction).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  [AddCompute, 'createServiceOffering', 'raw', 'off'],
+  [AddCompute, 'createServiceOffering', 'qcow2', 'metadata'],
+  [CloneCompute, 'cloneServiceOffering', 'raw', 'off'],
+  [CloneCompute, 'cloneServiceOffering', 'qcow2', 'metadata']
+])('$name sends a direct host-local root [%#]', async (component, command, format, policy) => {
+  const values = {
+    name: 'Local compute',
+    ispublic: true,
+    computeonly: true,
+    offeringtype: 'fixed',
+    storagetype: 'local',
+    allocationmode: 'explicit',
+    allocationformat: format,
+    allocationpolicy: policy
+  }
+  const form = { validate: () => Promise.resolve(values) }
+  const context = {
+    loading: false,
+    sourceReady: true,
+    resource: { id: 'source' },
+    formRef: { value: form },
+    $refs: { formRef: form },
+    $t: key => key,
+    $message: { success: jest.fn() },
+    $emit: jest.fn(),
+    closeAction: jest.fn()
+  }
+  postAPI.mockResolvedValue({})
+
+  component.methods.handleSubmit.call(context)
+  await flushPromises()
+
+  expect(postAPI).toHaveBeenCalledTimes(1)
+  const [api, params] = postAPI.mock.calls[0]
+  expect(api).toBe(command)
+  expect(params).toMatchObject({ storagetype: 'local', allocationformat: format, allocationpolicy: policy })
+  expect(params).not.toHaveProperty('diskofferingid')
+  expect(params).not.toHaveProperty('provisioningtype')
+})
+
+test.each([false, true])('direct Europa root uses the matching local controls for isSystem=%s', async isSystem => {
+  const w = shallowMount({ extends: ComputeForm, methods: { fetchData () {} } }, {
+    props: {
+      isSystem,
+      organized: !isSystem,
+      apiParams: { ...apiParams, storagetype: {}, diskofferingstrictness: {} },
+      initialValues: newOfferingAllocation(apiParams)
+    },
+    global: {
+      ...testGlobals,
+      mocks: { ...testGlobals.mocks, $store: { getters: { features: {} } } },
+      renderStubDefaultSlot: true,
+      stubs: { OfferingFormSections: { template: '<section><slot name="volume" /></section>' } }
+    }
+  })
+  const local = w.findAllComponents({ name: 'ARadioButton' }).find(button => button.props('value') === 'local')
+  expect(local.props('disabled')).toBe(isSystem)
+  expect(w.getComponent(Editor).props('allowLocal')).toBe(!isSystem)
+  w.unmount()
 })
 
 test('linked offering summary shows definition and tags rather than fabricated allocation evidence', () => {

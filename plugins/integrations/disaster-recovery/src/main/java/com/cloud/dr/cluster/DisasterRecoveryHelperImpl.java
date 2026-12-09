@@ -32,16 +32,22 @@ import com.cloud.utils.script.Script;
 import com.cloud.utils.component.AdapterBase;
 import com.cloud.dr.DrVmOperationLocks;
 import com.cloud.dr.DrVmOperationPolicy;
+import com.cloud.dr.DrVmSourceAuthorityService;
 import com.cloud.dr.DrVolumeOperationPolicy;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.dr.cluster.DrVmOperationGuard.Grant;
+import com.cloud.dr.cluster.DrVmOperationGuard.Migration;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
+import com.cloud.dr.cluster.DrVmOperationGuard.OfferingChange;
+import com.cloud.dr.DrProtectedComputeChange;
 import com.cloud.dr.cluster.DrVmOperationGuard.RunnableScope;
+import com.cloud.dr.cluster.DrVmOperationGuard.SourceAuthority;
 import com.cloud.utils.db.TransactionLegacy;
 import com.cloud.utils.exception.CloudRuntimeException;
 
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
+import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.framework.config.Configurable;
 import org.apache.commons.collections.CollectionUtils;
@@ -63,7 +69,11 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
 
     @Inject
     private DrVmOperationPolicy drVmOperationPolicy;
+
+    @Inject private DrVmSourceAuthorityService drVmSourceAuthorityService;
+    @Inject private com.cloud.dr.DrSourceMigrationService drSourceMigrationService;
     @Inject private DrVolumeOperationPolicy drVolumeOperationPolicy;
+    @Inject private DrProtectedComputeChange drProtectedComputeChange;
 
     @Override
     public void checkVmOperation(long vmId, Operation operation, Grant grant) {
@@ -73,6 +83,11 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     @Override
     public Map<String, String> getVmOperationRestrictions(long vmId) {
         return drVmOperationPolicy.ordinaryRestrictions(vmId);
+    }
+
+    @Override
+    public Map<String, String> getVmSnapshotRestrictions(long vmId) {
+        return drVmOperationPolicy.snapshotRestrictions(vmId);
     }
 
     @Override
@@ -108,6 +123,18 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
                 throw new InvalidParameterValueException("DR_VOLUME_OPERATION_BUSY: volume attachment changed before execution");
             }
             checkVolumeOperation(volumeId, vmId, operation, grant);
+            return guard;
+        } catch (RuntimeException | Error failed) {
+            guard.close();
+            throw failed;
+        }
+    }
+
+    @Override
+    public RunnableScope enterUserVolumeSnapshot(long volumeId, DrVolumeOperationGuard.Operation operation, String snapshotName) {
+        RunnableScope guard = enterVolumeOperation(volumeId, null, operation, null);
+        try {
+            drVolumeOperationPolicy.verifyUserSnapshot(volumeId, operation, snapshotName);
             return guard;
         } catch (RuntimeException | Error failed) {
             guard.close();
@@ -197,7 +224,7 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
                                             for (int i=0; i < array.length; i++) {
                                                 String glueIp = array[i];
                                                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                                                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                                                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                                                 String glueCommand = "/mirror/image/status/rbd/" +imageName;
                                                 String glueMethod = "GET";
                                                 String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -258,7 +285,7 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
                             for (int i=0; i < array.length; i++) {
                                 String glueIp = array[i];
                                 ///////////////////// glue-api 프로토콜과 포트 확정 시 변경 예정
-                                String glueUrl = "https://" + glueIp + ":8080/api/v1";
+                                String glueUrl = "https://" + glueIp + ":" + ApiServiceConfiguration.getGlueApiPort() + "/api/v1";
                                 String glueCommand = "/mirror/image/status/rbd/" +imageName;
                                 String glueMethod = "GET";
                                 String mirrorImageStatus = DisasterRecoveryClusterUtil.glueImageMirrorStatusAPI(glueUrl, glueCommand, glueMethod);
@@ -293,5 +320,40 @@ public class DisasterRecoveryHelperImpl extends AdapterBase implements DisasterR
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[]{};
+    }
+    @Override
+    public void checkLiveMigration(long vmId, Long destinationHostId) {
+        drSourceMigrationService.check(vmId, destinationHostId);
+    }
+
+    @Override
+    public Migration beginLiveMigration(long vmId, long sourceHostId,
+            long destinationHostId, boolean changesStorage) {
+        return drSourceMigrationService.begin(vmId, sourceHostId, destinationHostId, changesStorage);
+    }
+
+    @Override
+    public OfferingChange beginOfferingChange(long vmId, long offeringId, boolean changesStorage, Grant grant) {
+        return drProtectedComputeChange.begin(vmId, offeringId, changesStorage, grant);
+    }
+
+    @Override
+    public String coordinateSourceMigration(String request) {
+        JsonObject packet = com.google.gson.JsonParser.parseString(request).getAsJsonObject();
+        JsonElement contract = packet.get("contractVersion");
+        if (contract != null && contract.isJsonPrimitive() && DrProtectedComputeChange.CONTRACT.equals(contract.getAsString())) {
+            return drProtectedComputeChange.coordinate(packet).toString();
+        }
+        return drSourceMigrationService.coordinate(request);
+    }
+
+    @Override
+    public void bindSourceController(String planUuid, String vmUuid, String endpoint) {
+        drVmSourceAuthorityService.bindController(planUuid, vmUuid, endpoint);
+    }
+
+    @Override
+    public SourceAuthority readSourceAuthority(String planUuid, String vmUuid) {
+        return drVmSourceAuthorityService.read(planUuid, vmUuid);
     }
 }

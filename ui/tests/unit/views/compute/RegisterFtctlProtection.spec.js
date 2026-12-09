@@ -126,6 +126,33 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
     expect(wrapper.vm.form.peerhostid).toBe('host-2')
   })
 
+  it('ignores a stale storage pool response from the previously selected peer', async () => {
+    mockGetApi({
+      hosts: [
+        { id: 'host-2', hypervisor: 'KVM', name: 'peer-two', clusterid: 'cluster-1' },
+        { id: 'host-3', hypervisor: 'KVM', name: 'peer-three', clusterid: 'cluster-1' }
+      ]
+    })
+    const wrapper = createWrapper()
+    await flushPromises()
+    const responses = {}
+    getAPI.mockImplementation((command, params) => {
+      if (command !== 'listStoragePools') return Promise.resolve({})
+      return new Promise(resolve => { responses[params.hostid] = resolve })
+    })
+    wrapper.vm.form.peerhostid = 'host-2'
+    wrapper.vm.fetchStoragePools('host-2')
+    wrapper.vm.form.peerhostid = 'host-3'
+    wrapper.vm.fetchStoragePools('host-3')
+    responses['host-3']({ liststoragepoolsresponse: { storagepool: [{ id: 'pool-3', state: 'Up' }] } })
+    await flushPromises()
+    responses['host-2']({ liststoragepoolsresponse: { storagepool: [{ id: 'pool-2', state: 'Up' }] } })
+    await flushPromises()
+
+    expect(wrapper.vm.storagePools.map(pool => pool.id)).toEqual(['pool-3'])
+    expect(wrapper.vm.storagePoolsLoading).toBe(false)
+  })
+
   it('updates storage pools while keeping FT endpoints automatically allocated', async () => {
     mockGetApi({
       hosts: [
@@ -146,15 +173,9 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
 
     expect(wrapper.vm.form.targetstoragepoolid).toBe('pool-1')
     expect(wrapper.vm.form.targetstoragescope).toBe('secondary-local')
-    expect(wrapper.vm.form.backendmode).toBe('remote-nbd')
-    expect(wrapper.vm.form.secondarytargetdir).toBe('/var/lib/libvirt/images')
-    expect(wrapper.vm.requiresRemoteNbdBackend).toBe(true)
-
-    wrapper.vm.form.mode = 'ft'
-    wrapper.vm.handleModeChange('ft')
-
-    expect(wrapper.vm.form.targetstoragepoolid).toBe('pool-1')
-    expect(wrapper.vm.form.targetstoragescope).toBe('secondary-local')
+    expect(wrapper.vm.form.backendmode).toBeNull()
+    expect(wrapper.vm.form.secondarytargetdir).toBeNull()
+    expect(wrapper.vm.requiresRemoteNbdBackend).toBe(false)
     expect(wrapper.vm.manualXcoloEndpoints).toBe(false)
     expect(wrapper.vm.form.xcoloproxyendpoint).toBeNull()
     expect(wrapper.vm.form.xcolonbdendpoint).toBeNull()
@@ -163,21 +184,14 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
     expect(wrapper.vm.showStorageFields).toBe(true)
   })
 
-  it('updates conditional fields when mode and backend change', async () => {
+  it('preserves local storage constraints for DR backend selection', async () => {
     mockGetApi({
       storagePools: [{ id: 'pool-1', name: 'pool-1', scope: 'HOST', state: 'Up', path: '/var/lib/libvirt/images' }]
     })
     const wrapper = createWrapper()
     await flushPromises()
 
-    wrapper.vm.form.mode = 'ft'
-    wrapper.vm.handleModeChange('ft')
-    expect(wrapper.vm.form.backendmode).toBe(null)
-    expect(wrapper.vm.form.targetstoragescope).toBe('secondary-local')
-    expect(wrapper.vm.showFtFields).toBe(true)
-
     wrapper.vm.form.mode = 'dr'
-    wrapper.vm.handleModeChange('dr')
     wrapper.vm.form.backendmode = 'shared-blockcopy'
     wrapper.vm.handleBackendModeChange('shared-blockcopy')
     expect(wrapper.vm.form.targetstoragepoolid).toBe('pool-1')
@@ -242,7 +256,6 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
     const wrapper = createWrapper()
     await flushPromises()
 
-    wrapper.vm.form.mode = 'ha'
     wrapper.vm.form.targetstoragepoolid = 'pool-1'
     wrapper.vm.form.targetstoragescope = 'shared'
     wrapper.vm.form.peerhostid = 'host-2'
@@ -422,7 +435,7 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
     expect(wrapper.vm.remoteNbdExportAddressReadOnly).toBe(true)
   })
 
-  it('submits FT registration with automatic XCOLO port allocation', async () => {
+  it('submits FT registration with automatic XCOLO ports without a mode selector', async () => {
     mockGetApi({
       hosts: [{ id: 'host-2', hypervisor: 'KVM', name: 'peer-host', ipaddress: '10.0.0.12' }],
       storagePools: [{ id: 'pool-1', name: 'pool-1', scope: 'HOST', state: 'Up' }]
@@ -432,11 +445,11 @@ describe('Views > compute > RegisterFtctlProtection.vue', () => {
     const wrapper = createWrapper()
     await flushPromises()
 
-    wrapper.vm.form.mode = 'ft'
-    wrapper.vm.handleModeChange('ft')
-    wrapper.vm.form.targetstoragepoolid = 'pool-1'
-    wrapper.vm.form.targetstoragescope = 'secondary-local'
-    wrapper.vm.form.peerhostid = 'host-2'
+    expect(wrapper.find('[name="mode"]').exists()).toBe(false)
+    expect(wrapper.vm.showFtFields).toBe(true)
+    expect(wrapper.vm.form.targetstoragepoolid).toBe('pool-1')
+    expect(wrapper.vm.form.targetstoragescope).toBe('secondary-local')
+    expect(wrapper.vm.form.peerhostid).toBe('host-2')
     wrapper.vm.form.secondaryvmname = 'vm-name-standby'
     wrapper.vm.form.xcoloproxyendpoint = 'tcp:10.0.0.12:9000'
     wrapper.vm.form.xcolonbdendpoint = 'tcp:10.0.0.12:10809'

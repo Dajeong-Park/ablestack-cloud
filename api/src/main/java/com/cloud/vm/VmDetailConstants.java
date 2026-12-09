@@ -17,6 +17,8 @@
 package com.cloud.vm;
 
 public interface VmDetailConstants {
+    String KVM_CLOCK_OS_FAMILY = "kvm.clock.os.family";
+    String KVM_WINDOWS_RTC = "kvm.windows.rtc";
     String KEYBOARD = "keyboard";
     String CPU_CORE_PER_SOCKET = "cpu.corespersocket";
     String CPU_THREAD_PER_CORE = "cpu.threadspercore";

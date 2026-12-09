@@ -72,6 +72,7 @@ public interface VirtualMachineProfile {
         public static final Param PxeSeverType = new Param("PxeSeverType");
         public static final Param HaTag = new Param("HaTag");
         public static final Param HaOperation = new Param("HaOperation");
+        public static final Param HaSourceHostId = new Param("HaSourceHostId");
         public static final Param UefiFlag = new Param("UefiFlag");
         public static final Param TpmVersion = new Param("tpmversion");
         public static final Param BootMode = new Param("BootMode");
@@ -80,6 +81,8 @@ public interface VirtualMachineProfile {
         public static final Param PreserveNics = new Param("PreserveNics");
         public static final Param ConsiderLastHost = new Param("ConsiderLastHost");
         public static final Param ReturnAfterVolumePrepare = new Param("ReturnAfterVolumePrepare");
+        public static final Param MeasuredComputeAdmission = new Param("MeasuredComputeAdmission");
+        public static final Param CapacityAdmissionFailure = new Param("CapacityAdmissionFailure");
 
         private String name;
 

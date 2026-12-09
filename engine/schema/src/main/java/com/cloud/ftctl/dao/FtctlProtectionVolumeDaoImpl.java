@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.ftctl.dao;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import com.cloud.ftctl.FtctlProtectionVolumeVO;
@@ -29,6 +30,8 @@ public class FtctlProtectionVolumeDaoImpl extends GenericDaoBase<FtctlProtection
 
     private final SearchBuilder<FtctlProtectionVolumeVO> activeByProtectionSearch;
     private final SearchBuilder<FtctlProtectionVolumeVO> activeByProtectionAndPrimaryVolumeSearch;
+    private final SearchBuilder<FtctlProtectionVolumeVO> activeByPrimaryVolumeSearch;
+    private final SearchBuilder<FtctlProtectionVolumeVO> activeBySecondaryVolumeSearch;
 
     public FtctlProtectionVolumeDaoImpl() {
         activeByProtectionSearch = createSearchBuilder();
@@ -41,6 +44,16 @@ public class FtctlProtectionVolumeDaoImpl extends GenericDaoBase<FtctlProtection
         activeByProtectionAndPrimaryVolumeSearch.and("primaryVolumeId", activeByProtectionAndPrimaryVolumeSearch.entity().getPrimaryVolumeId(), SearchCriteria.Op.EQ);
         activeByProtectionAndPrimaryVolumeSearch.and("removed", activeByProtectionAndPrimaryVolumeSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
         activeByProtectionAndPrimaryVolumeSearch.done();
+
+        activeByPrimaryVolumeSearch = createSearchBuilder();
+        activeByPrimaryVolumeSearch.and("volumeId", activeByPrimaryVolumeSearch.entity().getPrimaryVolumeId(), SearchCriteria.Op.EQ);
+        activeByPrimaryVolumeSearch.and("removed", activeByPrimaryVolumeSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+        activeByPrimaryVolumeSearch.done();
+
+        activeBySecondaryVolumeSearch = createSearchBuilder();
+        activeBySecondaryVolumeSearch.and("volumeId", activeBySecondaryVolumeSearch.entity().getSecondaryVolumeId(), SearchCriteria.Op.EQ);
+        activeBySecondaryVolumeSearch.and("removed", activeBySecondaryVolumeSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+        activeBySecondaryVolumeSearch.done();
     }
 
     @Override
@@ -48,6 +61,18 @@ public class FtctlProtectionVolumeDaoImpl extends GenericDaoBase<FtctlProtection
         SearchCriteria<FtctlProtectionVolumeVO> sc = activeByProtectionSearch.create();
         sc.setParameters("protectionId", protectionId);
         return listBy(sc);
+    }
+
+    @Override
+    public List<FtctlProtectionVolumeVO> listActiveByVolumeId(long volumeId) {
+        SearchCriteria<FtctlProtectionVolumeVO> primary = activeByPrimaryVolumeSearch.create();
+        primary.setParameters("volumeId", volumeId);
+        SearchCriteria<FtctlProtectionVolumeVO> secondary = activeBySecondaryVolumeSearch.create();
+        secondary.setParameters("volumeId", volumeId);
+
+        List<FtctlProtectionVolumeVO> result = new ArrayList<>(listBy(primary));
+        result.addAll(listBy(secondary));
+        return result;
     }
 
     @Override

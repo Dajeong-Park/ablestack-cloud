@@ -40,10 +40,10 @@ public class ServerProperties {
     private static Properties properties = new Properties();
     private static boolean loaded = false;
 
-    private static int httpPort = 8080;
+    private static int httpPort = 18080;
 
     private static boolean httpsEnable = false;
-    private static int httpsPort = 8443;
+    private static int httpsPort = 18443;
 
     public synchronized static Properties getServerProperties(InputStream inputStream) {
         if (!loaded) {
@@ -63,12 +63,12 @@ public class ServerProperties {
                 IOUtils.closeQuietly(inputStream);
             }
 
-            httpPort = Integer.parseInt(serverProps.getProperty(ServerProperties.HTTP_PORT, "8080"));
+            httpPort = Integer.parseInt(serverProps.getProperty(ServerProperties.HTTP_PORT, "18080"));
 
-            boolean httpsEnabled = Boolean.parseBoolean(serverProps.getProperty(ServerProperties.HTTPS_ENABLE, "false"));
+            boolean httpsEnabled = Boolean.parseBoolean(serverProps.getProperty(ServerProperties.HTTPS_ENABLE, "true"));
             String keystoreFile = serverProps.getProperty(KEYSTORE_FILE);
             httpsEnable =  httpsEnabled && StringUtils.isNotEmpty(keystoreFile) && new File(keystoreFile).exists();
-            httpsPort = Integer.parseInt(serverProps.getProperty(ServerProperties.HTTPS_PORT, "8443"));
+            httpsPort = Integer.parseInt(serverProps.getProperty(ServerProperties.HTTPS_PORT, "18443"));
 
             properties = serverProps;
             loaded = true;

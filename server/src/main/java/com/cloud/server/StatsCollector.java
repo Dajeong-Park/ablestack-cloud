@@ -44,6 +44,7 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -91,7 +92,12 @@ import org.springframework.stereotype.Component;
 import com.cloud.agent.AgentManager;
 import com.cloud.alert.AlertManager;
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.GetHostStatsAnswer;
+import com.cloud.agent.api.GetHostStatsCommand;
+import com.cloud.agent.api.GetStorageStatsAnswer;
 import com.cloud.agent.api.GetStorageStatsCommand;
+import com.cloud.agent.api.PhysicalHostCapacity;
+import com.cloud.agent.api.PhysicalStorageCapacity;
 import com.cloud.agent.api.HostStatsEntry;
 import com.cloud.agent.api.VgpuTypesInfo;
 import com.cloud.agent.api.VmDiskStatsEntry;
@@ -400,6 +406,13 @@ public class StatsCollector extends ManagerBase implements ComponentMethodInterc
     private ConcurrentHashMap<Long, StorageStats> _storageStats = new ConcurrentHashMap<>();
     private ConcurrentHashMap<Long, StorageStats> _storagePoolStats = new ConcurrentHashMap<>();
 
+    private final Map<Long, CapacitySample<PhysicalHostCapacity>> hostCapacitySamples = new ConcurrentHashMap<>();
+    private final Map<Long, CapacitySample<PhysicalStorageCapacity>> poolCapacitySamples = new ConcurrentHashMap<>();
+
+    private final Set<String> capacityRefreshesInProgress = ConcurrentHashMap.newKeySet();
+    private static final int MAX_OUTSTANDING_CAPACITY_REFRESHES = 32;
+    private static final int CAPACITY_REFRESH_TIMEOUT_SECONDS = 5;
+
     private static final long DEFAULT_INITIAL_DELAY = 15000L;
 
     private long hostStatsInterval = -1L;
@@ -704,11 +717,13 @@ public class StatsCollector extends ManagerBase implements ComponentMethodInterc
 
                 Map<Object, Object> metrics = new HashMap<>();
                 for (HostVO host : hosts) {
+                    long observedAt = System.currentTimeMillis();
                     HostStatsEntry hostStatsEntry = (HostStatsEntry) _resourceMgr.getHostStatistics(host);
                     if (hostStatsEntry != null) {
                         hostStatsEntry.setHostVo(host);
                         metrics.put(hostStatsEntry.getHostId(), hostStatsEntry);
                         _hostStats.put(host.getId(), hostStatsEntry);
+                        cacheHostCapacity(host.getId(), hostStatsEntry, observedAt);
                     } else {
                         logger.warn("The Host stats is null for host: {}", host);
                     }
@@ -2134,11 +2149,15 @@ public class StatsCollector extends ManagerBase implements ComponentMethodInterc
                         continue;
                     GetStorageStatsCommand command = new GetStorageStatsCommand(pool.getUuid(), pool.getPoolType(), pool.getPath());
                     long poolId = pool.getId();
+                    long observedAt = System.currentTimeMillis();
                     try {
                         Answer answer = _storageManager.sendToPool(pool, command);
                         if (answer != null && answer.getResult()) {
                             StorageStats stats = (StorageStats)answer;
                             storagePoolStats.put(pool.getId(), stats);
+                            if (answer instanceof GetStorageStatsAnswer) {
+                                cachePoolCapacity(poolId, (GetStorageStatsAnswer) answer, observedAt);
+                            }
 
                             boolean poolNeedsUpdating = false;
                             long capacityBytes = stats.getCapacityBytes();
@@ -2564,6 +2583,103 @@ public class StatsCollector extends ManagerBase implements ComponentMethodInterc
                 ResourceState.ErrorInMaintenance);
         sc.addAnd("type", SearchCriteria.Op.EQ, Host.Type.Routing.toString());
         return sc;
+    }
+
+    public CapacitySample<PhysicalHostCapacity> getHostCapacitySample(long hostId) {
+        return hostCapacitySamples.get(hostId);
+    }
+
+    public CapacitySample<PhysicalStorageCapacity> getPoolCapacitySample(long poolId) {
+        return poolCapacitySamples.get(poolId);
+    }
+
+    public void refreshHostCapacity(long hostId) {
+        scheduleCapacityRefresh("host/" + hostId, () -> {
+            HostVO host = _hostDao.findById(hostId);
+            if (host == null || host.getStatus() != Status.Up) {
+                return;
+            }
+            GetHostStatsCommand command = new GetHostStatsCommand(host.getGuid(), host.getName(), hostId);
+            command.setWait(CAPACITY_REFRESH_TIMEOUT_SECONDS);
+            long observedAt = System.currentTimeMillis();
+            Answer answer = _agentMgr.easySend(hostId, command);
+            if (answer instanceof GetHostStatsAnswer && answer.getResult() &&
+                    ((GetHostStatsAnswer) answer).getHostStats() instanceof HostStatsEntry) {
+                HostStatsEntry stats = (HostStatsEntry) ((GetHostStatsAnswer) answer).getHostStats();
+                cacheHostCapacity(hostId, stats, observedAt);
+            }
+        });
+    }
+
+    public void refreshPoolCapacity(long poolId) {
+        scheduleCapacityRefresh("pool/" + poolId, () -> {
+            StoragePoolVO pool = _storagePoolDao.findById(poolId);
+            if (pool == null) {
+                return;
+            }
+            List<Long> hosts = _storageManager.getUpHostsInPool(poolId);
+            if (hosts == null || hosts.isEmpty()) {
+                return;
+            }
+            GetStorageStatsCommand command = new GetStorageStatsCommand(pool.getUuid(), pool.getPoolType(), pool.getPath());
+            command.setWait(CAPACITY_REFRESH_TIMEOUT_SECONDS);
+            long observedAt = System.currentTimeMillis();
+            Answer answer = _agentMgr.easySend(hosts.get(0), command);
+            if (answer instanceof GetStorageStatsAnswer && answer.getResult()) {
+                cachePoolCapacity(poolId, (GetStorageStatsAnswer) answer, observedAt);
+            }
+        });
+    }
+
+    private void scheduleCapacityRefresh(String key, Runnable refresh) {
+        if (_executor == null || capacityRefreshesInProgress.size() >= MAX_OUTSTANDING_CAPACITY_REFRESHES ||
+                !capacityRefreshesInProgress.add(key)) {
+            return;
+        }
+        try {
+            _executor.execute(new ManagedContextRunnable() {
+                @Override
+                protected void runInContext() {
+                    try {
+                        refresh.run();
+                    } finally {
+                        capacityRefreshesInProgress.remove(key);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            capacityRefreshesInProgress.remove(key);
+        }
+    }
+
+    private void cacheHostCapacity(long hostId, HostStatsEntry response, long observedAt) {
+        CapacitySample<PhysicalHostCapacity> sample = new CapacitySample<>(response.isPhysicalCapacitySupported(),
+                response.getPhysicalCapacity(), observedAt);
+        hostCapacitySamples.merge(hostId, sample, (previous, next) -> {
+            if (previous.getObservedAt() >= next.getObservedAt() || (response.isPhysicalCapacitySupported() &&
+                    next.getMeasurement() == null && next.getObservedAt() - previous.getObservedAt() <= getHostCapacitySampleMaxAge())) {
+                return previous;
+            }
+            return next;
+        });
+    }
+
+    private void cachePoolCapacity(long poolId, GetStorageStatsAnswer response, long observedAt) {
+        CapacitySample<PhysicalStorageCapacity> sample = new CapacitySample<>(response.isPhysicalCapacitySupported(),
+                response.getPhysicalCapacity(), observedAt);
+        poolCapacitySamples.merge(poolId, sample, (previous, next) -> previous.getObservedAt() >= next.getObservedAt() ? previous : next);
+    }
+
+    public long getHostCapacitySampleMaxAge() {
+        return capacitySampleMaxAge(hostStatsInterval);
+    }
+
+    public long getPoolCapacitySampleMaxAge() {
+        return capacitySampleMaxAge(storageStatsInterval);
+    }
+
+    static long capacitySampleMaxAge(long interval) {
+        return interval <= 0 ? 0 : 2 * Math.min(interval, Long.MAX_VALUE / 2);
     }
 
     public StorageStats getStorageStats(long id) {

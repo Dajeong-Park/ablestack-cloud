@@ -18,6 +18,7 @@
 <template>
   <a-form class="form vm-action-form" v-ctrl-enter="handleSubmit">
     <p v-html="getMessage()"></p>
+    <a-alert v-if="protectedComputeOnly" show-icon type="info" :message="$t('message.dr.vm.compute.only')" />
     <div v-if="loading" class="loading">
       <loading-outlined style="color: #1890ff;" />
     </div>
@@ -50,13 +51,13 @@
       :minMemory="getMinMemory()"
       :maxMemory="'serviceofferingdetails' in selectedOffering ? selectedOffering.serviceofferingdetails.maxmemory*1 : Number.MAX_SAFE_INTEGER"
       :isCustomized="selectedOffering.iscustomized"
-      :isCustomizedIOps="'iscustomizediops' in selectedOffering && selectedOffering.iscustomizediops"
+      :isCustomizedIOps="!protectedComputeOnly && selectedOffering.iscustomizediops"
       @update-compute-cpunumber="updateFieldValue"
       @update-compute-cpuspeed="updateFieldValue"
       @update-compute-memory="updateFieldValue" />
 
     <disk-size-selection
-      v-if="selectedDiskOffering && (selectedDiskOffering.iscustomized || selectedDiskOffering.iscustomizediops)"
+      v-if="!protectedComputeOnly && selectedDiskOffering && (selectedDiskOffering.iscustomized || selectedDiskOffering.iscustomizediops)"
       :inputDecorator="rootDiskSizeKey"
       :minDiskSize="minDiskSize"
       :rootDiskSelected="selectedDiskOffering"
@@ -65,7 +66,7 @@
       @update-disk-size="updateFieldValue"
       @update-root-disk-iops-value="updateIOPSValue"/>
 
-    <a-form-item :label="$t('label.automigrate.volume')">
+    <a-form-item v-if="!protectedComputeOnly" :label="$t('label.automigrate.volume')">
       <template #label>
         <tooltip-label :title="$t('label.automigrate.volume')" :tooltip="apiParams.automigrate.description"/>
       </template>
@@ -124,6 +125,11 @@ export default {
       minIopsKey: 'details[0].minIops',
       maxIopsKey: 'details[0].maxIops',
       minDiskSize: 0
+    }
+  },
+  computed: {
+    protectedComputeOnly () {
+      return !!this.resource.drvmoperationrestrictions?.migrate_storage
     }
   },
   beforeCreate () {
@@ -235,7 +241,7 @@ export default {
       this.params.serviceofferingid = id
       this.selectedOffering = this.offeringsMap[id]
       this.selectedDiskOffering = null
-      if (this.selectedOffering.diskofferingid) {
+      if (!this.protectedComputeOnly && this.selectedOffering.diskofferingid) {
         getAPI('listDiskOfferings', {
           id: this.selectedOffering.diskofferingid
         }).then(response => {
@@ -247,7 +253,7 @@ export default {
           this.$notifyError(error)
         })
       }
-      this.params.automigrate = this.autoMigrate
+      this.params.automigrate = !this.protectedComputeOnly && this.autoMigrate
     },
     updateFieldValue (name, value) {
       this.params[name] = value

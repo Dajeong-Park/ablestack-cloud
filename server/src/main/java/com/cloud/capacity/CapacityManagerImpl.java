@@ -1248,6 +1248,9 @@ public class CapacityManagerImpl extends ManagerBase implements CapacityManager,
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {CpuOverprovisioningFactor, MemOverprovisioningFactor, StorageCapacityDisableThreshold, StorageOverprovisioningFactor,
                 StorageAllocatedCapacityDisableThreshold, StorageOperationsExcludeCluster, ImageStoreNFSVersion, SecondaryStorageCapacityThreshold,
-                StorageAllocatedCapacityDisableThresholdForVolumeSize, CapacityCalculateWorkers, KvmMemoryDynamicScalingCapacity, KvmCpuDynamicScalingCapacity };
+                StorageAllocatedCapacityDisableThresholdForVolumeSize, CapacityCalculateWorkers, KvmMemoryDynamicScalingCapacity, KvmCpuDynamicScalingCapacity,
+                CapacityAdmissionPolicy.MODE, CapacityAdmissionPolicy.HOST_CPU_LIMIT, CapacityAdmissionPolicy.HOST_MEMORY_LIMIT,
+                CapacityAdmissionPolicy.CLUSTER_CPU_LIMIT, CapacityAdmissionPolicy.CLUSTER_MEMORY_LIMIT,
+                CapacityAdmissionPolicy.CPU_NOTIFICATION_LIMIT, CapacityAdmissionPolicy.MEMORY_NOTIFICATION_LIMIT};
     }
 }

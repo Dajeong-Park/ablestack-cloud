@@ -584,6 +584,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaStorageConfigArtifactUpgrade.KEY, () -> com.cloud.upgrade.dao.EuropaStorageConfigArtifactUpgrade.migrate(conn));
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaSharedFSDeletionUpgrade.KEY, () -> com.cloud.upgrade.dao.EuropaSharedFSDeletionUpgrade.migrate(conn));
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaSharedFSComputeUpgrade.KEY, () -> com.cloud.upgrade.dao.EuropaSharedFSComputeUpgrade.migrate(conn));
+                runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaCapacityAdmissionUpgrade.KEY,
+                        () -> com.cloud.upgrade.dao.EuropaCapacityAdmissionUpgrade.migrate(conn));
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaImportWorkspaceUpgrade.KEY,
                         () -> com.cloud.upgrade.dao.EuropaImportWorkspaceUpgrade.migrate(conn));
                 runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaMigrationSourceCredentialUpgrade.KEY,
@@ -609,6 +611,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                         () -> EuropaBackupConfigUpgrade.migrateRetiredSettings(conn));
                 runEuropaPhase(conn, "europa-4.23-vm-clone-batch-v1", () -> com.cloud.upgrade.dao.EuropaVmCloneBatchUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-vm-storage-operation-v1", () -> com.cloud.upgrade.dao.EuropaVmStorageOperationUpgrade.migrate(conn));
+                runEuropaPhase(conn, "europa-4.23-volume-storage-operation-v1",
+                        () -> com.cloud.upgrade.dao.EuropaVmStorageOperationUpgrade.addVolumeOperations(conn));
                 runEuropaPhase(conn, "europa-4.23-autoscale-creation-v1", () -> com.cloud.upgrade.dao.EuropaAutoScaleCreationUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-autoscale-operation-v1", () -> com.cloud.upgrade.dao.EuropaAutoScaleOperationUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-autoscale-evaluation-v1", () -> com.cloud.upgrade.dao.EuropaAutoScaleEvaluationUpgrade.migrate(conn));
@@ -626,6 +630,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
             } catch (SQLException e) {
                 throw new CloudRuntimeException("Unable to record Europa schema migration", e);
             }
+            KvmHaActivityThresholdMigration.migrate();
+
             lock.unlock();
             locked = false;
             doUpgrades(lock);

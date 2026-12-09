@@ -50,6 +50,11 @@ import javax.inject.Inject;
 import javax.naming.ConfigurationException;
 import javax.persistence.EntityExistsException;
 
+import com.cloud.capacity.CapacityAdmissionPolicy;
+import com.cloud.capacity.ComputeCapacityAdmission;
+import com.cloud.capacity.StorageAdmissionScope;
+import com.cloud.capacity.StorageCapacityAdmission;
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.agent.api.PostMigrationCommand;
 import com.cloud.storage.clvm.ClvmPoolManager;
 import com.cloud.hypervisor.KVMGuru;
@@ -1413,7 +1418,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (isLiveStorageMigrationPending(vm.getId())) {
             throw new ConcurrentOperationException("Live storage migration requires confirmation on both hosts");
         }
-        try (var sourceLease = thirdPartyBackupVolumeService.guardVmStart(vm.getId())) {
+        try (var drGuard = vm.getType() == VirtualMachine.Type.User
+                    ? DrVmOperationGuard.enter(vm.getId(), DrVmOperationGuard.Operation.START) : null;
+                var sourceLease = thirdPartyBackupVolumeService.guardVmStart(vm.getId())) {
             checkFastCloneSourcePowerOperation(vm);
             String token = _userVmMgr.prepareSharedMountPointClonePower(vm.getId(), "start");
             boolean succeeded = false;
@@ -1425,6 +1432,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
         }
     }
+
+    @Inject
+    private ComputeCapacityAdmission computeCapacityAdmission;
+    @Inject
+    private StorageCapacityAdmission storageCapacityAdmission;
 
     private void orchestrateStartAfterClonePause(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params,
             final DeploymentPlan planToDeploy, final DeploymentPlanner planner)
@@ -1541,11 +1553,23 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 }
 
-                VirtualMachineProfileImpl vmProfile = new VirtualMachineProfileImpl(vm, template, offering, owner, params);
+                Map<VirtualMachineProfile.Param, Object> attemptParams = params == null ? new HashMap<>() : new HashMap<>(params);
+                boolean prepareOnly = Boolean.TRUE.equals(attemptParams.get(VirtualMachineProfile.Param.ReturnAfterVolumePrepare));
+                boolean measuredStorage = CapacityAdmissionPolicy.supportsCompute(CapacityAdmissionPolicy.Operation.START_VM,
+                        vm.getType(), vm.getHypervisorType())
+                        && !Boolean.TRUE.equals(attemptParams.get(VirtualMachineProfile.Param.HaOperation))
+                        && CapacityAdmissionPolicy.currentMode() == CapacityAdmissionPolicy.Mode.ACTUAL;
+                if (measuredStorage && !prepareOnly) {
+                    attemptParams.put(VirtualMachineProfile.Param.MeasuredComputeAdmission, true);
+                }
+                VirtualMachineProfileImpl vmProfile = new VirtualMachineProfileImpl(vm, template, offering, owner, attemptParams);
                 logBootModeParameters(params);
                 DeployDestination dest = null;
-                try {
+                try (StorageAdmissionScope capacityScope = StorageAdmissionScope.enter(measuredStorage)) {
                     dest = _dpMgr.planDeployment(vmProfile, plan, avoids, planner);
+                    if (dest == null && capacityScope.failure() != null) {
+                        vmProfile.setParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure, capacityScope.failure());
+                    }
                 } catch (final AffinityConflictException e2) {
                     logger.warn("Unable to create deployment, affinity rules associated to the VM conflict", e2);
                     throw new CloudRuntimeException("Unable to create deployment, affinity rules associated to the VM conflict");
@@ -1559,6 +1583,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         continue;
                     }
                     String message = String.format("Unable to create a deployment for %s after %s attempts", vmProfile, attemptNumber);
+                    Object capacityReason = vmProfile.getParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure);
+                    if (capacityReason != null) {
+                        message += ". " + capacityReason;
+                    }
                     if (canExposeError(account) && lastKnownError != null) {
                         message += String.format(" Last known error: %s", lastKnownError.getMessage());
                         throw new CloudRuntimeException(message, lastKnownError);
@@ -1578,6 +1606,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 updateOverCommitRatioForVmProfile(vmProfile, clusterId);
 
                 StartAnswer startAnswer = null;
+                String measuredClaim = null;
+                String measuredStorageClaim = null;
+                boolean storagePrepared = false;
+                boolean agentAttempted = false;
 
                 try {
                     if (!changeState(vm, Event.OperationRetry, destHostId, work, Step.Prepare)) {
@@ -1595,7 +1627,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     _networkMgr.prepare(vmProfile, dest, ctx);
                     if (vm.getHypervisorType() != HypervisorType.BareMetal && vm.getHypervisorType() != HypervisorType.External) {
                         checkAndAttemptMigrateVmAcrossCluster(vm, clusterId, dest.getStorageForDisks());
+                        if (measuredStorage) {
+                            String claim = "storage/vm/" + vm.getId() + "/work/" + work.getId() + "/attempt/" + attemptNumber;
+                            String reason = storageCapacityAdmission.reserveForVm(claim, vm.getId(), dest.getStorageForDisks(), !prepareOnly);
+                            if (reason != null) {
+                                lastKnownError = new CloudRuntimeException(reason);
+                                logger.info("Cannot reserve physical storage for VM {}: {}", vm.getId(), reason);
+                                continue;
+                            }
+                            measuredStorageClaim = claim;
+                        }
                         volumeMgr.prepare(vmProfile, dest);
+                        storagePrepared = true;
                     }
 
                     if (params != null) {
@@ -1712,8 +1755,19 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         throw new ConcurrentOperationException("Work steps have been changed: " + work);
                     }
 
+                    if (Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))) {
+                        String claim = "vm/" + vm.getId() + "/work/" + work.getId() + "/attempt/" + attemptNumber;
+                        String reason = computeCapacityAdmission.reserve(vmProfile, dest.getHost(), claim);
+                        if (reason != null) {
+                            lastKnownError = new CloudRuntimeException(reason);
+                            logger.info("Cannot reserve physical capacity for VM {}: {}", vm.getId(), reason);
+                            continue;
+                        }
+                        measuredClaim = claim;
+                    }
                     _workDao.updateStep(work, Step.Starting);
 
+                    agentAttempted = true;
                     _agentMgr.send(destHostId, cmds);
 
                     _workDao.updateStep(work, Step.Started);
@@ -1841,6 +1895,24 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 } catch (final StorageAccessException e) {
                     logger.warn("Unable to access storage on host", e);
                 } finally {
+                    if (measuredStorageClaim != null && storagePrepared && (!agentAttempted || startAnswer != null)) {
+                        try {
+                            storageCapacityAdmission.complete(measuredStorageClaim);
+                        } catch (RuntimeException e) {
+                            logger.warn("Unable to settle physical storage reservation {}", measuredStorageClaim, e);
+                        }
+                    }
+                    if (measuredClaim != null) {
+                        try {
+                            if (startAnswer != null && startAnswer.getResult()) {
+                                computeCapacityAdmission.complete(measuredClaim);
+                            } else if (!agentAttempted || startAnswer != null) {
+                                computeCapacityAdmission.cancel(measuredClaim);
+                            }
+                        } catch (RuntimeException e) {
+                            logger.warn("Unable to settle physical capacity reservation {}", measuredClaim, e);
+                        }
+                    }
                     if (startedVm == null && canRetry) {
                         final Step prevStep = work.getStep();
                         _workDao.updateStep(work, Step.Release);
@@ -3301,6 +3373,22 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     protected void migrate(final VMInstanceVO vm, final long srcHostId, final DeployDestination dest) throws ResourceUnavailableException, ConcurrentOperationException {
+        if (vm.getType() != VirtualMachine.Type.User) {
+            migrateOnHost(vm, srcHostId, dest);
+            return;
+        }
+        Map<Volume, StoragePool> placement = dest.getStorageForDisks();
+        boolean changesStorage = placement != null && placement.entrySet().stream()
+                .anyMatch(entry -> !Objects.equals(entry.getKey().getPoolId(), entry.getValue().getId()));
+        try (var migration = DrVmOperationGuard.beginLiveMigration(vm.getId(), srcHostId,
+                dest.getHost().getId(), changesStorage)) {
+            migrateOnHost(vm, srcHostId, dest);
+            migration.complete();
+        }
+    }
+
+    private void migrateOnHost(final VMInstanceVO vm, final long srcHostId, final DeployDestination dest)
+            throws ResourceUnavailableException, ConcurrentOperationException {
         logger.info("Start preparing migration of the VM: {} to {}", vm, dest);
         final long dstHostId = dest.getHost().getId();
         final Host fromHost = _hostDao.findById(srcHostId);

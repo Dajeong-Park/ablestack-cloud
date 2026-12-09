@@ -1,43 +1,36 @@
 <!--
-  Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
-
-  http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 -->
 <template>
-  <a-spin :spinning="loading">
-    <div class="cross-dr-page cross-dr-vm-plan-view">
-      <div class="cross-dr-tab-toolbar">
-        <router-link v-if="openableAssociations.length === 1" :to="planRoute(openableAssociations[0])">
-          <a-button type="primary" size="small">
-            <template #icon><BranchesOutlined /></template>
-            {{ $t('label.dr.plan.open') }}
-          </a-button>
-        </router-link>
-        <router-link v-else-if="canReadPlans && !loadError && view" :to="{ path: '/drplan' }">
-          <a-button type="primary" size="small">
-            <template #icon><BranchesOutlined /></template>
-            {{ $t('label.dr.plan.list.open') }}
-          </a-button>
-        </router-link>
-        <a-button size="small" :loading="loading" @click="$emit('refresh')">
-          <template #icon><ReloadOutlined /></template>
-          {{ $t('label.refresh') }}
-        </a-button>
-      </div>
+  <div class="cross-dr-page cross-dr-vm-plan-view">
+    <resource-table-toolbar :loading="loading" @refresh="$emit('refresh')">
+      <router-link
+        v-if="openableAssociations.length === 1"
+        class="ant-btn ant-btn-primary"
+        :to="planRoute(openableAssociations[0])">
+        <branches-outlined /> {{ $t('label.dr.plan.open') }}
+      </router-link>
+      <router-link v-else-if="canReadPlans && !loadError && view" class="ant-btn ant-btn-primary" :to="{ path: '/drplan' }">
+        <branches-outlined /> {{ $t('label.dr.plan.list.open') }}
+      </router-link>
+    </resource-table-toolbar>
 
+    <div class="cross-dr-vm-plan-content">
       <a-alert
         v-if="view?.relationconflict"
         type="error"
@@ -46,17 +39,11 @@
 
       <a-alert
         v-if="loadError"
-        type="error"
+        type="warning"
         show-icon
         :message="$t(view ? 'message.dr.vm.view.stale' : 'message.dr.vm.view.load.failed')" />
 
-      <a-skeleton v-if="loading && !view" active />
-      <a-empty v-else-if="view && !view.configured && !loadError" :description="$t('message.dr.vm.not.managed.here')" />
-      <template v-else-if="view?.configured">
-        <div v-if="vmRestrictions || volumeRestrictions" class="cross-dr-vm-policy">
-          <p v-if="vmRestrictions">{{ $t('label.dr.vm.restricted.vm.operations') }} · {{ vmRestrictions }}</p>
-          <p v-if="volumeRestrictions">{{ $t('label.dr.vm.restricted.volume.operations') }} · {{ volumeRestrictions }}</p>
-        </div>
+      <template v-if="view?.configured">
         <section
           v-for="association in associations"
           :key="association.planid + ':' + association.relationshiprole"
@@ -142,13 +129,23 @@
         </footer>
         </template>
         </section>
+        <a-collapse v-if="restrictionSections.length" class="cross-dr-vm-restrictions" ghost>
+          <a-collapse-panel v-for="section in restrictionSections" :key="section.key" :header="$t(section.label)">
+            <dl class="cross-dr-vm-restriction-list">
+              <div v-for="group in section.groups" :key="group.reason">
+                <dt>{{ group.operations.join(' · ') }}</dt>
+                <dd>{{ group.reason }}</dd>
+              </div>
+            </dl>
+          </a-collapse-panel>
+        </a-collapse>
       </template>
     </div>
-  </a-spin>
+  </div>
 </template>
 
 <script>
-import { Empty, Skeleton } from 'ant-design-vue'
+import ResourceTableToolbar from '@/components/view/ResourceTableToolbar.vue'
 import DrRpoKpi from '@/components/dr/DrRpoKpi.vue'
 import DrStatusPill from '@/components/dr/DrStatusPill.vue'
 
@@ -161,6 +158,11 @@ const VM_OPERATIONS = {
   restore: 'label.reinstall.vm',
   change_offering: 'label.change.service.offering',
   migrate: 'label.migrate.instance.to.host',
+  migrate_storage: 'label.migrate.instance.to.ps',
+  snapshot_disk: 'label.action.vmsnapshot.create',
+  snapshot_memory: 'label.vmsnapshot.disk.memory',
+  snapshot_delete: 'label.action.vmsnapshot.delete',
+  snapshot_revert: 'label.action.vmsnapshot.revert',
   change_nic: 'label.nics'
 }
 
@@ -172,6 +174,10 @@ const VOLUME_OPERATIONS = {
   resize: 'label.action.resize.volume',
   migrate: 'label.migrate.volume',
   snapshot: 'label.action.take.snapshot',
+  snapshot_delete: 'label.action.delete.snapshot',
+  snapshot_force_delete: 'label.vmsnapshot.force.delete',
+  snapshot_policy: 'label.action.create.recurring.snapshot',
+  vm_snapshot_export: 'label.action.create.snapshot.from.vmsnapshot',
   revert: 'label.action.revert.snapshot',
   replace_root: 'label.reinstall.vm'
 }
@@ -180,8 +186,7 @@ export default {
   name: 'DrPlanVmTab',
   emits: ['refresh'],
   components: {
-    AEmpty: Empty,
-    ASkeleton: Skeleton,
+    ResourceTableToolbar,
     DrRpoKpi,
     DrStatusPill
   },
@@ -203,8 +208,12 @@ export default {
     associations () { return this.view?.association || [] },
     canReadPlans () { return 'listDrPlans' in this.$store.getters.apis },
     openableAssociations () { return this.associations.filter(this.canOpenPlan) },
-    vmRestrictions () { return this.restrictedLabels(this.view?.vmoperationrestrictions, VM_OPERATIONS) },
-    volumeRestrictions () { return this.restrictedLabels(this.view?.volumeoperationrestrictions, VOLUME_OPERATIONS) }
+    restrictionSections () {
+      return [
+        { key: 'vm', label: 'label.dr.vm.restricted.vm.operations', groups: this.restrictionGroups('vm', this.view?.vmoperationrestrictions, VM_OPERATIONS) },
+        { key: 'volume', label: 'label.dr.vm.restricted.volume.operations', groups: this.restrictionGroups('volume', this.view?.volumeoperationrestrictions, VOLUME_OPERATIONS) }
+      ].filter(section => section.groups.length)
+    }
   },
   methods: {
     canOpenPlan (association) {
@@ -215,8 +224,17 @@ export default {
       if (points) Object.assign(query, { tab: 'history', mode: 'restorepoints' })
       return { path: '/drplan/' + association.planid, query }
     },
-    restrictedLabels (restrictions, operations) {
-      return Object.keys(restrictions || {}).filter(key => operations[key]).map(key => this.$t(operations[key])).join(', ')
+    restrictionGroups (resource, restrictions, operations) {
+      const groups = new Map()
+      for (const [operation, reasonCode] of Object.entries(restrictions || {})) {
+        if (!Object.prototype.hasOwnProperty.call(operations, operation) || typeof reasonCode !== 'string' || !reasonCode.trim()) continue
+        const reasonKey = 'message.dr.' + resource + '.operation.' + reasonCode.trim().toLowerCase().replace(/_/g, '.')
+        const translatedReason = this.$t(reasonKey)
+        const reason = translatedReason === reasonKey ? this.$t('label.unknown') : translatedReason
+        if (!groups.has(reason)) groups.set(reason, [])
+        groups.get(reason).push(this.$t(operations[operation]))
+      }
+      return Array.from(groups, ([reason, operations]) => ({ reason, operations }))
     },
     relationshipLabel (role) {
       const labels = {
@@ -261,17 +279,30 @@ export default {
 
 <style lang="less">
 .cross-dr-vm-plan-view {
+  display: block;
+  min-width: 0;
   color: var(--cross-dr-text);
 }
 
-.cross-dr-vm-policy,
-.cross-dr-vm-recovery-point {
+.cross-dr-vm-plan-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.cross-dr-vm-restriction-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
   overflow-wrap: anywhere;
 }
 
-.cross-dr-vm-policy p {
-  margin: 0;
-  color: var(--cross-dr-text-secondary);
+.cross-dr-vm-restriction-list dd {
+  margin: 2px 0 0;
+}
+
+.cross-dr-vm-recovery-point {
+  overflow-wrap: anywhere;
 }
 
 .cross-dr-vm-recovery-point {

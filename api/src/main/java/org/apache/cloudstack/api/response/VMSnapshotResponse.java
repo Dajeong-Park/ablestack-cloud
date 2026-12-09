@@ -19,6 +19,7 @@ package org.apache.cloudstack.api.response;
 
 import java.util.Date;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 import org.apache.cloudstack.api.ApiConstants;
@@ -31,6 +32,15 @@ import com.google.gson.annotations.SerializedName;
 
 @EntityReference(value = VMSnapshot.class)
 public class VMSnapshotResponse extends BaseResponseWithTagInformation implements ControlledEntityResponse {
+
+    @SerializedName("ftctlprotected")
+    @Param(description = "whether the source belongs to an active fault protection pair")
+    private boolean ftctlProtected;
+
+    public void setFtctlProtected(boolean ftctlProtected) {
+        this.ftctlProtected = ftctlProtected;
+    }
+
 
     @SerializedName(ApiConstants.ID)
     @Param(description = "The ID of the Instance Snapshot")
@@ -71,6 +81,12 @@ public class VMSnapshotResponse extends BaseResponseWithTagInformation implement
     @SerializedName("virtualmachinestate")
     @Param(description = "Current VM state; revalidate before a snapshot operation")
     private String virtualMachineState;
+
+    @SerializedName("drvmoperationrestrictions")
+    @Param(description = "DR constraints on this Instance Snapshot")
+    private Map<String, String> drVmOperationRestrictions;
+
+    public void setDrVmOperationRestrictions(Map<String, String> value) { drVmOperationRestrictions = value; }
 
     @SerializedName("virtualmachineinstancename")
     @Param(description = "The internal VM instance name")

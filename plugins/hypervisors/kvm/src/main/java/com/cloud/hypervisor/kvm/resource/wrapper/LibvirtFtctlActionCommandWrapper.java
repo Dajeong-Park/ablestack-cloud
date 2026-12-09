@@ -16,6 +16,12 @@
 // under the License.
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.FtctlActionAnswer;
 import com.cloud.agent.api.FtctlActionCommand;
@@ -42,6 +48,34 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         }
 
         final long timeout = (long) (command.getWait() > 0 ? command.getWait() : DEFAULT_TIMEOUT_SECONDS) * 1000;
+        String plannedChange = command.getContextParam(FtctlActionCommand.FT_PLANNED_CHANGE_REQUEST);
+        if (plannedChange != null || command.getAction().isPlannedChange()) {
+            if (!command.getAction().isPlannedChange() || !"ft".equals(command.getMode())
+                    || StringUtils.isBlank(plannedChange)) {
+                return new FtctlActionAnswer(command, false, "Invalid FT planned change action");
+            }
+            return executeWithRequest(command, command.getAction().getCliCommand(), plannedChange, timeout);
+        }
+        String promotionRequest = command.getContextParam(FtctlActionCommand.FT_TARGET_PROMOTION_REQUEST);
+        if (promotionRequest != null) {
+            if (command.getAction() != FtctlActionCommand.Action.FAILOVER || !"ft".equalsIgnoreCase(command.getMode())) {
+                return new FtctlActionAnswer(command, false, "Invalid FT secondary promotion action");
+            }
+            return executeWithRequest(command, "promote-secondary", promotionRequest, timeout);
+        }
+        String incidentRequest = command.getContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST);
+        if (incidentRequest != null) {
+            if ((command.getAction() != FtctlActionCommand.Action.INCIDENT_OBSERVE &&
+                    command.getAction() != FtctlActionCommand.Action.INCIDENT_RESET_GUEST &&
+                    command.getAction() != FtctlActionCommand.Action.INCIDENT_COLD_BOOT &&
+                    command.getAction() != FtctlActionCommand.Action.PLAN_BEGIN &&
+                    command.getAction() != FtctlActionCommand.Action.PLAN_FENCE &&
+                    command.getAction() != FtctlActionCommand.Action.PLAN_COMPLETE) ||
+                    !"ft".equalsIgnoreCase(command.getMode())) {
+                return new FtctlActionAnswer(command, false, "Invalid FT incident action");
+            }
+            return executeWithRequest(command, command.getAction().getCliCommand(), incidentRequest, timeout);
+        }
         Script script = new Script("ablestack_vm_ftctl", timeout, logger);
         script.add(command.getAction().getCliCommand());
         script.add("--vm", command.getVmName());
@@ -61,7 +95,36 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
             script.add("--force-cleanup");
         }
         script.add("--json");
+        return executeFtctlScript(command, script);
+    }
 
+    private FtctlActionAnswer executeWithRequest(FtctlActionCommand command, String cliCommand, String request, long timeout) {
+        Path proof = null;
+        try {
+            proof = Files.createTempFile("mold-ft-promotion-", ".json",
+                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            Files.write(proof, request.getBytes(StandardCharsets.UTF_8));
+            Script script = new Script("ablestack_vm_ftctl", timeout, logger);
+            script.add(cliCommand);
+            script.add("--vm", command.getVmName());
+            script.add("--promotion-request", proof.toString());
+            script.add("--json");
+            return executeFtctlScript(command, script);
+        } catch (IOException e) {
+            logger.warn("Unable to stage FT secondary promotion request", e);
+            return new FtctlActionAnswer(command, false, "Unable to stage FT secondary promotion request");
+        } finally {
+            if (proof != null) {
+                try {
+                    Files.deleteIfExists(proof);
+                } catch (IOException e) {
+                    logger.warn("Unable to remove temporary FT secondary promotion request", e);
+                }
+            }
+        }
+    }
+
+    private FtctlActionAnswer executeFtctlScript(FtctlActionCommand command, Script script) {
         OutputInterpreter.AllLinesParser parser = new LibvirtFtctlWrapperHelper.FtctlProcessOutputParser();
         String result = script.execute(parser);
         String output = LibvirtFtctlWrapperHelper.getOutput(result, parser);

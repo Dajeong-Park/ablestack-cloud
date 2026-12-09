@@ -17,6 +17,12 @@
 
 <template>
   <div class="form vm-action-form" v-ctrl-enter="handleKeyboardSubmit">
+    <a-alert
+      v-if="protectedSourceStorage"
+      type="info"
+      show-icon
+      :message="$t('message.dr.vm.operation.protected.source.storage')"
+      class="top-spaced" />
     <a-alert v-if="!sameHostStorage" :type="extraConfigExist ? 'warning': 'info'">
       <template #message>
         <span v-html="extraConfigExist ? $t('message.migrate.instance.to.host') + $t('message.migrate.instance.to.host.extraconfig') : $t('message.migrate.instance.to.host')" />
@@ -112,7 +118,7 @@
     </a-pagination>
 
     <a-form-item
-      v-if="isUserVm && hasVolumes && !sameHostStorage"
+      v-if="isUserVm && hasVolumes && !sameHostStorage && !protectedSourceStorage"
       class="top-spaced">
       <template #label>
         <tooltip-label :title="$t('label.migrate.with.storage')" :tooltip="$t('message.migrate.with.storage')"/>
@@ -177,8 +183,26 @@
       type="warning"
       show-icon
       class="top-spaced"
-      :message="planError || migrationReason(migrationPlan.reason)">
-      <template #description><a-button size="small" @click="refreshLivePlan">{{ $t('label.retry') }}</a-button></template>
+      :message="planError || migrationReason(migrationBlockReason)">
+      <template v-if="!planError && (showSameHostMoveGuidance || showFormatMoveGuidance)" #description>
+        <ul class="migration-guidance">
+          <li v-if="showSameHostMoveGuidance">
+            {{ $t('message.vm.storage.migration.other.host.guidance', {
+              mode: $t('label.vm.storage.migration.other.host'),
+              withStorage: $t('label.migrate.with.storage')
+            }) }}
+          </li>
+          <li>
+            {{ $t('message.vm.storage.migration.stopped.guidance', { action: $t('label.migrate.instance.to.ps') }) }}
+          </li>
+          <li>
+            {{ $t('message.vm.storage.migration.format.guidance', { formatConversion: $t('label.vm.storage.conversion.mode') }) }}
+          </li>
+        </ul>
+      </template>
+      <template v-else-if="planError" #description>
+        <a-button size="small" @click="refreshLivePlan">{{ $t('label.retry') }}</a-button>
+      </template>
     </a-alert>
     <a-alert
       v-else-if="sameHostStorage && migrationPlan?.supported"
@@ -190,7 +214,7 @@
       v-if="isUserVm && selectedHost.id"
       :volumes="volumes"
       :mappings="reviewMappings"
-      :unresolved-target="requiresStorageMigration() ? 'label.auto.assign' : 'label.vm.storage.operation.keep'" />
+      :unresolved-target="reviewUnresolvedTarget" />
     <mold-dialog-actions :busy="submitting">
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
       <a-button type="primary" ref="submit" :loading="submitting" :disabled="!formSubmitAllowed" @click="submitForm">{{ $t('label.ok') }}</a-button>
@@ -314,12 +338,15 @@ export default {
     hasLivePlan () {
       return this.isUserVm && this.resource.hypervisor === 'KVM' && Boolean(this.$store.getters.apis?.getLiveVmStorageMigrationPlan)
     },
+    protectedSourceStorage () {
+      return this.resource?.drvmoperationrestrictions?.migrate_storage === 'PROTECTED_SOURCE_STORAGE'
+    },
     sameHostModeAvailable () {
-      return this.hasLivePlan && this.resource.hostid && this.resource.state === 'Running' &&
+      return !this.protectedSourceStorage && this.hasLivePlan && this.resource.hostid && this.resource.state === 'Running' &&
         Boolean(this.$store.getters.apis?.getSameHostVmStorageMigrationPlan && this.$store.getters.apis?.migrateVmStorageOnSameHost)
     },
     useLivePlan () {
-      return this.hasLivePlan && this.selectedHost.id && this.selectedHost.id !== -1
+      return !this.protectedSourceStorage && this.hasLivePlan && this.selectedHost.id && this.selectedHost.id !== -1
     },
     explicitStoragePlacementAvailable () {
       return this.hasLivePlan && this.$store.getters.apis?.findHostsForMigration?.params?.some(param => param.name === 'explicitstorageplacement')
@@ -340,7 +367,29 @@ export default {
         ...this.migrationMappingParams(this.sameHostStorage || this.migrateWithStorage ? this.volumeToPoolSelection : [])
       }
     },
+    migrationBlockReason () {
+      if (this.migrationPlan?.reason) return this.migrationPlan.reason
+      const reasons = new Set(this.migrationPlan?.volume?.map(row => row.reason).filter(Boolean))
+      return reasons.size === 1 ? [...reasons][0] : null
+    },
+    showSameHostMoveGuidance () {
+      return this.sameHostStorage && [
+        'SAME_HOST_DISK_OR_POOL_UNSUPPORTED',
+        'SAME_HOST_NO_ELIGIBLE_TARGET',
+        'SAME_HOST_AGENT_UNSUPPORTED'
+      ].includes(this.migrationPlan?.reason)
+    },
+    showFormatMoveGuidance () {
+      const reason = 'LIVE_MIGRATION_RBD_FORMAT_CONVERSION_REQUIRED'
+      return !this.sameHostStorage && (this.migrationPlan?.reason === reason ||
+        this.migrationPlan?.volume?.some(row => row.reason === reason))
+    },
+    reviewUnresolvedTarget () {
+      if (this.sameHostStorage && !this.migrationPlan?.supported) return 'label.vm.storage.operation.unassigned'
+      return !this.sameHostStorage && this.requiresStorageMigration() ? 'label.auto.assign' : 'label.vm.storage.operation.keep'
+    },
     reviewMappings () {
+      if (this.sameHostStorage && !this.migrationPlan?.supported) return this.volumeToPoolSelection
       if (this.useLivePlan && this.migrationPlan) {
         return (this.migrationPlan.volume || []).map(row => ({
           ...this.volumeToPoolSelection?.find(mapping => mapping.volume === row.id && mapping.pool === row.targetpoolid),
@@ -404,7 +453,8 @@ export default {
         ...(explicit ? { explicitstorageplacement: true } : {})
       }, { preserveOnFailure: true }).then(response => {
         if (request !== this.hostRequest) return
-        this.hosts = response.findhostsformigrationresponse.host || []
+        const hosts = response.findhostsformigrationresponse.host || []
+        this.hosts = this.protectedSourceStorage ? hosts.filter(host => !host.requiresStorageMotion) : hosts
         this.hosts.sort((a, b) => {
           return b.suitableformigration - a.suitableformigration
         })
@@ -690,6 +740,11 @@ export default {
 
   .top-spaced {
     margin-top: 20px;
+  }
+
+  .migration-guidance {
+    margin: 0;
+    padding-inline-start: 20px;
   }
 
   .pagination {

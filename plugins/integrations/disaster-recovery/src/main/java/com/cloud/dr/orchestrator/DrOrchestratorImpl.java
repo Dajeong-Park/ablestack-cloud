@@ -27,6 +27,8 @@ import javax.inject.Inject;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrSourceMigrationService;
+import com.cloud.dr.cluster.DrVmOperationGuard;
 import com.cloud.dr.DrEventVO;
 import com.cloud.dr.DrFailbackSessionVO;
 import com.cloud.dr.DrFailbackSessionState;
@@ -44,6 +46,7 @@ import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRunDao;
 import com.cloud.dr.DrReplicaVO;
 import com.cloud.dr.DrVmOperationLocks;
+import com.cloud.dr.DrProtectedComputeChange;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -138,7 +141,10 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
         return Transaction.execute(new TransactionCallback<DrRunVO>() {
             @Override
             public DrRunVO doInTransaction(TransactionStatus status) {
-                DrPlanVO plan = requirePlan(planId);
+                DrPlanVO plan = drPlanDao.lockRow(planId, true);
+                if (plan == null || plan.getRemoved() != null) {
+                    throw new InvalidParameterValueException(DrConstants.ERROR_PLAN_NOT_FOUND + ": plan " + planId);
+                }
                 if (StringUtils.isNotBlank(idempotencyKey)) {
                     DrRunVO existing = drRunDao.findByPlanIdAndIdempotencyKey(planId, idempotencyKey);
                     if (existing != null) {
@@ -147,18 +153,29 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
                     }
                 }
                 DrRunVO activeRun = drRunDao.findActiveByPlanId(planId);
-                if (activeRun != null && !allowsConcurrentControlRun(runType)) {
+                if (activeRun != null && (!allowsConcurrentControlRun(runType)
+                        || DrSourceMigrationService.isMigrationRun(activeRun)
+                        || DrProtectedComputeChange.RUN_TYPE.equals(activeRun.getRunType()))) {
                     throw new InvalidParameterValueException(DrConstants.ERROR_ACTIVE_RUN_EXISTS + ": active run exists for plan " + planId);
                 }
                 DrRunVO run = new DrRunVO(planId, runType);
-                run.setState(DrConstants.RUN_STATE_QUEUED);
+                boolean migration = StringUtils.equals(runType, DrConstants.RUN_TYPE_RECOVER_SYNC)
+                        && StringUtils.isNotBlank(requestJson)
+                        && DrVmOperationGuard.SOURCE_MIGRATION_TRIGGER.equals(requestActionTrigger(requestJson));
+                boolean compute = DrProtectedComputeChange.RUN_TYPE.equals(runType);
+                if (compute && !StringUtils.equals(plan.getActiveSide(),
+                        requestString(requestJson, DrProtectedComputeChange.SIDE))) {
+                    throw new InvalidParameterValueException("DR_VM_OPERATION_BLOCKED: operation=change_offering reason=PROTECTED_COMPUTE_AUTHORITY_CHANGED");
+                }
+                run.setState(migration || compute ? DrConstants.RUN_STATE_RUNNING : DrConstants.RUN_STATE_QUEUED);
                 run.setIdempotencyKey(idempotencyKey);
                 String effectiveRequest = DrRunTargetCompute.appliesTo(runType)
                         ? drTargetMaterializationService.snapshotTargetCompute(plan, runType, requestJson) : requestJson;
                 run.setRequestJson(effectiveRequest);
                 run.setRequestedByUserId(requestedByUserId);
                 run.setAsyncJobId(asyncJobId);
-                run.setCurrentStepName(INITIAL_STEP);
+                run.setCurrentStepName(compute ? "protected-compute-reserved"
+                        : migration ? DrSourceMigrationService.RESERVED_STEP : INITIAL_STEP);
                 run = drRunDao.persist(run);
 
                 createRequestedTestSession(plan, run, effectiveRequest);
@@ -196,6 +213,19 @@ public class DrOrchestratorImpl extends ManagerBase implements DrOrchestrator {
                 && !DrRunTargetCompute.input(existing.getRequestJson()).equals(DrRunTargetCompute.input(requestedJson))) {
             throw new InvalidParameterValueException(DrConstants.ERROR_ACTION_IDEMPOTENCY_CONFLICT
                     + ": idempotency key is already bound to another target compute request");
+        }
+    }
+
+    private String requestString(String requestJson, String key) {
+        JsonObject packet = DrRunTargetCompute.request(requestJson);
+        return packet.has(key) && packet.get(key).isJsonPrimitive() ? packet.get(key).getAsString() : null;
+    }
+
+    private String requestActionTrigger(String requestJson) {
+        try {
+            return JsonParser.parseString(requestJson).getAsJsonObject().get("trigger").getAsString();
+        } catch (RuntimeException e) {
+            return null;
         }
     }
 

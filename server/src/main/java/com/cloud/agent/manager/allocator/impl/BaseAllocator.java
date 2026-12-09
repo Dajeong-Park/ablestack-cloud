@@ -19,6 +19,8 @@ package com.cloud.agent.manager.allocator.impl;
 import com.cloud.agent.manager.allocator.HostAllocator;
 import com.cloud.api.ApiDBUtils;
 import com.cloud.capacity.CapacityManager;
+import com.cloud.capacity.ComputeCapacityAdmission;
+import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
@@ -97,6 +99,21 @@ public abstract class BaseAllocator extends AdapterBase implements HostAllocator
     /**
      * Adds hosts with enough CPU capability and enough CPU capacity to the suitable hosts list.
      */
+    @Inject
+    private ComputeCapacityAdmission computeCapacityAdmission;
+
+    protected boolean hostHasCpuCapabilityAndCapacity(VirtualMachineProfile vmProfile, boolean considerReservedCapacity,
+            ServiceOffering offering, Host host) {
+        if (vmProfile == null || !Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))) {
+            return hostHasCpuCapabilityAndCapacity(considerReservedCapacity, offering, host);
+        }
+        String reason = computeCapacityAdmission.check(vmProfile, host, "preview/vm/" + vmProfile.getId());
+        if (reason != null) {
+            vmProfile.setParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure, reason);
+        }
+        return reason == null;
+    }
+
     protected boolean hostHasCpuCapabilityAndCapacity(boolean considerReservedCapacity, ServiceOffering offering, Host host) {
         logger.debug("Looking for CPU frequency {} MHz and RAM {} MB.", () -> offering.getCpu() * offering.getSpeed(), offering::getRamSize);
         Pair<Boolean, Boolean> cpuCapabilityAndCapacity = capacityManager.checkIfHostHasCpuCapabilityAndCapacity(host, offering, considerReservedCapacity);

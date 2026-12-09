@@ -155,6 +155,9 @@
     <bean id="autoScaleManagerImpl" class="com.cloud.network.as.AutoScaleManagerImpl" />
 
     <bean id="capacityManagerImpl" class="com.cloud.capacity.CapacityManagerImpl" />
+    <bean id="capacityReservationCoordinator" class="com.cloud.capacity.CapacityReservationCoordinator" />
+    <bean id="computeCapacityAdmission" class="com.cloud.capacity.ComputeCapacityAdmissionImpl" />
+    <bean id="storageCapacityAdmission" class="com.cloud.capacity.StorageCapacityAdmissionImpl" />
 
     <bean id="configurationManagerImpl" class="com.cloud.configuration.ConfigurationManagerImpl" >
         <property name="secChecker" value="#{securityCheckersRegistry.registered}" />
@@ -397,6 +400,7 @@
     <bean id="backupVolumeAllocationService" class="org.apache.cloudstack.backup.BackupVolumeAllocationServiceImpl" />
     <bean id="backupSnapshotGuard" class="org.apache.cloudstack.backup.BackupSnapshotGuard" />
     <bean id="ablestackBackupOperationGuard" class="org.apache.cloudstack.backup.AblestackBackupOperationGuard" />
+    <bean id="ftctlLifecyclePolicy" class="com.cloud.ftctl.FtctlLifecyclePolicy" />
     <bean id="thirdPartyBackupStagingService" class="org.apache.cloudstack.backup.ThirdPartyBackupStagingServiceImpl" />
     <bean id="thirdPartyBackupStagingConfigurationSync" class="org.apache.cloudstack.backup.ThirdPartyBackupStagingConfigurationSync" />
     <bean id="backupDeletionService" class="org.apache.cloudstack.backup.BackupDeletionServiceImpl" />

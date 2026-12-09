@@ -31,12 +31,20 @@ import eventBus from '@/config/eventBus'
 import store from '@/store'
 import { autoScaleLifecycleErrorKey } from '@/utils/autoScaleLifecycle'
 import { createJobTracker } from '@/utils/jobTracker'
+import { admissionCapacityError } from '@/utils/admissionCapacity'
 import { toLocalDate, toLocaleDate } from '@/utils/date'
 
 function errorDescription (description) {
+  const admissionError = admissionCapacityError(description, (...args) => i18n.global.t(...args))
+  if (admissionError) return admissionError
   if (typeof description === 'string') {
     if (description.startsWith('BACKUP_VM_NOT_STOPPED:')) return i18n.global.t('message.backup.vm.must.be.stopped')
     if (description.startsWith('RESTORE_VM_NOT_STOPPED:')) return i18n.global.t('message.backup.restore.vm.must.be.stopped')
+    const snapshotError = description.match(/^DR_USER_SNAPSHOT_([A-Z_]+):/)
+    if (snapshotError) {
+      const key = 'message.dr.user.snapshot.' + snapshotError[1].toLowerCase().replace(/_/g, '.')
+      return i18n.global.te(key) ? i18n.global.t(key) : description
+    }
   }
   const key = autoScaleLifecycleErrorKey(description)
   return key ? i18n.global.t(key) : description

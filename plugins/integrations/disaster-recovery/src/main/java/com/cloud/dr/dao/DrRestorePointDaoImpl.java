@@ -16,7 +16,10 @@
 // under the License.
 package com.cloud.dr.dao;
 
+import java.util.Date;
 import java.util.List;
+
+import com.cloud.dr.DrConstants;
 
 import com.cloud.dr.DrRestorePointVO;
 import com.cloud.utils.db.DB;
@@ -24,12 +27,14 @@ import com.cloud.utils.db.Filter;
 import com.cloud.utils.db.GenericDaoBase;
 import com.cloud.utils.db.SearchBuilder;
 import com.cloud.utils.db.SearchCriteria;
+import com.cloud.utils.db.UpdateBuilder;
 
 @DB
 public class DrRestorePointDaoImpl extends GenericDaoBase<DrRestorePointVO, Long> implements DrRestorePointDao {
 
     private final SearchBuilder<DrRestorePointVO> activeByPlanSearch;
     private final SearchBuilder<DrRestorePointVO> latestTargetReadySearch;
+    private final SearchBuilder<DrRestorePointVO> transitionSearch;
     private final SearchBuilder<DrRestorePointVO> sourceSnapshotRefSearch;
     private final SearchBuilder<DrRestorePointVO> checkpointRefHashSearch;
 
@@ -43,7 +48,14 @@ public class DrRestorePointDaoImpl extends GenericDaoBase<DrRestorePointVO, Long
         latestTargetReadySearch.and("planId", latestTargetReadySearch.entity().getPlanId(), SearchCriteria.Op.EQ);
         latestTargetReadySearch.and("targetReadyAt", latestTargetReadySearch.entity().getTargetReadyAt(), SearchCriteria.Op.NNULL);
         latestTargetReadySearch.and("removed", latestTargetReadySearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+        latestTargetReadySearch.and("state", latestTargetReadySearch.entity().getState(), SearchCriteria.Op.EQ);
         latestTargetReadySearch.done();
+
+        transitionSearch = createSearchBuilder();
+        transitionSearch.and("id", transitionSearch.entity().getId(), SearchCriteria.Op.EQ);
+        transitionSearch.and("state", transitionSearch.entity().getState(), SearchCriteria.Op.EQ);
+        transitionSearch.and("removed", transitionSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+        transitionSearch.done();
 
         sourceSnapshotRefSearch = createSearchBuilder();
         sourceSnapshotRefSearch.and("planId", sourceSnapshotRefSearch.entity().getPlanId(), SearchCriteria.Op.EQ);
@@ -81,10 +93,30 @@ public class DrRestorePointDaoImpl extends GenericDaoBase<DrRestorePointVO, Long
 
     @Override
     public DrRestorePointVO findLatestTargetReadyByPlanId(long planId) {
+        List<DrRestorePointVO> restorePoints = listRecoverableByPlanId(planId, 0L, 1L);
+        return restorePoints.isEmpty() ? null : restorePoints.get(0);
+    }
+
+    @Override
+    public List<DrRestorePointVO> listRecoverableByPlanId(long planId, Long startIndex, Long pageSize) {
         SearchCriteria<DrRestorePointVO> sc = latestTargetReadySearch.create();
         sc.setParameters("planId", planId);
-        List<DrRestorePointVO> restorePoints = listBy(sc, new Filter(DrRestorePointVO.class, "targetReadyAt", false, 0L, 1L));
-        return restorePoints.isEmpty() ? null : restorePoints.get(0);
+        sc.setParameters("state", DrConstants.RESTORE_POINT_READY);
+        Filter filter = new Filter(DrRestorePointVO.class, "targetReadyAt", false, startIndex, pageSize);
+        filter.addOrderBy(DrRestorePointVO.class, "id", false);
+        return listBy(sc, filter);
+    }
+
+    @Override
+    public boolean transitionState(long pointId, String from, String to) {
+        SearchCriteria<DrRestorePointVO> sc = transitionSearch.create();
+        sc.setParameters("id", pointId);
+        sc.setParameters("state", from);
+        DrRestorePointVO changed = createForUpdate();
+        UpdateBuilder builder = getUpdateBuilder(changed);
+        builder.set(changed, "state", to);
+        builder.set(changed, "updated", new Date());
+        return update(builder, sc, 1) == 1;
     }
 
     @Override

@@ -36,6 +36,7 @@ public class DrRunDaoImpl extends GenericDaoBase<DrRunVO, Long> implements DrRun
     private final SearchBuilder<DrRunVO> byPlanSearch;
     private final SearchBuilder<DrRunVO> byUuidSearch;
     private final SearchBuilder<DrRunVO> acceptedTestFailoverSearch;
+    private final SearchBuilder<DrRunVO> successfulByTypeSearch;
 
     public DrRunDaoImpl() {
         activeByPlanSearch = createSearchBuilder();
@@ -59,6 +60,13 @@ public class DrRunDaoImpl extends GenericDaoBase<DrRunVO, Long> implements DrRun
         byUuidSearch.and("uuid", byUuidSearch.entity().getUuid(), SearchCriteria.Op.EQ);
         byUuidSearch.and("removed", byUuidSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
         byUuidSearch.done();
+
+        successfulByTypeSearch = createSearchBuilder();
+        successfulByTypeSearch.and("planId", successfulByTypeSearch.entity().getPlanId(), SearchCriteria.Op.EQ);
+        successfulByTypeSearch.and("runType", successfulByTypeSearch.entity().getRunType(), SearchCriteria.Op.EQ);
+        successfulByTypeSearch.and("state", successfulByTypeSearch.entity().getState(), SearchCriteria.Op.EQ);
+        successfulByTypeSearch.and("removed", successfulByTypeSearch.entity().getRemoved(), SearchCriteria.Op.NULL);
+        successfulByTypeSearch.done();
 
         acceptedTestFailoverSearch = createSearchBuilder();
         acceptedTestFailoverSearch.and("state", acceptedTestFailoverSearch.entity().getState(), SearchCriteria.Op.EQ);
@@ -88,6 +96,15 @@ public class DrRunDaoImpl extends GenericDaoBase<DrRunVO, Long> implements DrRun
         SearchCriteria<DrRunVO> sc = byPlanSearch.create();
         sc.setParameters("planId", planId);
         return listBy(sc, new Filter(DrRunVO.class, "created", false, null, null));
+    }
+
+    @Override
+    public List<DrRunVO> listSuccessfulByPlanAndType(long planId, String runType) {
+        SearchCriteria<DrRunVO> sc = successfulByTypeSearch.create();
+        sc.setParameters("planId", planId);
+        sc.setParameters("runType", runType);
+        sc.setParameters("state", DrConstants.RUN_STATE_SUCCEEDED);
+        return listBy(sc, new Filter(DrRunVO.class, "id", false, null, null));
     }
 
     @Override

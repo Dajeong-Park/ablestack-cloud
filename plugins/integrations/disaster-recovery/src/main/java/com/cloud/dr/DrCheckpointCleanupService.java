@@ -19,6 +19,8 @@ package com.cloud.dr;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Paths;
 import java.time.Instant;
+import java.util.Date;
+import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.UUID;
@@ -37,6 +39,7 @@ import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrRestorePointDao;
 import com.cloud.dr.dao.DrRunDao;
+import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.host.HostVO;
@@ -44,6 +47,8 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.db.GlobalLock;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -54,8 +59,12 @@ import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 public class DrCheckpointCleanupService extends ManagerBase {
     private static final String POLICY_EVENT = "DR_RETENTION_POLICY";
     private static final String AUTO_EVENT = "DR_CHECKPOINT_AUTO_CLEANUP";
+    private static final String MANUAL_EVENT = "DR_CHECKPOINT_MANUAL_CLEANUP_V2";
+    private static final int DEFAULT_KEEP_COUNT = 24;
     private static final int DEFAULT_INTERVAL_MINUTES = 1440;
     private static final int DEFAULT_MAX_SETS = 1;
+    private static final int HISTORY_PURGE_BATCH_SIZE = 1000;
+    private static final int HISTORY_PLAN_LOCK_SECONDS = 1;
     private static final long RETRY_MILLIS = TimeUnit.SECONDS.toMillis(30);
     private ScheduledExecutorService autoExecutor;
 
@@ -72,6 +81,11 @@ public class DrCheckpointCleanupService extends ManagerBase {
                                 cleanupDue(plan, System.currentTimeMillis());
                             } catch (RuntimeException e) {
                                 logger.warn("Failed to reconcile automatic checkpoint cleanup for " + plan.getUuid(), e);
+                            }
+                            try {
+                                purgeSyncHistory(plan);
+                            } catch (RuntimeException e) {
+                                logger.warn("Failed to purge synchronization history for " + plan.getUuid(), e);
                             }
                         }
                     }
@@ -94,6 +108,8 @@ public class DrCheckpointCleanupService extends ManagerBase {
     @Inject private DrPlanDao plans;
     @Inject private DrRunDao runs;
     @Inject private DrTestSessionDao tests;
+    @Inject private DrSyncCycleDao syncCycles;
+    @Inject private DrSyncHistoryRetentionService syncHistoryRetention;
     @Inject private DrRestorePointDao checkpoints;
     @Inject private DrEventDao events;
     @Inject private DrWorkerPlacementService placement;
@@ -102,6 +118,35 @@ public class DrCheckpointCleanupService extends ManagerBase {
     @Inject private HostDao hosts;
     @Inject private DrExportOwnershipStore exportOwnership;
     @Inject private DrRemoteAgentClient remote;
+
+    void purgeSyncHistory(DrPlanVO plan) {
+        if (!DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide())
+                || plans.acquireInLockTable(plan.getId(), HISTORY_PLAN_LOCK_SECONDS) == null) {
+            return;
+        }
+        try {
+            Transaction.execute((TransactionCallback<Void>) status -> {
+                DrPlanVO current = plans.findById(plan.getId());
+                if (current == null || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(current.getActiveSide())
+                        || runs.findActiveByPlanId(plan.getId()) != null) {
+                    return null;
+                }
+                DrSyncCycleVO latest = syncCycles.findLatestCompletedByPlanId(plan.getId());
+                if (latest != null) {
+                    var policy = syncHistoryRetention.policyForPlan(plan.getId());
+                    Date cutoff = policy.cutoff(Instant.now());
+                    List<DrSyncCycleVO> boundary = syncCycles.listCompletedHistory(
+                            plan.getId(), cutoff, policy.maxEntries() - 1L, 1);
+                    long sequence = boundary.isEmpty() ? 0 : boundary.get(0).getSequence();
+                    syncCycles.purgeCompletedHistory(plan.getId(), cutoff, sequence, latest.getSequence(), HISTORY_PURGE_BATCH_SIZE);
+                }
+                return null;
+            });
+        } finally {
+            plans.releaseFromLockTable(plan.getId());
+        }
+    }
 
     public JsonObject records() {
         JsonArray records = new JsonArray();
@@ -416,6 +461,13 @@ public class DrCheckpointCleanupService extends ManagerBase {
 
     public JsonObject manage(String planUuid, Integer keepCount, Integer keepDays, String selection, String reason,
             boolean savePolicy, Boolean automatic, Integer intervalMinutes, Integer maxSets, Long operatorId) {
+        return manage(planUuid, keepCount, keepDays, selection, reason, savePolicy, automatic, intervalMinutes,
+                maxSets, operatorId, null, null, null);
+    }
+
+    public JsonObject manage(String planUuid, Integer keepCount, Integer keepDays, String selection, String reason,
+            boolean savePolicy, Boolean automatic, Integer intervalMinutes, Integer maxSets, Long operatorId,
+            String view, Integer page, Integer pageSize) {
         UUID.fromString(planUuid);
         DrPlanVO plan = plans.findByUuid(planUuid);
         if (plan == null) {
@@ -425,7 +477,7 @@ public class DrCheckpointCleanupService extends ManagerBase {
             throw new InvalidParameterValueException("DR_CHECKPOINT_AUTO_POLICY_SAVE_REQUIRED");
         }
         JsonObject policy = savePolicy ? savePolicy(plan, keepCount, keepDays, automatic, intervalMinutes, maxSets, operatorId)
-                : effectivePolicy(readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), POLICY_EVENT)),
+                : effectivePolicy(plan, readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), POLICY_EVENT)),
                         keepCount, keepDays, null, null, null);
         JsonArray selected = selection == null ? new JsonArray() : JsonParser.parseString(selection).getAsJsonArray();
         if (selected.size() > 10) {
@@ -438,6 +490,9 @@ public class DrCheckpointCleanupService extends ManagerBase {
             if (cleanupBlocked(plan)) {
                 throw new InvalidParameterValueException("DR_CHECKPOINT_IN_USE: finish the active recovery/test operation first");
             }
+        }
+        if (usesVersionedRetention(plan)) {
+            return manageVersioned(plan, policy, selected, reason, savePolicy, operatorId, view, page, pageSize);
         }
         JsonObject spec = cleanupSpec(plan, policy, selected);
         spec.addProperty("reason", reason);
@@ -469,9 +524,10 @@ public class DrCheckpointCleanupService extends ManagerBase {
         return event == null ? new JsonObject() : JsonParser.parseString(event.getDetailsJson()).getAsJsonObject();
     }
 
-    private JsonObject effectivePolicy(JsonObject saved, Integer keepCount, Integer keepDays, Boolean automatic,
+    private JsonObject effectivePolicy(DrPlanVO plan, JsonObject saved, Integer keepCount, Integer keepDays, Boolean automatic,
             Integer intervalMinutes, Integer maxSets) {
-        int count = keepCount == null ? policyNumber(saved, "keepCount", 5) : keepCount;
+        int inherited = usesVersionedRetention(plan) ? scheduledCount(plan.getScheduleJson()) : 5;
+        int count = keepCount == null ? policyNumber(saved, "keepCount", inherited) : keepCount;
         int days = keepDays == null ? policyNumber(saved, "keepDays", 0) : keepDays;
         int interval = intervalMinutes == null ? policyNumber(saved, "automaticIntervalMinutes", DEFAULT_INTERVAL_MINUTES) : intervalMinutes;
         int budget = maxSets == null ? policyNumber(saved, "automaticMaxSets", DEFAULT_MAX_SETS) : maxSets;
@@ -479,16 +535,27 @@ public class DrCheckpointCleanupService extends ManagerBase {
             throw new InvalidParameterValueException("DR_CHECKPOINT_POLICY_INVALID");
         }
         JsonObject policy = saved.deepCopy();
+        policy.addProperty("keepCountSource", saved.has("keepCount") ? "SAVED_POLICY" : "PLAN_SCHEDULE");
+        policy.addProperty("scheduledKeepCount", inherited);
         policy.addProperty("keepCount", count);
         policy.addProperty("keepDays", days);
         policy.addProperty("automaticCleanup", automatic == null ? enabled(saved) : automatic);
         policy.addProperty("automaticIntervalMinutes", interval);
         policy.addProperty("automaticMaxSets", budget);
+        if (usesVersionedRetention(plan)) {
+            JsonObject schedule = schedule(plan.getScheduleJson());
+            int syncSeconds = Math.max(1, policyNumber(schedule, "intervalSeconds", 300));
+            int recommended = Math.min(10, 60 / syncSeconds + 1);
+            policy.addProperty("recommendedIntervalMinutes", 1);
+            policy.addProperty("recommendedMaxSets", recommended);
+            policy.addProperty("inputCapacityInsufficient", enabled(policy)
+                    && (long) interval * 60 >= (long) budget * syncSeconds);
+        }
         return policy;
     }
 
     private int policyNumber(JsonObject policy, String key, int defaultValue) {
-        return policy.has(key) ? policy.get(key).getAsInt() : defaultValue;
+        return policy != null && policy.has(key) && !policy.get(key).isJsonNull() ? policy.get(key).getAsInt() : defaultValue;
     }
 
     private boolean enabled(JsonObject policy) {
@@ -504,7 +571,9 @@ public class DrCheckpointCleanupService extends ManagerBase {
             }
             try {
                 JsonObject saved = readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), POLICY_EVENT));
-                JsonObject value = effectivePolicy(saved, keepCount, keepDays, automatic, intervalMinutes, maxSets);
+                JsonObject value = effectivePolicy(plan, saved, keepCount, keepDays, automatic, intervalMinutes, maxSets);
+                value.addProperty("keepCountSource", "SAVED_POLICY");
+                value.addProperty("revision", saved.has("revision") ? saved.get("revision").getAsLong() + 1 : 1L);
                 if (enabled(value) && !enabled(saved)) {
                     value.addProperty("activatedAt", System.currentTimeMillis());
                 }
@@ -536,7 +605,12 @@ public class DrCheckpointCleanupService extends ManagerBase {
 
     void cleanupDue(DrPlanVO plan, long now) {
         JsonObject observed = readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), POLICY_EVENT));
-        if (!enabled(observed)) {
+        boolean versioned = usesVersionedRetention(plan);
+        DrEventVO pendingManual = versioned ? events.findLatestByPlanIdAndEventType(plan.getId(), MANUAL_EVENT) : null;
+        DrEventVO pendingAutomatic = versioned ? events.findLatestByPlanIdAndEventType(plan.getId(), AUTO_EVENT) : null;
+        boolean unresolvedAutomatic = pendingAutomatic != null && !finished(readEvent(pendingAutomatic))
+                && readEvent(pendingAutomatic).has("prepared");
+        if (!enabled(observed) && !unresolvedAutomatic && (pendingManual == null || finished(readEvent(pendingManual)))) {
             return;
         }
         GlobalLock lock = checkpointPolicyLock(plan);
@@ -547,7 +621,15 @@ public class DrCheckpointCleanupService extends ManagerBase {
             try {
                 DrPlanVO current = plans.findByUuid(plan.getUuid());
                 if (current != null) {
-                    runAutomatic(current, readEvent(events.findLatestByPlanIdAndEventType(current.getId(), POLICY_EVENT)), now);
+                    JsonObject policy = readEvent(events.findLatestByPlanIdAndEventType(current.getId(), POLICY_EVENT));
+                    if (usesVersionedRetention(current) && continueManual(current, policy, now)) {
+                        return;
+                    }
+                    if (usesVersionedRetention(current) && !enabled(policy) && unresolvedAutomatic) {
+                        reconcilePaused(current, policy, now);
+                    } else {
+                        runAutomatic(current, policy, now);
+                    }
                 }
             } finally {
                 lock.unlock();
@@ -576,6 +658,11 @@ public class DrCheckpointCleanupService extends ManagerBase {
             attempt = new JsonObject();
             attempt.addProperty("sequence", Math.max(now, previous + 1));
             attempt.addProperty("budget", policyNumber(policy, "automaticMaxSets", DEFAULT_MAX_SETS));
+            if (usesVersionedRetention(plan)) {
+                JsonObject previousAttempt = readEvent(event);
+                attempt.addProperty("candidateOffset", policyNumber(previousAttempt, "nextCandidateOffset", 0));
+                attempt.addProperty("deletedOffset", policyNumber(previousAttempt, "deletedOffset", 0));
+            }
             attempt.addProperty("startedAt", now);
             if (policy.has("operatorId")) {
                 attempt.add("policyOperatorId", policy.get("operatorId"));
@@ -597,20 +684,29 @@ public class DrCheckpointCleanupService extends ManagerBase {
         attempt.remove("reason");
         event = saveAutomatic(event, attempt);
         try {
-            JsonObject spec = cleanupSpec(plan, policy, new JsonArray());
-            JsonObject request = new JsonObject();
-            request.add("sequence", attempt.get("sequence"));
-            request.add("budget", attempt.get("budget"));
-            spec.add("automatic", request);
-            JsonObject result = dispatchCleanup(plan, spec);
-            JsonObject receipt = result.getAsJsonObject("automaticReceipt");
-            if (receipt == null || !hasValue(receipt, "state", "COMPLETED")
-                    || receipt.get("sequence").getAsLong() != request.get("sequence").getAsLong()
-                    || receipt.getAsJsonArray("selected").size() > request.get("budget").getAsInt()) {
-                throw new CloudRuntimeException("DR_CHECKPOINT_AUTO_RECEIPT_INVALID");
+            if (usesVersionedRetention(plan)) {
+                if (!attempt.has("prepared")) {
+                    prepareAttempt(plan, policy, new JsonArray(), attempt);
+                    reconcileDeletedPage(plan, policy, attempt);
+                    event = saveAutomatic(event, attempt);
+                }
+                finishAttempt(plan, policy, attempt);
+            } else {
+                JsonObject spec = cleanupSpec(plan, policy, new JsonArray());
+                JsonObject request = new JsonObject();
+                request.add("sequence", attempt.get("sequence"));
+                request.add("budget", attempt.get("budget"));
+                spec.add("automatic", request);
+                JsonObject result = dispatchCleanup(plan, spec);
+                JsonObject receipt = result.getAsJsonObject("automaticReceipt");
+                if (receipt == null || !hasValue(receipt, "state", "COMPLETED")
+                        || receipt.get("sequence").getAsLong() != request.get("sequence").getAsLong()
+                        || receipt.getAsJsonArray("selected").size() > request.get("budget").getAsInt()) {
+                    throw new CloudRuntimeException("DR_CHECKPOINT_AUTO_RECEIPT_INVALID");
+                }
+                expireDeleted(plan, result);
+                attempt.add("receipt", receipt);
             }
-            expireDeleted(plan, result);
-            attempt.add("receipt", receipt);
             attempt.addProperty("state", "COMPLETED");
             attempt.addProperty("finishedAt", now);
         } catch (RuntimeException e) {
@@ -618,12 +714,15 @@ public class DrCheckpointCleanupService extends ManagerBase {
             attempt.addProperty("reason", e.getMessage());
             attempt.addProperty("failureCount", policyNumber(attempt, "failureCount", 0) + 1);
             attempt.addProperty("lastFailure", e.getMessage());
+            if (usesVersionedRetention(plan)) {
+                attempt.addProperty("nextAttemptAt", now + retryBackoff(attempt));
+            }
         }
         saveAutomatic(event, attempt);
     }
 
     private DrEventVO saveAutomatic(DrEventVO event, JsonObject attempt) {
-        event.setMessage("Automatic checkpoint cleanup " + attempt.get("state").getAsString());
+        event.setMessage("Checkpoint cleanup " + attempt.get("state").getAsString());
         event.setDetailsJson(attempt.toString());
         if (event.getId() == 0L) {
             DrEventVO stored = events.persist(event);
@@ -634,6 +733,274 @@ public class DrCheckpointCleanupService extends ManagerBase {
             return event;
         }
         throw new CloudRuntimeException("DR_CHECKPOINT_AUTO_JOURNAL_PERSIST_FAILED");
+    }
+
+    private static boolean usesVersionedRetention(DrPlanVO plan) {
+        return DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection());
+    }
+
+    private static JsonObject schedule(String raw) {
+        return raw == null || raw.isBlank() ? new JsonObject() : JsonParser.parseString(raw).getAsJsonObject();
+    }
+
+    private static int scheduledCount(String raw) {
+        JsonObject schedule = schedule(raw);
+        JsonElement value = schedule.has("retentionCount") ? schedule.get("retentionCount") : schedule.get("retention_count");
+        return value == null || value.isJsonNull() ? DEFAULT_KEEP_COUNT : Math.max(2, Math.min(10000, value.getAsInt()));
+    }
+
+    public void updateScheduledCount(DrPlanVO plan, Integer count, String submittedSchedule, long operator) {
+        JsonObject submitted = schedule(submittedSchedule);
+        if (usesVersionedRetention(plan) && (count != null || submitted.has("retentionCount") || submitted.has("retention_count"))) {
+            savePolicy(plan, scheduledCount(plan.getScheduleJson()), null, null, null, null, operator);
+        }
+    }
+
+    public String effectiveSchedule(DrPlanVO plan) {
+        if (!usesVersionedRetention(plan)) {
+            return plan.getScheduleJson();
+        }
+        JsonObject current = schedule(plan.getScheduleJson());
+        JsonObject policy = effectivePolicy(plan, readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), POLICY_EVENT)),
+                null, null, null, null, null);
+        current.add("retentionCount", policy.get("keepCount"));
+        return current.toString();
+    }
+
+    private JsonObject manageVersioned(DrPlanVO plan, JsonObject policy, JsonArray selected, String reason,
+            boolean savePolicy, Long operatorId, String view, Integer page, Integer pageSize) {
+        if (selected.size() > 0) {
+            if (savePolicy) {
+                throw new InvalidParameterValueException("DR_CHECKPOINT_POLICY_AND_CLEANUP_MUST_BE_SEPARATE");
+            }
+            JsonObject saved = readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), POLICY_EVENT));
+            JsonObject effective = effectivePolicy(plan, saved, null, null, null, null, null);
+            runManual(plan, effective, selected, reason, operatorId);
+        }
+        JsonObject result;
+        try {
+            JsonObject spec = retentionSpec(plan, policy, "preview", new JsonArray(), 10);
+            int limit = pageSize == null ? 30 : Math.max(1, Math.min(100, pageSize));
+            spec.addProperty("limit", limit);
+            spec.addProperty("offset", page == null ? 0 : (long) Math.max(0, page - 1) * limit);
+            spec.addProperty("view", view == null ? "active" : view);
+            result = dispatchVersioned(plan, spec);
+        } catch (CloudRuntimeException e) {
+            result = new JsonObject();
+            result.addProperty("inventoryError", e.getMessage());
+        }
+        result.add("policy", policy);
+        result.add("lastAutomaticCleanup", readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), AUTO_EVENT)));
+        result.add("lastManualCleanup", readEvent(events.findLatestByPlanIdAndEventType(plan.getId(), MANUAL_EVENT)));
+        return result;
+    }
+
+    private long retryBackoff(JsonObject attempt) {
+        return Math.min(TimeUnit.MINUTES.toMillis(5),
+                RETRY_MILLIS * (1L << Math.min(4, policyNumber(attempt, "failureCount", 0))));
+    }
+
+    private boolean finished(JsonObject attempt) {
+        return hasValue(attempt, "state", "COMPLETED");
+    }
+
+    private void runManual(DrPlanVO plan, JsonObject policy, JsonArray selected, String reason, Long operatorId) {
+        GlobalLock lock = checkpointPolicyLock(plan);
+        try {
+            if (!lock.lock(2)) {
+                throw new CloudRuntimeException("DR_CHECKPOINT_AUTO_POLICY_BUSY");
+            }
+            try {
+                DrEventVO previous = events.findLatestByPlanIdAndEventType(plan.getId(), MANUAL_EVENT);
+                DrEventVO automatic = events.findLatestByPlanIdAndEventType(plan.getId(), AUTO_EVENT);
+                if ((previous != null && !finished(readEvent(previous))) || (automatic != null
+                        && readEvent(automatic).has("prepared") && !finished(readEvent(automatic)))) {
+                    throw new CloudRuntimeException("DR_CHECKPOINT_CLEANUP_ATTEMPT_PENDING");
+                }
+                DrPlanVO current = plans.findById(plan.getId());
+                if (current == null || cleanupBlocked(current)) {
+                    throw new CloudRuntimeException("DR_CHECKPOINT_IN_USE");
+                }
+                JsonObject attempt = new JsonObject();
+                attempt.addProperty("state", "RUNNING");
+                attempt.addProperty("sequence", System.currentTimeMillis());
+                attempt.addProperty("startedAt", System.currentTimeMillis());
+                attempt.addProperty("nextAttemptAt", System.currentTimeMillis());
+                attempt.addProperty("budget", selected.size());
+                attempt.addProperty("reason", reason);
+                attempt.addProperty("operatorId", operatorId);
+                prepareAttempt(current, policy, selected, attempt);
+                if (attempt.getAsJsonArray("prepared").size() != selected.size()) {
+                    throw new CloudRuntimeException("DR_CHECKPOINT_SELECTION_PROTECTED_OR_STALE");
+                }
+                DrEventVO event = new DrEventVO(MANUAL_EVENT, "INFO", "CLOUD");
+                event.setPlanId(current.getId());
+                executeManual(current, policy, saveAutomatic(event, attempt), attempt, System.currentTimeMillis());
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
+    private boolean continueManual(DrPlanVO plan, JsonObject policy, long now) {
+        DrEventVO event = events.findLatestByPlanIdAndEventType(plan.getId(), MANUAL_EVENT);
+        JsonObject attempt = readEvent(event);
+        if (event == null || finished(attempt)) {
+            return false;
+        }
+        if (attempt.get("nextAttemptAt").getAsLong() <= now && !cleanupBlocked(plan)) {
+            executeManual(plan, effectivePolicy(plan, policy, null, null, null, null, null), event, attempt, now);
+        }
+        return true;
+    }
+
+    private void executeManual(DrPlanVO plan, JsonObject policy, DrEventVO event, JsonObject attempt, long now) {
+        try {
+            finishAttempt(plan, policy, attempt);
+            attempt.addProperty("state", "COMPLETED");
+            attempt.addProperty("finishedAt", now);
+        } catch (RuntimeException e) {
+            attempt.addProperty("state", "RETRY");
+            attempt.addProperty("lastFailure", e.getMessage());
+            attempt.addProperty("failureCount", policyNumber(attempt, "failureCount", 0) + 1);
+            attempt.addProperty("nextAttemptAt", now + retryBackoff(attempt));
+        }
+        saveAutomatic(event, attempt);
+    }
+
+    private JsonObject retentionSpec(DrPlanVO plan, JsonObject policy, String phase, JsonArray selection, int budget) {
+        JsonObject spec = cleanupSpec(plan, policy, new JsonArray());
+        spec.remove("selected");
+        spec.add("selection", selection);
+        spec.addProperty("retentionProtocol", DrConstants.CHECKPOINT_RETENTION_PROTOCOL);
+        spec.addProperty("phase", phase);
+        spec.addProperty("budget", budget);
+        return spec;
+    }
+
+    private JsonObject dispatchVersioned(DrPlanVO plan, JsonObject spec) {
+        JsonObject result = dispatchCleanup(plan, spec);
+        if (policyNumber(result, "retentionProtocol", 0) != DrConstants.CHECKPOINT_RETENTION_PROTOCOL) {
+            throw new CloudRuntimeException("DR_CHECKPOINT_WAITING_ENGINE_UPGRADE");
+        }
+        return result;
+    }
+
+    private void prepareAttempt(DrPlanVO plan, JsonObject policy, JsonArray selected, JsonObject attempt) {
+        int budget = policyNumber(attempt, "budget", DEFAULT_MAX_SETS);
+        JsonObject spec = retentionSpec(plan, policy, "prepare", selected, budget);
+        spec.addProperty("offset", policyNumber(attempt, "candidateOffset", 0));
+        JsonObject result = dispatchVersioned(plan, spec);
+        JsonArray prepared = new JsonArray();
+        for (JsonElement item : result.getAsJsonArray("sets")) {
+            JsonObject set = item.getAsJsonObject();
+            if (set.has("eligible") && set.get("eligible").getAsBoolean()) {
+                JsonObject identity = new JsonObject();
+                for (String key : new String[]{"checkpointRef", "manifestSha256", "producerRunUuid", "sequence"}) {
+                    identity.add(key, set.get(key));
+                }
+                prepared.add(identity);
+            }
+        }
+        attempt.add("prepared", prepared);
+        attempt.addProperty("nextCandidateOffset", policyNumber(result, "nextCandidateOffset", 0));
+        attempt.addProperty("policyRevision", policyNumber(policy, "revision", 0));
+    }
+
+    private void reconcileDeletedPage(DrPlanVO plan, JsonObject policy, JsonObject attempt) {
+        int offset = policyNumber(attempt, "deletedOffset", 0);
+        JsonObject spec = retentionSpec(plan, policy, "preview", new JsonArray(), DEFAULT_MAX_SETS);
+        spec.addProperty("view", "deleted");
+        spec.addProperty("limit", 100);
+        spec.addProperty("offset", offset);
+        JsonObject result = dispatchVersioned(plan, spec);
+        expireDeleted(plan, result);
+        int total = policyNumber(result.getAsJsonObject("summary"), "total", 0);
+        attempt.addProperty("deletedOffset", total > offset + 100 ? offset + 100 : 0);
+    }
+
+    private void reconcilePaused(DrPlanVO plan, JsonObject policy, long now) {
+        DrEventVO event = events.findLatestByPlanIdAndEventType(plan.getId(), AUTO_EVENT);
+        JsonObject attempt = readEvent(event);
+        if (event == null || finished(attempt) || !attempt.has("prepared")
+                || attempt.get("nextAttemptAt").getAsLong() > now) {
+            return;
+        }
+        attempt.addProperty("nextAttemptAt", now + TimeUnit.MINUTES.toMillis(2));
+        try {
+            JsonArray prepared = attempt.getAsJsonArray("prepared");
+            JsonObject spec = retentionSpec(plan, policy, "status", prepared, policyNumber(attempt, "budget", DEFAULT_MAX_SETS));
+            JsonArray results = dispatchVersioned(plan, spec).getAsJsonArray("sets");
+            if (!applyReceipt(plan, attempt, results)) {
+                attempt.addProperty("state", "COMPLETED");
+                attempt.addProperty("finishedAt", now);
+            }
+        } catch (RuntimeException e) {
+            attempt.addProperty("lastFailure", e.getMessage());
+        }
+        saveAutomatic(event, attempt);
+    }
+
+    private void finishAttempt(DrPlanVO plan, JsonObject policy, JsonObject attempt) {
+        JsonArray prepared = attempt.getAsJsonArray("prepared");
+        JsonArray results = new JsonArray();
+        if (prepared.size() > 0) {
+            for (JsonElement item : prepared) {
+                String ref = item.getAsJsonObject().get("checkpointRef").getAsString();
+                DrRestorePointVO point = checkpoints.findByPlanIdAndSourceSnapshotRef(plan.getId(), ref);
+                if (point != null && DrConstants.RESTORE_POINT_READY.equals(point.getState())
+                        && !checkpoints.transitionState(point.getId(), DrConstants.RESTORE_POINT_READY, DrConstants.RESTORE_POINT_EXPIRING)) {
+                    throw new CloudRuntimeException("DR_CHECKPOINT_EXPIRATION_PERSIST_FAILED");
+                }
+            }
+            JsonObject spec = retentionSpec(plan, policy, "commit", prepared, policyNumber(attempt, "budget", DEFAULT_MAX_SETS));
+            spec.addProperty("reason", attempt.has("reason") ? attempt.get("reason").getAsString()
+                    : "Automatic checkpoint cleanup " + attempt.get("sequence").getAsLong());
+            results = dispatchVersioned(plan, spec).getAsJsonArray("sets");
+        }
+        if (applyReceipt(plan, attempt, results)) {
+            throw new CloudRuntimeException("DR_CHECKPOINT_CLEANUP_PENDING");
+        }
+    }
+
+    private boolean applyReceipt(DrPlanVO plan, JsonObject attempt, JsonArray results) {
+        JsonArray prepared = attempt.getAsJsonArray("prepared");
+        JsonObject receipt = new JsonObject();
+        receipt.add("selected", prepared);
+        receipt.add("results", results);
+        attempt.add("receipt", receipt);
+        if (results.size() != prepared.size()) {
+            throw new CloudRuntimeException("DR_CHECKPOINT_AUTO_RECEIPT_INVALID");
+        }
+        boolean retry = false;
+        for (int index = 0; index < results.size(); index++) {
+            JsonObject set = results.get(index).getAsJsonObject();
+            JsonObject expected = prepared.get(index).getAsJsonObject();
+            for (String key : new String[]{"checkpointRef", "manifestSha256", "producerRunUuid", "sequence"}) {
+                if (!expected.get(key).equals(set.get(key))) {
+                    throw new CloudRuntimeException("DR_CHECKPOINT_IDENTITY_MISMATCH");
+                }
+            }
+            String state = set.get("state").getAsString();
+            DrRestorePointVO point = checkpoints.findByPlanIdAndSourceSnapshotRef(
+                    plan.getId(), set.get("checkpointRef").getAsString());
+            if ("DELETING".equals(state) || set.has("deferred") || set.has("error") && !"UNVERIFIED".equals(state)) {
+                retry = true;
+                continue;
+            }
+            if (point == null || !DrConstants.RESTORE_POINT_EXPIRING.equals(point.getState())) {
+                continue;
+            }
+            boolean uncertain = "UNVERIFIED".equals(state) || String.valueOf(set.get("protectedReasons")).contains("ARTIFACT_UNVERIFIED");
+            String target = "DELETED".equals(state) ? DrConstants.RESTORE_POINT_EXPIRED
+                    : uncertain ? DrConstants.RESTORE_POINT_UNVERIFIED : DrConstants.RESTORE_POINT_READY;
+            if (!checkpoints.transitionState(point.getId(), DrConstants.RESTORE_POINT_EXPIRING, target)) {
+                throw new CloudRuntimeException("DR_CHECKPOINT_EXPIRATION_PERSIST_FAILED");
+            }
+        }
+        return retry;
     }
 
     private JsonObject cleanupSpec(DrPlanVO plan, JsonObject policy, JsonArray selected) {
@@ -679,9 +1046,8 @@ public class DrCheckpointCleanupService extends ManagerBase {
             JsonObject set = element.getAsJsonObject();
             if (hasValue(set, "state", "DELETED")) {
                 DrRestorePointVO checkpoint = checkpoints.findByPlanIdAndSourceSnapshotRef(plan.getId(), set.get("checkpointRef").getAsString());
-                if (checkpoint != null && !"EXPIRED".equals(checkpoint.getState())) {
-                    checkpoint.setState("EXPIRED");
-                    if (!checkpoints.update(checkpoint.getId(), checkpoint)) {
+                if (checkpoint != null && !DrConstants.RESTORE_POINT_EXPIRED.equals(checkpoint.getState())) {
+                    if (!checkpoints.transitionState(checkpoint.getId(), checkpoint.getState(), DrConstants.RESTORE_POINT_EXPIRED)) {
                         throw new CloudRuntimeException("DR_CHECKPOINT_EXPIRATION_PERSIST_FAILED");
                     }
                 }

@@ -43,6 +43,7 @@ import org.springframework.stereotype.Component;
 
 import com.cloud.api.ApiDBUtils;
 import com.cloud.api.query.vo.StoragePoolJoinVO;
+import com.cloud.capacity.CapacityAdmissionObservation;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.server.ResourceTag;
@@ -202,6 +203,8 @@ public class StoragePoolJoinDaoImpl extends GenericDaoBase<StoragePoolJoinVO, Lo
         poolResponse.setHasAnnotation(annotationDao.hasAnnotations(pool.getUuid(), AnnotationService.EntityType.PRIMARY_STORAGE.name(),
                 accountManager.isRootAdmin(CallContext.current().getCallingAccount().getId())));
 
+        poolResponse.setCapacityAdmission(CapacityAdmissionObservation.pool(storagePool,
+                allocatedSize - pool.getReservedCapacity(), pool.getReservedCapacity()));
         poolResponse.setObjectName("storagepool");
         return poolResponse;
     }

@@ -16,6 +16,8 @@
 // under the License.
 package com.cloud.storage;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -53,6 +55,9 @@ import com.cloud.vm.dao.UserVmDao;
 
 @RunWith(MockitoJUnitRunner.Silent.class)
 public class VolumeApiServiceImplUpdateTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
     @Spy @InjectMocks private VolumeApiServiceImpl service = new VolumeApiServiceImpl();
     @Mock private VolumeDao volumeDao;
     @Mock private com.cloud.storage.dao.VolumeDetailsDao allocationDetails;

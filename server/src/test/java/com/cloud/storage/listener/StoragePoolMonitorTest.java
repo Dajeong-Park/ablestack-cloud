@@ -24,8 +24,12 @@ import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.StorageManagerImpl;
 import com.cloud.storage.StoragePoolStatus;
+import com.cloud.storage.StoragePoolHostVO;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProvider;
+import org.apache.cloudstack.engine.subsystem.api.storage.DataStoreProviderManager;
+import org.apache.cloudstack.engine.subsystem.api.storage.HypervisorHostListener;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.junit.Before;
 import org.junit.Test;
@@ -83,6 +87,33 @@ public class StoragePoolMonitorTest {
 
         Mockito.verify(storageManager, Mockito.times(1)).connectHostToSharedPool(Mockito.eq(hostMock), Mockito.eq(pool.getId()));
         Mockito.verify(storageManager, Mockito.times(1)).createCapacityEntry(Mockito.eq(pool.getId()));
+    }
+
+    @Test
+    public void reconnectsOnlyExistingLocalFilesystemAndKeepsFailureOutOfUpState() throws Exception {
+        DataStoreProviderManager providers = Mockito.mock(DataStoreProviderManager.class);
+        DataStoreProvider provider = Mockito.mock(DataStoreProvider.class);
+        HypervisorHostListener listener = Mockito.mock(HypervisorHostListener.class);
+        Mockito.when(providers.getDataStoreProvider("DefaultPrimary")).thenReturn(provider);
+        Mockito.when(provider.getHostListener()).thenReturn(listener);
+        pool.setScope(ScopeType.HOST);
+        pool.setStorageProviderName("DefaultPrimary");
+        long poolId = pool.getId();
+        long hostId = host.getId();
+        Mockito.when(poolDao.findById(poolId)).thenReturn(pool);
+        Mockito.when(storageManager.findStoragePoolsConnectedToHost(hostId)).thenReturn(
+                Collections.singletonList(new StoragePoolHostVO(poolId, hostId, "/var/lib/libvirt/images/local")));
+        Mockito.when(listener.hostConnect(hostId, poolId)).thenReturn(false, true);
+        storagePoolMonitor = new StoragePoolMonitor(storageManager, poolDao, storagePoolHostDao, providers);
+
+        storagePoolMonitor.processConnect(host, cmd, false);
+
+        org.junit.Assert.assertEquals(StoragePoolStatus.Attaching, pool.getStatus());
+        storagePoolMonitor.processConnect(host, cmd, false);
+
+        org.junit.Assert.assertEquals(StoragePoolStatus.Up, pool.getStatus());
+        Mockito.verify(listener, Mockito.times(2)).hostConnect(hostId, poolId);
+        Mockito.verify(storageManager, Mockito.never()).disconnectHostFromSharedPool(Mockito.any(), Mockito.any());
     }
 
     @Test

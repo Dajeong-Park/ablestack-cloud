@@ -16,8 +16,9 @@
 // under the License.
 package com.cloud.storage;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
+
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -156,6 +157,9 @@ import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class VolumeApiServiceImplTest {
+
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
     @Spy
     @InjectMocks
@@ -1833,37 +1837,39 @@ public class VolumeApiServiceImplTest {
         Assert.assertFalse(volumeApiServiceImpl.isSendCommandForVmVolumeAttachDetach(host, Mockito.mock(StoragePoolVO.class)));
     }
 
-    // Below test covers both allowing encrypted volume migration for PowerFlex storage and expect error on storagepool compatibility
     @Test
-    public void testStoragePoolCompatibilityAndAllowEncryptedVolumeMigrationForPowerFlexStorage() {
-        try {
-            Mockito.when(migrateVolumeCmd.getVolumeId()).thenReturn(1L);
-            Mockito.when(migrateVolumeCmd.getStoragePoolId()).thenReturn(2L);
-            VolumeVO vol = Mockito.mock(VolumeVO.class);
-            Mockito.when(volumeDaoMock.findById(1L)).thenReturn(vol);
-            Mockito.when(vol.getState()).thenReturn(Volume.State.Ready);
-            Mockito.when(vol.getPoolId()).thenReturn(1L);
-            Mockito.when(vol.getInstanceId()).thenReturn(null);
-            Mockito.when(vol.getDiskOfferingId()).thenReturn(1L);
-            DiskOfferingVO diskOffering = Mockito.mock(DiskOfferingVO.class);
-            Mockito.when(_diskOfferingDao.findById(1L)).thenReturn(diskOffering);
+    public void testEncryptedPowerFlexVolumeMigrationStillChecksDestinationCompatibility() {
+        when(migrateVolumeCmd.getVolumeId()).thenReturn(1L);
+        when(migrateVolumeCmd.getStoragePoolId()).thenReturn(2L);
+        when(migrateVolumeCmd.getSourcePoolId()).thenReturn(null);
 
-            StoragePoolVO srcStoragePoolVOMock = Mockito.mock(StoragePoolVO.class);
-            PrimaryDataStore dataStore = Mockito.mock(PrimaryDataStore.class);
+        VolumeVO volume = mock(VolumeVO.class);
+        when(volumeDaoMock.findById(1L)).thenReturn(volume);
+        when(volume.getState()).thenReturn(Volume.State.Ready);
+        when(volume.getPoolId()).thenReturn(1L);
+        when(volume.getInstanceId()).thenReturn(null);
+        when(volume.getDiskOfferingId()).thenReturn(1L);
+        when(volume.getPassphraseId()).thenReturn(1L);
+        when(volume.getName()).thenReturn("encrypted-volume");
+        when(_diskOfferingDao.findById(1L)).thenReturn(mock(DiskOfferingVO.class));
 
-            Mockito.when(vol.getPassphraseId()).thenReturn(1L);
-            Mockito.when(primaryDataStoreDaoMock.findById(1L)).thenReturn(srcStoragePoolVOMock);
-            Mockito.when(srcStoragePoolVOMock.getPoolType()).thenReturn(Storage.StoragePoolType.PowerFlex);
-            Mockito.when(dataStoreMgr.getDataStore(2L, DataStoreRole.Primary)).thenReturn( dataStore);
-            Pair<Boolean, String> checkResult = new Pair<>(true, "success");
-            Mockito.doReturn(checkResult).when(storageMgr).checkIfReadyVolumeFitsInStoragePoolWithStorageAccessGroups(any(), any());
+        StoragePoolVO sourcePool = mock(StoragePoolVO.class);
+        when(primaryDataStoreDaoMock.findById(1L)).thenReturn(sourcePool);
+        when(sourcePool.getPoolType()).thenReturn(Storage.StoragePoolType.PowerFlex);
 
-            volumeApiServiceImpl.migrateVolume(migrateVolumeCmd);
-        } catch (InvalidParameterValueException e) {
-            fail("Unexpected InvalidParameterValueException was thrown");
-        } catch (CloudRuntimeException e) {
-            // test passed
-        }
+        PrimaryDataStore destinationPool = mock(PrimaryDataStore.class);
+        when(destinationPool.getName()).thenReturn("incompatible-pool");
+        when(dataStoreMgr.getDataStore(2L, DataStoreRole.Primary)).thenReturn(destinationPool);
+        when(storageMgr.checkIfReadyVolumeFitsInStoragePoolWithStorageAccessGroups(destinationPool, volume))
+                .thenReturn(new Pair<>(true, "success"));
+        when(storageMgr.storagePoolCompatibleWithVolumePool(destinationPool, volume)).thenReturn(false);
+
+        CloudRuntimeException error = Assert.assertThrows(CloudRuntimeException.class,
+                () -> volumeApiServiceImpl.migrateVolume(migrateVolumeCmd));
+
+        Assert.assertEquals("Storage pool incompatible-pool is not suitable to migrate volume encrypted-volume",
+                error.getMessage());
+        verify(storageMgr).storagePoolCompatibleWithVolumePool(destinationPool, volume);
     }
 
     @Test

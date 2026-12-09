@@ -66,6 +66,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -515,6 +516,62 @@ public class AblestackCommvaultClient {
             checkResponseTimeOut(e);
         }
         return null;
+    }
+
+    /** Verify the complete destination list before importing a Plan or changing its configuration. */
+    public void validatePlanBackupDestinations(String planId) {
+        final String validationError = "Unable to verify the Commvault Plan backup destinations. "
+                + "The backup offering was not imported. Check the Plan configuration and try again.";
+        try {
+            final HttpResponse response = get("/V4/ServerPlan/" + planId);
+            checkResponseOK(response);
+            if (response.getEntity() == null) {
+                throw new CloudRuntimeException(validationError);
+            }
+            final JsonNode root = OBJECT_MAPPER.readTree(EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8));
+            if (root == null || !root.isObject() || root.path("errorCode").asInt(0) != 0) {
+                throw new CloudRuntimeException(validationError);
+            }
+            final JsonNode primaryIds = root.path("backupDestinationIds");
+            final JsonNode destinations = root.path("backupDestinations");
+            if (!primaryIds.isArray() || primaryIds.isEmpty() || !destinations.isArray() || destinations.isEmpty()) {
+                throw new CloudRuntimeException(validationError);
+            }
+            final Set<String> primaryDestinationIds = new HashSet<>();
+            for (JsonNode id : primaryIds) {
+                if (!id.asText().matches("[1-9][0-9]*")) {
+                    throw new CloudRuntimeException(validationError);
+                }
+                primaryDestinationIds.add(id.asText());
+            }
+            final Set<String> listedDestinationIds = new HashSet<>();
+            boolean hasSecondaryDestination = false;
+            for (JsonNode destination : destinations) {
+                final String id = destination.path("planBackupDestination").path("id").asText();
+                if (!id.matches("[1-9][0-9]*")) {
+                    throw new CloudRuntimeException(validationError);
+                }
+                listedDestinationIds.add(id);
+                // Commvault also lists the source snapshot copy separately from the primary disk destination.
+                final boolean primarySnapshot = destination.path("isSnapCopy").asBoolean(false)
+                        && "SNAPSHOT_PRIMARY".equals(destination.path("copyTypeName").asText());
+                if (!primaryDestinationIds.contains(id) && !primarySnapshot) {
+                    hasSecondaryDestination = true;
+                }
+            }
+            if (!listedDestinationIds.containsAll(primaryDestinationIds)) {
+                throw new CloudRuntimeException(validationError);
+            }
+            if (hasSecondaryDestination) {
+                throw new CloudRuntimeException("The Commvault Plan cannot be imported because it has a secondary backup destination "
+                        + "(Secondary Copy / Auxiliary Copy), which is not supported. "
+                        + "Select a Plan configured with primary backup destinations only.");
+            }
+        } catch (final IOException e) {
+            LOG.warn("Failed to verify backup destinations for Commvault Plan [{}].", planId, e);
+            checkResponseTimeOut(e);
+            throw new CloudRuntimeException(validationError, e);
+        }
     }
 
     // GET https://<commserveIp>/commandcenter/api/V4/ServerPlan/<planId>

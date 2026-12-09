@@ -74,6 +74,7 @@ import com.cloud.agent.api.StartupCommand;
 import com.cloud.agent.api.StartupRoutingCommand;
 import com.cloud.agent.manager.allocator.HostAllocator;
 import com.cloud.capacity.CapacityManager;
+import com.cloud.capacity.ComputeCapacityAdmission;
 import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.configuration.Config;
 import com.cloud.configuration.ConfigurationManagerImpl;
@@ -316,6 +317,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     @Override
     public DeployDestination planDeployment(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids, DeploymentPlanner planner)
             throws InsufficientServerCapacityException, AffinityConflictException {
+        avoidHaSourceHost(vmProfile, avoids);
         logger.debug(logDeploymentWithoutException(vmProfile.getVirtualMachine(), plan, avoids, planner));
 
         ServiceOffering offering = vmProfile.getServiceOffering();
@@ -459,6 +461,13 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         return dest;
     }
 
+    protected void avoidHaSourceHost(VirtualMachineProfile vmProfile, ExcludeList avoids) {
+        final Long sourceHostId = (Long) vmProfile.getParameter(VirtualMachineProfile.Param.HaSourceHostId);
+        if (sourceHostId != null) {
+            avoids.addHost(sourceHostId);
+        }
+    }
+
     private void avoidDifferentArchResources(VirtualMachineProfile vmProfile, DataCenter dc, ExcludeList avoids) {
         VirtualMachineTemplate template = vmProfile.getTemplate();
         for (CPU.CPUArch arch : clusterArchTypes) {
@@ -473,6 +482,17 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                 avoids.addClusterList(clusterIds);
             }
         }
+    }
+
+    @Inject
+    private ComputeCapacityAdmission computeCapacityAdmission;
+
+    private boolean measuredCandidateFits(VirtualMachineProfile profile, Host host) {
+        String reason = computeCapacityAdmission.check(profile, host, "preview/vm/" + profile.getId());
+        if (reason != null) {
+            profile.setParameter(VirtualMachineProfile.Param.CapacityAdmissionFailure, reason);
+        }
+        return reason == null;
     }
 
     private DeployDestination deployInVmLastHost(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids,
@@ -506,7 +526,9 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
                 boolean hostHasCpuCapability, hostHasCapacity = false;
                 hostHasCpuCapability = _capacityMgr.checkIfHostHasCpuCapability(lastHost, offering.getCpu(), offering.getSpeed());
 
-                if (hostHasCpuCapability) {
+                if (hostHasCpuCapability && Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))) {
+                    hostHasCapacity = measuredCandidateFits(vmProfile, lastHost);
+                } else if (hostHasCpuCapability) {
                     // first check from reserved capacity
                     hostHasCapacity = _capacityMgr.checkIfHostHasCapacity(lastHost, cpuRequested, ramRequested, true, cpuOvercommitRatio, memoryOvercommitRatio, true);
 
@@ -636,6 +658,10 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             return null;
         }
 
+        if (Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission)) &&
+                !measuredCandidateFits(vmProfile, host)) {
+            return null;
+        }
         Pod pod = _podDao.findById(host.getPodId());
         Cluster cluster = _clusterDao.findById(host.getClusterId());
 

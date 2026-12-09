@@ -113,6 +113,48 @@ it('reads the serialized live migration plan for the selected host and VM', asyn
   })
 })
 
+it('keeps protected source moves on their existing storage', () => {
+  const vm = {
+    resource: { drvmoperationrestrictions: { migrate_storage: 'PROTECTED_SOURCE_STORAGE' } },
+    hasLivePlan: true,
+    selectedHost: { id: 'target' }
+  }
+  const { protectedSourceStorage, sameHostModeAvailable, useLivePlan } = MigrateWizard.computed
+  vm.protectedSourceStorage = protectedSourceStorage.call(vm)
+  expect(vm.protectedSourceStorage).toBe(true)
+  expect(sameHostModeAvailable.call(vm)).toBe(false)
+  expect(useLivePlan.call(vm)).toBe(false)
+})
+
+it('keeps the selected same-host destination visible when preflight rejects it', () => {
+  const vm = {
+    sameHostStorage: true,
+    useLivePlan: true,
+    volumeToPoolSelection: [{ volume: 'root', pool: 'rbd', poolName: 'RBD' }],
+    migrationPlan: { reason: 'SAME_HOST_DISK_OR_POOL_UNSUPPORTED', supported: false, requiresstoragemotion: true, volume: [] }
+  }
+  const { reviewMappings, reviewUnresolvedTarget, showSameHostMoveGuidance } = MigrateWizard.computed
+  expect(showSameHostMoveGuidance.call(vm)).toBe(true)
+  expect(reviewMappings.call(vm)).toEqual(vm.volumeToPoolSelection)
+  expect(reviewUnresolvedTarget.call(vm)).toBe('label.vm.storage.operation.unassigned')
+
+  vm.migrationPlan = { supported: true, volume: [{ id: 'root', targetpoolid: 'gfs2', targetpool: 'GFS2' }] }
+  expect(reviewMappings.call(vm)[0].poolName).toBe('GFS2')
+  expect(reviewUnresolvedTarget.call(vm)).toBe('label.vm.storage.operation.keep')
+})
+
+it('uses a volume-level format rejection to explain a blocked host migration', () => {
+  const reason = 'LIVE_MIGRATION_RBD_FORMAT_CONVERSION_REQUIRED'
+  const vm = { sameHostStorage: false, migrationPlan: { supported: false, volume: [{ reason }, { reason: null }] } }
+  expect(MigrateWizard.computed.migrationBlockReason.call(vm)).toBe(reason)
+  expect(MigrateWizard.computed.showFormatMoveGuidance.call(vm)).toBe(true)
+  expect(MigrateWizard.computed.showSameHostMoveGuidance.call(vm)).toBe(false)
+
+  vm.migrationPlan.reason = 'LIVE_MIGRATION_STRATEGY_UNAVAILABLE'
+  expect(MigrateWizard.computed.migrationBlockReason.call(vm)).toBe(vm.migrationPlan.reason)
+  expect(MigrateWizard.computed.showFormatMoveGuidance.call(vm)).toBe(true)
+})
+
 it('submits the selected conversion for each moved volume and omits volumes staying in place', async () => {
   const plan = {
     supported: true,
@@ -142,7 +184,7 @@ it('submits the selected conversion for each moved volume and omits volumes stay
   mockAxios.mockResolvedValue({ migratevirtualmachinewithvolumeresponse: { jobid: 'migration-job' } })
   await MigrateWizard.methods.submitForm.call(vm)
   await flushPromises()
-  const params = mockAxios.mock.calls.at(-1)[0].data
+  const params = mockAxios.mock.calls[mockAxios.mock.calls.length - 1][0].data
   expect(params.get('migrateto[0].volume')).toBe('root')
   expect(params.get('migrateto[0].convertformat')).toBe('true')
   expect(params.get('migrateto[0].diskofferingid')).toBe('raw-off')
@@ -165,14 +207,14 @@ it('searches for explicit storage placement without offering automatic migration
   mockAxios.mockResolvedValue({ findhostsformigrationresponse: { count: 1, host: [host] } })
   MigrateWizard.methods.fetchHostsForMigration.call(vm, true)
   await flushPromises()
-  expect(mockAxios.mock.calls.at(-1)[0].params.explicitstorageplacement).toBe(true)
+  expect(mockAxios.mock.calls[mockAxios.mock.calls.length - 1][0].params.explicitstorageplacement).toBe(true)
   expect(vm.hosts).toEqual([host])
   expect(vm.selectedHost).toEqual({})
 
   vm.migrateWithStorage = false
   MigrateWizard.methods.fetchHostsForMigration.call(vm, true)
   await flushPromises()
-  expect(mockAxios.mock.calls.at(-1)[0].params).not.toHaveProperty('explicitstorageplacement')
+  expect(mockAxios.mock.calls[mockAxios.mock.calls.length - 1][0].params).not.toHaveProperty('explicitstorageplacement')
   expect(vm.hosts[0].id).toBe(-1)
 })
 

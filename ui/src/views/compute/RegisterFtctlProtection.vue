@@ -1,20 +1,20 @@
 <!--
-  Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements. See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership. The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License. You may obtain a copy of the License at
-
-  http://www.apache.org/licenses/LICENSE-2.0
-
-  Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied. See the License for the
-  specific language governing permissions and limitations
-  under the License.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 -->
 <template>
   <div class="form-layout" v-ctrl-enter="handleSubmit">
@@ -25,16 +25,32 @@
         :rules="rules"
         layout="vertical"
         @finish="handleSubmit">
-        <a-form-item name="mode">
-          <template #label>
-            <tooltip-label :title="$t('label.mode')" :tooltip="$t('placeholder.ftctl.mode')" />
-          </template>
-          <a-select v-model:value="form.mode" v-focus="true" @change="handleModeChange">
-            <a-select-option value="ha">HA</a-select-option>
-            <a-select-option value="dr">DR</a-select-option>
-            <a-select-option value="ft">FT</a-select-option>
-          </a-select>
-        </a-form-item>
+        <template v-if="relocating">
+          <a-alert type="warning" show-icon :message="$t('message.ftctl.relocation.impact')" class="ftctl-auto-fields" />
+          <a-form-item name="destinationhostid" :label="$t('label.ftctl.relocation.primary.host')">
+            <a-select
+v-model:value="form.destinationhostid"
+allow-clear
+:loading="hostsLoading"
+              :placeholder="$t('placeholder.ftctl.relocation.primary.host')"
+@change="fetchRelocationPools">
+              <a-select-option v-for="host in hosts" :key="host.id" :value="host.id">
+                {{ formatHostLabel(host) }}
+              </a-select-option>
+            </a-select>
+          </a-form-item>
+          <a-form-item v-if="form.destinationhostid" name="destinationstoragepoolid" :label="$t('label.ftctl.relocation.primary.pool')">
+            <a-select
+v-model:value="form.destinationstoragepoolid"
+allow-clear
+:loading="relocationPoolsLoading"
+              :placeholder="$t('placeholder.ftctl.relocation.primary.pool')">
+              <a-select-option v-for="pool in relocationPools" :key="pool.id" :value="pool.id">
+                {{ formatStoragePoolLabel(pool) }}
+              </a-select-option>
+            </a-select>
+          </a-form-item>
+        </template>
         <a-form-item name="drpeersitetype" v-if="showDrPeerSiteType">
           <template #label>
             <tooltip-label :title="$t('label.ftctl.dr.peer.site.type')" :tooltip="$t('placeholder.ftctl.dr.peer.site.type')" />
@@ -50,6 +66,7 @@
           </template>
           <a-select
             v-model:value="form.peerhostid"
+            v-focus="true"
             :loading="hostsLoading"
             :placeholder="$t('placeholder.ftctl.peer.host.id')"
             showSearch
@@ -65,6 +82,18 @@
             </a-select-option>
           </a-select>
         </a-form-item>
+        <a-form-item
+v-if="showFtFields && offeringChoices.length > 1"
+name="secondaryserviceofferingid"
+          :label="$t('label.ftctl.secondary.offering')">
+          <a-select
+            id="ft-secondary-offering"
+            v-model:value="form.secondaryserviceofferingid"
+            :loading="offeringChoicesLoading"
+            :options="offeringChoices"
+            show-search
+            option-filter-prop="label" />
+        </a-form-item>
         <a-form-item name="targetstoragepoolid" v-if="showLocalStorageFields">
           <template #label>
             <tooltip-label :title="$t('label.ftctl.target.storage.scope')" :tooltip="$t('placeholder.ftctl.target.storage.scope')" />
@@ -72,6 +101,7 @@
           <a-select
             v-model:value="form.targetstoragepoolid"
             :loading="storagePoolsLoading"
+            :disabled="showFtFields && storagePoolsLoading"
             :placeholder="$t('placeholder.ftctl.target.storage.pool')"
             showSearch
             optionFilterProp="label"
@@ -298,6 +328,13 @@
           :showIcon="true"
           :message="$t(ftMachineCompatible ? 'message.ftctl.ft.machine.compatible' : 'message.ftctl.ft.machine.incompatible')"
           :description="ftMachineCompatibilityMessage" />
+        <a-alert
+          v-if="showFtFields"
+          class="ftctl-auto-fields"
+          type="info"
+          show-icon
+          :message="$t('label.ftctl.incident.detection')"
+          :description="$t('message.ftctl.incident.detection')" />
         <a-form-item v-if="showFtFields" name="manualxcoloendpoints">
           <a-checkbox v-model:checked="manualXcoloEndpoints" @change="handleManualXcoloEndpointsChange">
             {{ $t('label.ftctl.xcolo.manual.endpoints') }}
@@ -322,10 +359,10 @@
           <a-input v-model:value="form.xcolomigrateuri" placeholder="tcp:10.10.20.21:9998" />
         </a-form-item>
       </a-form>
-      <div class="action-button">
+      <MoldDialogActions :busy="loading">
         <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
         <a-button :loading="loading" :disabled="submitDisabled" type="primary" @click="handleSubmit" ref="submit">{{ $t('label.ok') }}</a-button>
-      </div>
+      </MoldDialogActions>
     </a-spin>
   </div>
 </template>
@@ -334,10 +371,12 @@
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 export default {
   name: 'RegisterFtctlProtection',
   components: {
+    MoldDialogActions,
     TooltipLabel
   },
   props: {
@@ -348,6 +387,10 @@ export default {
     protection: {
       type: Object,
       default: () => ({})
+    },
+    relocating: {
+      type: Boolean,
+      default: false
     }
   },
   data () {
@@ -355,8 +398,13 @@ export default {
       loading: false,
       hostsLoading: false,
       hosts: [],
+      relocationPools: [],
+      relocationPoolsLoading: false,
       storagePoolsLoading: false,
+      storagePoolRequestVersion: 0,
       storagePools: [],
+      offeringChoices: [],
+      offeringChoicesLoading: false,
       networksLoading: false,
       networks: [],
       remoteMoldLoading: false,
@@ -493,16 +541,20 @@ export default {
     this.initForm()
     this.fetchHosts()
     this.fetchStoragePools()
+    this.fetchSecondaryOfferings()
   },
   methods: {
     initForm () {
       this.formRef = ref()
       this.form = reactive({
-        mode: 'ha',
+        mode: 'ft',
+        destinationhostid: null,
+        destinationstoragepoolid: null,
         drpeersitetype: 'local-mold',
-        backendmode: 'shared-blockcopy',
+        backendmode: null,
         targetstoragescope: 'shared',
         targetstoragepoolid: null,
+        secondaryserviceofferingid: this.protection?.secondaryserviceofferingid || '',
         networkids: [],
         fencingpolicy: 'manual-block',
         peerhostid: null,
@@ -529,7 +581,6 @@ export default {
         xcolomigrateuri: null
       })
       this.rules = reactive({
-        mode: [{ required: true, message: `${this.$t('label.required')}` }],
         targetstoragepoolid: [{ validator: this.validateLocalStorageRule, trigger: 'change' }],
         peerhostid: [{ validator: this.validateLocalPeerHostRule, trigger: 'change' }]
       })
@@ -546,47 +597,6 @@ export default {
         return Promise.reject(new Error(this.$t('label.required')))
       }
       return Promise.resolve()
-    },
-    handleModeChange (mode) {
-      if (mode === 'ft') {
-        this.form.drpeersitetype = 'local-mold'
-        this.form.backendmode = null
-        this.form.secondarytargetdir = null
-        this.form.remotenbdexportaddr = null
-        this.form.networkids = []
-        if (this.form.targetstoragepoolid) {
-          this.applySelectedStoragePool(this.form.targetstoragepoolid)
-        } else if (this.storagePools.length === 1) {
-          this.form.targetstoragepoolid = this.storagePools[0].id
-          this.applySelectedStoragePool(this.storagePools[0].id)
-        }
-        this.fetchStoragePools(this.form.peerhostid)
-        this.applyPeerHostDefaults(this.form.peerhostid)
-      } else {
-        if (mode !== 'dr') {
-          this.form.drpeersitetype = 'local-mold'
-          this.form.networkids = []
-          this.clearRemoteMoldSelection()
-        }
-        if (!this.form.backendmode) {
-          this.form.backendmode = 'shared-blockcopy'
-        }
-        if (this.form.targetstoragepoolid) {
-          this.applySelectedStoragePool(this.form.targetstoragepoolid)
-        } else if (this.storagePools.length === 1) {
-          this.form.targetstoragepoolid = this.storagePools[0].id
-          this.applySelectedStoragePool(this.storagePools[0].id)
-        }
-        this.fetchStoragePools(this.form.peerhostid)
-        if (mode === 'dr' && !this.isDrRemoteMold) {
-          this.fetchTargetNetworks(this.form.peerhostid)
-        }
-        this.form.xcoloproxyendpoint = null
-        this.form.xcolonbdendpoint = null
-        this.form.xcolomigrateuri = null
-      }
-      this.refreshSecondaryVmNameSuggestion()
-      this.fetchHosts()
     },
     handleDrPeerSiteTypeChange () {
       if (this.isDrRemoteMold) {
@@ -624,10 +634,38 @@ export default {
         this.applyPeerHostDefaults(this.form.peerhostid)
       }
     },
+    async fetchSecondaryOfferings () {
+      if (!this.showFtFields || !this.$store?.getters?.apis?.listServiceOfferings) return
+      this.offeringChoicesLoading = true
+      try {
+        const result = await getAPI('listServiceOfferings', { page: 1, pagesize: 100 })
+        const candidates = result.listserviceofferingsresponse?.serviceoffering || []
+        const cpus = Number(this.resource.cpunumber)
+        const memory = Number(this.resource.memory)
+        this.offeringChoices = [{
+          label: this.$t('label.ftctl.secondary.offering.default'),
+          value: ''
+        }, ...candidates.filter(item => !item.issystem).map(item => {
+          const details = item.serviceofferingdetails || {}
+          const cpuMatches = item.cpunumber ? Number(item.cpunumber) === cpus
+            : cpus >= Number(details.mincpunumber || 1) && cpus <= Number(details.maxcpunumber || Number.MAX_SAFE_INTEGER)
+          const memoryMatches = item.memory ? Number(item.memory) === memory
+            : memory >= Number(details.minmemory || 1) && memory <= Number(details.maxmemory || Number.MAX_SAFE_INTEGER)
+          return { label: item.name, value: item.id, disabled: !cpuMatches || !memoryMatches || Number(item.gpucount || 0) > 0 }
+        })]
+      } catch (exception) {
+        this.$notifyError(exception)
+      } finally {
+        this.offeringChoicesLoading = false
+      }
+    },
     fetchStoragePools (peerHostId = this.form?.peerhostid) {
+      const version = ++this.storagePoolRequestVersion
       if (!this.resource?.zoneid || this.isDrRemoteMold) {
+        this.storagePoolsLoading = false
         return
       }
+      const isCurrent = () => version === this.storagePoolRequestVersion
       this.storagePoolsLoading = true
       const peerHost = this.hosts.find(host => host.id === peerHostId)
       const targetZoneId = this.resolveLocalTargetZoneId(peerHost)
@@ -646,6 +684,7 @@ export default {
         params.clusterid = this.resource.clusterid
       }
       getAPI('listStoragePools', params).then((json) => {
+        if (!isCurrent()) return
         const pools = json?.liststoragepoolsresponse?.storagepool || []
         this.storagePools = pools.filter(pool => !pool.state || pool.state === 'Up')
         const selectedPool = this.storagePools.find(pool => pool.id === this.form.targetstoragepoolid)
@@ -659,9 +698,14 @@ export default {
           this.form.targetstoragescope = 'shared'
         }
       }).catch((error) => {
+        if (!isCurrent()) return
+        if (this.showFtFields) {
+          this.storagePools = []
+          this.form.targetstoragepoolid = null
+        }
         this.$notifyError(error)
       }).finally(() => {
-        this.storagePoolsLoading = false
+        if (isCurrent()) this.storagePoolsLoading = false
       })
     },
     fetchTargetNetworks (peerHostId = this.form?.peerhostid) {
@@ -695,6 +739,22 @@ export default {
         return peerHost.zoneid
       }
       return this.resource.zoneid
+    },
+    async fetchRelocationPools (hostId) {
+      this.form.destinationstoragepoolid = null
+      this.relocationPools = []
+      this.relocationPoolsLoading = !!hostId
+      if (!hostId) return
+      try {
+        const response = await getAPI('listStoragePools', { zoneid: this.resource.zoneid, hostid: hostId, listall: true })
+        if (this.form.destinationhostid === hostId) {
+          this.relocationPools = (response.liststoragepoolsresponse?.storagepool || []).filter(pool => pool.state === 'Up')
+        }
+      } catch (error) {
+        if (this.form.destinationhostid === hostId) this.$notifyError(error)
+      } finally {
+        if (this.form.destinationhostid === hostId) this.relocationPoolsLoading = false
+      }
     },
     handleStoragePoolChange (poolId) {
       this.applySelectedStoragePool(poolId)
@@ -1134,7 +1194,9 @@ export default {
         this.$message.error(this.ftMachineCompatibilityMessage || this.$t('message.ftctl.ft.machine.incompatible'))
         return false
       }
-      if (this.showLocalStorageFields && (!values.targetstoragepoolid || !values.targetstoragescope)) {
+      const unavailableFtPool = this.showFtFields &&
+        (this.storagePoolsLoading || !this.storagePools.some(pool => pool.id === values.targetstoragepoolid))
+      if (this.showLocalStorageFields && (!values.targetstoragepoolid || !values.targetstoragescope || unavailableFtPool)) {
         this.$message.error(this.$t('message.ftctl.validation.target.storage.required'))
         return false
       }
@@ -1163,6 +1225,17 @@ export default {
           mode: values.mode,
           provisioningbackend: 'cloud-managed',
           fencingpolicy: values.fencingpolicy
+        }
+        if (this.showFtFields && this.offeringChoices.length > 1) {
+          if (values.secondaryserviceofferingid) {
+            params.secondaryserviceofferingid = values.secondaryserviceofferingid
+          } else {
+            params.usedefaultsecondaryoffering = true
+          }
+        }
+        if (this.relocating && values.destinationhostid) {
+          params.destinationhostid = values.destinationhostid
+          if (values.destinationstoragepoolid) params.destinationstoragepoolid = values.destinationstoragepoolid
         }
         if (this.showDrPeerSiteType) {
           params.drpeersitetype = values.drpeersitetype || 'local-mold'
@@ -1237,7 +1310,8 @@ export default {
             remotenbdexportaddr: values.remotenbdexportaddr
           })
         }
-        prepareRemoteSshAccess().then(() => postAPI('registerFtctlProtection', params)).then((json) => {
+        const api = this.relocating ? 'relocateFtctlProtection' : 'registerFtctlProtection'
+        prepareRemoteSshAccess().then(() => postAPI(api, params)).then((json) => {
           const payload = this.extractRegisterPayload(json)
           const jobId = this.extractJobId(payload)
           if (jobId) {
@@ -1258,7 +1332,7 @@ export default {
       })
     },
     extractRegisterPayload (response) {
-      return response?.registerftctlprotectionresponse || response || {}
+      return (this.relocating ? response?.relocateftctlprotectionresponse : response?.registerftctlprotectionresponse) || response || {}
     },
     extractJobId (payload) {
       return payload?.jobid || payload?.jobId || null

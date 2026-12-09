@@ -38,8 +38,16 @@ test('host-local explicit offerings accept a matching host-scope Filesystem only
   expect(poolAcceptsIntent({ ...local, scope: 'CLUSTER' }, offering)).toBe(false)
   expect(poolAcceptsIntent({ type: 'SharedMountPoint' }, offering)).toBe(false)
   expect(poolAcceptsIntent(local, explicit('metadata', 'qcow2'))).toBe(false)
-  const cap = { contractversion: 1, storageid: 'local', hostid: 'owner', allocationformat: 'qcow2',
-    operation: 'create', backend: 'LOCAL', supported: true, agentpolicies: { metadata: 'qemu-preallocation-metadata' } }
+  const cap = {
+    contractversion: 1,
+    storageid: 'local',
+    hostid: 'owner',
+    allocationformat: 'qcow2',
+    operation: 'create',
+    backend: 'LOCAL',
+    supported: true,
+    agentpolicies: { metadata: 'qemu-preallocation-metadata' }
+  }
   const api = jest.fn()
     .mockResolvedValueOnce({ getvolumeallocationcapabilitiesresponse: { volumeallocationcapability: cap } })
     .mockResolvedValueOnce({ listhostsresponse: { host: [{ id: 'owner', name: 'kvm-01', state: 'Up', hypervisor: 'KVM' }] } })

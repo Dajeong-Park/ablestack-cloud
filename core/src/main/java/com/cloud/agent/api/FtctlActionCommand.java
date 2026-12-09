@@ -20,15 +20,41 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class FtctlActionCommand extends Command {
+    public static final String FT_TARGET_PROMOTION_REQUEST = "ftctl.xcolo.target.promotion.request";
+
+    public static final String FT_SOURCE_INCIDENT_REQUEST = "ftctl.xcolo.source.incident.request";
+    public static final String FT_PLANNED_CHANGE_REQUEST = "ftctl.xcolo.planned.change.request";
 
     public enum Action {
         PROTECT("protect"),
         PROTECT_START("protect-start"),
+        RECONCILE_FT_RUNTIME("reconcile"),
         PAUSE_PROTECTION("pause-protection"),
         RESUME_PROTECTION("resume-protection"),
+        RESUME_STANDBY_LIVE("resume-standby-live"),
+        INCIDENT_OBSERVE("incident-observe"),
+        INCIDENT_RESET_GUEST("incident-reset-guest"),
+        INCIDENT_COLD_BOOT("incident-cold-boot"),
+        PLAN_BEGIN("incident-plan-begin"),
+        PLAN_FENCE("incident-plan-fence"),
+        PLAN_COMPLETE("incident-plan-complete"),
+        PLANNED_STANDBY_MAINTENANCE("planned-standby-maintenance"),
+        CHANGE_CAPABILITIES("planned-change-capabilities"),
+        CHANGE_DESCRIBE_SHAPE("planned-change-describe-shape"),
+        CHANGE_BEGIN("planned-change-begin"),
+        FAILBACK_RETENTION("failback-retention"),
+        CHANGE_STATUS("planned-change-status"),
+        CHANGE_STANDALONE("planned-change-standalone"),
+        CHANGE_SNAPSHOT("planned-change-snapshot"),
+        CHANGE_RESTORE("planned-change-restore"),
+        CHANGE_RESTORE_MEMORY("planned-change-restore-memory"),
+        CHANGE_COMPLETE("planned-change-complete"),
+        PLANNED_STOP("planned-stop"),
+        PLANNED_SWITCHOVER("planned-switchover"),
         FAILOVER("failover"),
         FAILOVER_PREPARE("failover-prepare"),
         FAILBACK("failback"),
+        FAILBACK_LIVE("failback-live"),
         FAILBACK_SYNC("failback-sync"),
         FAILBACK_FINALIZE("failback-finalize"),
         FAILBACK_REPROTECT("failback-reprotect"),
@@ -40,6 +66,11 @@ public class FtctlActionCommand extends Command {
 
         Action(String cliCommand) {
             this.cliCommand = cliCommand;
+        }
+
+        public boolean isPlannedChange() {
+            return this == FAILBACK_RETENTION || this == CHANGE_BEGIN || this == CHANGE_STATUS || this == CHANGE_STANDALONE
+                    || this == CHANGE_SNAPSHOT || this == CHANGE_COMPLETE || this == CHANGE_RESTORE || this == CHANGE_RESTORE_MEMORY;
         }
 
         public String getCliCommand() {

@@ -66,6 +66,7 @@ import com.cloud.gpu.GPU;
 import com.cloud.gpu.dao.VgpuProfileDao;
 import com.cloud.host.ControlState;
 import com.cloud.host.DetailVO;
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
@@ -183,6 +184,8 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     @Inject
     private org.apache.cloudstack.backup.BackupVolumeGuard backupVolumeGuard;
     @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+    @Inject
     private BackupOfferingDao backupOfferingDao;
 
     private final SearchBuilder<UserVmJoinVO> VmDetailSearch;
@@ -248,8 +251,11 @@ public class UserVmJoinDaoImpl extends GenericDaoBaseWithTagInformation<UserVmJo
     public UserVmResponse newUserVmResponse(ResponseView view, String objectName, UserVmJoinVO userVm, Set<VMDetails> details, Boolean accumulateStats, Boolean showUserData,
             Account caller) {
         UserVmResponse userVmResponse = new UserVmResponse();
+        userVmResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVm(userVm.getId()));
         userVmResponse.setVolumeMutationBlockedReason(backupVolumeGuard.reason(userVm.getId()));
-        if (_vmInstanceDetailsDao.findDetail(userVm.getId(), "dr.plan.id") != null) {
+        if ((userVm.getHypervisorType() == Hypervisor.HypervisorType.KVM
+                && (details.contains(VMDetails.all) || details.contains(VMDetails.volume)))
+                || _vmInstanceDetailsDao.findDetail(userVm.getId(), "dr.plan.id") != null) {
             userVmResponse.setDrVmOperationRestrictions(DrVmOperationGuard.restrictions(userVm.getId()));
         }
 

@@ -26,7 +26,7 @@ INSERT INTO `cloud`.`account` (id, uuid, account_name, type, domain_id, state) V
             (1, UUID(), 'system', 1, 1, 'enabled');
 
 INSERT INTO `cloud`.`account` (id, uuid, account_name, type, domain_id, state) VALUES
-            (2, UUID(), 'admin', 1, 1, 'enabled');
+            (2, UUID(), 'ablestack', 1, 1, 'enabled');
 
 -- Add system user
 INSERT INTO `cloud`.`user` (id, uuid, username, password, account_id, firstname,
@@ -35,8 +35,8 @@ INSERT INTO `cloud`.`user` (id, uuid, username, password, account_id, firstname,
 
 -- Add system user with encrypted password=password
 INSERT INTO `cloud`.`user` (id, uuid, username, password, account_id, firstname,
-            lastname, email, state, created) VALUES (2, UUID(), 'admin', '5f4dcc3b5aa765d61d8327deb882cf99',
-            '2', 'Admin', 'User', 'admin@mailprovider.com', 'disabled', NOW());
+            lastname, email, state, created) VALUES (2, UUID(), 'ablestack', '5f4dcc3b5aa765d61d8327deb882cf99',
+            '2', 'Ablestack', 'User', 'admin@mailprovider.com', 'disabled', NOW());
 
 -- Add configurations
 INSERT INTO `cloud`.`configuration` (category, instance, component, name, value)

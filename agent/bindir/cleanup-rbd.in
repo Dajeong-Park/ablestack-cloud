@@ -135,6 +135,72 @@ for i in {1..3}; do
   fi
 done
 
+is_idle_rbd_dm_holder() {
+  local dm="$1"
+  local rbd_base="$2"
+  local dm_name open_cnt active_swaps slave slave_base
+
+  [ -n "$(ls -A "/sys/block/${dm}/holders" 2>/dev/null || true)" ] && return 1
+
+  local has_slave=false
+  for slave in "/sys/block/${dm}/slaves"/*; do
+    [ -e "$slave" ] || continue
+    has_slave=true
+    slave_base="$(basename "$slave")"
+    [[ "$slave_base" =~ ^${rbd_base}(p[0-9]+)?$ ]] || return 1
+  done
+  [ "$has_slave" = true ] || return 1
+
+  dm_name="$(cat "/sys/block/${dm}/dm/name" 2>/dev/null || true)"
+  [ -n "$dm_name" ] || return 1
+
+  open_cnt="$(dmsetup info -c --noheadings -o open "$dm_name" 2>/dev/null | tr -d '[:space:]' || true)"
+  [ "$open_cnt" = "0" ] || return 1
+
+  if [ -n "$(findmnt -rn -S "/dev/${dm}" 2>/dev/null || true)" ] \
+     || [ -n "$(findmnt -rn -S "/dev/mapper/${dm_name}" 2>/dev/null || true)" ]; then
+    return 1
+  fi
+
+  active_swaps="$(swapon --noheadings --raw --output=NAME 2>/dev/null || true)"
+  if [ -n "$active_swaps" ] && { printf '%s\n' "$active_swaps" | grep -Fxq "/dev/${dm}" \
+     || printf '%s\n' "$active_swaps" | grep -Fxq "/dev/mapper/${dm_name}"; }; then
+    return 1
+  fi
+
+  printf '%s\n' "$dm_name"
+  return 0
+}
+
+release_idle_dm_holders() {
+  local dev="$1"
+  local rbd_base released=1 pass removed_in_pass holder dm dm_name
+
+  command -v dmsetup >/dev/null 2>&1 || return 1
+  rbd_base="$(basename "$dev")"
+  [[ "$rbd_base" =~ ^rbd[0-9]+$ ]] || return 1
+  [ -d "/sys/block/${rbd_base}" ] || return 1
+
+  for pass in 1 2 3; do
+    removed_in_pass=false
+    for holder in "/sys/block/${rbd_base}/holders"/dm-* "/sys/block/${rbd_base}/${rbd_base}"p*/holders/dm-*; do
+      [ -e "$holder" ] || continue
+      dm="$(basename "$holder")"
+      [[ "$dm" =~ ^dm-[0-9]+$ ]] || continue
+      dm_name="$(is_idle_rbd_dm_holder "$dm" "$rbd_base" || true)"
+      [ -n "$dm_name" ] || continue
+      echo "   # 유휴 하위 DM 해제 중: ${dm_name} (${dm})"
+      if dmsetup remove "$dm_name"; then
+        released=0
+        removed_in_pass=true
+      fi
+    done
+    [ "$removed_in_pass" = true ] || break
+  done
+
+  return "$released"
+}
+
 # 4) 3회 모두 미사용된 이미지에 대해 unmap 수행
 echo "=== 미사용으로 확정된 RBD 이미지 언맵 ==="
 
@@ -145,6 +211,8 @@ for pool_image in "${!unused_count[@]}"; do
       echo "언맵 중: $pool_image ($dev)"
       if rbd unmap "$dev"; then
         echo "   # 성공: $pool_image"
+      elif release_idle_dm_holders "$dev" && rbd unmap "$dev"; then
+        echo "   # 성공 (유휴 하위 DM 해제 후 재시도): $pool_image"
       else
         echo "   # 실패: $pool_image"
       fi

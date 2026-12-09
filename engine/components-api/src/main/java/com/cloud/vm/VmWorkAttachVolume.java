@@ -20,12 +20,23 @@ public class VmWorkAttachVolume extends VmWork {
     private static final long serialVersionUID = 553291814854451740L;
 
     private Long volumeId;
+    private String ftShapeOperationId;
     private Long deviceId;
 
     public VmWorkAttachVolume(long userId, long accountId, long vmId, String handlerName, Long volumeId, Long deviceId) {
+        this(userId, accountId, vmId, handlerName, volumeId, deviceId, null);
+    }
+
+    public VmWorkAttachVolume(long userId, long accountId, long vmId, String handlerName, Long volumeId, Long deviceId,
+            String ftShapeOperationId) {
         super(userId, accountId, vmId, handlerName);
         this.volumeId = volumeId;
+        this.ftShapeOperationId = ftShapeOperationId;
         this.deviceId = deviceId;
+    }
+
+    public String getFtShapeOperationId() {
+        return ftShapeOperationId;
     }
 
     public Long getVolumeId() {

@@ -408,7 +408,10 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
             eligibility.put("cancelRun", activeRun);
         }
         if (runtimeReconciliationRequired) {
+            boolean canStopTest = Boolean.TRUE.equals(eligibility.get("stopTestFailover"))
+                    && syncPaused && isOnlyLiveReplicationScheduler(planRuntime, testRunning);
             eligibility.replaceAll((action, allowed) -> false);
+            eligibility.put("stopTestFailover", canStopTest);
             eligibility.put("cancelRun", activeRun);
         }
         DrPlanActionAvailabilityContext context = new DrPlanActionAvailabilityContext();
@@ -480,9 +483,14 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
     // A persistent scheduler is expected to survive a completed control Run.
     // Other owned processes still require reconciliation before new actions.
     static boolean isOnlyLiveReplicationScheduler(DrPlanRuntimeVO runtime) {
+        return isOnlyLiveReplicationScheduler(runtime, false);
+    }
+
+    static boolean isOnlyLiveReplicationScheduler(DrPlanRuntimeVO runtime, boolean activeTest) {
         if (runtime == null || runtime.getOwnedProcessCount() != 1
                 || !StringUtils.equalsIgnoreCase(runtime.getReconciliationState(), "LIVE")
-                || !StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
+                || !(StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
+                    || (activeTest && StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "PAUSED")))
                 || !StringUtils.equalsIgnoreCase(runtime.getSchedulerUnitActiveState(), "active")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerIdentityState(), "MATCHED")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerLivenessState(), "ALIVE")
@@ -492,7 +500,11 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         }
         try {
             JsonObject status = JsonParser.parseString(runtime.getStatusJson()).getAsJsonObject();
-            return status.has("worker_pid") && !status.get("worker_pid").isJsonNull()
+            boolean live = StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING");
+            boolean safelyPaused = activeTest && status.has("cycle_state")
+                    && "IDLE".equals(status.get("cycle_state").getAsString()) && status.has("step")
+                    && "sync-paused".equals(status.get("step").getAsString());
+            return (live || safelyPaused) && status.has("worker_pid") && !status.get("worker_pid").isJsonNull()
                     && status.get("worker_pid").getAsLong() == runtime.getSchedulerUnitMainPid()
                     && (!status.has("reconciliation_required")
                         || !status.get("reconciliation_required").getAsBoolean());

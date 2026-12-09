@@ -80,6 +80,46 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the FTCTL secondary virtual machine host name from Cloud DB")
     private String secondaryVirtualMachineHostName;
 
+    @SerializedName("secondaryserviceofferingid")
+    @Param(description = "the selected compute offering for the FT standby")
+    private String secondaryServiceOfferingId;
+
+    public void setSecondaryServiceOfferingId(String secondaryServiceOfferingId) {
+        this.secondaryServiceOfferingId = secondaryServiceOfferingId;
+    }
+
+    @SerializedName("shapeplanactive")
+    @Param(description = "a cold FT hardware change still owns the original")
+    private boolean shapePlanActive;
+
+    public void setShapePlanActive(boolean shapePlanActive) {
+        this.shapePlanActive = shapePlanActive;
+    }
+
+    @SerializedName("changeplanactive")
+    @Param(description = "whether a planned fault protection change still owns this VM")
+    private boolean changePlanActive;
+
+    public void setChangePlanActive(boolean changePlanActive) {
+        this.changePlanActive = changePlanActive;
+    }
+
+    @SerializedName("recoverycopiesavailable")
+    @Param(description = "whether the VM owns completed independent FT recovery copies")
+    private boolean recoveryCopiesAvailable;
+
+    public void setRecoveryCopiesAvailable(boolean recoveryCopiesAvailable) {
+        this.recoveryCopiesAvailable = recoveryCopiesAvailable;
+    }
+
+    @SerializedName("plannedstandbymaintenance")
+    @Param(description = "whether resuming protection is part of planned standby maintenance")
+    private boolean plannedStandbyMaintenance;
+
+    public void setPlannedStandbyMaintenance(boolean plannedStandbyMaintenance) {
+        this.plannedStandbyMaintenance = plannedStandbyMaintenance;
+    }
+
     @SerializedName("enabled")
     @Param(description = "whether FTCTL protection is enabled")
     private String enabled;
@@ -199,6 +239,29 @@ public class FtctlProtectionResponse extends BaseResponse {
     @SerializedName("fencingstate")
     @Param(description = "the current FTCTL fencing state")
     private String fencingState;
+
+    @SerializedName("failbackstage")
+    @Param(description = "the last observed FT failback stage")
+    private String failbackStage;
+
+    @SerializedName("failbackretry")
+    @Param(description = "the supported FT failback recovery action")
+    private String failbackRetry;
+
+    @SerializedName("faultkind")
+    private String faultKind;
+
+    @SerializedName("guesthealth")
+    private String guestHealth;
+
+    @SerializedName("faultobservedat")
+    private String faultObservedAt;
+
+    public void setIncident(String faultKind, String guestHealth, String observedAt) {
+        this.faultKind = faultKind;
+        this.guestHealth = guestHealth;
+        this.faultObservedAt = observedAt;
+    }
 
     @SerializedName("fencingresult")
     @Param(description = "the current FTCTL fencing result classification")
@@ -414,6 +477,14 @@ public class FtctlProtectionResponse extends BaseResponse {
 
     public void setFencingState(String fencingState) {
         this.fencingState = fencingState;
+    }
+
+    public void setFailbackStage(String failbackStage) {
+        this.failbackStage = failbackStage;
+    }
+
+    public void setFailbackRetry(String failbackRetry) {
+        this.failbackRetry = failbackRetry;
     }
 
     public void setFencingResult(String fencingResult) {

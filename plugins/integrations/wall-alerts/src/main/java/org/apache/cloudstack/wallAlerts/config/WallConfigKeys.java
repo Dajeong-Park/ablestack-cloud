@@ -27,7 +27,7 @@ public final class WallConfigKeys {
                     "Enable Wall alerts integration.", false);
 
     public static final ConfigKey<String> WALL_BASE_URL =
-            new ConfigKey<>("Advanced", String.class, "wall.base.url", "https://ccvm:8081",
+            new ConfigKey<>("Advanced", String.class, "wall.base.url", "https://ccvm:18081",
                     "Base URL of Wall.", false, WALL_ALERT_ENABLED.key());
 
     public static final ConfigKey<Boolean> WALL_TLS_VERIFY =
@@ -48,8 +48,8 @@ public final class WallConfigKeys {
             new ConfigKey<>("Advanced", Integer.class, "wall.read.timeout.ms", "10000",
                     "HTTP read timeout in milliseconds.", true, WALL_ALERT_ENABLED.key());
 
-    public static final ConfigKey<Integer> WALL_ADMIN_USER =
-            new ConfigKey<>("Advanced", Integer.class, "wall.admin.user", "admin",
+    public static final ConfigKey<String> WALL_ADMIN_USER =
+            new ConfigKey<>("Advanced", String.class, "wall.admin.user", "ablestack",
                     "Service account for Create Wall User.", true, WALL_ALERT_ENABLED.key());
 
     public static final ConfigKey<Integer> WALL_ADMIN_PASSWORD =

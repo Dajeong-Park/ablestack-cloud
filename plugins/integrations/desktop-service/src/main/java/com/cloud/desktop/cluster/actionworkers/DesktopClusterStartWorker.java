@@ -52,6 +52,7 @@ import com.cloud.network.Network;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.user.Account;
+import com.cloud.user.User;
 import com.cloud.user.UserAccount;
 import com.cloud.uservm.UserVm;
 import com.cloud.utils.StringUtils;
@@ -314,6 +315,21 @@ public class DesktopClusterStartWorker extends DesktopClusterResourceModifierAct
         }
         String username = owner.getAccountName();
         UserAccount user = accountService.getActiveUserAccount(username, owner.getDomainId());
+        if (user == null) {
+            UserAccount callingUser = accountService.getUserAccountById(CallContext.current().getCallingUserId());
+            if (callingUser != null && callingUser.getAccountId() == owner.getId()
+                    && Account.State.ENABLED.toString().equalsIgnoreCase(callingUser.getState())) {
+                user = callingUser;
+            } else if (owner.getId() == Account.ACCOUNT_ID_ADMIN) {
+                UserAccount adminUser = accountService.getUserAccountById(User.UID_ADMIN);
+                if (adminUser != null && Account.State.ENABLED.toString().equalsIgnoreCase(adminUser.getState())) {
+                    user = adminUser;
+                }
+            }
+        }
+        if (user == null) {
+            throw new CloudRuntimeException(String.format("Unable to find an active API user for desktop cluster account %s", username));
+        }
         String[] keys = null;
         ApiKeyPair keyPair = accountService.getLatestUserKeyPair(user.getId());
         String apiKey = keyPair != null ? keyPair.getApiKey() : null;

@@ -25,6 +25,7 @@ import org.apache.cloudstack.api.BaseResponseWithTagInformation;
 import org.apache.cloudstack.api.EntityReference;
 
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 @EntityReference(value = SnapshotPolicy.class)
@@ -37,6 +38,12 @@ public class SnapshotPolicyResponse extends BaseResponseWithTagInformation imple
     @SerializedName("project") @Param(description = "Policy project name") private String project;
     @SerializedName("schedulingenabled") @Param(description = "Whether the policy is active and enabled for future scheduling; visible to every authorized reader") private Boolean schedulingEnabled;
     @SerializedName("policycontext") @Param(description = "Versioned operational facts, only with includepolicycontext=true. Retained scheduler jobs are bounded and are not a permanent audit history.") private java.util.Map<String, Object> policyContext;
+
+    @SerializedName("drvolumeoperationrestrictions")
+    @Param(description = "DR constraints on updating and enabling this volume snapshot policy")
+    private Map<String, String> drVolumeOperationRestrictions;
+
+    public void setDrVolumeOperationRestrictions(Map<String, String> value) { drVolumeOperationRestrictions = value; }
 
     public void setAccountName(String value) { account = value; }
     public void setDomainId(String value) { domainId = value; }

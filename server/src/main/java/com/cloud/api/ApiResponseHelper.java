@@ -40,6 +40,7 @@ import java.util.stream.Collectors;
 
 import javax.inject.Inject;
 
+import com.cloud.ftctl.FtctlLifecyclePolicy;
 import com.cloud.api.query.ResourceIdSupport;
 import com.cloud.domain.dao.DomainDao;
 import com.cloud.user.AccountVO;
@@ -286,6 +287,7 @@ import com.cloud.api.response.ApiResponseSerializer;
 import com.cloud.bgp.ASNumber;
 import com.cloud.bgp.ASNumberRange;
 import com.cloud.capacity.Capacity;
+import com.cloud.capacity.CapacityAdmissionObservation;
 import com.cloud.capacity.CapacityVO;
 import com.cloud.capacity.dao.CapacityDaoImpl.SummedCapacity;
 import com.cloud.configuration.ConfigurationManager;
@@ -314,10 +316,13 @@ import com.cloud.dc.dao.VlanDetailsDao;
 import com.cloud.domain.Domain;
 import com.cloud.domain.DomainVO;
 import com.cloud.event.Event;
+import com.cloud.dr.cluster.DrVmOperationGuard;
+import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.PermissionDeniedException;
 import com.cloud.host.ControlState;
 import com.cloud.host.Host;
+import com.cloud.host.dao.HostDao;
 import com.cloud.host.HostVO;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.hypervisor.HypervisorCapabilities;
@@ -469,6 +474,9 @@ import com.cloud.vm.snapshot.dao.VMSnapshotDao;
 import sun.security.x509.X509CertImpl;
 
 public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
+
+    @Inject
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
 
 
     protected Logger logger = LogManager.getLogger(ApiResponseHelper.class);
@@ -854,6 +862,7 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
     @Override
     public VMSnapshotResponse createVMSnapshotResponse(VMSnapshot vmSnapshot) {
         VMSnapshotResponse vmSnapshotResponse = new VMSnapshotResponse();
+        vmSnapshotResponse.setFtctlProtected(ftctlLifecyclePolicy.isProtectedVm(vmSnapshot.getVmId()));
         vmSnapshotResponse.setId(vmSnapshot.getUuid());
         vmSnapshotResponse.setName(vmSnapshot.getName());
         vmSnapshotResponse.setState(vmSnapshot.getState());
@@ -863,6 +872,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         UserVm vm = ApiDBUtils.findUserVmById(vmSnapshot.getVmId());
         if (vm != null) {
             vmSnapshotResponse.setVirtualMachineId(vm.getUuid());
+            Map<String, String> snapshotRestrictions = DrVmOperationGuard.snapshotRestrictions(vmSnapshot.getVmId());
+            if (!snapshotRestrictions.isEmpty()) {
+                vmSnapshotResponse.setDrVmOperationRestrictions(snapshotRestrictions);
+            }
             vmSnapshotResponse.setVirtualMachineState(vm.getState().toString());
             vmSnapshotResponse.setVirtualMachineInstanceName(vm.getInstanceName());
             vmSnapshotResponse.setVirtualMachineName(StringUtils.isEmpty(vm.getDisplayName()) ? vm.getHostName() : vm.getDisplayName());
@@ -912,6 +925,10 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         if (vol != null) {
             policyResponse.setVolumeId(vol.getUuid());
             policyResponse.setVolumeName(vol.getName());
+            String restriction = DrVolumeOperationGuard.restrictions(vol.getId()).get("snapshot_policy");
+            if (restriction != null) {
+                policyResponse.setDrVolumeOperationRestrictions(Map.of("snapshot_policy", restriction));
+            }
         }
         policyResponse.setSchedule(policy.getSchedule());
         policyResponse.setIntervalType(policy.getInterval());
@@ -1648,6 +1665,9 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         return clusterResponse;
     }
 
+    @Inject
+    private HostDao capacityObservationHosts;
+
     @Override
     public ClusterResponse createClusterResponse(Cluster cluster, Boolean showCapacities) {
         ClusterResponse clusterResponse = new ClusterResponse();
@@ -1711,6 +1731,19 @@ public class ApiResponseHelper implements ResponseGenerator, ResourceIdSupport {
         }
         clusterResponse.setHasAnnotation(annotationDao.hasAnnotations(cluster.getUuid(), AnnotationService.EntityType.CLUSTER.name(),
                 _accountMgr.isRootAdmin(CallContext.current().getCallingAccount().getId())));
+        if (cluster.getHypervisorType() == Hypervisor.HypervisorType.KVM) {
+            Map<String, Object> capacity = CapacityAdmissionObservation.cluster(cluster.getId(),
+                    capacityObservationHosts.findByClusterId(cluster.getId(), Host.Type.Routing));
+            for (SummedCapacity row : ApiDBUtils.getCapacityByClusterPodZone(null, null, cluster.getId())) {
+                String resource = row.getCapacityType() == Capacity.CAPACITY_TYPE_CPU ? "cpu" :
+                        row.getCapacityType() == Capacity.CAPACITY_TYPE_MEMORY ? "memory" : null;
+                if (resource != null) {
+                    capacity.put(resource + "allocated", row.getUsedCapacity());
+                    capacity.put(resource + "reserved", row.getReservedCapacity());
+                }
+            }
+            clusterResponse.setCapacityAdmission(capacity);
+        }
         clusterResponse.setObjectName("cluster");
         return clusterResponse;
     }
