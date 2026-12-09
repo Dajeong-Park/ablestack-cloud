@@ -41,7 +41,7 @@ public interface ConsoleProxyManager extends Manager, ConsoleProxyService {
 
     int DEFAULT_PROXY_CMD_PORT = 8001;
     int DEFAULT_PROXY_VNC_PORT = 0;
-    int DEFAULT_PROXY_URL_PORT = 10080;
+    int DEFAULT_PROXY_URL_PORT = 10088;
     int DEFAULT_PROXY_HTTPS_PORT = 10443;
     int DEFAULT_PROXY_WS_PORT = 18080;
     int DEFAULT_PROXY_WSS_PORT = 18443;
