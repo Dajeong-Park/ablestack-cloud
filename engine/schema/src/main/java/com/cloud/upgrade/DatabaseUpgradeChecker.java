@@ -106,6 +106,7 @@ import com.cloud.upgrade.dao.EuropaGuiThemeSchemaUpgrade;
 import com.cloud.upgrade.dao.EuropaSystemVmSchemaUpgrade;
 import com.cloud.upgrade.dao.EuropaThirdPartyStagingConfigUpgrade;
 import com.cloud.upgrade.dao.EuropaBackupConfigUpgrade;
+import com.cloud.upgrade.dao.EuropaConsoleProxyPortConfigUpgrade;
 import com.cloud.upgrade.dao.EuropaDrRecoverySchemaUpgrade;
 import com.cloud.upgrade.dao.Upgrade420to421;
 import com.cloud.upgrade.dao.Upgrade421to430;
@@ -617,6 +618,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 runEuropaPhase(conn, com.cloud.upgrade.dao.SharedNetworkSubnetSchemaUpgrade.PHASE,
                         () -> com.cloud.upgrade.dao.SharedNetworkSubnetSchemaUpgrade.migrate(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.ASYNC_JOB_RESULT, () -> EuropaSchemaUpgrade.migrateAsyncJobResult(conn));
+                runEuropaPhase(conn, EuropaConsoleProxyPortConfigUpgrade.PHASE,
+                        () -> EuropaConsoleProxyPortConfigUpgrade.migrate(conn));
                 // Completed phase markers do not guarantee views match the running binary.
                 try {
                     EuropaVolumeViewReconciler.reconcile(conn);
