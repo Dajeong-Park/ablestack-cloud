@@ -2242,7 +2242,8 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
                         getBackupDetail(current, ThirdPartyBackupManifest.DETAIL_KEY));
                 if (Boolean.parseBoolean(getBackupDetail(current, DETAIL_RETENTION_INTENT))) {
                     if (manifest.getOwnedArtifacts().isEmpty() || !manifest.getOwnedArtifacts().stream().allMatch(artifact ->
-                            "VEEAM_HOST_JOB_V1".equals(artifact.transferProtocol) && artifact.retentionDays > 0)) {
+                            "VEEAM_HOST_JOB_V1".equals(artifact.transferProtocol) && artifact.retentionDays != null
+                                    && artifact.retentionDays > 0)) {
                         throw new CloudRuntimeException("Veeam retention was not verified for every backup artifact");
                     }
                     if (StringUtils.isBlank(getBackupDetail(current, DETAIL_RETENTION_COMPLETED_AT))) {

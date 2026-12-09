@@ -212,7 +212,7 @@ public class VeeamHostJobTransferTest {
         for (String file : List.of("root.raw", "datadisk.a.raw", "metadata")) {
             boolean metadata = "metadata".equals(file);
             ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, file), metadata);
-            assertEquals(7, result.retentionDays);
+            assertEquals(Integer.valueOf(7), result.retentionDays);
             String expected = VeeamHostJobTransfer.displayName(result, metadata);
             assertEquals(expected, client.state().getJSONArray("jobs").getJSONObject(1).getString("Name"));
             assertEquals(7, client.state().getJSONArray("jobs").getJSONObject(1).getInt("RetentionPolicy"));
@@ -251,7 +251,7 @@ public class VeeamHostJobTransferTest {
 
         ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, "root.raw"), false);
 
-        assertEquals(14, result.retentionDays);
+        assertEquals(Integer.valueOf(14), result.retentionDays);
         assertEquals(14, client.state().getJSONArray("jobs").getJSONObject(1).getInt("RetentionPolicy"));
     }
 

@@ -539,6 +539,48 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
     }
 
     @Test
+    public void veeamGfs2Qcow2FullExpiresWhenVerifiedJobRetentionElapses() {
+        assertGfs2FullRetentionElapsed("qcow2", "QCOW2");
+    }
+
+    @Test
+    public void veeamGfs2RawFullExpiresWhenVerifiedJobRetentionElapses() {
+        assertGfs2FullRetentionElapsed("raw", "SHARED_RAW");
+    }
+
+    private void assertGfs2FullRetentionElapsed(String format, String engine) {
+        prepare("ablestack-veeam");
+        ThirdPartyBackupManifest.Volume volume = manifest.getVolumes().get(0);
+        volume.engine = engine;
+        BackupVolumeAllocation allocation = new BackupVolumeAllocation();
+        allocation.volumeUuid = volume.uuid;
+        allocation.bytes = volume.provisionedBytes;
+        allocation.backend = "GFS2";
+        allocation.format = format;
+        allocation.intent.putAll(com.cloud.storage.VolumeAllocationPolicy.request(
+                "raw".equals(format) ? "off" : "metadata", format, null));
+        volume.allocation = allocation;
+        manifest.getOwnedArtifacts().forEach(artifact -> artifact.retentionDays = 1);
+        details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+        details.put("veeam.mold.retention.managed", "true");
+        details.put("veeam.mold.retention.completed.at", String.valueOf(System.currentTimeMillis() -
+                java.util.concurrent.TimeUnit.DAYS.toMillis(2)));
+        when(backups.createForUpdate(1L)).thenReturn(backup);
+        GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(Mockito.anyInt())).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = Mockito.mockStatic(GlobalLock.class)) {
+            locks.when(() -> GlobalLock.getInternLock(anyString())).thenReturn(lock);
+            service.reconcileCatalog(backup, artifact -> true,
+                    (artifact, metadata, ticket, expired) -> { throw new AssertionError("Veeam retains physical artifacts"); });
+        }
+        assertEquals(Backup.Status.Expired, backup.getStatus());
+        assertEquals("true", details.get("veeam.mold.retention.expired"));
+        assertEquals("AVAILABLE", gson.fromJson(details.get(ThirdPartyBackupManifest.CATALOG_KEY),
+                ThirdPartyBackupManifest.Catalog.class).state);
+        verifyNoInteractions(agent);
+    }
+
+    @Test
     public void veeamFullRemainsBackedUpBeforeVerifiedJobRetentionElapses() {
         prepare("ablestack-veeam");
         manifest.getOwnedArtifacts().forEach(artifact -> artifact.retentionDays = 2);
@@ -559,16 +601,38 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
 
     @Test
     public void veeamIncrementalExpiresWithItsFullRetention() {
+        assertVeeamIncrementalExpiresWithItsFullRetention(false);
+    }
+
+    @Test
+    public void veeamGfs2IncrementalExpiresWithItsFullRetention() {
+        assertVeeamIncrementalExpiresWithItsFullRetention(true);
+    }
+
+    private void assertVeeamIncrementalExpiresWithItsFullRetention(boolean gfs2) {
         prepareVeeamIncremental();
         when(backup.getVmId()).thenReturn(9L);
         ThirdPartyBackupManifest.Artifact root = manifest.getVolumes().get(0).chain.get(0);
         root.retentionDays = 1;
+        if (gfs2) {
+            ThirdPartyBackupManifest.Volume volume = manifest.getVolumes().get(0);
+            BackupVolumeAllocation allocation = new BackupVolumeAllocation();
+            allocation.volumeUuid = volume.uuid;
+            allocation.bytes = volume.provisionedBytes;
+            allocation.backend = "GFS2";
+            allocation.format = "qcow2";
+            allocation.intent.putAll(com.cloud.storage.VolumeAllocationPolicy.request("metadata", "qcow2", null));
+            volume.allocation = allocation;
+        }
         details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
         ThirdPartyBackupManifest fullManifest = ThirdPartyBackupManifest.create("ablestack-veeam", "full-1", "vm-1",
                 "2026.10.16.11.00.00", "FULL", "host-4", "/staging/ablestack-veeam/vm-1/full", "QCOW2",
                 Collections.singletonList(new Backup.VolumeInfo("volume-1", "root.qcow2", Volume.Type.ROOT,
                         1073741824L, 0L, null, null, null)), null, null);
         fullManifest.getVolumes().get(0).chain.set(0, root);
+        if (gfs2) {
+            fullManifest.getVolumes().get(0).allocation = manifest.getVolumes().get(0).allocation;
+        }
         Map<String, String> fullDetails = new HashMap<>();
         fullDetails.put(ThirdPartyBackupManifest.DETAIL_KEY, fullManifest.toJson());
         fullDetails.put("veeam.mold.retention.managed", "true");

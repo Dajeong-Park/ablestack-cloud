@@ -105,7 +105,7 @@ public class ThirdPartyBackupManifest {
         public String externalJobName;
         public String backupTime;
         /** External retention verified when this artifact's transfer job was submitted. */
-        public int retentionDays;
+        public Integer retentionDays;
         public String checkpointName;
         public String parentCheckpointName;
         public long size;
@@ -137,7 +137,11 @@ public class ThirdPartyBackupManifest {
 
     public String toJson() {
         validate(false);
-        return new Gson().toJson(this);
+        Gson gson = new Gson();
+        if ("ablestack-veeam".equals(provider)) { return gson.toJson(this); }
+        ThirdPartyBackupManifest copy = gson.fromJson(gson.toJson(this), ThirdPartyBackupManifest.class);
+        copy.getRequiredArtifacts().forEach(artifact -> artifact.retentionDays = null);
+        return gson.toJson(copy);
     }
 
     /** Durable exact catalog references prove transfer completion even without a Host response. */
