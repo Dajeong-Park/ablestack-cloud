@@ -60,8 +60,11 @@ public class VeeamHostJobTransferTest {
         Client() throws Exception {
             super("test", "test", "test");
             JSONObject template = new JSONObject().put("Name", TEMPLATE).put("Id", "11111111-1111-4111-8111-111111111111")
-                    .put("Description", "original schedule").put("RetentionType", "RestoreDays").put("EnableSchedule", true)
+                    .put("Description", "original schedule").put("RetentionType", "RestoreDays").put("RetentionPolicy", 7)
+                    .put("EnableDeletedComputerRetention", true).put("EnableSchedule", true)
                     .put("ScheduleEnabled", true).put("UseSnapshotlessFileLevelBackup", true).put("BackupType", "SelectedFiles")
+                    .put("BackupObject", new JSONArray().put(new JSONObject().put("Name", "192.0.2.1")
+                            .put("Id", "55555555-5555-4555-8555-555555555555")))
                     .put("ScriptOptions", "original-hooks").put("SelectedFiles", "bootstrap")
                     .put("SelectedFilesOptions", new JSONObject().put("BackupSelectedFiles", true).put("BackupOS", false)
                             .put("BackupPersonalFiles", false).put("SelectedFiles", new JSONArray().put("bootstrap"))
@@ -80,33 +83,40 @@ public class VeeamHostJobTransferTest {
                         + "$statePath='" + statePath.toString().replace("'", "''") + "'\n"
                         + "$state=Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable\n"
                         + "function Save-State { $state | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $statePath }\n"
+                        + "class VBRIndividualComputer { [string]$Name; [string]$Id; VBRIndividualComputer([string]$name,[string]$id) { $this.Name=$name; $this.Id=$id } }\n"
                         + "function Get-VBRComputerBackupJob { [CmdletBinding()] param() "
-                        + "if($state.snapshotJobs){foreach($j in @($state.jobs)){ $j | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable }}else{$state.jobs} }\n"
+                        + "foreach($j in @($state.jobs)){ $current=if($state.snapshotJobs){$j | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable}else{$j}; "
+                        + "$current.BackupObject=@($current.BackupObject | ForEach-Object { [VBRIndividualComputer]::new([string]$_.Name,[string]$_.Id) }); $current } }\n"
                         + "function Get-VBRComputerBackupJobSession { [CmdletBinding()] param()\n"
                         + "  foreach($s in $state.sessions) { $s.CreationTime=[DateTime]::Parse([string]$s.CreationTime); $s } }\n"
                         + "function Get-VBRBackup { [CmdletBinding()] param() if($state.failQuery){throw 'catalog unavailable'}; $state.backups }\n"
                         + "function Get-VBRRestorePoint { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)]$Backup)\n"
                         + "  process { if($Backup) { @{Id=$Backup.pointId;CreationTime=[DateTime]::Parse($Backup.time)} } } }\n"
                         + "function Get-VBRDiscoveredComputer { [CmdletBinding()] param()\n"
-                        + "  @{ObjectID='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';IPAddress='192.0.2.1'} }\n"
+                        + "  @{ObjectID='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';Name='192.0.2.1';IPAddress='192.0.2.1'} }\n"
                         + "function New-VBRSelectedFilesBackupOptions { [CmdletBinding()] param($OSPlatform,[switch]$BackupSelectedFiles,$SelectedFiles,$IncludeMask)\n"
                         + "  @{BackupSelectedFiles=[bool]$BackupSelectedFiles;BackupOS=$false;BackupPersonalFiles=$false;SelectedFiles=@($SelectedFiles);IncludeMask=@($IncludeMask | Where-Object {$null -ne $_});ExcludeMask=@()} }\n"
                         + "function New-VBRJobScriptOptions { @{} }\n"
                         + "function Copy-VBRComputerBackupJob { [CmdletBinding()] param($Job,$Name,$Description)\n"
                         + "  $copy=@{};foreach($key in $Job.Keys){$copy[$key]=$Job[$key]};$copy.Name=$Name;$copy.Description=$Description\n"
+                        + "  if($state.wrongCloneTarget){$copy.BackupObject=@([VBRIndividualComputer]::new('other-host','66666666-6666-4666-8666-666666666666'))}\n"
                         + "  $copy.Id='" + HOST_JOB_ID + "';$state.jobs+=@($copy);$state.copies++;Save-State }\n"
-                        + "function Set-VBRComputerBackupJob { [CmdletBinding()] param($Job,$Name,$BackupObject,$BackupType,$SelectedFilesOptions,$ScriptOptions,[switch]$EnableSchedule,[switch]$UseSnapshotlessFileLevelBackup)\n"
+                        + "function Set-VBRComputerBackupJob { [CmdletBinding()] param($Job,$Name,$BackupObject,$BackupType,$SelectedFilesOptions,$ScriptOptions,$RetentionPolicy,[switch]$EnableDeletedComputerRetention,[switch]$EnableSchedule,[switch]$UseSnapshotlessFileLevelBackup)\n"
+                        + "  if($PSBoundParameters.ContainsKey('BackupObject')){throw 'Computers from Manually Added Protection Group are not supported'}\n"
                         + "  if($state.snapshotJobs){$Job=$Job | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable}\n"
                         + "  if($PSBoundParameters.ContainsKey('Name')){if($Name -like 'ABLESTACK-H-*' -and $state.failReset){throw 'name reset rejected'};$Job.Name=$Name}\n"
                         + "  if($PSBoundParameters.ContainsKey('EnableSchedule')){$Job.EnableSchedule=[bool]$EnableSchedule;$Job.ScheduleEnabled=[bool]$EnableSchedule}\n"
                         + "  if($PSBoundParameters.ContainsKey('ScriptOptions')){$Job.ScriptOptions=$ScriptOptions}\n"
                         + "  if($PSBoundParameters.ContainsKey('BackupType')){$Job.BackupType=$BackupType}\n"
+                        + "  if($PSBoundParameters.ContainsKey('RetentionPolicy')){if([int]$RetentionPolicy -gt 730){throw 'RetentionPolicy exceeds Veeam limit'};$Job.RetentionPolicy=$RetentionPolicy}\n"
+                        + "  if($PSBoundParameters.ContainsKey('EnableDeletedComputerRetention')){$Job.EnableDeletedComputerRetention=[bool]$EnableDeletedComputerRetention}\n"
                         + "  if($PSBoundParameters.ContainsKey('UseSnapshotlessFileLevelBackup')){$Job.UseSnapshotlessFileLevelBackup=[bool]$UseSnapshotlessFileLevelBackup}\n"
                         + "  if($SelectedFilesOptions -and !$state.noopScope){$Job.SelectedFiles=$SelectedFilesOptions;$Job.SelectedFilesOptions=$SelectedFilesOptions}\n"
                         + "  if($SelectedFilesOptions -and $state.extraScope){$Job.SelectedFilesOptions.SelectedFiles+=@('/unexpected/bootstrap')}\n"
                         + "  if($SelectedFilesOptions -and $state.wrongMask){$Job.SelectedFilesOptions.IncludeMask=@('*')}\n"
                         + "  if($SelectedFilesOptions -and $state.excludePayload){$Job.SelectedFilesOptions.ExcludeMask=@('*.raw')}\n"
                         + "  if($SelectedFilesOptions -and $state.scopeSchedule){$Job.ScheduleEnabled=$true}\n"
+                        + "  if($SelectedFilesOptions -and $state.wrongHostAfterSet){$Job.BackupObject=@([VBRIndividualComputer]::new('other-host','66666666-6666-4666-8666-666666666666'))}\n"
                         + "  if($state.snapshotJobs){for($i=0;$i -lt $state.jobs.Count;$i++){if($state.jobs[$i].Id -eq $Job.Id){$state.jobs[$i]=$Job}}};Save-State\n"
                         + "  if($Name -like 'ABLESTACK-H-*' -and $state.loseResetReply){throw 'lost name reset reply'} }\n"
                         + "function Start-VBRComputerBackupJob { [CmdletBinding()] param($Job,[switch]$FullBackup,[switch]$RunAsync)\n"
@@ -202,8 +212,14 @@ public class VeeamHostJobTransferTest {
         for (String file : List.of("root.raw", "datadisk.a.raw", "metadata")) {
             boolean metadata = "metadata".equals(file);
             ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, file), metadata);
+            assertEquals(7, result.retentionDays);
             String expected = VeeamHostJobTransfer.displayName(result, metadata);
             assertEquals(expected, client.state().getJSONArray("jobs").getJSONObject(1).getString("Name"));
+            assertEquals(7, client.state().getJSONArray("jobs").getJSONObject(1).getInt("RetentionPolicy"));
+            assertFalse(client.state().getJSONArray("jobs").getJSONObject(1).getBoolean("EnableDeletedComputerRetention"));
+            assertEquals(7, client.state().getJSONArray("jobs").getJSONObject(0).getInt("RetentionPolicy"));
+            assertEquals(client.state().getJSONArray("jobs").getJSONObject(0).getJSONArray("BackupObject").getJSONObject(0).getString("Id"),
+                    client.state().getJSONArray("jobs").getJSONObject(1).getJSONArray("BackupObject").getJSONObject(0).getString("Id"));
             assertEquals(expected, client.state().getJSONArray("backups").getJSONObject(results.size()).getString("Name"));
             client.retireVolumeArtifactJob(result, metadata);
             assertEquals(stableName, client.state().getJSONArray("jobs").getJSONObject(1).getString("Name"));
@@ -225,6 +241,42 @@ public class VeeamHostJobTransferTest {
         assertTrue(client.deleteVolumeArtifact(results.get(0), false));
         assertTrue(client.volumeArtifactExists(results.get(1)));
         assertTrue(client.volumeArtifactExists(results.get(2)));
+    }
+
+    @Test public void artifactJobUsesConfiguredTemplateRetention() throws Exception {
+        Client client = new Client();
+        JSONObject state = client.state();
+        state.getJSONArray("jobs").getJSONObject(0).put("RetentionPolicy", 14);
+        client.writeState(state);
+
+        ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, "root.raw"), false);
+
+        assertEquals(14, result.retentionDays);
+        assertEquals(14, client.state().getJSONArray("jobs").getJSONObject(1).getInt("RetentionPolicy"));
+    }
+
+    @Test public void changedHostScopeIsRejectedBeforeAnyArtifactStarts() throws Exception {
+        for (String flag : List.of("wrongCloneTarget", "wrongHostAfterSet")) {
+            Client client = new Client();
+            client.flag(flag, true);
+            CloudRuntimeException failure = assertThrows(CloudRuntimeException.class,
+                    () -> submit(client, artifact(client, "root.raw"), false));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("exact single computer"));
+            assertEquals(flag, 0, client.state().getInt("starts"));
+            assertEquals(flag, 0, client.state().getJSONArray("backups").length());
+            assertEquals(flag, 1, client.state().getInt("copies"));
+        }
+    }
+
+    @Test public void retentionChangeBeforeDetachBlocksArtifactRetirement() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, "root.raw"), false);
+        JSONObject state = client.state();
+        state.getJSONArray("jobs").getJSONObject(1).put("RetentionPolicy", 5);
+        client.writeState(state);
+
+        assertThrows(CloudRuntimeException.class, () -> client.retireVolumeArtifactJob(result, false));
+        assertEquals(0, client.state().getInt("detaches"));
     }
 
     @Test public void refreshedJobSnapshotsBackUpEachPayloadInsteadOfTheParentBootstrap() throws Exception {

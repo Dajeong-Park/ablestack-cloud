@@ -71,15 +71,25 @@
           <label>{{ record.isolated ? $t('label.yes') : $t('label.no') }}</label>
         </template>
         <template v-if="column.key === 'actions'" class="account-button-action" :name="text">
-          <tooltip-button
-            tooltipPlacement="top"
-            :tooltip="$t('label.delete')"
-            type="primary"
-            :danger="true"
-            icon="close-outlined"
-            size="small"
-            :loading="actionLoading"
-            @onClick="handleClickDelete(record)"/>
+          <span class="schedule-actions">
+            <tooltip-button
+              v-if="editable"
+              tooltipPlacement="top"
+              :tooltip="$t('label.edit')"
+              type="primary"
+              icon="edit-outlined"
+              size="small"
+              @onClick="$emit('edit', record)"/>
+            <tooltip-button
+              tooltipPlacement="top"
+              :tooltip="$t('label.delete')"
+              type="primary"
+              :danger="true"
+              icon="close-outlined"
+              size="small"
+              :loading="actionLoading"
+              @onClick="handleClickDelete(record)"/>
+          </span>
         </template>
       </template>
     </a-table>
@@ -108,6 +118,10 @@ export default {
     deleteFn: {
       type: Function,
       default: null
+    },
+    editable: {
+      type: Boolean,
+      default: false
     }
   },
   data () {
@@ -139,13 +153,9 @@ export default {
           key: 'interval',
           title: '',
           dataIndex: 'interval'
-        },
-        {
-          key: 'keep',
-          title: this.$t('label.keep'),
-          dataIndex: 'maxbackups'
         }
       ]
+      cols.push({ key: 'keep', title: this.$t('label.keep'), dataIndex: 'maxbackups' })
       const hasQuiesce = this.dataSource.some(item => 'quiescevm' in item)
       if (hasQuiesce) {
         cols.push({
@@ -169,7 +179,7 @@ export default {
           key: 'actions',
           title: this.$t('label.actions'),
           dataIndex: 'actions',
-          width: 80
+          width: this.editable ? 90 : 80
         }
       )
       return cols
@@ -225,6 +235,12 @@ export default {
 </script>
 
 <style scoped lang="less">
+.schedule-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .interval-icon {
   span {
     position: relative;

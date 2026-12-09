@@ -227,9 +227,12 @@ class VeeamScriptDeploymentTest(unittest.TestCase):
             self.assertNotIn(self.args.veeam_script_dir, arguments[-1])
             encoded = arguments[-1].split()[-1]
             bootstrap = base64.b64decode(encoded).decode("utf-16-le")
-            self.assertIn("[Console]::In.ReadToEnd()", bootstrap)
+            self.assertNotIn("ReadToEnd()", bootstrap)
+            self.assertIn("$reader.ReadLine()", bootstrap)
             self.assertIn("[scriptblock]::Create($p.program)", bootstrap)
-            payload = json.loads(options["input"])
+            length, body = options["input"].split("\n", 1)
+            self.assertEqual(int(length), len(body))
+            payload = json.loads(body)
             self.assertEqual(deploy.WINDOWS_PROGRAM, payload["program"])
             files = [dict(name=entry["name"], sha256=entry["sha256"], changed=True) for entry in reversed(payload["files"])]
             return subprocess.CompletedProcess(arguments, 0, deploy.RESULT_PREFIX + json.dumps(dict(platform="windows", directory=payload["directory"], files=files)), "")
@@ -242,11 +245,13 @@ class VeeamScriptDeploymentTest(unittest.TestCase):
     def test_powershell_installer_round_trip(self):
         # PowerShell's filesystem APIs can also run on a developer/CI Linux or macOS host.
         def powershell(arguments, **options):
-            payload = json.loads(options["input"])
+            length, body = options["input"].split("\n", 1)
+            self.assertEqual(int(length), len(body))
+            payload = json.loads(body)
             payload["program"] = deploy.WINDOWS_PROGRAM.replace("[Environment]::OSVersion.Platform", "[PlatformID]::Win32NT")
-            bootstrap = "$ErrorActionPreference='Stop';try{$p=[Console]::In.ReadToEnd()|ConvertFrom-Json;& ([scriptblock]::Create($p.program))}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}"
             return RUN([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                        base64.b64encode(bootstrap.encode("utf-16-le")).decode()], input=json.dumps(payload), text=True, capture_output=True, timeout=15)
+                        base64.b64encode(deploy.windows_bootstrap().encode("utf-16-le")).decode()],
+                       input=deploy.windows_payload(payload), text=True, capture_output=True, timeout=15)
         with patch.object(deploy.subprocess, "run", side_effect=powershell), \
                 patch.object(deploy, "deployment_directory", return_value=("windows", str(self.server))):
             first = deploy.deploy_hooks(self.args, self.etc, self.host)

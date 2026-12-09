@@ -111,6 +111,30 @@ public class AblestackVeeamSshClient {
                 .collect(Collectors.toList());
     }
 
+    public void ensureHourlyParentJobSchedule(final String name, final int minute) {
+        if (StringUtils.isBlank(name) || minute < 1 || minute > 59) {
+            throw new CloudRuntimeException("A Veeam parent Job name and hourly minute are required");
+        }
+        final List<String> commands = Arrays.asList(
+                "$ErrorActionPreference='Stop'",
+                "$name=" + ps(name),
+                "$jobs=@(Get-VBRComputerBackupJob -ErrorAction Stop | Where-Object { $_.Name -ceq $name })",
+                "if ($jobs.Count -ne 1) { throw 'Exactly one Veeam parent Job must match the configured name' }",
+                "$job=$jobs[0]",
+                "$busy=@(Get-VBRComputerBackupJobSession -ErrorAction Stop | Where-Object { [string]$_.JobId -eq [string]$job.Id -and [string]$_.State -ne 'Stopped' })",
+                "if ($busy.Count -ne 0) { throw 'Veeam parent Job is active; retry schedule configuration after it finishes' }",
+                "$period=New-VBRPeriodicallyOptions -FullPeriod 1 -PeriodicallyKind Hours -HourlyOffset " + minute,
+                "$schedule=if ($null -eq $job.ScheduleOptions) { New-VBRServerScheduleOptions -Type Periodically -PeriodicallyOptions $period } else { Set-VBRServerScheduleOptions -Options $job.ScheduleOptions -Type Periodically -PeriodicallyOptions $period }",
+                "Set-VBRComputerBackupJob -Job $job -ScheduleOptions $schedule -EnableSchedule | Out-Null",
+                "$verified=@(Get-VBRComputerBackupJob -ErrorAction Stop | Where-Object { [string]$_.Id -eq [string]$job.Id -and $_.Name -ceq $name })",
+                "if ($verified.Count -ne 1 -or $verified[0].ScheduleEnabled -ne $true) { throw 'Veeam parent Job schedule enable is unconfirmed' }",
+                "Write-Output 'SCHEDULE_ENABLED'");
+        final Pair<Boolean, String> response = executePowerShellCommands(commands);
+        if (response == null || !response.first() || !StringUtils.contains(response.second(), "SCHEDULE_ENABLED")) {
+            throw new CloudRuntimeException("Unable to confirm the Veeam parent Job hourly schedule for " + name);
+        }
+    }
+
     /**
      * List restore points for a VM display/object name via SSH/PowerShell.
      */

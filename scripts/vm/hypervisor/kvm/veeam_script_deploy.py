@@ -243,6 +243,31 @@ def ssh_auth(args):
         yield ["-o", "BatchMode=no", "-o", "PreferredAuthentications=password,keyboard-interactive"], environment
 
 
+def windows_bootstrap():
+    # Windows OpenSSH does not signal stdin EOF until the remote process exits, so ReadToEnd deadlocks.
+    # A length line lets PowerShell stop after the JSON without waiting for that EOF.
+    return ("$ErrorActionPreference='Stop';try{"
+            "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+            "$inputStream=[Console]::OpenStandardInput();"
+            "$reader=New-Object IO.StreamReader($inputStream,[Text.UTF8Encoding]::new($false),$false,4096,$true);"
+            "$length=[int]$reader.ReadLine();"
+            "if($length -lt 2){throw 'truncated deployment payload'};"
+            "$buffer=New-Object char[] $length;"
+            "$read=0;"
+            "while($read -lt $length){"
+            "$count=$reader.Read($buffer,$read,$length-$read);"
+            "if($count -le 0){throw 'truncated deployment payload'};"
+            "$read+=$count};"
+            "$p=([string]::new($buffer))|ConvertFrom-Json;"
+            "& ([scriptblock]::Create($p.program))"
+            "}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}")
+
+
+def windows_payload(payload):
+    body = json.dumps(payload, ensure_ascii=True)
+    return f"{len(body)}\n{body}"
+
+
 def deploy_hooks(args, etc, host):
     validate_deployment(args)
     platform, directory = deployment_directory(args.veeam_script_dir)
@@ -258,22 +283,19 @@ def deploy_hooks(args, etc, host):
     payload = dict(directory=directory, owner=dict(host=host["name"], job=args.job_name), files=entries,
                    program=WINDOWS_PROGRAM if platform == "windows" else LINUX_PROGRAM)
     if platform == "windows":
-        bootstrap = ("$ErrorActionPreference='Stop';try{"
-                     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
-                     "$p=[Console]::In.ReadToEnd()|ConvertFrom-Json;"
-                     "& ([scriptblock]::Create($p.program))"
-                     "}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}")
-        encoded = base64.b64encode(bootstrap.encode("utf-16-le")).decode()
+        encoded = base64.b64encode(windows_bootstrap().encode("utf-16-le")).decode()
         command = "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + encoded
+        remote_input = windows_payload(payload)
     else:
         command = "python3 -c " + shlex.quote("import json,sys; p=json.load(sys.stdin); exec(p.pop('program'))")
+        remote_input = json.dumps(payload, ensure_ascii=True)
     try:
         with ssh_auth(args) as (auth, environment):
             result = subprocess.run(
                 ["ssh", "-T", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
                  "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "NumberOfPasswordPrompts=1",
                  *auth, "-l", args.veeam_ssh_user, args.veeam_host, command],
-                input=json.dumps(payload, ensure_ascii=True), text=True, encoding="utf-8", errors="replace",
+                input=remote_input, text=True, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment, start_new_session=True, timeout=120)
     except subprocess.TimeoutExpired:
         raise ScriptDeploymentError("Veeam hook deployment timed out; completed files are retained. Rerun with the same --veeam-script-dir") from None

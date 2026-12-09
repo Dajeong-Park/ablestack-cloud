@@ -381,6 +381,116 @@ public class VeeamPowerShellScriptTransportTest {
     }
 
     @Test
+    public void qcow2SourceReadFailureRetriesWithAFreshFlrSession() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.setup = qcow2RestoreSetup(transport, "POSIX: Failed to read data from the file", true);
+        ThirdPartyBackupRestore.Request request = qcow2RestoreRequest();
+
+        ThirdPartyBackupRestore.Result result = localClient(transport)
+                .restoreVolumeArtifact(request, "ablecube1", "192.0.2.1", false);
+
+        assertTrue(result.failure, result.completed);
+        assertEquals(SESSION, result.jobId);
+        assertEquals(List.of("MOUNT", "RESTORE", "STOP", "MOUNT", "RESTORE", "STOP"),
+                Files.readAllLines(transport.effects));
+        assertTrue(new JSONObject(Files.readString(restoreReceiptPath(transport, request))).getBoolean("completed"));
+        transport.assertClean();
+    }
+
+    @Test
+    public void qcow2NonSourceReadFailureDoesNotRetry() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.setup = qcow2RestoreSetup(transport, "Target directory access denied", true);
+        ThirdPartyBackupRestore.Request request = qcow2RestoreRequest();
+
+        ThirdPartyBackupRestore.Result result = localClient(transport)
+                .restoreVolumeArtifact(request, "ablecube1", "192.0.2.1", false);
+
+        assertFalse(result.completed);
+        assertTrue(result.failure, result.failure.contains("Target directory access denied"));
+        assertEquals(List.of("MOUNT", "RESTORE", "STOP"), Files.readAllLines(transport.effects));
+        transport.assertClean();
+    }
+
+    @Test
+    public void qcow2RepeatedSourceReadFailureStopsAfterOneRetry() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.setup = qcow2RestoreSetup(transport, "POSIX: Failed to read data from the file", false);
+        ThirdPartyBackupRestore.Request request = qcow2RestoreRequest();
+
+        ThirdPartyBackupRestore.Result result = localClient(transport)
+                .restoreVolumeArtifact(request, "ablecube1", "192.0.2.1", false);
+
+        assertFalse(result.completed);
+        assertTrue(result.failure, result.failure.contains("POSIX: Failed to read data"));
+        assertEquals(List.of("MOUNT", "RESTORE", "STOP", "MOUNT", "RESTORE", "STOP"),
+                Files.readAllLines(transport.effects));
+        transport.assertClean();
+    }
+
+    @Test
+    public void qcow2SourceReadInLoggerRetriesEvenWhenReasonIsLong() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.setup = qcow2RestoreSetup(transport, "Other failure", true)
+                + "function Start-VBRLinuxGuestItemRestore { param($LinuxFlrObject,$Item,$TargetAgentMachine,$TargetDirectory,[switch]$Overwrite); "
+                + "$script:restoreAttempt++; " + transport.effect("RESTORE")
+                + "if ($script:restoreAttempt -eq 1) { "
+                + "$logger=[pscustomobject]@{}; $logger | Add-Member -MemberType ScriptMethod -Name GetLog "
+                + "-Value { [pscustomobject]@{UpdatedRecords=@([pscustomobject]@{Title='Worker failed';"
+                + "Description='POSIX: Failed to read data from the file';Status='Info'})} }; "
+                + "[pscustomobject]@{Id='11111111-1111-4111-8111-111111111111';JobSessId='" + SESSION + "';Status='Failed';"
+                + "Info=[pscustomobject]@{Reason=('x'*3000)};Logger=$logger} "
+                + "} else { [pscustomobject]@{Id='" + SESSION + "';JobSessId='" + SESSION + "';Status='Success'} } }\n";
+
+        ThirdPartyBackupRestore.Result result = localClient(transport)
+                .restoreVolumeArtifact(qcow2RestoreRequest(), "ablecube1", "192.0.2.1", false);
+
+        assertTrue(result.failure, result.completed);
+        assertEquals(List.of("MOUNT", "RESTORE", "STOP", "MOUNT", "RESTORE", "STOP"),
+                Files.readAllLines(transport.effects));
+        transport.assertClean();
+    }
+
+    @Test
+    public void rawSourceReadFailureDoesNotRetry() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.setup = qcow2RestoreSetup(transport, "POSIX: Failed to read data from the file", false);
+        ThirdPartyBackupRestore.Request request = qcow2RestoreRequest();
+        request.artifact.path = "/mnt/staging/ablestack-veeam/vm/root.raw";
+        request.destination = "/mnt/staging/ablestack-veeam/restore/restore-test/root.raw";
+
+        ThirdPartyBackupRestore.Result result = localClient(transport)
+                .restoreVolumeArtifact(request, "ablecube1", "192.0.2.1", false);
+
+        assertFalse(result.completed);
+        assertEquals(List.of("MOUNT", "RESTORE", "STOP"), Files.readAllLines(transport.effects));
+        transport.assertClean();
+    }
+
+    private ThirdPartyBackupRestore.Request qcow2RestoreRequest() {
+        ThirdPartyBackupRestore.Request request = restoreRequest();
+        request.metadata = false;
+        request.volumeIndex = 0;
+        request.chainIndex = 0;
+        request.artifact.path = "/mnt/staging/ablestack-veeam/vm/root.qcow2";
+        request.destination = "/mnt/staging/ablestack-veeam/restore/restore-test/root.qcow2";
+        return request;
+    }
+
+    private String qcow2RestoreSetup(LocalTransport transport, String failure, boolean secondSucceeds) {
+        return restoreSetup(transport, "ablecube1", "root.qcow2")
+                + "$script:restoreAttempt=0\n"
+                + "function Start-VBRLinuxFileRestore { [CmdletBinding()] param($RestorePoint,[switch]$MountToOriginalHost); "
+                + transport.effect("MOUNT") + "[pscustomobject]@{Id='" + SESSION + "'} }\n"
+                + "function Start-VBRLinuxGuestItemRestore { param($LinuxFlrObject,$Item,$TargetAgentMachine,$TargetDirectory,[switch]$Overwrite); "
+                + "$script:restoreAttempt++; " + transport.effect("RESTORE")
+                + "if ($script:restoreAttempt -eq 1 -or " + (secondSucceeds ? "$false" : "$true") + ") { "
+                + "[pscustomobject]@{Id='11111111-1111-4111-8111-111111111111';JobSessId='" + SESSION + "';Status='Failed';"
+                + "Info=[pscustomobject]@{Reason='" + failure + "'}} } else { "
+                + "[pscustomobject]@{Id='" + SESSION + "';JobSessId='" + SESSION + "';Status='Success'} } }\n";
+    }
+
+    @Test
     public void exactArtifactLookupRestoresTimestampDirectoryAndBothVolumeFiles() throws Exception {
         String backupPath = "/mnt/backup-staging/ablestack-veeam/i-2-352-VM/2026.11.02.09.22.34.213";
         List<String> paths = List.of(backupPath, backupPath + "/root.de42ff24-f04d-4d91-a8be-f58a4d1d48c2.raw",
@@ -556,6 +666,27 @@ public class VeeamPowerShellScriptTransportTest {
                 + "if (@($Item).Count -ne 1 -or $Item[0].Name -cne '" + itemName + "') { throw 'Wrong restore item' }; "
                 + transport.effect("RESTORE") + "[pscustomobject]@{Id='" + SESSION + "';JobSessId='" + SESSION + "';Status='Success'} }\n"
                 + "function Stop-VBRLinuxFileRestore { param($LinuxFlrObject); " + transport.effect("STOP") + "}\n";
+    }
+
+    @Test
+    public void restoreWorkerInventoryDeduplicatesObjectsAndRejectsAmbiguousHosts() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.setup = "function Get-VBRDiscoveredComputer { [CmdletBinding()] param(); "
+                + "[pscustomobject]@{ObjectID='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';Name='ablecube1';IPAddress=@('192.0.2.1')}; "
+                + "[pscustomobject]@{ObjectID='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';Name='ablecube1';IPAddress=@('192.0.2.1')}; "
+                + "[pscustomobject]@{ObjectID='bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee';Name='ablecube2';IPAddress=@('192.0.2.2')}; "
+                + "[pscustomobject]@{ObjectID='cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee';Name='another';IPAddress=@('192.0.2.2')} }\n";
+        AblestackVeeamSshClient client = new AblestackVeeamSshClient("test", "test", "test") {
+            @Override protected Pair<Boolean, String> executePowerShellCommands(List<String> commands) {
+                try { return VeeamPowerShell.execute(commands, transport); }
+                catch (Exception e) { throw new IllegalStateException(e); }
+            }
+        };
+        AblestackVeeamSshClient.RestoreWorkerInventory workers = client.listRestoreWorkers();
+        assertTrue(workers.containsUnique("ablecube1", "192.0.2.1"));
+        assertFalse(workers.containsUnique("ablecube2", "192.0.2.2"));
+        assertFalse(workers.containsUnique("missing", "192.0.2.9"));
+        transport.assertClean();
     }
 
     @Test

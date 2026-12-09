@@ -104,6 +104,8 @@ public class ThirdPartyBackupManifest {
         public String externalJobId;
         public String externalJobName;
         public String backupTime;
+        /** External retention verified when this artifact's transfer job was submitted. */
+        public int retentionDays;
         public String checkpointName;
         public String parentCheckpointName;
         public long size;
