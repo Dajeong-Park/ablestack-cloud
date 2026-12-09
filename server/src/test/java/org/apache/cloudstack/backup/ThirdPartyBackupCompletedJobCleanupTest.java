@@ -515,7 +515,7 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
     @Test
     public void veeamFullExpiresWhenVerifiedJobRetentionElapses() {
         prepare("ablestack-veeam");
-        manifest.getOwnedArtifacts().forEach(artifact -> artifact.retentionDays = 1);
+        manifest.getOwnedArtifacts().forEach(artifact -> artifact.setProviderNumber("retentionDays", 1));
         details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
         details.put("veeam.mold.retention.managed", "true");
         details.put("veeam.mold.retention.completed.at", String.valueOf(System.currentTimeMillis() -
@@ -560,7 +560,7 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
         allocation.intent.putAll(com.cloud.storage.VolumeAllocationPolicy.request(
                 "raw".equals(format) ? "off" : "metadata", format, null));
         volume.allocation = allocation;
-        manifest.getOwnedArtifacts().forEach(artifact -> artifact.retentionDays = 1);
+        manifest.getOwnedArtifacts().forEach(artifact -> artifact.setProviderNumber("retentionDays", 1));
         details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
         details.put("veeam.mold.retention.managed", "true");
         details.put("veeam.mold.retention.completed.at", String.valueOf(System.currentTimeMillis() -
@@ -583,7 +583,7 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
     @Test
     public void veeamFullRemainsBackedUpBeforeVerifiedJobRetentionElapses() {
         prepare("ablestack-veeam");
-        manifest.getOwnedArtifacts().forEach(artifact -> artifact.retentionDays = 2);
+        manifest.getOwnedArtifacts().forEach(artifact -> artifact.setProviderNumber("retentionDays", 2));
         details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
         details.put("veeam.mold.retention.managed", "true");
         details.put("veeam.mold.retention.completed.at", String.valueOf(System.currentTimeMillis() -
@@ -613,7 +613,7 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
         prepareVeeamIncremental();
         when(backup.getVmId()).thenReturn(9L);
         ThirdPartyBackupManifest.Artifact root = manifest.getVolumes().get(0).chain.get(0);
-        root.retentionDays = 1;
+        root.setProviderNumber("retentionDays", 1);
         if (gfs2) {
             ThirdPartyBackupManifest.Volume volume = manifest.getVolumes().get(0);
             BackupVolumeAllocation allocation = new BackupVolumeAllocation();

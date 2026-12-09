@@ -55,7 +55,7 @@ public class LibvirtAblestackBackupStartContentionTest {
         plan.manifest = ThirdPartyBackupManifest.create("ablestack-veeam", plan.jobId, "vm", "2026.12.08.12.00.00", "FULL",
                 "host-4", plan.backupPath, "RBD_DIFF", Collections.singletonList(new Backup.VolumeInfo("volume-1", "root.rbdiff",
                         Volume.Type.ROOT, 1073741824L, 0L, null, null, null)), null, null);
-        plan.manifest.getVolumes().get(0).chain.get(0).retentionDays = 1;
+        plan.manifest.getVolumes().get(0).chain.get(0).setProviderNumber("retentionDays", 1);
         JsonObject receipt = new JsonObject();
         receipt.addProperty("state", "PREPARED");
         receipt.add("plan", new Gson().toJsonTree(plan));

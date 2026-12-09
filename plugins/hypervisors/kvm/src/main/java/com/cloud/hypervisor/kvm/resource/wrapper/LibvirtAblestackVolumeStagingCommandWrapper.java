@@ -28,6 +28,8 @@ import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.resource.CommandWrapper;
 import com.cloud.resource.ResourceWrapper;
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.cloudstack.backup.AblestackBackupFrameworkUtils;
 import org.apache.cloudstack.backup.AblestackVolumeStagingCommand;
 import org.apache.cloudstack.backup.ThirdPartyBackupManifest;
@@ -318,7 +320,7 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
                     plan.put("request", recorded);
                     plan.put("server", options.get("server"));
                     plan.put("destinationClient", options.get("destinationClient"));
-                    if (!Files.readString(planFile).equals(new Gson().toJson(plan))) {
+                    if (!matchesNetBackupRestorePlan(Files.readString(planFile), plan)) {
                         return new Answer(command, false, "Persisted NetBackup restore selection differs from the recorded request");
                     }
                     return netBackupRestore(command, resource, planFile, true);
@@ -332,7 +334,7 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
                     }
                     @SuppressWarnings("unchecked")
                     Map<String, String> options = new Gson().fromJson(command.getManifest(), Map.class);
-                    if (!new Gson().toJson(saved).equals(options.get("request"))) {
+                    if (!ThirdPartyBackupRestore.matchesRequestJson(saved, options.get("request"))) {
                         return new Answer(command, false, "Submission differs from the recorded restore request");
                     }
                     Path planFile = directory.resolve("netbackup-restore-" + saved.sequence + ".json");
@@ -341,7 +343,7 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
                     plan.put("server", options.get("server"));
                     plan.put("destinationClient", options.get("destinationClient"));
                     String planJson = new Gson().toJson(plan);
-                    if (Files.exists(planFile) && !Files.readString(planFile).equals(planJson)) {
+                    if (Files.exists(planFile) && !matchesNetBackupRestorePlan(Files.readString(planFile), plan)) {
                         return new Answer(command, false, "Persisted NetBackup restore selection differs from this request");
                     }
                     if (!Files.exists(planFile)) { LibvirtAblestackVolumeRestoreHelper.atomic(planFile, planJson); }
@@ -413,6 +415,20 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
         } catch (Exception e) {
             logger.warn("Volume staging control failed for job [{}]", command.getJobId(), e);
             return new Answer(command, false, e.getMessage());
+        }
+    }
+
+    static boolean matchesNetBackupRestorePlan(String savedJson, Map<String, Object> expected) {
+        try {
+            Gson gson = new Gson();
+            JsonObject saved = JsonParser.parseString(savedJson).getAsJsonObject();
+            JsonObject planned = gson.toJsonTree(expected).getAsJsonObject();
+            var request = saved.remove("request");
+            var expectedRequest = planned.remove("request");
+            ThirdPartyBackupRestore.Request expectedValue = gson.fromJson(expectedRequest, ThirdPartyBackupRestore.Request.class);
+            return saved.equals(planned) && ThirdPartyBackupRestore.matchesRequestJson(expectedValue, request == null ? null : request.toString());
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

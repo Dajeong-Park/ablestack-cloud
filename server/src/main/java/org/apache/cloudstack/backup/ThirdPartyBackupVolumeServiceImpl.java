@@ -1091,7 +1091,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         artifact.sourceHost = result.sourceHost;
         artifact.externalId = result.externalId;
         artifact.backupTime = result.backupTime;
-        artifact.retentionDays = "ablestack-veeam".equals(manifest.getProvider()) ? result.retentionDays : null;
+        artifact.setProviderNumber("retentionDays", "ablestack-veeam".equals(manifest.getProvider()) ? result.getProviderNumber("retentionDays") : null);
         artifact.completed = result.completed;
         artifact.externalTerminal = result.externalTerminal || result.completed;
         artifact.externalFailure = result.externalFailure;
@@ -2214,8 +2214,8 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         if (!"ablestack-veeam".equals(fullManifest.getProvider()) || !"FULL".equalsIgnoreCase(fullManifest.getBackupType())) {
             return false;
         }
-        if (fullManifest.getOwnedArtifacts().stream().anyMatch(artifact -> artifact.retentionDays == null)) { return false; }
-        int[] days = fullManifest.getOwnedArtifacts().stream().mapToInt(artifact -> artifact.retentionDays).distinct().toArray();
+        if (fullManifest.getOwnedArtifacts().stream().anyMatch(artifact -> artifact.getProviderNumber("retentionDays") == null)) { return false; }
+        int[] days = fullManifest.getOwnedArtifacts().stream().mapToInt(artifact -> artifact.getProviderNumber("retentionDays")).distinct().toArray();
         return days.length == 1 && days[0] >= 1 && days[0] <= 730
                 && checkedAt - completedAt >= TimeUnit.DAYS.toMillis(days[0]);
     }
@@ -2752,7 +2752,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         plan.manifest = manifest;
         if (!"ablestack-veeam".equals(manifest.getProvider())) {
             // Old manifests may contain a default 0; do not put it in new restore requests.
-            plan.manifest.getRequiredArtifacts().forEach(artifact -> artifact.retentionDays = null);
+            plan.manifest.getRequiredArtifacts().forEach(artifact -> artifact.setProviderNumber("retentionDays", null));
         }
         plan.volumeUuids = new java.util.ArrayList<>(volumeUuids);
         plan.targetVolumeBytes = new java.util.ArrayList<>(targetVolumeBytes);
@@ -4004,7 +4004,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                         artifact.jobId = recovered.jobId;
                         artifact.externalId = recovered.externalId;
                         artifact.backupTime = recovered.backupTime;
-                        artifact.retentionDays = "ablestack-veeam".equals(manifest.getProvider()) ? recovered.retentionDays : null;
+                        artifact.setProviderNumber("retentionDays", "ablestack-veeam".equals(manifest.getProvider()) ? recovered.getProviderNumber("retentionDays") : null);
                         artifact.completed = recovered.completed;
                         artifact.externalTerminal = recovered.externalTerminal;
                         artifact.externalFailure = recovered.externalFailure;
@@ -4056,7 +4056,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 artifact.externalId = result.externalId;
                 artifact.jobId = result.jobId;
                 artifact.backupTime = result.backupTime;
-                artifact.retentionDays = "ablestack-veeam".equals(manifest.getProvider()) ? result.retentionDays : null;
+                artifact.setProviderNumber("retentionDays", "ablestack-veeam".equals(manifest.getProvider()) ? result.getProviderNumber("retentionDays") : null);
                 artifact.completed = result.completed;
                 artifact.submissionPending = false;
                 artifact.externalTerminal = result.externalTerminal || result.completed;
@@ -4455,7 +4455,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                     artifact.sourceHost = result.sourceHost;
                     artifact.externalId = result.externalId;
                     artifact.backupTime = result.backupTime;
-                    artifact.retentionDays = "ablestack-veeam".equals(manifest.getProvider()) ? result.retentionDays : null;
+                    artifact.setProviderNumber("retentionDays", "ablestack-veeam".equals(manifest.getProvider()) ? result.getProviderNumber("retentionDays") : null);
                     artifact.completed = result.completed;
                     artifact.externalTerminal = result.externalTerminal || result.completed;
                     artifact.externalFailure = result.externalFailure;
