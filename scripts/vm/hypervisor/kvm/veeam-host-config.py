@@ -33,6 +33,7 @@ import re
 import shlex
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -229,8 +230,12 @@ class MoldApi:
         canonical = "&".join(sorted(part.lower() for part in encoded.split("&")))
         data["signature"] = base64.b64encode(hmac.new(self.secret.encode(), canonical.encode(), hashlib.sha256).digest()).decode()
         request = Request(self.url, data=urlencode(data).encode(), headers={"Accept": "application/json"})
+        request_options = {"timeout": 300}
+        if urlsplit(self.url).scheme == "https":
+            # Temporary Host-to-Mold API transport until these calls move to Agent commands.
+            request_options["context"] = ssl._create_unverified_context()
         try:
-            with urlopen(request, timeout=300) as response:
+            with urlopen(request, **request_options) as response:
                 result = json.load(response)
         except HTTPError as exc:
             detail = ""
