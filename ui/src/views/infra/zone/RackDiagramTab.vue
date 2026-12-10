@@ -6663,7 +6663,6 @@ onBeforeUnmount(() => {
 }
 
 .device-content .panel-server ~ .device-name-tag .tag-content {
-  width: 100%;
   min-width: 0;
   box-sizing: border-box;
   padding-inline: 8px;
