@@ -46,6 +46,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -102,6 +103,9 @@ public class ThirdPartyBackupRestoreProtocolTest {
         operation.latestSequence = -1;
         details.put(ThirdPartyBackupRestore.PLAN_KEY, gson.toJson(plan));
         details.put(ThirdPartyBackupRestore.operationKey(plan.jobId), gson.toJson(operation));
+        BackupVolumeAllocation.Result allocation = new BackupVolumeAllocation.Result();
+        allocation.jobId = plan.jobId;
+        details.put(BackupVolumeAllocation.restoreKey(plan.jobId), gson.toJson(allocation));
         details.put(ThirdPartyBackupManifest.MODE_KEY, ThirdPartyBackupManifest.VOLUME_MODE);
         details.put(AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL, plan.jobId);
         ThirdPartyBackupAdmission.Entry admission = new ThirdPartyBackupAdmission.Entry();
@@ -161,6 +165,26 @@ public class ThirdPartyBackupRestoreProtocolTest {
     }
 
     private void reconcile() { ReflectionTestUtils.invokeMethod(service, "reconcileRestore", 1L, host, plan, transfer); }
+
+    @Test
+    public void allocationIntentIsNotASequenceBeforeAnyExternalRestoreStarts() {
+        String allocationKey = BackupVolumeAllocation.restoreKey(plan.jobId);
+        String allocation = details.get(allocationKey);
+        details.put(ThirdPartyExternalRestore.PREFIX + "vm-restore-started.operation", "{}");
+        List<ThirdPartyBackupRestore.Record> records = ReflectionTestUtils.invokeMethod(service, "restoreRecords", backup, plan);
+        assertTrue(records.isEmpty());
+        assertEquals(allocation, details.get(allocationKey));
+        verify(transfer, never()).restore(any(), any());
+    }
+
+    @Test
+    public void unknownHistoryKeysStillPreventExternalRestoreSubmission() {
+        details.put(ThirdPartyBackupRestore.historyPrefix(plan.jobId) + "invalid-sequence", "{}");
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "restoreRecords", backup, plan));
+        assertEquals("Invalid restore history sequence key", error.getMessage());
+        verify(transfer, never()).restore(any(), any());
+    }
 
     private static org.mockito.ArgumentMatcher<Command> action(String action) {
         return command -> command instanceof AblestackVolumeStagingCommand

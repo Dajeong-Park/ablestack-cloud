@@ -2984,7 +2984,10 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
     private java.util.List<ThirdPartyBackupRestore.Record> restoreRecords(Backup backup, ThirdPartyBackupRestore.Plan plan) {
         java.util.List<ThirdPartyBackupRestore.Record> records = new java.util.ArrayList<>();
         String prefix = ThirdPartyBackupRestore.historyPrefix(plan.jobId);
+        String allocationKey = BackupVolumeAllocation.restoreKey(plan.jobId);
         for (BackupDetailVO detail : backupDetailsDao.listDetails(backup.getId())) {
+            // Allocation intent shares this attempt's namespace, but is not a transfer sequence.
+            if (allocationKey.equals(detail.getName())) { continue; }
             if (!detail.getName().startsWith(prefix)) { continue; }
             String sequence = detail.getName().substring(prefix.length());
             if ("operation".equals(sequence)) { continue; }
