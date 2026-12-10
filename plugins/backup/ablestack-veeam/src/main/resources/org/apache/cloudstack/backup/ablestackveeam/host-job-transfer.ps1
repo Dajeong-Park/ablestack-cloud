@@ -295,6 +295,9 @@ try {
             if ($owner.binding -ceq $moldPlan.binding) { throw 'Host Job owner exists without its receipt; reconcile without resubmitting' }
             Write-Result @{busy=$true;notSubmitted=$true;failure='Waiting for the previous Host artifact to be detached'}; return
         }
+        if ($job -and @(Read-Sessions $job | Where-Object { [string]$_.State -ne 'Stopped' }).Count -ne 0) {
+            Write-Result @{busy=$true;notSubmitted=$true;failure='Waiting for the previous Host Job session to stop'}; return
+        }
         $receipt = @{protocol=$moldPlan.protocol;binding=$moldPlan.binding;phase='PREPARING';jobId=$null;failure=$null;displayName=$moldPlan.displayName}
         Save-Json $receiptPath $receipt
         Save-Json $ownerPath @{binding=$moldPlan.binding;key=$moldPlan.key}
@@ -389,7 +392,10 @@ try {
     if (-not $job) { throw 'Pending fixed Host Job is missing' }
     $sessions = @(Read-Sessions $job)
     if ($receipt.phase -eq 'SUBMITTING') {
-        $sessions = @($sessions | Where-Object { $receipt.baseline -notcontains [string]$_.Id -and $_.CreationTime.ToUniversalTime() -ge [DateTime]::Parse($receipt.issuedAt).ToUniversalTime() })
+        # ConvertFrom-Json already parses the UTC timestamp as DateTime; parsing it again drops its timezone.
+        $issuedAtUtc = if ($receipt.issuedAt -is [DateTime]) { $receipt.issuedAt.ToUniversalTime() }
+                       else { [DateTimeOffset]::Parse([string]$receipt.issuedAt, [Globalization.CultureInfo]::InvariantCulture).UtcDateTime }
+        $sessions = @($sessions | Where-Object { $receipt.baseline -notcontains [string]$_.Id -and $_.CreationTime.ToUniversalTime() -ge $issuedAtUtc })
         if ($sessions.Count -eq 0) { Write-Result @{jobId=$null}; return }
         if ($sessions.Count -ne 1) { throw 'Host Job recovery session is ambiguous' }
         $receipt.jobId=[string]$sessions[0].Id; $receipt.phase='RUNNING'; Save-Json $receiptPath $receipt

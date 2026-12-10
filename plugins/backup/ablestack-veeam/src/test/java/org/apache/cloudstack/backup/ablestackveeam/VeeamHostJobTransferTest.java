@@ -56,6 +56,7 @@ public class VeeamHostJobTransferTest {
     private class Client extends AblestackVeeamSshClient {
         private final Path root = temporary.newFolder().toPath();
         private final Path statePath = root.resolve("veeam.json");
+        private boolean pacificTimeZone;
 
         Client() throws Exception {
             super("test", "test", "test");
@@ -76,6 +77,7 @@ public class VeeamHostJobTransferTest {
         JSONObject state() throws Exception { return new JSONObject(Files.readString(statePath)); }
         void writeState(JSONObject value) throws Exception { Files.writeString(statePath, value.toString()); }
         void flag(String name, boolean value) throws Exception { writeState(state().put(name, value)); }
+        void usePacificTimeZone() { pacificTimeZone = true; }
 
         @Override protected Pair<Boolean, String> executePowerShellCommands(List<String> commands) {
             try {
@@ -88,7 +90,7 @@ public class VeeamHostJobTransferTest {
                         + "foreach($j in @($state.jobs)){ $current=if($state.snapshotJobs){$j | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable}else{$j}; "
                         + "$current.BackupObject=@($current.BackupObject | ForEach-Object { [VBRIndividualComputer]::new([string]$_.Name,[string]$_.Id) }); $current } }\n"
                         + "function Get-VBRComputerBackupJobSession { [CmdletBinding()] param()\n"
-                        + "  foreach($s in $state.sessions) { $s.CreationTime=[DateTime]::Parse([string]$s.CreationTime); $s } }\n"
+                        + "  foreach($s in $state.sessions) { if($s.CreationTime -isnot [DateTime]){$s.CreationTime=[DateTime]::Parse([string]$s.CreationTime)}; $s } }\n"
                         + "function Get-VBRBackup { [CmdletBinding()] param() if($state.failQuery){throw 'catalog unavailable'}; $state.backups }\n"
                         + "function Get-VBRRestorePoint { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)]$Backup)\n"
                         + "  process { if($Backup) { @{Id=$Backup.pointId;CreationTime=[DateTime]::Parse($Backup.time)} } } }\n"
@@ -138,8 +140,10 @@ public class VeeamHostJobTransferTest {
                 Path script = root.resolve("operation.ps1");
                 Path output = root.resolve("output.txt");
                 Files.writeString(script, "$ErrorActionPreference='Stop'\n" + stub + String.join("\n", commands));
-                Process process = new ProcessBuilder(POWERSHELL, "-NoProfile", "-NonInteractive", "-File", script.toString())
-                        .directory(root.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+                ProcessBuilder builder = new ProcessBuilder(POWERSHELL, "-NoProfile", "-NonInteractive", "-File", script.toString())
+                        .directory(root.toFile()).redirectErrorStream(true).redirectOutput(output.toFile());
+                if (pacificTimeZone) { builder.environment().put("TZ", "America/Los_Angeles"); }
+                Process process = builder.start();
                 if (!process.waitFor(20, TimeUnit.SECONDS)) { process.destroyForcibly(); throw new IllegalStateException("PowerShell timed out"); }
                 return new Pair<>(process.exitValue() == 0, Files.readString(output));
             } catch (Exception e) { throw new CloudRuntimeException("PowerShell lifecycle test failed", e); }
@@ -465,6 +469,25 @@ public class VeeamHostJobTransferTest {
         assertThrows(ThirdPartyBackupTransferBusyException.class, () -> submit(client, artifact(client, "c.raw"), false));
     }
 
+    @Test public void previousHostSessionStillActiveDefersWithoutRejectingNewArtifact() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact first = submit(client, artifact(client, "a.raw"), false);
+        client.retireVolumeArtifactJob(first, false);
+        JSONObject state = client.state();
+        state.getJSONArray("sessions").getJSONObject(0).put("State", "Working");
+        client.writeState(state);
+
+        ThirdPartyBackupManifest.Artifact next = artifact(client, "b.raw");
+        assertThrows(ThirdPartyBackupTransferBusyException.class, () -> submit(client, next, false));
+        assertEquals(1, client.state().getInt("starts"));
+
+        state = client.state();
+        state.getJSONArray("sessions").getJSONObject(0).put("State", "Stopped");
+        client.writeState(state);
+        assertTrue(submit(client, next, false).completed);
+        assertEquals(2, client.state().getInt("starts"));
+    }
+
     @Test public void lostStartReplyRecoversTheExactSessionWithoutStartingAgain() throws Exception {
         Client client = new Client();
         ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
@@ -475,6 +498,17 @@ public class VeeamHostJobTransferTest {
         assertEquals(1, client.state().getInt("starts"));
         client.retireVolumeArtifactJob(recovered, false);
         assertTrue(client.volumeArtifactExists(recovered));
+    }
+
+    @Test public void lostStartReplyRecoversAcrossPacificServerTimeZone() throws Exception {
+        Client client = new Client();
+        client.usePacificTimeZone();
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        client.flag("loseStartReply", true);
+        assertThrows(CloudRuntimeException.class, () -> submit(client, planned, false));
+        ThirdPartyBackupManifest.Artifact recovered = client.recoverVolumeArtifact(planned, false);
+        assertTrue(recovered.completed);
+        assertEquals(1, client.state().getInt("starts"));
     }
 
     @Test public void lostDetachReplyRetriesWithoutDetachingAnotherBackup() throws Exception {

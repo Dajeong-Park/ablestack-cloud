@@ -44,7 +44,7 @@ public class VeeamParentScheduleTest {
     }
 
     @Test
-    public void enablesOnlyTheExactParentJobAtTheRequestedMinute() {
+    public void enablesOnlyTheExactParentJobAtOrAfterTheRequestedMinute() {
         StubClient client = new StubClient();
 
         client.ensureHourlyParentJobSchedule("veeam-ablecube1", 19);
@@ -53,10 +53,16 @@ public class VeeamParentScheduleTest {
         assertTrue(script.contains("$name='veeam-ablecube1'"));
         assertTrue(script.contains("$_.Name -ceq $name"));
         assertTrue(script.contains("-HourlyOffset 19"));
+        assertTrue(script.contains("$current.PeriodicallyOptions.HourlyOffset -ge 19"));
+        assertTrue(script.contains("if (-not $currentValid) {"));
         assertTrue(script.contains("Set-VBRServerScheduleOptions -Options $job.ScheduleOptions"));
         assertTrue(script.contains("-ScheduleOptions $schedule -EnableSchedule"));
         assertTrue(script.contains("Veeam parent Job is active"));
         assertTrue(script.contains("ScheduleEnabled -ne $true"));
+        assertTrue(script.contains("$actual=$verified[0].ScheduleOptions"));
+        assertTrue(script.contains("$actual.PeriodicallyOptions.HourlyOffset -lt 19"));
+        assertTrue(script.contains("$actual.PeriodicallyOptions.HourlyOffset -gt 59"));
+        assertTrue(script.contains("Veeam parent Job must run after"));
     }
 
     @Test

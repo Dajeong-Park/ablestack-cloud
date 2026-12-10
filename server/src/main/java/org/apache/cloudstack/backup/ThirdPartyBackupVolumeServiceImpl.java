@@ -4013,6 +4013,14 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                         artifact.externalJobId = recovered.externalJobId;
                         artifact.externalJobName = recovered.externalJobName;
                         artifact.submissionPending = false;
+                        if (artifact.completed) {
+                            if (StringUtils.isBlank(artifact.jobId) || StringUtils.isBlank(artifact.externalId)
+                                    || StringUtils.isNotBlank(artifact.externalFailure)) {
+                                throw new CloudRuntimeException("Recovered external artifact has an invalid completed reference");
+                            }
+                            saveArtifactCatalogReference(tracked, manifest, artifact, metadata);
+                            return true;
+                        }
                         saveVolumeManifest(tracked, manifest);
                     } else {
                         // A controller restart after an accepted request must not silently submit it again.

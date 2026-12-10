@@ -77,6 +77,7 @@ public class VeeamPowerShellScriptTransportTest {
         private boolean corrupt;
         private boolean failCleanup;
         private int invocations;
+        private int cleanupAttempts;
 
         LocalTransport() throws IOException { }
 
@@ -107,8 +108,9 @@ public class VeeamPowerShellScriptTransportTest {
                     }
                 }
             }
-            if (failCleanup && script.contains("if (Test-Path -LiteralPath $path)")) {
-                throw new IOException("Cleanup SSH response lost");
+            if (!invocation && script.contains("if (Test-Path -LiteralPath $path)")) {
+                cleanupAttempts++;
+                if (failCleanup) { throw new IOException("Cleanup SSH response lost"); }
             }
             String stub = "function Import-Module { [CmdletBinding()] param([string]$Name) }\n";
             String encoded = Base64.getEncoder().encodeToString((stub + setup + script).getBytes(StandardCharsets.UTF_16LE));
@@ -148,6 +150,7 @@ public class VeeamPowerShellScriptTransportTest {
         assertTrue(result.second().contains("한글 경로 & | $literal"));
         assertEquals(List.of("ONCE"), Files.readAllLines(transport.effects));
         assertEquals(1, transport.invocations);
+        assertEquals(0, transport.cleanupAttempts);
         transport.assertClean();
     }
 
@@ -160,6 +163,7 @@ public class VeeamPowerShellScriptTransportTest {
         assertTrue(result.second().contains("Child submission failed"));
         assertEquals(List.of("ONCE"), Files.readAllLines(transport.effects));
         assertEquals(1, transport.invocations);
+        assertEquals(0, transport.cleanupAttempts);
         transport.assertClean();
     }
 
@@ -177,6 +181,7 @@ public class VeeamPowerShellScriptTransportTest {
             }
             assertEquals(0, transport.invocations);
             assertFalse(Files.exists(transport.effects));
+            assertEquals(1, transport.cleanupAttempts);
             transport.assertClean();
         }
     }
@@ -189,6 +194,7 @@ public class VeeamPowerShellScriptTransportTest {
         assertFalse(result.first());
         assertTrue(result.second().contains("verification failed"));
         assertFalse(Files.exists(transport.effects));
+        assertEquals(0, transport.cleanupAttempts);
         transport.assertClean();
     }
 
@@ -204,12 +210,13 @@ public class VeeamPowerShellScriptTransportTest {
             }
             assertEquals(List.of("ONCE"), Files.readAllLines(transport.effects));
             assertEquals(1, transport.invocations);
+            assertEquals(0, transport.cleanupAttempts);
             transport.assertClean();
         }
     }
 
     @Test
-    public void cleanupFailureCannotReplaceTheAcceptedActionResult() throws Exception {
+    public void acceptedActionDoesNotStartASecondCleanupCommand() throws Exception {
         LocalTransport transport = new LocalTransport();
         transport.failCleanup = true;
         Pair<Boolean, String> result = VeeamPowerShell.execute(List.of(transport.effect("ONCE") + "Write-Output 'accepted'" + PADDING), transport);
@@ -217,7 +224,20 @@ public class VeeamPowerShellScriptTransportTest {
         assertTrue(result.second().contains("accepted"));
         assertEquals(List.of("ONCE"), Files.readAllLines(transport.effects));
         assertEquals(1, transport.invocations);
+        assertEquals(0, transport.cleanupAttempts);
         transport.assertClean();
+    }
+
+    @Test
+    public void stagingFailureIsNotReplacedByItsCleanupFailure() throws Exception {
+        LocalTransport transport = new LocalTransport();
+        transport.loseUpload = "false";
+        transport.failCleanup = true;
+        Pair<Boolean, String> result = VeeamPowerShell.execute(List.of(transport.effect("UNSAFE") + PADDING), transport);
+        assertFalse(result.first());
+        assertTrue(result.second().contains("the action was not executed"));
+        assertEquals(0, transport.invocations);
+        assertEquals(1, transport.cleanupAttempts);
     }
 
     @Test
