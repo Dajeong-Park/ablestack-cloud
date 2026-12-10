@@ -1155,6 +1155,14 @@ public class VolumeApiServiceImpl extends ManagerBase implements VolumeApiServic
                     }
                 }
 
+                if (volume != null && snapshotId != null) {
+                    SnapshotVO source = _snapshotDao.findByIdIncludingRemoved(snapshotId);
+                    if (source == null) {
+                        throw new InvalidParameterValueException("Snapshot source disappeared during volume allocation");
+                    }
+                    _volsDetailsDao.persist(new VolumeDetailVO(volume.getId(), Volume.SOURCE_SNAPSHOT_DETAIL, source.getUuid(), false));
+                }
+
                 // Store KMS key ID if provided (for volume encryption)
                 if (volume != null && kmsKeyId != null) {
                     volume.setKmsKeyId(kmsKeyId);

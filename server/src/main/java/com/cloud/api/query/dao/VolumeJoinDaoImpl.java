@@ -111,6 +111,10 @@ public class VolumeJoinDaoImpl extends GenericDaoBaseWithTagInformation<VolumeJo
         if (volume.getVmId() > 0) volResponse.setVolumeMutationBlockedReason(backupVolumeGuard.reason(volume.getVmId()));
         volResponse.setId(volume.getUuid());
         volResponse.setDrVolumeOperationRestrictions(DrVolumeOperationGuard.restrictions(volume.getId()));
+        VolumeDetailVO sourceSnapshot = volumeDetailsDao.findDetail(volume.getId(), Volume.SOURCE_SNAPSHOT_DETAIL);
+        if (sourceSnapshot != null) {
+            volResponse.setSnapshotId(sourceSnapshot.getValue());
+        }
         volResponse.setAllocation(com.cloud.storage.VolumeAllocationPolicy.describe(
                 volumeDetailsDao.listDetailsKeyPairs(volume.getId()),
                 volume.getProvisioningType() == null ? "unknown" : volume.getProvisioningType().toString(),
