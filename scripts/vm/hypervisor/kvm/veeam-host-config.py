@@ -33,6 +33,7 @@ import re
 import shlex
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -231,7 +232,7 @@ class MoldApi:
         data["signature"] = base64.b64encode(hmac.new(self.secret.encode(), canonical.encode(), hashlib.sha256).digest()).decode()
         request = Request(self.url, data=urlencode(data, safe="*").encode(), headers={"Accept": "application/json"})
         try:
-            with urlopen(request, timeout=300) as response:
+            with urlopen(request, **request_options) as response:
                 result = json.load(response)
         except HTTPError as exc:
             detail = ""
