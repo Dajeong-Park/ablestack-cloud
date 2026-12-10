@@ -2509,55 +2509,26 @@ VM 30대라도 Job 구성 수는 Host 수를 기준으로 늘고, 세션·보관
 
 #### Veeam 보존기간과 백업 삭제
 
-새 전송은 고정 Host 전송 Job에서 볼륨·메타데이터를 각각 백업하고 성공한 보관본을 Detach한다.
-이전 프로토콜의 보관본은 임시 Job 설정 제거 방식으로 유지한다. 두 방식 모두 보관 백업은 Veeam 저장소에 남는다.
-
-**연동 전 보존 설정**
-
-1. Veeam 콘솔의 `Home > Jobs > Backup`에서 Host별 기준 Linux Agent Job을 편집한다.
-2. `Storage` 단계의 `Keep backups for`를 운영 정책에 맞는 **일수(Days)**로 설정한다.
-   Mold에 별도의 VM별 보존기간을 설정하는 방식이 아니며, 사전 구성 명령도 이 값을 자동 지정하지 않는다.
-3. 고정 전송 Job은 최초 생성 시 기준 Job의 보존 설정을 상속한다. PowerShell의 `RetentionType`은 `RestoreDays`여야 하며
-   다른 값이면 새 전송을 시작하지 않는다. 기준 Job 변경을 이미 생성된 전송 Job에 자동 복제하지 않으므로
-   전송 Job의 보존 설정도 함께 확인·변경한다. 이미 분리된 백업은 생성 당시의 보존 설정을 기준으로 확인한다.
-   기준 Job 변경만으로 기존 Orphaned 백업의 보존기간까지 일괄 변경되었다고 판단하지 않는다.
-
-현재 사용하는 백업 서버 관리형 Linux Agent Job의 공식 구성 안내는 일수 기반이다.
-다른 Job 종류·버전 또는 기존 Job에서 Restore Point 개수 기반 설정이 제공되더라도
-이를 Mold VM 백업의 보관 개수로 해석하지 않는다. `Set-VBRComputerBackupJob`의 `RetentionType` 인자 존재만으로
-해당 빌드·Job의 UI에서 모든 보존 방식이 지원된다고 판단하지 않는다.
-Veeam 13 문서는 이후 13.x 빌드로 갱신될 수 있으므로 실제 설치 빌드와 Job 종류를 함께 확인한다.
+Veeam의 Linux Agent 기준 Job에 `RestoreDays` 보존일을 직접 설정한다. 원하는 Mold 백업 기간의
+약 두 배를 운영 가이드로 권장하지만, 이는 Veeam 서버 설정이며 Mold가 720일이나 730일로 덮어쓰지
+않는다. 고정 Host 전송 Job은 기준 Job의 일수 설정을 복제하고, 실제 적용된 값을 전송 영수증에 기록한다.
+이미 분리된 백업의 보존 설정은 소급 변경되지 않으므로 변경 전 백업의 만료 시각도 따로 확인한다.
 설정 위치는 공식 [Linux Agent Job 저장소 설정](https://helpcenter.veeam.com/docs/vbr/userguide/agent_job_target_set_linux.html)을 참고한다.
 
-| 항목 | Mold 연동에서의 의미 |
-| --- | --- |
-| 기준 Job의 Days | 새 볼륨·메타데이터 백업에 상속할 외부 보존기간 |
-| Job에서 분리된 일수 기반 백업 | Veeam 백그라운드 보존 처리로 만료·삭제하는 대상 |
-| Job에서 분리된 개수 기반 백업 | 개수 초과만으로 자동 만료되지 않으므로 별도 삭제가 필요함 |
-| Mold의 `backup-chain-size` | Full 전환을 위한 증분 체인 길이이며 보존일수나 VM 백업 보관 개수가 아님 |
-| Mold에서 선택한 백업 삭제 | 해당 논리 백업의 외부 볼륨·메타데이터 보관본을 대상으로 하는 명시적 삭제 |
+Mold 스케줄의 `유지`(`maxbackups`)는 NetBackup과 같은 체인 수 입력이다. Full 포함 7개 지점
+체인을 사용하려면 `kvm.backup.chain.size=7`을 확인한다. 이 값은 다른 KVM 백업에도 영향을 주는
+전역 설정이다. **Veeam에서 실제 보관 기간을 결정하는 것은 Veeam Job의 보존 설정**이다.
+Mold는 `유지=2`나 경과 일수만으로 Veeam 복원 지점을 삭제하지 않으며, Veeam Job이 체인을 먼저
+만료시키지 않는지도 운영자가 확인해야 한다. Veeam의 개별 복원 지점 만료일을 Mold가 변경하지 않는다.
 
-예를 들어 디스크 2개인 VM의 한 백업 시점은 볼륨 2개와 마지막 메타데이터의 독립 백업으로 구성된다.
-Veeam Restore Point 수와 Mold의 VM 백업 시점 수는 일치하지 않는다.
-Days 기반 분리 백업과 개수 기반 분리 백업의 차이는 공식
-[Agent 백업 분리와 보존](https://helpcenter.veeam.com/docs/vbr/userguide/agent_backup_detach.html)에 따른다.
+Veeam에서 Full 볼륨 아티팩트가 실제로 없어진 것이 확인되면 Mold는 그 Full을 참조하는 증분을
+`Failed`로 바꾸고 카탈로그 상태를 `PARTIAL`로 기록하여 복원을 막는다. Full이 아직 존재하면 Mold 자체 기한이 지나도 증분을
+만료 처리하지 않는다. 외부 카탈로그 조회 오류만으로 부재를 단정하지 않으며, 일부 아티팩트만
+누락된 경우에도 불완전한 백업의 복원을 허용하지 않는다. 이 동기화는 Veeam 저장소의 자료를
+삭제하지 않는다. NetBackup의 개별 이미지 만료일 연장과는 다른 동작이다.
 
-**만료와 수동 삭제**
-
-- 일수 경과 시각과 실제 저장소 삭제 시각은 같지 않다. Veeam의 백그라운드 보존 처리가 실행되어야 하며,
-  불변성 기간 또는 사용 중인 파일의 잠금 때문에 정리가 늦어질 수 있다.
-  정상 Job 체인의 최소 Restore Point 유지 규칙을 Orphaned 백업에도 그대로 적용하지 않는다.
-  일수 기반 Orphaned 백업은 만료 후 전체가 제거될 수 있다.
-  세부 조건은 공식 [Background Retention](https://helpcenter.veeam.com/docs/vbr/userguide/background_retention_job.html)을 참고한다.
-- Veeam에서 외부 자료가 만료되면 Mold의 카탈로그 동기화가 실제 존재 여부를 다시 확인한다.
-  일부 볼륨·부모 자료·메타데이터만 남은 상태를 복원 가능한 정상 백업으로 판단하지 않는다.
-- VM 백업 한 건을 명시적으로 삭제할 때는 Mold의 백업 삭제를 사용한다.
-  다른 복원 지점이 참조하는 Full·증분 자료는 의존성에 따라 삭제 대기로 남을 수 있다.
-  기준 Host Job이나 공유 저장소 디렉터리를 직접 지워서 VM 백업 삭제를 대신하지 않는다.
-- Veeam의 보존 처리는 Mold 증분 체인의 부모 참조를 해석하지 않는다.
-  Veeam에 저장된 파일 백업이 Full이어도 그 파일의 내용은 Mold 증분 데이터일 수 있다.
-  필요한 부모 Full·증분 자료가 먼저 만료되면 후속 메타데이터가 남아 있어도 복원할 수 없으므로,
-  Full 전환 주기와 보존일수를 함께 정하고 복원에 필요한 전체 체인의 카탈로그 상태를 확인한다.
+2차 저장소 복사는 Mold에서 구성·추적·삭제하지 않는다. 별도 Veeam Backup Copy Job을
+운영하는 경우 해당 Job의 보존 정책과 복사본은 Veeam에서 독립적으로 관리한다.
 
 #### Veeam 13.0 VM별 스케줄 구성 예시
 
@@ -2689,6 +2660,12 @@ Full/증분 정책과 VM 선택 방식은 별개이다.
 
 Veeam의 VM 스케줄 선택은 Mold 글로벌 `backup.plugin.ablestack-veeam.vm.schedule.enabled`를 따른다.
 `ablecube1`과 `veeam-ablecube1`을 포함한 모든 ABLESTACK Veeam Host Job에 공통 적용한다.
+VM 스케줄을 만들거나 수정하면 Mold는 해당 Host의 Veeam 부모 Job을 매시간 자동 실행으로 설정한다.
+같은 Host의 스케줄 중 가장 늦은 분보다 1분 뒤에 실행하며, 59분 스케줄은 다음 시각 1분에 실행한다.
+Veeam Job은 Host당 하나이므로 VM마다 별도 Job 일정이 생성되는 것은 아니다.
+기본 오퍼링은 Host 이름 또는 `veeam-<Host 이름>`과 정확히 일치하는 Job이 하나일 때만 사용한다.
+다른 이름의 Job은 오퍼링의 external ID에 정확한 이름을 지정해야 하며, Job이 실행 중이거나 이름이 모호하면
+Veeam 일정을 변경하지 않고 Mold 스케줄 등록도 실패한다. 스케줄 삭제는 기존 Veeam Job을 비활성화하지 않는다.
 스케줄 없이 실행된 VM을 조사할 때는 글로벌 설정, 실제 실행 Job의 필터와 `/var/log/mold/veeam-hook.log`의
 `pre-notify mode=SCHEDULE` 또는 `mode=CONFIG`를 함께 확인한다. 구성의 `LOG_FILE`을 바꿨다면 해당 경로를 사용한다.
 `true`이고 실행할 VM 스케줄이 없으면 대상은 0개다. 이미 시작한 백업은 이 설정 변경만으로 취소되지 않는다.
