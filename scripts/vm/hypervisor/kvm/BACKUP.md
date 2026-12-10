@@ -4406,6 +4406,19 @@ Commvault·NetBackup·Veeam의 볼륨별 백업·복원에 공통으로 제공�
 백업 하나의 실패를 정리할 때 공통 스테이징, 다른 VM의 파일이나 백업 정책을 직접 삭제하지 않는다.
 Host 작업 기록도 Mold의 정리 결과를 확인하기 전에 수동으로 지우지 않는다.
 
+## Mold HTTPS API 연결
+
+현재 NetBackup·Veeam KVM 연동은 Host에서 Mold HTTPS API를 호출할 때 인증서 체인과
+DNS 이름·IP 일치 검증을 생략한다. Agent 명령으로 전환하기 전의 임시 동작이며,
+HTTPS 암호화와 API key·서명 인증은 유지하지만 상대 서버의 인증서 신원은 확인하지 않는다.
+사전 점검·사전 구성의 Python 호출과 백업 Hook·복원 알림의 curl 호출에 동일하게 적용한다.
+이 동작은 Host→Mold API 호출에 한정하며 외부 백업 솔루션의 연결 설정은 별도로 유지한다.
+
+Mold API URL에는 Host에서 접속할 실제 주소를 입력한다. 예를 들어
+`https://10.10.22.10:18443/client/api`를 사용할 수 있다.
+사전 점검·사전 구성에 인증서 등록 단계는 없다.
+기존의 `MOLD_API_SKIP_TLS_VERIFY=false`를 지정한 shell 구성은 인증서 검증을 수행한다.
+
 ## NetBackup 및 Veeam 서비스 운영
 
 백업 솔루션의 Client·Agent는 데이터 전송을 담당한다.
