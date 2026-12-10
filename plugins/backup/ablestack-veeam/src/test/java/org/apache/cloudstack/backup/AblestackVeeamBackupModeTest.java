@@ -257,7 +257,7 @@ public class AblestackVeeamBackupModeTest {
         assertEquals(Long.valueOf(5L), registered.getValue().getBackupScheduleId());
     }
 
-    @Test public void existingScheduleKeepCountDoesNotConfigureMoldRetention() {
+    @Test public void scheduledChainRetentionCapturesKeepCountAndChainSizeWithoutDayInputs() {
         when(depot.getConfigStringValue("kvm.incremental.backup", ConfigKey.Scope.Cluster, 40L)).thenReturn("true");
         when(depot.getConfigStringValue("kvm.backup.chain.size", ConfigKey.Scope.Global, null)).thenReturn("7");
         BackupScheduleVO schedule = veeamSchedule();
@@ -268,9 +268,8 @@ public class AblestackVeeamBackupModeTest {
         ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
         verify(backups).persist(registered.capture());
         assertNull(registered.getValue().getDetail("veeam.mold.retention.days"));
-        assertNull(registered.getValue().getDetail("veeam.mold.retention.keep.chains"));
-        assertNull(registered.getValue().getDetail("veeam.mold.retention.chain.size"));
-        assertEquals("true", registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertEquals("2", registered.getValue().getDetail("veeam.mold.retention.keep.chains"));
+        assertEquals("7", registered.getValue().getDetail("veeam.mold.retention.chain.size"));
     }
 
     @Test public void scheduledIncrementalDoesNotAssignMoldRetentionDays() {
@@ -294,7 +293,7 @@ public class AblestackVeeamBackupModeTest {
         assertTrue(provider.takeBackup(vm, false, 5L, "source-job").first());
         ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
         verify(backups).persist(registered.capture());
-        assertEquals("true", registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertNull(registered.getValue().getDetail("veeam.mold.retention.intent"));
         assertNull(registered.getValue().getDetail("veeam.mold.retention.days"));
     }
 
@@ -302,7 +301,7 @@ public class AblestackVeeamBackupModeTest {
         assertTrue(provider.takeBackup(vm, false, null, "source-job").first());
         ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
         verify(backups).persist(registered.capture());
-        assertEquals("true", registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertNull(registered.getValue().getDetail("veeam.mold.retention.intent"));
         assertNull(registered.getValue().getDetail("veeam.mold.retention.days"));
     }
 

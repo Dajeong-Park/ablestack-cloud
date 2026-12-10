@@ -149,6 +149,8 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
     private static final String DETAIL_RETENTION_INTENT = "veeam.mold.retention.intent";
     private static final String DETAIL_RETENTION_COMPLETED_AT = "veeam.mold.retention.completed.at";
     private static final String DETAIL_RETENTION_MANAGED = "veeam.mold.retention.managed";
+    private static final String DETAIL_RETENTION_KEEP_CHAINS = "veeam.mold.retention.keep.chains";
+    private static final String DETAIL_RETENTION_CHAIN_SIZE = "veeam.mold.retention.chain.size";
     private static final String BACKUP_TRACE = "[ABLESTACK_VEEAM_BACKUP_TRACE]";
     private static final String RESTORE_TRACE = "[ABLESTACK_VEEAM_RESTORE_TRACE]";
     private static final String DETAIL_CHECKPOINT_NAME = "ablestack.veeam.checkpoint.name";
@@ -392,9 +394,17 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
             if (schedule == null || !Objects.equals(schedule.getVmId(), vm.getId())) {
                 throw new CloudRuntimeException("Veeam backup schedule is missing or belongs to another VM");
             }
+            final int keepChains = schedule.getMaxBackups();
+            if (keepChains > 0) {
+                final Integer chainSize = isIncrementalBackupEnabled(vm) ? KvmBackupChainSize.value() : 1;
+                if (chainSize == null || chainSize < 1) {
+                    throw new CloudRuntimeException("Veeam chain size must be positive");
+                }
+                backupDetails.put(DETAIL_RETENTION_KEEP_CHAINS, String.valueOf(keepChains));
+                backupDetails.put(DETAIL_RETENTION_CHAIN_SIZE, String.valueOf(chainSize));
+                backupDetails.put(DETAIL_RETENTION_INTENT, Boolean.TRUE.toString());
+            }
         }
-        // Verify the external Job's days for every artifact, independent of the retired schedule count.
-        backupDetails.put(DETAIL_RETENTION_INTENT, Boolean.TRUE.toString());
         backupDetails.put(AblestackBackupFrameworkUtils.BACKUP_QUIESCE_DETAIL,
                 String.valueOf(Boolean.TRUE.equals(quiesceVM)));
         if (vmHost != null && StringUtils.isNotBlank(vmHost.getName())) {
@@ -404,6 +414,10 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
         final BackupVO backupVO = createBackupObject(vm, vmHost.getId(), backupPath, requestedBackupType, backupDetails);
         if (backupDetails.containsKey(DETAIL_RETENTION_INTENT)) {
             updateBackupDetail(backupVO, DETAIL_RETENTION_INTENT, Boolean.TRUE.toString());
+        }
+        if (backupDetails.containsKey(DETAIL_RETENTION_KEEP_CHAINS)) {
+            updateBackupDetail(backupVO, DETAIL_RETENTION_KEEP_CHAINS, backupDetails.get(DETAIL_RETENTION_KEEP_CHAINS));
+            updateBackupDetail(backupVO, DETAIL_RETENTION_CHAIN_SIZE, backupDetails.get(DETAIL_RETENTION_CHAIN_SIZE));
         }
         backupVO.setBackupScheduleId(backupScheduleId);
         backupDao.update(backupVO.getId(), backupVO);
