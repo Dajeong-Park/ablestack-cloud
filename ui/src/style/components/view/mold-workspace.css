@@ -348,6 +348,39 @@
   background-clip: padding-box;
 }
 
+.workspace-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workspace-resize-grip {
+  width: 42px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ui-border);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.workspace-resize-handle[aria-orientation="vertical"] > .workspace-resize-grip {
+  width: 2px;
+  height: 42px;
+  background: var(--ui-text-disabled);
+  opacity: 1;
+}
+
+.workspace-resize-handle:is(:hover, :focus, :active) > .workspace-resize-grip {
+  background: var(--ui-focus);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-resize-grip {
+    transition: none;
+  }
+}
+
 .workspace-scroll-region:focus-visible {
   outline: 2px solid var(--ui-link);
   outline-offset: -2px;
