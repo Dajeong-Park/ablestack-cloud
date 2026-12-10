@@ -48,6 +48,12 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
     private Integer automaticIntervalMinutes;
     @Parameter(name = "automaticmaxsets", type = CommandType.INTEGER, description = "Maximum sets selected per automatic attempt, 1–10")
     private Integer automaticMaxSets;
+    @Parameter(name = "inventoryview", type = CommandType.STRING, description = "Checkpoint inventory view: active, candidates or deleted")
+    private String inventoryView;
+    @Parameter(name = "inventorypage", type = CommandType.INTEGER, description = "One-based checkpoint inventory page")
+    private Integer inventoryPage;
+    @Parameter(name = "inventorypagesize", type = CommandType.INTEGER, description = "Checkpoint inventory page size, up to 100")
+    private Integer inventoryPageSize;
     @Parameter(name = "recorduuid", type = CommandType.STRING, description = "Independent unregistered Plan record UUID")
     private String recordUuid;
     @Parameter(name = "recordaction", type = CommandType.STRING, description = "Inspect, retire, cleanup or manually confirm detached resources")
@@ -58,7 +64,8 @@ public class ManageDrCheckpointsCmd extends BaseCmd {
                         selection, reason, CallContext.current().getCallingUserId())
                 : planUuid == null ? service.records()
                 : service.manage(planUuid, keepCount, keepDays, selection, reason, Boolean.TRUE.equals(savePolicy),
-                        automaticCleanup, automaticIntervalMinutes, automaticMaxSets, CallContext.current().getCallingUserId())).toString();
+                        automaticCleanup, automaticIntervalMinutes, automaticMaxSets, CallContext.current().getCallingUserId(),
+                        inventoryView, inventoryPage, inventoryPageSize)).toString();
         DrCheckpointManagementResponse response = new DrCheckpointManagementResponse(details);
         response.setResponseName(getCommandName());
         setResponseObject(response);

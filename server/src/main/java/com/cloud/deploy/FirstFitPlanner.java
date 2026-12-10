@@ -143,6 +143,25 @@ public class FirstFitPlanner extends AdapterBase implements DeploymentClusterPla
             return null;
         }
 
+        if (Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission))) {
+            List<ClusterVO> candidates;
+            if (plan.getClusterId() != null) {
+                ClusterVO cluster = clusterDao.findById(plan.getClusterId());
+                candidates = cluster == null ? Collections.emptyList() : Collections.singletonList(cluster);
+            } else if (plan.getPodId() != null) {
+                candidates = clusterDao.listByPodId(plan.getPodId());
+            } else {
+                candidates = clusterDao.listByZoneId(plan.getDataCenterId());
+            }
+            List<Long> measuredCandidates = candidates.stream()
+                    .filter(cluster -> !avoid.shouldAvoid(cluster) && cluster.getHypervisorType() == vm.getHypervisorType())
+                    .map(ClusterVO::getId).collect(Collectors.toList());
+            String tag = vmProfile.getServiceOffering().getHostTag();
+            if (tag != null) {
+                removeClustersWithoutMatchingTag(measuredCandidates, tag);
+            }
+            return measuredCandidates;
+        }
         List<Long> clusterList = new ArrayList<>();
         if (plan.getClusterId() != null) {
             Long clusterIdSpecified = plan.getClusterId();

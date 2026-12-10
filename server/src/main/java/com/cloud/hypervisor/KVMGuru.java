@@ -29,13 +29,17 @@ import com.cloud.hypervisor.dao.HypervisorCapabilitiesDao;
 import com.cloud.hypervisor.kvm.dpdk.DpdkHelper;
 import com.cloud.service.ServiceOfferingVO;
 import com.cloud.storage.DataStoreRole;
+import com.cloud.storage.GuestOSCategoryVO;
 import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
+import com.cloud.storage.VMTemplateDetailVO;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.dao.GuestOSCategoryDao;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.storage.dao.VMTemplateDetailsDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
@@ -43,6 +47,7 @@ import com.cloud.vm.UserVmManager;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
+import com.cloud.vm.VmDetailConstants;
 import com.cloud.vm.dao.VMInstanceDao;
 import org.apache.cloudstack.backup.Backup;
 import org.apache.cloudstack.backup.BackupManagerImpl;
@@ -59,11 +64,21 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.apache.cloudstack.utils.bytescale.ByteScaleUtils;
 
 public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
+    private static final Pattern LINUX_OS = Pattern.compile(
+            "^(?:Other Linux|Linux|AlmaLinux|Alpine|Amazon Linux|Arch Linux|CentOS|Debian|Fedora|Oracle Linux|"
+                    + "Red ?Hat|RHEL|Rocky|openSUSE|SLES|SUSE|Ubuntu)\\b",
+            Pattern.CASE_INSENSITIVE);
+
     @Inject
     GuestOSDao _guestOsDao;
+    @Inject
+    GuestOSCategoryDao guestOsCategoryDao;
+    @Inject
+    VMTemplateDetailsDao templateDetailsDao;
     @Inject
     GuestOSHypervisorDao _guestOsHypervisorDao;
     @Inject
@@ -210,8 +225,15 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
 
     protected void configureVmOsDescription(VirtualMachine virtualMachine, VirtualMachineTO virtualMachineTo, HostVO hostVo) {
         GuestOSVO guestOS = _guestOsDao.findByIdIncludingRemoved(virtualMachine.getGuestOSId());
+        if (guestOS == null) {
+            virtualMachineTo.setPlatformEmulator("Other");
+            return;
+        }
         String guestOsDisplayName = guestOS.getDisplayName();
         virtualMachineTo.setOs(guestOsDisplayName);
+        if (virtualMachine.getType() == VirtualMachine.Type.User) {
+            setGuestClockDetails(virtualMachineTo, guestOS, virtualMachine.getTemplateId());
+        }
         GuestOSHypervisorVO guestOsMapping = null;
 
         if (hostVo != null) {
@@ -223,6 +245,40 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
         } else {
             virtualMachineTo.setPlatformEmulator(guestOsMapping.getGuestOsName());
         }
+    }
+
+    private void setGuestClockDetails(VirtualMachineTO vm, GuestOSVO guestOS, long templateId) {
+        GuestOSCategoryVO category = guestOsCategoryDao.findByIdIncludingRemoved(guestOS.getCategoryId());
+        String categoryName = category == null ? null : category.getName();
+        String family = guestClockOsFamily(categoryName, guestOS.getDisplayName());
+        if ("Windows".equals(family)) {
+            VMTemplateDetailVO rtc = templateDetailsDao.findDetail(templateId, VmDetailConstants.KVM_WINDOWS_RTC);
+            if (rtc != null && rtc.getValue() != null) {
+                vm.setGuestOsDetails(Map.of(VmDetailConstants.KVM_CLOCK_OS_FAMILY, family,
+                        VmDetailConstants.KVM_WINDOWS_RTC, rtc.getValue().strip()));
+                return;
+            }
+        }
+        if (family != null) {
+            vm.setGuestOsDetails(Map.of(VmDetailConstants.KVM_CLOCK_OS_FAMILY, family));
+        }
+    }
+
+    static String guestClockOsFamily(String category, String name) {
+        if ("Windows".equalsIgnoreCase(category)) {
+            return "Windows";
+        }
+        if ("Oracle".equalsIgnoreCase(category) || isLinuxOs(category)) {
+            return "Linux";
+        }
+        if (name != null && name.stripLeading().regionMatches(true, 0, "Windows", 0, "Windows".length())) {
+            return "Windows";
+        }
+        return isLinuxOs(name) ? "Linux" : null;
+    }
+
+    private static boolean isLinuxOs(String name) {
+        return name != null && LINUX_OS.matcher(name.stripLeading()).find();
     }
 
     protected void enableDpdkIfNeeded(VirtualMachineProfile virtualMachineProfile, VirtualMachineTO virtualMachineTo) {

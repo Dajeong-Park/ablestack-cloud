@@ -16,7 +16,9 @@
 // under the License.
 package org.apache.cloudstack.api.command.admin.dr;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 
 import javax.inject.Inject;
@@ -29,7 +31,13 @@ import org.apache.cloudstack.api.response.ListResponse;
 import org.apache.cloudstack.api.response.dr.DrPlanResponse;
 import org.apache.cloudstack.api.response.dr.DrRestorePointResponse;
 
+import com.cloud.dr.DrConstants;
+import com.cloud.dr.DrPlanVO;
 import com.cloud.dr.DrProjectionService;
+import com.cloud.dr.DrSyncCycleVO;
+import com.cloud.dr.DrSyncHistoryRetentionService;
+import com.cloud.dr.dao.DrPlanDao;
+import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.DrRestorePointVO;
 import com.cloud.dr.response.DrResponseGenerator;
 import com.cloud.user.Account;
@@ -45,6 +53,14 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     @Inject
     private DrResponseGenerator drResponseGenerator;
 
+    @Inject
+    private DrSyncCycleDao syncCycles;
+    @Inject
+    private DrPlanDao plans;
+
+    @Inject
+    private DrSyncHistoryRetentionService syncHistoryRetention;
+
     @Parameter(name = "planid", type = CommandType.UUID, entityType = DrPlanResponse.class, required = true,
             description = "the DR plan ID")
     private Long planId;
@@ -52,11 +68,26 @@ public class ListDrSyncCheckpointsCmd extends BaseListCmd {
     @Override
     public void execute() {
         List<DrRestorePointResponse> responses = new ArrayList<DrRestorePointResponse>();
-        for (DrRestorePointVO checkpoint : drProjectionService.listRestorePoints(planId, getStartIndex(), getPageSizeVal())) {
-            responses.add(drResponseGenerator.createRestorePointResponse(checkpoint));
+        DrPlanVO plan = plans.findById(planId);
+        long count;
+        if (plan != null && DrConstants.DIRECTION_KVM_TO_KVM.equalsIgnoreCase(plan.getDirection())) {
+            var policy = syncHistoryRetention.policyForPlan(planId);
+            Date cutoff = policy.cutoff(Instant.now());
+            count = Math.min(policy.maxEntries(), syncCycles.countCompletedHistory(planId, cutoff));
+            long pageSize = Math.min(getPageSizeVal(), count - getStartIndex());
+            if (pageSize > 0) {
+                for (DrSyncCycleVO cycle : syncCycles.listCompletedHistory(planId, cutoff, getStartIndex(), pageSize)) {
+                    responses.add(drResponseGenerator.createSyncCheckpointResponse(cycle));
+                }
+            }
+        } else {
+            for (DrRestorePointVO checkpoint : drProjectionService.listRestorePoints(planId, getStartIndex(), getPageSizeVal())) {
+                responses.add(drResponseGenerator.createRestorePointResponse(checkpoint));
+            }
+            count = drProjectionService.countRestorePoints(planId);
         }
         ListResponse<DrRestorePointResponse> response = new ListResponse<DrRestorePointResponse>();
-        response.setResponses(responses, (int) drProjectionService.countRestorePoints(planId));
+        response.setResponses(responses, (int) count);
         response.setResponseName(getCommandName());
         setResponseObject(response);
     }

@@ -37,6 +37,7 @@ import com.cloud.dr.dao.DrSiteDao;
 import com.cloud.dr.inventory.DrNutanixInventoryClient;
 import com.cloud.dr.dao.DrSyncCycleDao;
 import com.cloud.dr.dao.DrTestSessionDao;
+import com.cloud.dr.dao.DrTargetResourceClaimDao;
 import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.utils.Pair;
 import com.cloud.utils.component.ManagerBase;
@@ -63,6 +64,10 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
     private DrRunDao drRunDao;
     @Inject
     private DrReplicaDao drReplicaDao;
+    @Inject
+    private DrTargetResourceClaimDao drTargetResourceClaimDao;
+    @Inject
+    private DrTargetResourceOwnershipService drTargetResourceOwnershipService;
     @Inject
     private DrRestorePointDao drRestorePointDao;
     @Inject
@@ -231,6 +236,20 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         if (!force && (hasRuntimeResources(planId, plan) || isProtectedPlanState(plan))) {
             throw new InvalidParameterValueException(DrConstants.ERROR_RUNTIME_RESOURCE_EXISTS
                     + ": release DR protection and cleanup runtime resources before deleting plan " + planId);
+        }
+        if (!force && !drTargetResourceClaimDao.listActiveByPlanId(planId).isEmpty()) {
+            DrRunVO lastRun = drRunDao.findLatestByPlanId(planId);
+            if (!DrConstants.PLAN_STATE_UNPROTECTED.equals(plan.getState())
+                    || !DrConstants.ADMIN_STATE_DISABLED.equals(plan.getAdminState())
+                    || !DrTargetResourceOwnershipService.hasCompletedRelease(lastRun)
+                    || drTestSessionDao.findActiveByPlanId(planId) != null) {
+                throw new InvalidParameterValueException(DrConstants.ERROR_RUNTIME_RESOURCE_EXISTS
+                        + ": DR ownership is still held for plan " + planId);
+            }
+            drTargetResourceOwnershipService.releasePlanClaims(planId);
+            if (!drTargetResourceClaimDao.listActiveByPlanId(planId).isEmpty()) {
+                throw new CloudRuntimeException("DR ownership cleanup did not complete for plan " + planId);
+            }
         }
         if (force) {
             if (checkpointCleanup != null) checkpointCleanup.preserveUnregistered(plan);
@@ -408,7 +427,10 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
             eligibility.put("cancelRun", activeRun);
         }
         if (runtimeReconciliationRequired) {
+            boolean canStopTest = Boolean.TRUE.equals(eligibility.get("stopTestFailover"))
+                    && syncPaused && isOnlyLiveReplicationScheduler(planRuntime, testRunning);
             eligibility.replaceAll((action, allowed) -> false);
+            eligibility.put("stopTestFailover", canStopTest);
             eligibility.put("cancelRun", activeRun);
         }
         DrPlanActionAvailabilityContext context = new DrPlanActionAvailabilityContext();
@@ -480,9 +502,14 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
     // A persistent scheduler is expected to survive a completed control Run.
     // Other owned processes still require reconciliation before new actions.
     static boolean isOnlyLiveReplicationScheduler(DrPlanRuntimeVO runtime) {
+        return isOnlyLiveReplicationScheduler(runtime, false);
+    }
+
+    static boolean isOnlyLiveReplicationScheduler(DrPlanRuntimeVO runtime, boolean activeTest) {
         if (runtime == null || runtime.getOwnedProcessCount() != 1
                 || !StringUtils.equalsIgnoreCase(runtime.getReconciliationState(), "LIVE")
-                || !StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
+                || !(StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING")
+                    || (activeTest && StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "PAUSED")))
                 || !StringUtils.equalsIgnoreCase(runtime.getSchedulerUnitActiveState(), "active")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerIdentityState(), "MATCHED")
                 || !StringUtils.equalsIgnoreCase(runtime.getWorkerLivenessState(), "ALIVE")
@@ -492,7 +519,11 @@ public class DrPlanServiceImpl extends ManagerBase implements DrPlanService {
         }
         try {
             JsonObject status = JsonParser.parseString(runtime.getStatusJson()).getAsJsonObject();
-            return status.has("worker_pid") && !status.get("worker_pid").isJsonNull()
+            boolean live = StringUtils.equalsIgnoreCase(runtime.getSchedulerState(), "RUNNING");
+            boolean safelyPaused = activeTest && status.has("cycle_state")
+                    && "IDLE".equals(status.get("cycle_state").getAsString()) && status.has("step")
+                    && "sync-paused".equals(status.get("step").getAsString());
+            return (live || safelyPaused) && status.has("worker_pid") && !status.get("worker_pid").isJsonNull()
                     && status.get("worker_pid").getAsLong() == runtime.getSchedulerUnitMainPid()
                     && (!status.has("reconciliation_required")
                         || !status.get("reconciliation_required").getAsBoolean());

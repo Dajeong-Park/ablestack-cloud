@@ -81,6 +81,8 @@ public interface VirtualMachineProfile {
         public static final Param PreserveNics = new Param("PreserveNics");
         public static final Param ConsiderLastHost = new Param("ConsiderLastHost");
         public static final Param ReturnAfterVolumePrepare = new Param("ReturnAfterVolumePrepare");
+        public static final Param MeasuredComputeAdmission = new Param("MeasuredComputeAdmission");
+        public static final Param CapacityAdmissionFailure = new Param("CapacityAdmissionFailure");
 
         private String name;
 

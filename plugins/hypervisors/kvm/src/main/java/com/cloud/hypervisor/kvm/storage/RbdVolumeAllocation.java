@@ -38,6 +38,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.OutputInterpreter;
 import com.cloud.utils.script.Script;
 import com.google.gson.JsonObject;
+import com.cloud.agent.api.PhysicalStorageCapacity;
 import com.google.gson.JsonParser;
 
 /** RBD RAW creation-time allocation, never a persistent reservation or a COW clone. */
@@ -70,6 +71,39 @@ public class RbdVolumeAllocation {
 
     RbdVolumeAllocation(Runner runner) {
         this.runner = runner;
+    }
+
+    public PhysicalStorageCapacity readAdmissionCapacity(KVMStoragePool pool) throws IOException {
+        try (Context context = new Context(pool, 4_000, true)) {
+            String dataPool = pool.getDetails() == null ? null : pool.getDetails().get(KVMPhysicalDisk.RBD_DEFAULT_DATA_POOL);
+            String poolName = dataPool == null || dataPool.isBlank() ? pool.getSourceDir() : dataPool;
+            JsonObject usage = json(context.ceph("df", "detail", "--format", "json"));
+            JsonObject health = json(context.ceph("status", "--format", "json"));
+            return parseAdmissionCapacity(poolName, usage, health);
+        }
+    }
+
+    static PhysicalStorageCapacity parseAdmissionCapacity(String pool, JsonObject usage, JsonObject status) {
+        String fsid = status.get("fsid").getAsString();
+        JsonObject health = status.getAsJsonObject("health");
+        JsonObject checks = health.getAsJsonObject("checks");
+        boolean full = checks.keySet().stream().anyMatch(check -> check.endsWith("_FULL") ||
+                check.endsWith("_NEARFULL") || check.endsWith("_BACKFILLFULL"));
+        for (com.google.gson.JsonElement item : usage.getAsJsonArray("pools")) {
+            JsonObject entry = item.getAsJsonObject();
+            if (!pool.equals(entry.get("name").getAsString())) {
+                continue;
+            }
+            JsonObject stats = entry.getAsJsonObject("stats");
+            long stored = stats.get("stored").getAsLong();
+            long maxAvailable = stats.get("max_avail").getAsLong();
+            long raw = stats.get("bytes_used").getAsLong();
+            long quota = stats.get("quota_bytes").getAsLong();
+            long available = quota == 0 ? maxAvailable : Math.min(maxAvailable, Math.max(0, quota - stored));
+            return new PhysicalStorageCapacity(PhysicalStorageCapacity.Source.CEPH, fsid,
+                    Math.addExact(stored, available), stored, available, quota, raw, !full);
+        }
+        throw new CloudRuntimeException("Ceph capacity is missing for the selected pool.");
     }
 
     void requireCloneVolumeAbsent(String uuid, KVMStoragePool pool) throws IOException {
@@ -597,6 +631,12 @@ public class RbdVolumeAllocation {
 
         String rbd(String... arguments) {
             List<String> command = new ArrayList<>(List.of("rbd", "--conf", config.toString(), "--id", user));
+            command.addAll(List.of(arguments));
+            return run(command.toArray(new String[0]));
+        }
+
+        String ceph(String... arguments) {
+            List<String> command = new ArrayList<>(List.of("ceph", "--conf", config.toString(), "--id", user));
             command.addAll(List.of(arguments));
             return run(command.toArray(new String[0]));
         }

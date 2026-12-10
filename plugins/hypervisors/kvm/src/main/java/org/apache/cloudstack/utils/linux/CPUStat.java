@@ -19,6 +19,11 @@ package org.apache.cloudstack.utils.linux;
 
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.Scanner;
 
 import org.apache.logging.log4j.Logger;
@@ -26,6 +31,8 @@ import org.apache.logging.log4j.LogManager;
 
 public class CPUStat {
     protected Logger logger = LogManager.getLogger(getClass());
+
+    private long[] previousAdmissionCpu;
 
     private Integer _cores;
     private UptimeStats _lastStats;
@@ -91,6 +98,47 @@ public class CPUStat {
             logger.warn("File " + _uptimeFile + " not found:" + ex.toString());
         }
         return Double.parseDouble(load[0]);
+    }
+
+    public synchronized double[] getAdmissionCpu() {
+        try {
+            List<String> lines = Files.readAllLines(Path.of("/proc/stat"));
+            long[] current = parseAdmissionCpu(lines, System.nanoTime());
+            long[] previous = previousAdmissionCpu;
+            if (previous != null && current[3] - previous[3] < TimeUnit.SECONDS.toNanos(1)) {
+                return null;
+            }
+            previousAdmissionCpu = current;
+            return compareAdmissionCpu(previous, current);
+        } catch (IOException | RuntimeException e) {
+            previousAdmissionCpu = null;
+            logger.debug("Cannot collect CPU counters for capacity admission.", e);
+            return null;
+        }
+    }
+
+    static long[] parseAdmissionCpu(List<String> lines, long time) {
+        String[] ticks = lines.get(0).trim().split("\\s+");
+        long total = 0;
+        for (int i = 1; i <= 8; i++) {
+            total = Math.addExact(total, Long.parseLong(ticks[i]));
+        }
+        long idle = Math.addExact(Long.parseLong(ticks[4]), Long.parseLong(ticks[5]));
+        long online = lines.stream().filter(line -> line.matches("cpu[0-9]+\\s.*")).count();
+        return new long[]{total, idle, online, time};
+    }
+
+    static double[] compareAdmissionCpu(long[] previous, long[] current) {
+        if (previous == null || previous[2] != current[2] || current[2] == 0) {
+            return null;
+        }
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(current[3] - previous[3]);
+        long total = current[0] - previous[0];
+        long idle = current[1] - previous[1];
+        if (elapsed <= 0 || total <= 0 || idle < 0 || idle > total) {
+            return null;
+        }
+        return new double[]{((double) total - idle) / total, current[2], elapsed};
     }
 
     public Double getCpuUsedPercent() {

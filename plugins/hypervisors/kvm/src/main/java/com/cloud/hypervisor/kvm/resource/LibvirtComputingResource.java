@@ -40,6 +40,7 @@ import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -3962,13 +3963,36 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
 
     protected ClockDef createClockDef(final VirtualMachineTO vmTO) {
         ClockDef clock = new ClockDef();
-        if (StringUtils.startsWith(vmTO.getOs(), WINDOWS)) {
-            clock.setClockOffset(ClockDef.ClockOffset.LOCALTIME);
-            clock.setTimer(HYPERVCLOCK, null, null);
-        } else if ((vmTO.getType() != VirtualMachine.Type.User || isGuestPVEnabled(vmTO.getOs())) && hypervisorLibvirtVersion >= MIN_LIBVIRT_VERSION_FOR_GUEST_CPU_MODE) {
+        Map<String, String> osDetails = vmTO.getGuestOsDetails();
+        if (osDetails == null) {
+            osDetails = Collections.emptyMap();
+        }
+        String osFamily = osDetails.get(VmDetailConstants.KVM_CLOCK_OS_FAMILY);
+        String arch = StringUtils.firstNonBlank(guestCpuArch, vmTO.getArch(), System.getProperty("os.arch"));
+        boolean x86 = StringUtils.equalsAny(arch, "x86_64", "amd64", "i686", "x86");
+        if (WINDOWS.equals(osFamily) || (osFamily == null && StringUtils.startsWithIgnoreCase(vmTO.getOs(), WINDOWS))) {
+            setWindowsRtc(clock, osDetails.get(VmDetailConstants.KVM_WINDOWS_RTC), vmTO.getName());
+            if (x86) {
+                clock.setTimer(HYPERVCLOCK, null, null);
+            }
+        } else if (x86 && hypervisorLibvirtVersion >= MIN_LIBVIRT_VERSION_FOR_GUEST_CPU_MODE
+                && (vmTO.getType() != VirtualMachine.Type.User || "Linux".equals(osFamily) || isGuestPVEnabled(vmTO.getOs()))) {
             clock.setTimer(KVMCLOCK, null, null, noKvmClock);
         }
         return clock;
+    }
+
+    private void setWindowsRtc(ClockDef clock, String rtc, String vmName) {
+        if ("utc".equalsIgnoreCase(rtc)) {
+            clock.setClockOffset(ClockDef.ClockOffset.UTC);
+        } else if (rtc != null && ZoneId.getAvailableZoneIds().contains(rtc)) {
+            clock.setTimezone(rtc);
+        } else {
+            clock.setClockOffset(ClockDef.ClockOffset.LOCALTIME);
+            if (StringUtils.isNotBlank(rtc) && !"localtime".equalsIgnoreCase(rtc)) {
+                LOGGER.warn("Invalid Windows RTC time zone for VM {}. Using the host time zone.", vmName);
+            }
+        }
     }
 
     protected TermPolicy createTermPolicy() {
@@ -4377,6 +4401,20 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 final String name = isoPath.substring(index + 1);
                 final KVMStoragePool secondaryPool = storagePoolManager.getStoragePoolByURI(path);
                 final KVMPhysicalDisk isoVol = secondaryPool.getPhysicalDisk(name);
+                if (isoVol == null) {
+                    throw new CloudRuntimeException("ISO " + name + " is unavailable on secondary storage");
+                }
+                if (secondaryPool.getType() == StoragePoolType.NetworkFilesystem) {
+                    Script read = new Script("/usr/bin/dd", 3000L, LOGGER);
+                    read.add("if=" + isoVol.getPath());
+                    read.add("of=/dev/null");
+                    read.add("bs=2048");
+                    read.add("count=1");
+                    read.add("status=none");
+                    if (read.execute() != null) {
+                        throw new CloudRuntimeException("Unable to read ISO " + name + " on secondary NFS storage");
+                    }
+                }
                 return isoVol.getPath();
             }
         }

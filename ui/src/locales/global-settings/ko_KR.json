@@ -2701,6 +2701,104 @@
       }
     ]
   },
+  "capacity.admission.actual.cluster.cpu.disablethreshold": {
+    "description": [
+      {
+        "enSource": "Maximum projected physical CPU usage across eligible hosts in a cluster. This is a fraction between 0 and 1.",
+        "ko": "클러스터에서 배치 가능한 호스트 전체의 예상 물리 CPU 사용량 상한입니다. 입력값은 0과 1 사이의 비율입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission actual cluster cpu disablethreshold",
+        "ko": "클러스터 실사용 CPU 차단 임계치"
+      }
+    ]
+  },
+  "capacity.admission.actual.cluster.memory.disablethreshold": {
+    "description": [
+      {
+        "enSource": "Maximum projected physical memory usage across eligible hosts in a cluster. This is a fraction between 0 and 1.",
+        "ko": "클러스터에서 배치 가능한 호스트 전체의 예상 물리 메모리 사용량 상한입니다. 입력값은 0과 1 사이의 비율입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission actual cluster memory disablethreshold",
+        "ko": "클러스터 실사용 메모리 차단 임계치"
+      }
+    ]
+  },
+  "capacity.admission.actual.cpu.notificationthreshold": {
+    "description": [
+      {
+        "enSource": "Physical CPU usage above which to notify in measured mode. This is a fraction between 0 and 1.",
+        "ko": "실사용량 기준에서 물리 CPU 사용률이 이 값을 넘으면 알림을 보냅니다. 입력값은 0과 1 사이의 비율입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission actual cpu notificationthreshold",
+        "ko": "실사용 CPU 알림 임계치"
+      }
+    ]
+  },
+  "capacity.admission.actual.host.cpu.disablethreshold": {
+    "description": [
+      {
+        "enSource": "Maximum projected physical CPU usage on a host. This is a fraction between 0 and 1.",
+        "ko": "호스트의 예상 물리 CPU 사용량 상한입니다. 입력값은 0과 1 사이의 비율입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission actual host cpu disablethreshold",
+        "ko": "호스트 실사용 CPU 차단 임계치"
+      }
+    ]
+  },
+  "capacity.admission.actual.host.memory.disablethreshold": {
+    "description": [
+      {
+        "enSource": "Maximum projected physical memory usage on a host. This is a fraction between 0 and 1.",
+        "ko": "호스트의 예상 물리 메모리 사용량 상한입니다. 입력값은 0과 1 사이의 비율입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission actual host memory disablethreshold",
+        "ko": "호스트 실사용 메모리 차단 임계치"
+      }
+    ]
+  },
+  "capacity.admission.actual.memory.notificationthreshold": {
+    "description": [
+      {
+        "enSource": "Physical memory usage above which to notify in measured mode. This is a fraction between 0 and 1.",
+        "ko": "실사용량 기준에서 물리 메모리 사용률이 이 값을 넘으면 알림을 보냅니다. 입력값은 0과 1 사이의 비율입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission actual memory notificationthreshold",
+        "ko": "실사용 메모리 알림 임계치"
+      }
+    ]
+  },
+  "capacity.admission.mode": {
+    "description": [
+      {
+        "enSource": "Use allocated capacity or measured physical usage for supported KVM VM and primary storage operations.",
+        "ko": "지원되는 KVM 가상머신 및 1차 스토리지 작업의 용량을 할당량 기준 또는 물리 자원의 실사용량 기준으로 판정합니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Capacity admission mode",
+        "ko": "배치 기준"
+      }
+    ]
+  },
   "capacity.calculate.workers": {
     "description": [
       {
