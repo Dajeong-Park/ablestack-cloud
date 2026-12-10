@@ -188,6 +188,7 @@ import { getAPI, postAPI } from '@/api'
 import { timeZone } from '@/utils/timezone'
 import { mixinForm } from '@/utils/mixin'
 import debounce from 'lodash/debounce'
+import dayjs from 'dayjs'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 
 export default {
@@ -212,6 +213,10 @@ export default {
     submitFn: {
       type: Function,
       default: null
+    },
+    editingSchedule: {
+      type: Object,
+      default: null
     }
   },
   data () {
@@ -234,6 +239,7 @@ export default {
   },
   created () {
     this.initForm()
+    this.applyEditingSchedule()
     this.fetchTimeZone()
     this.fetchBackupOffering()
     this.fetchBackupChainConfiguration()
@@ -260,6 +266,9 @@ export default {
       },
       deep: true
     },
+    editingSchedule () {
+      this.applyEditingSchedule()
+    },
     'form.intervaltype' (newVal) {
       if (newVal && this.getNextAvailableIntervalType && this.isIntervalDisabled(newVal)) {
         const nextAvailable = this.getNextAvailableIntervalType(newVal)
@@ -278,6 +287,9 @@ export default {
   },
   inject: ['refreshSchedule', 'closeSchedule'],
   computed: {
+    isVeeamSchedule () {
+      return this.backupProvider === 'ablestack-veeam'
+    },
     isQuiesceVmSupported () {
       return this.$isBackupProviderSupportsQuiesceVm(this.backupProvider)
     },
@@ -308,7 +320,6 @@ export default {
       return this.$t('message.backup.chain.retention.info')
         .replace('%x', chainSize)
         .replace('%y', maxBackups)
-        .replace('%z', chainSize * maxBackups)
     }
   },
   methods: {
@@ -351,6 +362,7 @@ export default {
         quiescevm: false,
         isolated: false
       }
+      this.applyEditingSchedule()
 
       if (this.formRef && this.formRef.value && this.formRef.value.clearValidate) {
         this.formRef.value.clearValidate()
@@ -358,6 +370,24 @@ export default {
 
       this.fetchBackupOffering()
       this.fetchBackupChainConfiguration()
+    },
+    applyEditingSchedule () {
+      const schedule = this.editingSchedule
+      if (!schedule || !this.form) return
+      const intervaltype = schedule.intervaltype.toLowerCase()
+      const parts = String(schedule.schedule).split(':')
+      this.form.intervaltype = intervaltype
+      this.form.time = intervaltype === 'hourly' ? Number(parts[0]) : null
+      this.form.timeSelect = intervaltype === 'hourly'
+        ? null
+        : dayjs().hour(Number(parts[1])).minute(Number(parts[0])).second(0)
+      this.form['day-of-week'] = intervaltype === 'weekly' ? Number(parts[2]) - 1 : null
+      this.form['day-of-month'] = intervaltype === 'monthly' ? Number(parts[2]) : null
+      this.form.maxbackups = schedule.maxbackups
+      this.form.timezone = schedule.timezone
+      this.form.quiescevm = !!schedule.quiescevm
+      this.form.isolated = !!schedule.isolated
+      this.handleChangeIntervalType()
     },
     fetchBackupChainConfiguration () {
       if (!('listConfigurations' in this.$store.getters.apis)) {
@@ -455,6 +485,9 @@ export default {
     },
     isIntervalDisabled (intervalType) {
       intervalType = intervalType.toUpperCase()
+      if (this.editingSchedule) {
+        return this.editingSchedule.intervaltype !== intervalType
+      }
       if (this.dataSource?.length === 0) {
         return false
       }
@@ -473,7 +506,7 @@ export default {
         const params = {}
         params.virtualmachineid = this.resource.id
         params.intervaltype = values.intervaltype.toUpperCase()
-        params.maxbackups = values.maxbackups
+        params.maxbackups = formRaw.maxbackups
         params.timezone = values.timezone
         if (this.isQuiesceVmSupported) {
           params.quiescevm = !!values.quiescevm
@@ -501,7 +534,7 @@ export default {
           return
         }
         this.actionLoading = true
-        postAPI('createBackupSchedule', params).then(json => {
+        postAPI(this.editingSchedule ? 'updateBackupSchedule' : 'createBackupSchedule', params).then(json => {
           this.$notification.success({
             message: this.$t('label.scheduled.backups'),
             description: this.$t('message.success.config.backup.schedule')
