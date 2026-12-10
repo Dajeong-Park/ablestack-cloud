@@ -118,7 +118,7 @@ public class ConsoleProxyManagerImplTest {
 
     @Test
     public void testCustomConsoleProxyPorts() {
-        assertEquals(10080, ConsoleProxyManager.DEFAULT_PROXY_URL_PORT);
+        assertEquals(10088, ConsoleProxyManager.DEFAULT_PROXY_URL_PORT);
         assertEquals(10443, ConsoleProxyManager.DEFAULT_PROXY_HTTPS_PORT);
         assertEquals(18080, ConsoleProxyManager.DEFAULT_PROXY_WS_PORT);
         assertEquals(18443, ConsoleProxyManager.DEFAULT_PROXY_WSS_PORT);
@@ -130,7 +130,7 @@ public class ConsoleProxyManagerImplTest {
         try {
             // Fresh install defaults
             when(depot.getConfigStringValue(eq(ConsoleProxyManager.ConsoleProxyHttpPort.key()), eq(ConfigKey.Scope.Zone), anyLong()))
-                    .thenReturn("10080");
+                    .thenReturn("10088");
             when(depot.getConfigStringValue(eq(ConsoleProxyManager.ConsoleProxyHttpsPort.key()), eq(ConfigKey.Scope.Zone), anyLong()))
                     .thenReturn("10443");
             when(depot.getConfigStringValue(eq(ConsoleProxyManager.ConsoleProxyWsPort.key()), eq(ConfigKey.Scope.Zone), anyLong()))
@@ -143,7 +143,7 @@ public class ConsoleProxyManagerImplTest {
                     .thenReturn("console.example.com");
             when(keystoreDao.findByName(ConsoleProxyManager.CERTIFICATE_NAME)).thenReturn(mock(KeystoreVO.class));
 
-            assertEquals(10080, consoleProxyManager.getHttpPort(1L));
+            assertEquals(10088, consoleProxyManager.getHttpPort(1L));
             assertEquals(10443, consoleProxyManager.getHttpsPort(1L));
             assertEquals(18080, consoleProxyManager.getWsPort(1L));
             assertEquals(18443, consoleProxyManager.getWssPort(1L));

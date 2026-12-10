@@ -63,13 +63,13 @@ public class ConsoleProxyPortConfigTest {
     public void freshInstallConfiguredPortsAreHonored() {
         Properties conf = new Properties();
         conf.setProperty("consoleproxy.httpListenPort", "80");
-        conf.setProperty("httpport", "10080");
+        conf.setProperty("httpport", "10088");
         conf.setProperty("httpsport", "10443");
         conf.setProperty("vncport", "18080");
         conf.setProperty("vncssl", "false");
 
         ConsoleProxy.configProxy(conf);
-        Assert.assertEquals(10080, ConsoleProxy.httpListenPort);
+        Assert.assertEquals(10088, ConsoleProxy.httpListenPort);
 
         ConsoleProxyNoVNCServer server = ConsoleProxy.getNoVNCServer();
         Assert.assertEquals(18080, server.getListenPort());

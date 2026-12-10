@@ -44,7 +44,7 @@ public final class EuropaConsoleProxyPortConfigUpgrade {
                     + "ON DUPLICATE KEY UPDATE name = VALUES(name)";
 
     private static final List<PortConfig> LEGACY_PORT_CONFIGS = List.of(
-            new PortConfig("consoleproxy.http.port", "80", "10080", "HTTP port used by console proxy VM viewer"),
+            new PortConfig("consoleproxy.http.port", "80", "10088", "HTTP port used by console proxy VM viewer"),
             new PortConfig("consoleproxy.https.port", "443", "10443", "HTTPS port used by console proxy VM viewer when SSL is enabled"),
             new PortConfig("consoleproxy.ws.port", "8080", "18080", "WebSocket (WS) port used by console proxy VM noVNC server"),
             new PortConfig("consoleproxy.wss.port", "8443", "18443", "Secure WebSocket (WSS) port used by console proxy VM noVNC server when SSL is enabled")
@@ -56,7 +56,7 @@ public final class EuropaConsoleProxyPortConfigUpgrade {
     public static void migrate(Connection conn) {
         try {
             if (!isExistingInstallation(conn)) {
-                LOGGER.info("Fresh installation detected; console proxy port defaults (10080/10443/18080/18443) will apply.");
+                LOGGER.info("Fresh installation detected; console proxy port defaults (10088/10443/18080/18443) will apply.");
                 return;
             }
             LOGGER.info("Existing installation detected; preserving legacy console proxy ports (80/443/8080/8443).");
