@@ -345,14 +345,14 @@ public class AblestackCommvaultBackupProviderTest {
 
         doThrow(new CloudRuntimeException("DB unavailable")).doNothing().when(detailsDao)
                 .addDetail(1L, "commvault.checkpoint.xml", xml, false);
-        assertThrows(CloudRuntimeException.class, () -> transfer.completed(backup));
+        assertThrows(CloudRuntimeException.class, () -> transfer.prepareStagingRelease(backup));
         assertEquals(null, details.get("commvault.checkpoint.xml"));
-        transfer.completed(backup);
+        transfer.prepareStagingRelease(backup);
         assertEquals(xml, details.get("commvault.checkpoint.xml"));
         // Simulate a lost finalization response: staging is now gone, metadata is durable.
         when(agent.send(eq(14L), any(AblestackCommvaultReadFileCommand.class)))
                 .thenThrow(new CloudRuntimeException("Staging was already removed"));
-        transfer.completed(backup);
+        transfer.prepareStagingRelease(backup);
         verify(agent, times(2)).send(eq(14L), any(AblestackCommvaultReadFileCommand.class));
         verify(detailsDao, times(2)).addDetail(1L, "commvault.checkpoint.xml", xml, false);
     }

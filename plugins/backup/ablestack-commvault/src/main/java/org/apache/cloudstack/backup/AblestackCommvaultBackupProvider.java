@@ -69,6 +69,7 @@ import org.apache.cloudstack.storage.datastore.db.SnapshotDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 import org.apache.cloudstack.backup.commvault.AblestackCommvaultClient;
+import org.apache.cloudstack.backup.commvault.CommvaultChainRetention;
 import org.apache.cloudstack.backup.dao.BackupDao;
 import org.apache.cloudstack.backup.dao.BackupDetailsDao;
 import org.apache.cloudstack.backup.dao.BackupOfferingDao;
@@ -1300,6 +1301,7 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         // Queue registration must precede another request's load comparison, including across management servers.
         try (ThirdPartyBackupVolumeService.Lease lifecycle = thirdPartyBackupVolumeService.acquireLifecycle(backup.getVmId());
                 ThirdPartyBackupVolumeService.Lease placement = thirdPartyBackupVolumeService.acquireRestorePlacement()) {
+            protectVolumeRetention(backup, true, true);
             long requiredBytes = singleVolume ? targets.get(0).getSize()
                     : ThirdPartyBackupManifest.fromJson(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY)).getRequiredStagingBytes();
             host = thirdPartyBackupVolumeService.selectRestoreHost(vm, getName(),
@@ -1352,6 +1354,12 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         return new ThirdPartyBackupVolumeService.RestoreTransfer() {
             @Override
             public ThirdPartyBackupRestore.Result restore(ThirdPartyBackupRestore.Request request, ThirdPartyBackupRestore.Result saved) {
+                try { protectVolumeRetention(backup, true, true); }
+                catch (RuntimeException error) {
+                    // An already submitted external Job must remain pollable and terminable.
+                    if (saved == null || (StringUtils.isBlank(saved.jobId) && !saved.recoveryOnly)) { throw error; }
+                    LOG.warn("Commvault restore retention remains unconfirmed [{}]: {}", backup.getUuid(), error.getMessage());
+                }
                 return getClient(backup.getZoneId()).restoreVolumeArtifact(request, host.getName(), saved);
             }
 
@@ -1371,6 +1379,12 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         loadBackupDetailsIfNeeded(backup);
         String json = getBackupDetail(backup, ThirdPartyBackupRestore.PLAN_KEY);
         if (StringUtils.isBlank(json)) { return; }
+        if (!"COMPLETED".equals(backup.getDetail(ThirdPartyBackupRestore.CLEANUP_STATE_KEY))) {
+            try { protectVolumeRetention(backup, true, true); }
+            catch (RuntimeException error) {
+                LOG.warn("Commvault active restore protection remains pending [{}]: {}", backup.getUuid(), error.getMessage());
+            }
+        }
         ThirdPartyBackupRestore.Plan plan = new Gson().fromJson(json, ThirdPartyBackupRestore.Plan.class);
         Host host = hostDao.findById(plan.hostId);
         if (host != null) { thirdPartyBackupVolumeService.trackRestore(backup, host, volumeRestoreTransfer(backup, host)); }
@@ -2512,6 +2526,13 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
 
     private void syncVolumeBackupRetention(Backup backup, AblestackCommvaultClient client,
             ThirdPartyBackupVolumeService.ArtifactInventory inventory) {
+        if (backup.getStatus() == Backup.Status.BackedUp || backup.getStatus() == Backup.Status.Restoring) {
+            try { protectVolumeRetention(backup, false, true); }
+            catch (RuntimeException error) {
+                LOG.warn("Commvault chain retention remains pending [{}]: {}", backup.getUuid(), error.getMessage());
+            }
+        }
+        // Missing files must still reach catalog reconciliation even when extension cannot succeed.
         try {
             final String vmName = ThirdPartyBackupManifest.fromJson(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY)).getVmName();
             thirdPartyBackupVolumeService.reconcileCatalog(backup, inventory, (artifact, metadata, ticket, policyExpiration) -> {
@@ -2674,6 +2695,17 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
     private ThirdPartyBackupVolumeService.Transfer volumeTransfer(final VirtualMachine vm, final Backup backup, final Host host) {
         return new ThirdPartyBackupVolumeService.Transfer() {
             @Override
+            public void beforeSourceStart(Backup current) { protectVolumeRetention(current, true, false); }
+
+            @Override
+            public void protectActiveBackup(Backup current) { protectVolumeRetention(current, true, false); }
+
+            @Override
+            public void committed(Backup current, ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+                protectVolumeRetention(current, true, false);
+            }
+
+            @Override
             public ThirdPartyBackupManifest.Artifact backup(final ThirdPartyBackupManifest.Artifact artifact, final boolean metadata) {
                 final BackupOfferingVO offering = backupOfferingDao.findById(backup.getBackupOfferingId());
                 if (offering == null) {
@@ -2692,8 +2724,7 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
                 return getClient(backup.getZoneId()).linkVolumeArtifact(vm.getInstanceName(), artifact, jobId);
             }
 
-            @Override
-            public void completed(final Backup current) {
+            private void persistCheckpointMetadata(final Backup current) {
                 if (ThirdPartyBackupManifest.fromJson(current.getDetail(ThirdPartyBackupManifest.DETAIL_KEY)).getOfflineGuard() == null
                         && BACKUP_ENGINE_QCOW2.equals(getBackupDetail(current, DETAIL_BACKUP_ENGINE))
                         && StringUtils.isBlank(getBackupDetail(current, DETAIL_CHECKPOINT_XML))) {
@@ -2707,10 +2738,26 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
             }
 
             @Override
+            public boolean prepareStagingRelease(Backup current) {
+                persistCheckpointMetadata(current);
+                return true;
+            }
+
+            @Override
+            public void completed(Backup current) {
+                persistCheckpointMetadata(current);
+                protectVolumeRetention(current, false, true);
+            }
+
+            @Override
             public void failed(final Backup current) {
                 sealParentBackupChainIfIncremental(current, "failed-volume-child");
             }
         };
+    }
+
+    protected void protectVolumeRetention(Backup backup, boolean active, boolean complete) {
+        new CommvaultChainRetention(getClient(backup.getZoneId()), backupDao, backupDetailsDao).protect(backup, active, complete);
     }
 
     private void sealParentBackupChainIfIncremental(final Backup backup, final String reason) {

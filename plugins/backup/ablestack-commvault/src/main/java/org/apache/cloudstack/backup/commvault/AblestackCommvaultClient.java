@@ -1305,6 +1305,119 @@ public class AblestackCommvaultClient {
         }
     }
 
+    /** Exact completed artifact and primary-copy identity used by a retention request. */
+    public static final class ArtifactRetention {
+        public String jobId;
+        public String storagePolicyId;
+        public String copyId;
+        public String commcellId;
+        public long retainedUntil;
+    }
+
+    public static class RetentionRejected extends CloudRuntimeException {
+        public RetentionRejected(String message) { super(message); }
+    }
+
+    public static final class RetentionUnsupported extends RetentionRejected {
+        public RetentionUnsupported(String message) { super(message); }
+    }
+
+    /** Read the actual copy expiration, never a calculated Plan retention date. */
+    public ArtifactRetention artifactRetention(ThirdPartyBackupManifest.Artifact artifact, String vmName) {
+        if (artifact == null || !artifact.completed || !positiveId(artifact.jobId)
+                || !artifact.jobId.equals(artifact.externalId) || StringUtils.isAnyBlank(artifact.sourceHost, vmName)) {
+            throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: incomplete artifact owner");
+        }
+        try {
+            String response = getJobDetails(artifact.jobId);
+            if (StringUtils.isBlank(response)) { throw new IOException("Backup JobDetails are unavailable"); }
+            JsonNode detail = OBJECT_MAPPER.readTree(response).path("job").path("jobDetail");
+            JsonNode general = detail.path("generalInfo");
+            JsonNode source = general.path("subclient");
+            String operation = general.path("operationType").asText(general.path("jobType").asText());
+            if (!artifact.jobId.equals(general.path("jobId").asText()) || !"Backup".equalsIgnoreCase(operation)
+                    || !"Completed".equals(readJobStatus(detail).getStatus())
+                    || !artifact.sourceHost.equalsIgnoreCase(source.path("clientName").asText())
+                    || !vmName.equals(source.path("backupsetName").asText())
+                    || !positiveId(general.path("commcell").path("commCellId").asText())) {
+                throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: backup Job identity differs from the artifact");
+            }
+            if (!browseVolumeArtifact(artifact, source)) {
+                throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: required artifact is absent: " + artifact.jobId);
+            }
+            ArtifactRetention result = null;
+            for (JobRetentionInfo copy : getJobRetentionInfo(artifact.jobId)) {
+                if (!positiveId(copy.storagePolicyId) || !positiveId(copy.storagePolicyCopyId)) {
+                    throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: invalid copy inventory");
+                }
+                if (!isPrimaryStoragePolicyCopy(copy.storagePolicyId, copy.storagePolicyCopyId)) { continue; }
+                long until = positiveArtifactBackupTime(copy.retainedUntil);
+                if (result != null || until <= 0) {
+                    throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: primary expiration is missing or ambiguous");
+                }
+                result = new ArtifactRetention();
+                result.jobId = artifact.jobId;
+                result.storagePolicyId = copy.storagePolicyId;
+                result.copyId = copy.storagePolicyCopyId;
+                result.commcellId = general.path("commcell").path("commCellId").asText();
+                result.retainedUntil = until;
+            }
+            if (result == null) { throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: primary copy is unavailable"); }
+            return result;
+        } catch (IOException error) {
+            throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: cannot read artifact retention", error);
+        }
+    }
+
+    /**
+     * Extend only the selected job/copy. Callers persist intent before this call and
+     * independently read the actual expiration afterwards; HTTP acceptance is not proof.
+     * Schema: Commvault Plan Operations / Job Operations (RETAIN).
+     */
+    public void retainArtifact(ArtifactRetention expected, long target) {
+        if (expected == null || !positiveId(expected.jobId) || !positiveId(expected.storagePolicyId)
+                || !positiveId(expected.copyId) || !positiveId(expected.commcellId)
+                || target <= expected.retainedUntil || target <= System.currentTimeMillis() / 1000) {
+            throw new RetentionRejected("COMMVAULT_RETENTION_REJECTED: retention must extend an exact existing copy");
+        }
+        ObjectNode request = OBJECT_MAPPER.createObjectNode();
+        request.put("opType", "RETAIN");
+        request.put("storagePolicyId", Integer.parseInt(expected.storagePolicyId));
+        request.put("copyId", Integer.parseInt(expected.copyId));
+        request.put("commcellId", Integer.parseInt(expected.commcellId));
+        request.putArray("jobIds").add(Integer.parseInt(expected.jobId));
+        request.put("retainUntilTime", target);
+        request.put("loadDependentJobs", false);
+        request.put("loadArchiverJobs", false);
+        try {
+            HttpJsonResponse response = executeJsonRequest("POST", "/V4/Plan/BackupDestination/JobOperations", request);
+            if (Set.of(404, 405).contains(response.statusCode)) {
+                throw new RetentionUnsupported("COMMVAULT_RETENTION_UNSUPPORTED: Job Operations HTTP " + response.statusCode);
+            }
+            if (Set.of(400, 403).contains(response.statusCode)) {
+                throw new RetentionRejected("COMMVAULT_RETENTION_REJECTED: Job Operations HTTP " + response.statusCode);
+            }
+            if (response.statusCode != HttpURLConnection.HTTP_OK) {
+                throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: Job Operations HTTP " + response.statusCode);
+            }
+            JsonNode root = OBJECT_MAPPER.readTree(response.body);
+            if (root == null || !root.isObject()) { throw new IOException("Invalid Job Operations response"); }
+            if ((root.has("errorCode") && root.path("errorCode").asInt(-1) != 0)
+                    || (root.has("error") && root.path("error").path("errorCode").asInt(-1) != 0)) {
+                throw new RetentionRejected("COMMVAULT_RETENTION_REJECTED: " + root.path("error").path("errorMessage")
+                        .asText(root.path("errorMessage").asText("Job Operations rejected the request")));
+            }
+        } catch (IOException error) {
+            throw new CloudRuntimeException("COMMVAULT_RETENTION_UNCONFIRMED: retention request acceptance is unknown", error);
+        }
+    }
+
+    private static boolean positiveId(String value) {
+        if (value == null || !value.matches("[1-9][0-9]*")) { return false; }
+        try { return Integer.parseInt(value) > 0; }
+        catch (NumberFormatException error) { return false; }
+    }
+
     // GET https://<commserveIp>/commandcenter/api/Job/<jobId>/AdvancedDetails?infoType=1
     // Job의 모든 Storage Policy Copy와 실제 retention 만료 시각(epoch seconds)을 한 번에 조회
     public List<JobRetentionInfo> getJobRetentionInfo(String jobId) {
