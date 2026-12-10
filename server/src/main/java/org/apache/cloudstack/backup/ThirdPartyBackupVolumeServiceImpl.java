@@ -2985,12 +2985,14 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         java.util.List<ThirdPartyBackupRestore.Record> records = new java.util.ArrayList<>();
         String prefix = ThirdPartyBackupRestore.historyPrefix(plan.jobId);
         String allocationKey = BackupVolumeAllocation.restoreKey(plan.jobId);
+        String sharedRawKey = AblestackSharedRawBackup.restoreKey(plan.jobId);
+        java.util.Set<String> controlKeys = java.util.Set.of(ThirdPartyBackupRestore.operationKey(plan.jobId),
+                allocationKey, allocationKey + ".completed", sharedRawKey, sharedRawKey + ".prepareFailed", sharedRawKey + ".released");
         for (BackupDetailVO detail : backupDetailsDao.listDetails(backup.getId())) {
-            // Allocation intent shares this attempt's namespace, but is not a transfer sequence.
-            if (allocationKey.equals(detail.getName())) { continue; }
+            // Lifecycle metadata shares this attempt's namespace, but is not a transfer sequence.
+            if (controlKeys.contains(detail.getName())) { continue; }
             if (!detail.getName().startsWith(prefix)) { continue; }
             String sequence = detail.getName().substring(prefix.length());
-            if ("operation".equals(sequence)) { continue; }
             if (!sequence.matches("[0-9]+")) { throw new CloudRuntimeException("Invalid restore history sequence key"); }
             records.add(parseRestoreRecord(detail, plan, Integer.parseInt(sequence)));
         }

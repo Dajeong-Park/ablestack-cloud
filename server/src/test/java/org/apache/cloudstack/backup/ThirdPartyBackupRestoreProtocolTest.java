@@ -178,12 +178,55 @@ public class ThirdPartyBackupRestoreProtocolTest {
     }
 
     @Test
+    public void allocationAndSharedRawLifecycleRecordsDoNotHideTransfersForAnyProvider() {
+        for (String provider : List.of("ablestack-netbackup", "ablestack-commvault", "ablestack-veeam")) {
+            ThirdPartyBackupRestore.Plan selected = gson.fromJson(gson.toJson(plan), ThirdPartyBackupRestore.Plan.class);
+            selected.jobId = "restore-" + provider;
+            selected.destination = "/local/" + provider + "/restore/" + selected.jobId;
+            selected.manifest = ThirdPartyBackupManifest.create(provider, "backup-1", "source-vm", "point", "FULL",
+                    "ablecube4", "/local/" + provider + "/source-vm/point", "QCOW2",
+                    List.of(new Backup.VolumeInfo("volume-1", "root.qcow2", Volume.Type.ROOT, 1024L, 0L, null, null, null)), null, null);
+            selected.manifest.setMetadata(plan.manifest.getMetadata());
+            String allocation = BackupVolumeAllocation.restoreKey(selected.jobId);
+            String raw = AblestackSharedRawBackup.restoreKey(selected.jobId);
+            Map<String, String> control = Map.of(
+                    ThirdPartyBackupRestore.operationKey(selected.jobId), "{}",
+                    allocation, "{}", allocation + ".completed", "{\"allocationCompleted\":true}",
+                    raw, "{}", raw + ".released", "{\"released\":true}", raw + ".prepareFailed", "{\"failed\":true}");
+            details.putAll(control);
+            List<ThirdPartyBackupRestore.Record> empty = ReflectionTestUtils.invokeMethod(service, "restoreRecords", backup, selected);
+            assertTrue(provider, empty.isEmpty());
+            ThirdPartyBackupRestore.Record transferRecord = new ThirdPartyBackupRestore.Record();
+            transferRecord.request = ReflectionTestUtils.invokeMethod(service, "restoreRequest", selected, 0, -1, -1, true,
+                    selected.manifest.getMetadata());
+            transferRecord.result = new ThirdPartyBackupRestore.Result("external-job", true);
+            details.put(ThirdPartyBackupRestore.recordKey(selected.jobId, 0), gson.toJson(transferRecord));
+            List<ThirdPartyBackupRestore.Record> records = ReflectionTestUtils.invokeMethod(service, "restoreRecords", backup, selected);
+            assertEquals(provider, 1, records.size());
+            assertEquals("external-job", records.get(0).result.jobId);
+            control.forEach((key, value) -> assertEquals(value, details.get(key)));
+        }
+        verify(transfer, never()).restore(any(), any());
+    }
+
+    @Test
     public void unknownHistoryKeysStillPreventExternalRestoreSubmission() {
         details.put(ThirdPartyBackupRestore.historyPrefix(plan.jobId) + "invalid-sequence", "{}");
         CloudRuntimeException error = assertThrows(CloudRuntimeException.class,
                 () -> ReflectionTestUtils.invokeMethod(service, "restoreRecords", backup, plan));
         assertEquals("Invalid restore history sequence key", error.getMessage());
         verify(transfer, never()).restore(any(), any());
+    }
+
+    @Test
+    public void unknownAllocationAndSharedRawSuffixesStillFailClosed() {
+        for (String key : List.of(BackupVolumeAllocation.restoreKey(plan.jobId) + ".unknown",
+                AblestackSharedRawBackup.restoreKey(plan.jobId) + ".unknown")) {
+            details.put(key, "{}");
+            assertThrows(CloudRuntimeException.class,
+                    () -> ReflectionTestUtils.invokeMethod(service, "restoreRecords", backup, plan));
+            details.remove(key);
+        }
     }
 
     private static org.mockito.ArgumentMatcher<Command> action(String action) {
