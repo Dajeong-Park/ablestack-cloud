@@ -10345,6 +10345,8 @@
   "label.backup.retention.pending": "Awaiting verification",
   "label.backup.retention.until": "Required retention until",
   "message.backup.retention.pending": "The presence and retention of the required Full, incremental and metadata images are not yet confirmed. Follow the detailed reason to check image expiration or absence, permissions, or approval requests.",
+  "label.backup.retention.warning": "Retention extension warning",
+  "message.backup.retention.warning": "Retention extension is unconfirmed. A valid backup chain remains restorable. It will be checked again at the next incremental backup or synchronization; restoration is blocked once a required image expires.",
   "label.backup.retention.historical.verified": "Retention verified (final record)",
   "label.backup.retention.historical.unconfirmed": "Retention unconfirmed (final record)",
   "message.backup.retention.historical": "This is the last retention verification record of an ended backup. It does not indicate an active wait. Review the backup status, end reason and cleanup state together.",

@@ -109,7 +109,7 @@
                 </a-select>
               </a-form-item>
             </a-col>
-            <a-col :md="24" :lg="12">
+            <a-col :md="24" :lg="12" v-if="backupProvider && !externalRetentionManaged">
               <a-form-item :label="$t('label.keep')" name="maxbackups" ref="maxbackups">
                 <a-tooltip
                   placement="right"
@@ -190,6 +190,7 @@ import { mixinForm } from '@/utils/mixin'
 import debounce from 'lodash/debounce'
 import dayjs from 'dayjs'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
+import { isExternalRetentionManaged } from '@/utils/backupOfferingOptions'
 
 export default {
   name: 'FormSchedule',
@@ -287,6 +288,9 @@ export default {
   },
   inject: ['refreshSchedule', 'closeSchedule'],
   computed: {
+    externalRetentionManaged () {
+      return isExternalRetentionManaged(this.backupProvider)
+    },
     isVeeamSchedule () {
       return this.backupProvider === 'ablestack-veeam'
     },
@@ -299,6 +303,7 @@ export default {
         : this.apiParams.quiescevm.description
     },
     backupChainRetentionMessage () {
+      if (this.externalRetentionManaged) return null
       const maxBackups = Number(this.form.maxbackups)
       if (!Number.isFinite(maxBackups) || maxBackups <= 0) {
         return null
@@ -418,7 +423,7 @@ export default {
       })
     },
     fetchBackupOffering () {
-      if ('backupoffering' in this.resource) {
+      if (this.resource.backupoffering) {
         this.backupProvider = this.resource.backupoffering.provider
         return
       }
@@ -506,7 +511,9 @@ export default {
         const params = {}
         params.virtualmachineid = this.resource.id
         params.intervaltype = values.intervaltype.toUpperCase()
-        params.maxbackups = formRaw.maxbackups
+        if (!this.externalRetentionManaged) {
+          params.maxbackups = formRaw.maxbackups
+        }
         params.timezone = values.timezone
         if (this.isQuiesceVmSupported) {
           params.quiescevm = !!values.quiescevm

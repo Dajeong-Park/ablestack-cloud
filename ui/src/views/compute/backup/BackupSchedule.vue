@@ -122,6 +122,10 @@ export default {
     editable: {
       type: Boolean,
       default: false
+    },
+    showRetention: {
+      type: Boolean,
+      default: true
     }
   },
   data () {
@@ -155,7 +159,9 @@ export default {
           dataIndex: 'interval'
         }
       ]
-      cols.push({ key: 'keep', title: this.$t('label.keep'), dataIndex: 'maxbackups' })
+      if (this.showRetention && !this.dataSource.some(item => item.retentionmanagedexternally)) {
+        cols.push({ key: 'keep', title: this.$t('label.keep'), dataIndex: 'maxbackups' })
+      }
       const hasQuiesce = this.dataSource.some(item => 'quiescevm' in item)
       if (hasQuiesce) {
         cols.push({

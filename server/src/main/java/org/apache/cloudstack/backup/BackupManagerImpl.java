@@ -1128,7 +1128,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             Integer fullRetentionDays = cmd.getVeeamFullRetentionDays();
             Integer incrementalRetentionDays = cmd.getVeeamIncrementalRetentionDays();
             if (fullRetentionDays != null || incrementalRetentionDays != null) {
-                throw new InvalidParameterValueException("Configure retention days on the Veeam Job; Mold schedules use maxbackups as the chain count");
+                throw new InvalidParameterValueException("Configure retention on the external backup solution; Mold does not manage Veeam retention days");
             }
 
             if (isolated && !KBOSS_BACKUP_PROVIDER.equals(offering.getProvider())) {
@@ -1214,10 +1214,17 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
      * @param offering The backup offering
      * @param vm The VM associated with the backup schedule
      * @return The validated number of backups to retain. If maxBackups is null, returns 0 as the default value
-     * @throws InvalidParameterValueException if the backup offering's provider is Veeam, or maxBackups is less than 0 or greater than the account and domain backup limits
+     * @throws InvalidParameterValueException if count retention is unsupported, or the value is invalid or exceeds resource limits
      */
     protected int validateAndGetDefaultBackupRetentionIfRequired(Integer maxBackups, BackupOffering offering, VirtualMachine vm) {
         if (maxBackups == null) {
+            return 0;
+        }
+        if (BackupProviderNameUtils.isExternalRetentionManaged(offering.getProvider())) {
+            if (maxBackups != 0) {
+                throw new InvalidParameterValueException("Count-based retention is not supported for NetBackup, Veeam or Commvault. " +
+                        "Configure retention on the external backup solution and omit maxbackups or set it to 0.");
+            }
             return 0;
         }
         if ("veeam".equals(offering.getProvider())) {
@@ -2973,8 +2980,8 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             logger.warn("Skipping schedule retention for VM [{}] because its backup provider cannot be determined", vmId);
             return;
         }
-        if (BackupProviderNameUtils.isVeeamFamily(offering.getProvider())) {
-            // Veeam controls physical retention; catalog sync only blocks unusable recovery points.
+        if (BackupProviderNameUtils.isExternalRetentionManaged(offering.getProvider())) {
+            // Also fence existing schedules that still contain a positive maxbackups value.
             return;
         }
 
@@ -5912,6 +5919,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         }
 
         protected void reconcileBackupScheduleRetention(final BackupProvider provider, final DataCenter zone) {
+            if (BackupProviderNameUtils.isExternalRetentionManaged(provider.getName())) { return; }
             // Backup requests return before completion, when deletion is blocked by
             // the active backup. Recheck persisted schedules for every provider so completion,
             // management restarts and temporarily blocked deletions all get another attempt.
@@ -5946,6 +5954,10 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                     BackupOffering offering = backupOfferingDao.findByIdIncludingRemoved(backup.getBackupOfferingId());
                     if (offering == null || !isMatchingBackupProvider(provider.getName(), offering.getProvider())) continue;
                     if (backup.getStatus() != Backup.Status.BackedUp) continue;
+                    if (BackupProviderNameUtils.isExternalRetentionManaged(offering.getProvider())) {
+                        backupDetailsDao.removeDetail(backup.getId(), AblestackSharedRawBackup.RETENTION_PENDING);
+                        continue;
+                    }
                     Long scheduleId = backup.getBackupScheduleId();
                     BackupSchedule schedule = scheduleId == null ? null : backupScheduleDao.findById(scheduleId);
                     if (schedule != null && schedule.getMaxBackups() > 0) {
@@ -6336,22 +6348,18 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         String name = updateBackupOfferingCmd.getName();
         String description = updateBackupOfferingCmd.getDescription();
         Boolean allowUserDrivenBackups = updateBackupOfferingCmd.getAllowUserDrivenBackups();
-        String retentionPeriod = updateBackupOfferingCmd.getRetentionPeriod();
         List<Long> domainIds = updateBackupOfferingCmd.getDomainIds();
 
         BackupOfferingVO backupOfferingVO = backupOfferingDao.findById(id);
         if (backupOfferingVO == null) {
             throw new InvalidParameterValueException(String.format("Unable to find Backup Offering with id: [%s].", id));
         }
-        String externalId = backupOfferingVO.getExternalId();
-        Long zoneId = backupOfferingVO.getZoneId();
-        String providerName = backupOfferingVO.getProvider();
 
         accountManager.checkAccess(CallContext.current().getCallingAccount(), backupOfferingVO);
 
         logger.debug("Trying to update Backup Offering {} to {}.",
-                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(backupOfferingVO, "uuid", "name", "description", "userDrivenBackupAllowed", "retentionPeriod"),
-                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(updateBackupOfferingCmd, "name", "description", "allowUserDrivenBackups", "retentionPeriod"));
+                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(backupOfferingVO, "uuid", "name", "description", "userDrivenBackupAllowed"),
+                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(updateBackupOfferingCmd, "name", "description", "allowUserDrivenBackups"));
 
         BackupOfferingVO offering = backupOfferingDao.createForUpdate(id);
         List<String> fields = new ArrayList<>();
@@ -6379,19 +6387,6 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         }
         List<Long> filteredDomainIds = domainHelper.filterChildSubDomains(domainIds);
         Collections.sort(filteredDomainIds);
-
-        if (retentionPeriod != null) {
-            final BackupProvider provider = getBackupProvider(providerName);
-            if (!provider.supportsRetentionPlanUpdate()) {
-                throw new CloudRuntimeException("Failed to update backup offering, Because the backup offering provider is not set to commvault.");
-            }
-            boolean result = provider.updateBackupPlan(zoneId, retentionPeriod, externalId);
-            if (!result) {
-                throw new CloudRuntimeException("Failed to update plan retention period.");
-            }
-            offering.setRetentionPeriod(retentionPeriod);
-            fields.add("retentionPeriod: " + retentionPeriod);
-        }
 
         boolean success = backupOfferingDao.update(id, offering);
         if (!success) {
