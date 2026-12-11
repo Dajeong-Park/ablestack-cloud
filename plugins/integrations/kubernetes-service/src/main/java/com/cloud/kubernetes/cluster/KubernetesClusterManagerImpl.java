@@ -2441,6 +2441,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             roleService.createRolePermission(role, new Rule(apiName), RolePermissionEntity.Permission.ALLOW,
                     String.format("Allow %s", apiName));
         }
+        for (String command : new java.util.TreeSet<>(org.apache.cloudstack.storage.sharedfs.SharedFSCsiAccess.COMMANDS)) {
+            roleService.createRolePermission(role, new Rule(command), RolePermissionEntity.Permission.ALLOW, "Allow " + command);
+        }
         roleService.createRolePermission(role, new Rule("*"), RolePermissionEntity.Permission.DENY,
                 "Deny all");
         logger.debug(String.format("Created default role for Kubernetes service account in projects: %s", role));
@@ -2469,6 +2472,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
         }
         java.util.Set<String> previousDefault = new java.util.HashSet<>(expected);
+        previousDefault.removeAll(org.apache.cloudstack.storage.sharedfs.SharedFSCsiAccess.COMMANDS);
         previousDefault.removeAll(Arrays.asList("listCapabilities", "listZones", "listDiskOfferings", "listTags",
                 "createTags", "deleteTags", "listPortForwardingRules", "listNetworkACLLists"));
         if (!present.containsAll(previousDefault)) {

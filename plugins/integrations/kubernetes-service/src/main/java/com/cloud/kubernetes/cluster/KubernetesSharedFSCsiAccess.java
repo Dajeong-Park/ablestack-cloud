@@ -71,6 +71,14 @@ public class KubernetesSharedFSCsiAccess implements SharedFSCsiAccess {
     @Inject private UserVmDao vms;
     @Inject private NicDao nics;
 
+    public void register() {
+        com.cloud.api.ApiServer.registerSharedFSCsiAccess(this);
+    }
+
+    public void unregister() {
+        com.cloud.api.ApiServer.unregisterSharedFSCsiAccess(this);
+    }
+
     @Override
     public boolean authorized(ApiKeyPair key, String command, Map<String, Object[]> args) {
         Matcher keyName = CKS_KEY.matcher(key.getName());
@@ -164,7 +172,7 @@ public class KubernetesSharedFSCsiAccess implements SharedFSCsiAccess {
                 return allowsShare(cluster, fs, shares.findByUuid(id))
                         && allowedIPs(cluster, arg(args, "clientcidrs"))
                         && java.util.Set.of("id", "command", "apikey", "signature", "signatureversion", "expires", "response",
-                                "projectid", "clientcidrs", "expectedrevision", "requestid", "ackimpact").containsAll(args.keySet());
+                                "projectid", "clientcidrs", "expectedrevision", "requestid", "impactack").containsAll(args.keySet());
             case "createStorageNfsAcl":
                 return "IP_ADDRESS".equals(arg(args, "principaltype")) && "true".equals(arg(args, "rootsquash"))
                         && allowedIPs(cluster, arg(args, "principal")) && arg(args, "principals").isEmpty()

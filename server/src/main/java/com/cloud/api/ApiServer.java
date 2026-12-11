@@ -1162,6 +1162,19 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
         return false;
     }
 
+    private static final java.util.concurrent.atomic.AtomicReference<SharedFSCsiAccess> sharedFSCsiAccess =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    public static void registerSharedFSCsiAccess(SharedFSCsiAccess access) {
+        if (!sharedFSCsiAccess.compareAndSet(null, java.util.Objects.requireNonNull(access))) {
+            throw new IllegalStateException("A SharedFS CSI authorizer is already registered");
+        }
+    }
+
+    public static void unregisterSharedFSCsiAccess(SharedFSCsiAccess access) {
+        sharedFSCsiAccess.compareAndSet(access, null);
+    }
+
     @Override
     public boolean verifyRequest(final Map<String, Object[]> requestParameters, final Long userId, InetAddress remoteAddress) throws ServerApiException {
         try {
@@ -1344,7 +1357,7 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
                 }
                 if (cksScoped && (SharedFSCsiAccess.COMMANDS.contains(commandName)
                         || SharedFSCsiAccess.claimsReservedName(commandName, requestParameters))) {
-                    SharedFSCsiAccess access = com.cloud.utils.component.ComponentContext.getComponent(SharedFSCsiAccess.class);
+                    SharedFSCsiAccess access = sharedFSCsiAccess.get();
                     if (access == null || !access.authorized(keyPair, commandName, requestParameters)) {
                         return false;
                     }
