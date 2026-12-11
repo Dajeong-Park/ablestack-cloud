@@ -288,10 +288,10 @@ final class StorageServiceConfigurationPreflight {
                 && intent.has("createdirectory") && intent.get("createdirectory").getAsBoolean()
                 && intent.has("smbprincipal") && StorageFileSharePaths.csiSmbDataDirectory(volume,
                         path.substring("/export/".length()), intent.get("smbprincipal").getAsString())) {
-            guestConfig.addProperty("backingPath", root + "/" + StorageFileSharePaths.CSI_SMB_DATA_DIRECTORY);
-            guestConfig.addProperty("relativeSharePath", StorageFileSharePaths.CSI_SMB_DATA_DIRECTORY);
-            guestConfig.addProperty("pathBindingVersion", 1);
-            guestConfig.addProperty("createDirectory", true);
+            // CSI allocates separate DATA for this share. Verify its bound path
+            // after the Storage Service candidate has prepared the filesystem.
+            target.addProperty("deferred", true);
+            return target;
         }
         if (pathQuery.has("pathtarget")) {
             JsonObject validated = pathQuery.getAsJsonObject("pathtarget").getAsJsonObject("config");
