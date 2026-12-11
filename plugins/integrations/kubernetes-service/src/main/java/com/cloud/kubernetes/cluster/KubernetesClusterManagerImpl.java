@@ -3707,6 +3707,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {
             KubernetesServiceEnabled,
+            KubernetesSharedFSCsiAccess.ApprovedSharedFSSources,
             KubernetesClusterNetworkOffering,
             KubernetesClusterStartTimeout,
             KubernetesClusterScaleTimeout,

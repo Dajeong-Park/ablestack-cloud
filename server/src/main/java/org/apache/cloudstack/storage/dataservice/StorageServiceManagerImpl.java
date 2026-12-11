@@ -1325,7 +1325,8 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         validateNfsExportName(cmd.getName());
         validateNfsExportPath(path, cmd.getName());
         validateFileSharePathAvailable(instance, path, null, cmd.getVolumeId(), "NFS export");
-        final boolean preserveInitialPosix = preserveInitialImportedNfsPosix(instance, cmd);
+        final boolean preserveInitialPosix = preserveInitialImportedNfsPosix(instance, cmd)
+                || preserveCsiAttachedNfsPosix(instance, cmd, requestedVolume);
         final boolean preserveNestedPosix = preserveNestedNfsPosix(cmd);
         String configJson = buildNfsConfigJson(null, cmd.getReadOnly(), cmd.getRootSquash(), cmd.getAllSquash(), cmd.getAnonUid(), cmd.getAnonGid(),
                 cmd.getOwnerUid(), cmd.getOwnerGid(), cmd.getMode(), cmd.getRecursivePermission(), cmd.getSync(), cmd.getSecure(),
@@ -2959,6 +2960,7 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         final String configJson = buildIscsiAclConfigJson(null, cmd.getChapEnabled(), cmd.getChapUsername(), cmd.getMutualChapEnabled(), cmd.getMutualChapUsername(),
                 cmd.getChapSecret(), cmd.getMutualChapSecret());
         validateIscsiAclTargetScope(target, null, cmd.getInitiatorIqn(), parseJsonObject(configJson));
+        validateCsiBlockWriter(target, cmd.getInitiatorIqn());
         StorageAccessRuleVO rule = new StorageAccessRuleVO(StorageServiceInstance.AccessResourceType.BLOCK_TARGET, target.getId(),
                 StorageServiceInstance.PrincipalType.ISCSI_INITIATOR_IQN, cmd.getInitiatorIqn(), permission, StorageServiceInstance.ResourceState.Creating,
                 configJson);
@@ -3233,6 +3235,7 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         final StorageBlockTargetVO subsystem = canonicalNvmeOfSubsystem(requireNvmeOfSubsystem(cmd.getSubsystemId()));
         final StorageServiceInstanceVO instance = requireInstance(subsystem.getInstanceId());
         validateNvmeOfHostAclScope(subsystem);
+        validateCsiBlockWriter(subsystem, cmd.getHostNqn());
         final StorageAccessRuleVO existingRule = findNvmeOfHostAclByPrincipal(subsystem, cmd.getHostNqn());
         if (existingRule != null) {
             return createAclResponse(existingRule);
@@ -4169,6 +4172,15 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         }
     }
 
+    private boolean preserveCsiAttachedNfsPosix(final StorageServiceInstanceVO instance, final CreateStorageNfsExportCmd cmd,
+            final VolumeVO volume) {
+        return volume != null && instance.getVmId() != null && instance.getVmId().equals(volume.getInstanceId())
+                && ("pvc-" + volume.getUuid().replace("-", "")).equals(cmd.getName())
+                && "MOUNT_EXISTING".equalsIgnoreCase(cmd.getImportMode()) && cmd.getRelativePath() == null
+                && cmd.getOwnerUid() == null && cmd.getOwnerGid() == null && cmd.getMode() == null
+                && !Boolean.TRUE.equals(cmd.getRecursivePermission());
+    }
+
     protected boolean preserveInitialImportedNfsPosix(StorageServiceInstanceVO instance, CreateStorageNfsExportCmd cmd) {
         if (cmd.getInitialCreationRequestId() == null) return false;
         final String key = org.apache.cloudstack.storage.sharedfs.SharedFSCreationContext.normalizeKey(cmd.getInitialCreationRequestId());
@@ -4619,6 +4631,20 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
             acls.add(acl);
         }
         return acls;
+    }
+
+    private void validateCsiBlockWriter(final StorageBlockTargetVO target, final String principal) {
+        final String name = target.getTargetName();
+        if (!name.startsWith("iqn.2026-01.com.ablecloud:csi.") && !name.startsWith("nqn.2026-01.com.ablecloud:csi.")) {
+            return;
+        }
+        final boolean hasOtherWriter = listBlockTargetGroup(target).stream()
+                .flatMap(member -> storageAccessRuleDaoView()
+                        .listByResource(StorageServiceInstance.AccessResourceType.BLOCK_TARGET, member.getId()).stream())
+                .anyMatch(rule -> !principal.equals(rule.getPrincipal()));
+        if (hasOtherWriter) {
+            throw new InvalidParameterValueException("The SharedFS CSI block target already has an active node");
+        }
     }
 
     protected void validateIscsiAclTargetScope(final StorageBlockTargetVO target, final Long currentRuleId, final String principal, final JsonObject config) {

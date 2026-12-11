@@ -81,6 +81,7 @@ import org.apache.cloudstack.acl.APIChecker;
 import org.apache.cloudstack.acl.ApiKeyPairManagerImpl;
 import org.apache.cloudstack.acl.apikeypair.ApiKeyPair;
 import org.apache.cloudstack.acl.apikeypair.ApiKeyPairPermission;
+import org.apache.cloudstack.storage.sharedfs.SharedFSCsiAccess;
 import org.apache.cloudstack.api.APICommand;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
@@ -1180,7 +1181,8 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
             // if userId not null, that mean that user is logged in
             if (userId != null) {
                 final User user = ApiDBUtils.findUserById(userId);
-                return commandAvailable(remoteAddress, commandName, user, null);
+                return !SharedFSCsiAccess.claimsReservedName(commandName, requestParameters)
+                        && commandAvailable(remoteAddress, commandName, user, null);
             } else {
                 if (commandName.equalsIgnoreCase(ListGuiThemesCmd.class.getAnnotation(APICommand.class).name())) {
                     return true;
@@ -1336,7 +1338,18 @@ public class ApiServer extends ManagerBase implements HttpRequestHandler, ApiSer
 
             List<ApiKeyPairPermission> keyPairPermissions = keyPairManager.findAllPermissionsByKeyPairId(keyPair.getId(), account.getRoleId());
             if (commandAvailable(remoteAddress, commandName, user, keyPair, keyPairPermissions.toArray(new ApiKeyPairPermission[0]))) {
-                logger.info("API accessed through API Key Pair. API Key: [{}].", keyPair.getApiKey());
+                boolean cksScoped = keyPair.getName() != null && SharedFSCsiAccess.CKS_KEY.matcher(keyPair.getName()).matches();
+                if (SharedFSCsiAccess.claimsReservedName(commandName, requestParameters) && !cksScoped) {
+                    return false;
+                }
+                if (cksScoped && (SharedFSCsiAccess.COMMANDS.contains(commandName)
+                        || SharedFSCsiAccess.claimsReservedName(commandName, requestParameters))) {
+                    SharedFSCsiAccess access = com.cloud.utils.component.ComponentContext.getComponent(SharedFSCsiAccess.class);
+                    if (access == null || !access.authorized(keyPair, commandName, requestParameters)) {
+                        return false;
+                    }
+                }
+                logger.info("API accessed through API key pair id [{}].", keyPair.getUuid());
                 return true;
             }
         } catch (final ServerApiException ex) {
