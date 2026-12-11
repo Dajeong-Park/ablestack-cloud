@@ -398,4 +398,19 @@ public class CommvaultChainRetentionTest {
         verify(client,never()).retainArtifact(any(),anyLong());
     }
 
+    @Test public void anExpiredCompletedTransferCannotBeFinalizedAsABackedUpWarning() {
+        BackupVO full=point(1,null,now.minusSeconds(60).getEpochSecond());
+        full.setStatus(Backup.Status.BackingUp);
+        assertThrows(CloudRuntimeException.class,()->at(now).protectAvailable(full,false,true));
+        verify(client,never()).retainArtifact(any(),anyLong());
+    }
+
+    @Test public void expiryWhileAnExtensionFailsDoesNotBecomeAnAvailableWarning() {
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        doAnswer(call->{expirations.replaceAll((key,value)->now.minusSeconds(1).getEpochSecond());throw new CloudRuntimeException("HTTP 500");})
+                .when(client).retainArtifact(any(),anyLong());
+        assertThrows(CloudRuntimeException.class,()->at(now).protectAvailable(child,false,true));
+        assertEquals("WAITING",state(child).state);
+    }
+
 }
