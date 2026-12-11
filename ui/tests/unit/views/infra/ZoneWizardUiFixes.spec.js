@@ -20,6 +20,7 @@ import { nextTick } from 'vue'
 import AdvancedGuestTrafficForm from '@/views/infra/zone/AdvancedGuestTrafficForm.vue'
 import ZoneWizardAddResources from '@/views/infra/zone/ZoneWizardAddResources.vue'
 import StaticInputsForm from '@/views/infra/zone/StaticInputsForm.vue'
+import ZoneWizard from '@/views/infra/zone/ZoneWizard.vue'
 
 jest.mock('@/api', () => ({ getAPI: jest.fn(() => Promise.resolve({})) }))
 jest.mock('@/store', () => ({ getters: { customHypervisorName: 'Custom' } }))
@@ -160,5 +161,16 @@ describe('Zone Wizard UI Fixes', () => {
     expect(wrapper.vm.checkFromTo(1, 4095)).toBe(false)
     expect(wrapper.vm.checkFromTo(1, null)).toBe(false)
     expect(wrapper.vm.checkFromTo(null, 1)).toBe(false)
+  })
+
+  it('omits registerTemplate step for KVM zones in ZoneWizard', () => {
+    for (const zoneSuperType of ['Core', 'Edge']) {
+      const state = ZoneWizard.data.call({ $t: key => key })
+      const steps = ZoneWizard.computed.zoneSteps.call({
+        ...state,
+        zoneConfig: { hypervisor: 'KVM', zoneSuperType }
+      })
+      expect(steps.some(step => step.name === 'registerTemplate')).toBe(false)
+    }
   })
 })
