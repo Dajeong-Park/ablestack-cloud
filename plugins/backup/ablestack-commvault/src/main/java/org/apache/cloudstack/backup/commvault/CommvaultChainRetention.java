@@ -74,6 +74,7 @@ public final class CommvaultChainRetention {
         public boolean leaseActive;
         public long preparationUntil;
         public long checkedAt;
+        public long nextCheckAt;
         public String checkedManifest;
         public Map<String, Copy> copies = new LinkedHashMap<>();
     }
@@ -298,7 +299,11 @@ public final class CommvaultChainRetention {
         // Persist originals for every owner before the first external write.
         owners.values().forEach(this::save);
         long verifiedUntil = Long.MAX_VALUE;
+        boolean extensionAttempted = false;
         try {
+            if (allowExtensionWarning && !monitorOnly && "WARNING".equals(current.state.state) && current.state.nextCheckAt > clock.millis()) {
+                throw new CloudRuntimeException("Commvault retention extension will be checked at the next synchronization");
+            }
             for (Reference reference : references.values()) {
                 if (!monitorOnly && reference.observed.retainedUntil < target) {
                     Copy copy = reference.copy;
@@ -311,6 +316,7 @@ public final class CommvaultChainRetention {
                     copy.requesterBackupId = current.backup.getId();
                     save(reference.owner);
                     try {
+                        extensionAttempted = true;
                         client.retainArtifact(reference.observed, target);
                     } catch (AblestackCommvaultClient.RetentionUnsupported error) {
                         copy.pending = 0;
@@ -350,6 +356,12 @@ public final class CommvaultChainRetention {
             }
             if (availableUntil == Long.MAX_VALUE) { throw extensionFailure; }
             current.state.state = "WARNING";
+            if (extensionAttempted) { current.state.nextCheckAt = clock.instant().plusSeconds(RECHECK_SECONDS).toEpochMilli(); }
+            else if (current.state.nextCheckAt <= clock.millis()) {
+                current.state.nextCheckAt = references.values().stream().filter(reference -> reference.copy.pending > 0)
+                        .mapToLong(reference -> reference.copy.retryAt).filter(time -> time > clock.millis()).min()
+                        .orElse(clock.instant().plusSeconds(RECHECK_SECONDS).toEpochMilli());
+            }
             current.state.reason = "COMMVAULT_RETENTION_EXTENSION_FAILED: " + extensionFailure.getMessage();
             current.state.ownedUntil = availableOwnedUntil == Long.MAX_VALUE ? 0 : availableOwnedUntil;
             current.state.protectedUntil = Instant.ofEpochSecond(availableUntil).toString();
@@ -367,6 +379,7 @@ public final class CommvaultChainRetention {
             throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: a required chain artifact has expired");
         }
         current.state.state = allowExtensionWarning && monitorOnly && verifiedUntil < target ? "WARNING" : "COMPLETED";
+        current.state.nextCheckAt = "WARNING".equals(current.state.state) ? clock.instant().plusSeconds(RECHECK_SECONDS).toEpochMilli() : 0;
         current.state.reason = monitorOnly ? "Commvault Job retention API is unavailable; restore requires every chain artifact to remain present" : null;
         current.state.protectedUntil = verifiedUntil == Long.MAX_VALUE ? null : Instant.ofEpochSecond(verifiedUntil).toString();
         current.state.checkedAt = clock.millis();

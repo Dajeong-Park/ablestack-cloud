@@ -440,7 +440,8 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
         ThirdPartyBackupRestore.Request requested;
         try {
             payload = com.google.gson.JsonParser.parseString(command.getManifest()).getAsJsonObject();
-            requested = gson.fromJson(abort ? payload.get("request") : payload, ThirdPartyBackupRestore.Request.class);
+            // Keep receipt comparison independent of any normalization performed by adapters.
+            requested = gson.fromJson((abort ? payload.get("request") : payload).deepCopy(), ThirdPartyBackupRestore.Request.class);
         } catch (RuntimeException e) {
             return new Answer(command, false, "RESTORE_ACK_REJECTED: Invalid receipt confirmation payload");
         }
