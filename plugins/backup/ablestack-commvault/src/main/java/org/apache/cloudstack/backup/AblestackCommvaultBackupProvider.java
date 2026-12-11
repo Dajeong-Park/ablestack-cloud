@@ -1358,7 +1358,11 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
                 try { protectVolumeRetention(backup, true, true); }
                 catch (RuntimeException error) {
                     // An already submitted external Job must remain pollable and terminable.
-                    if (saved == null || (StringUtils.isBlank(saved.jobId) && !saved.recoveryOnly)) { throw error; }
+                    if (saved == null || (StringUtils.isBlank(saved.jobId) && !saved.recoveryOnly)) {
+                        // No restore request has reached Commvault. Do not leave a false
+                        // submission intent that can only search for a nonexistent Job.
+                        throw new ThirdPartyBackupSubmissionException("Commvault restore retention preflight failed: " + error.getMessage(), error);
+                    }
                     LOG.warn("Commvault restore retention remains unconfirmed [{}]: {}", backup.getUuid(), error.getMessage());
                 }
                 return getClient(backup.getZoneId()).restoreVolumeArtifact(request, host.getName(), saved);

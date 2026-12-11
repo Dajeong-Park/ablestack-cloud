@@ -62,7 +62,9 @@ public class AblestackCommvaultRetentionIntegrationTest {
     @Test public void missingFullBlocksANewExternalRestoreBeforeAnySubmission() {
         reject = true;
         ThirdPartyBackupVolumeService.RestoreTransfer transfer = ReflectionTestUtils.invokeMethod(provider, "volumeRestoreTransfer", backup(), mock(Host.class));
-        assertThrows(CloudRuntimeException.class, () -> transfer.restore(new ThirdPartyBackupRestore.Request(), new ThirdPartyBackupRestore.Result()));
+        ThirdPartyBackupSubmissionException error = assertThrows(ThirdPartyBackupSubmissionException.class,
+                () -> transfer.restore(new ThirdPartyBackupRestore.Request(), new ThirdPartyBackupRestore.Result()));
+        assertTrue(error.getMessage().contains("preflight failed"));
         verifyNoInteractions(client);
     }
     @Test public void aSubmittedRestoreRemainsPollableWhenRetentionCannotBeVerified() {
@@ -70,6 +72,18 @@ public class AblestackCommvaultRetentionIntegrationTest {
         Host host = mock(Host.class);when(host.getName()).thenReturn("host");
         ThirdPartyBackupRestore.Request request = new ThirdPartyBackupRestore.Request();
         ThirdPartyBackupRestore.Result saved = new ThirdPartyBackupRestore.Result("123", false);
+        when(client.restoreVolumeArtifact(request, "host", saved)).thenReturn(saved);
+        ThirdPartyBackupVolumeService.RestoreTransfer transfer = ReflectionTestUtils.invokeMethod(provider, "volumeRestoreTransfer", backup(), host);
+        assertSame(saved, transfer.restore(request, saved));
+        verify(client).restoreVolumeArtifact(request, "host", saved);
+    }
+
+    @Test public void anUnknownSubmittedRestoreRemainsRecoverableWhenRetentionIsBusy() {
+        reject = true;
+        Host host = mock(Host.class);when(host.getName()).thenReturn("host");
+        ThirdPartyBackupRestore.Request request = new ThirdPartyBackupRestore.Request();
+        ThirdPartyBackupRestore.Result saved = new ThirdPartyBackupRestore.Result();
+        saved.recoveryOnly = true;
         when(client.restoreVolumeArtifact(request, "host", saved)).thenReturn(saved);
         ThirdPartyBackupVolumeService.RestoreTransfer transfer = ReflectionTestUtils.invokeMethod(provider, "volumeRestoreTransfer", backup(), host);
         assertSame(saved, transfer.restore(request, saved));
