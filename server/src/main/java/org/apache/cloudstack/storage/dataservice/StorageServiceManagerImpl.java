@@ -1701,6 +1701,16 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         guardFileSharePaths(instance,share);
         try {
             prepareFileShareBackingVolume(instance, share, importMode);
+            if ("FORMAT_EMPTY".equalsIgnoreCase(importMode) && cmd.getRelativePath() == null
+                    && Boolean.TRUE.equals(cmd.getCreateDirectory())
+                    && StorageFileSharePaths.csiSmbDataDirectory(backingVolume, cmd.getName(), cmd.getAclPrincipal())) {
+                // The DATA is now mounted and identity-checked. Publish through a
+                // verified bind path, leaving the private storage ancestors private.
+                share.setConfigJson(StorageFileSharePaths.configure(share.getConfigJson(),
+                        StorageFileSharePaths.CSI_SMB_DATA_DIRECTORY, backingVolume, "MOUNT_EXISTING", true, null));
+                guardFileSharePaths(instance, share);
+                storageFileShareDaoView().update(share.getId(), share);
+            }
             applySmbDesiredState(instance, initialAcl == null ? Collections.emptyMap() : buildSecretMap(initialAcl.getId(), cmd.getAclPassword()));
             share.setState(instance.getVmId() == null ? StorageServiceInstance.ResourceState.Allocated : StorageServiceInstance.ResourceState.Ready);
             storageFileShareDaoView().update(share.getId(), share);

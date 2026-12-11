@@ -284,6 +284,15 @@ final class StorageServiceConfigurationPreflight {
         JsonObject guestConfig = new JsonObject();
         guestConfig.addProperty("volumeMountPath", root);
         guestConfig.addProperty("backingPath", root + path);
+        if (share == null && name.equals("createStorageSmbShare") && !intent.has("relativepath")
+                && intent.has("createdirectory") && intent.get("createdirectory").getAsBoolean()
+                && intent.has("smbprincipal") && StorageFileSharePaths.csiSmbDataDirectory(volume,
+                        path.substring("/export/".length()), intent.get("smbprincipal").getAsString())) {
+            guestConfig.addProperty("backingPath", root + "/" + StorageFileSharePaths.CSI_SMB_DATA_DIRECTORY);
+            guestConfig.addProperty("relativeSharePath", StorageFileSharePaths.CSI_SMB_DATA_DIRECTORY);
+            guestConfig.addProperty("pathBindingVersion", 1);
+            guestConfig.addProperty("createDirectory", true);
+        }
         if (pathQuery.has("pathtarget")) {
             JsonObject validated = pathQuery.getAsJsonObject("pathtarget").getAsJsonObject("config");
             for (String key : Arrays.asList("volumeMountPath", "backingPath", "pathBindingVersion",
