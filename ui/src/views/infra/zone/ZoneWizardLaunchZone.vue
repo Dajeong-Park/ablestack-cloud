@@ -1593,7 +1593,7 @@ export default {
       }
 
       params.url = url
-      if (this.prefillContent.provider !== 'DefaultPrimary' && this.prefillContent.provider !== 'PowerFlex' && this.prefillContent.provider !== 'NetApp ONTAP') {
+      if (this.prefillContent.provider !== 'DefaultPrimary' && this.prefillContent.provider !== 'PowerFlex' && this.prefillContent.provider !== 'NetApp ONTAP' && this.prefillContent.provider !== 'ABLESTACK') {
         if (this.prefillContent.managed) {
           params.managed = true
         } else {
