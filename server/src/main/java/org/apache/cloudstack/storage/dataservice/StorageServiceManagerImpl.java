@@ -1338,6 +1338,9 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
             preserved.addProperty("posixPolicy", "PRESERVE_EXISTING_INITIAL");
             configJson = GSON.toJson(preserved);
         }
+        if (isCsiAttachedFileRoot(instance, requestedVolume, cmd.getName(), cmd.getImportMode(), cmd.getRelativePath())) {
+            configJson = configureCsiAttachedFileRoot(configJson, requestedVolume);
+        }
         validateJsonObjectConfigOrThrow(configJson, "NFS export " + cmd.getName());
         StorageFileShareVO share = new StorageFileShareVO(instance.getId(), StorageServiceInstance.Protocol.NFS, cmd.getName(), path,
                 cmd.getVolumeId(), cmd.getFilesystem(), cmd.getQuotaBytes(), StorageServiceInstance.ResourceState.Creating,
@@ -1674,6 +1677,9 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         configJson = StorageSmbCreationPolicy.merge(configJson, StorageSmbCreationPolicy.fields(StorageServiceConfigurationCoordinator.publicRequest(cmd)));
         configJson = buildFileShareDirectoryConfigJson(configJson, backingVolume, importMode, cmd.getCreateDirectory());
         configJson = configureFileSharePath(configJson,cmd.getRelativePath(),backingVolume,importMode,cmd.getCreateDirectory());
+        if (isCsiAttachedFileRoot(instance, backingVolume, cmd.getName(), importMode, cmd.getRelativePath())) {
+            configJson = configureCsiAttachedFileRoot(configJson, backingVolume);
+        }
         validateJsonObjectConfigOrThrow(configJson, "SMB share " + cmd.getName());
         StorageFileShareVO share = new StorageFileShareVO(instance.getId(), StorageServiceInstance.Protocol.SMB, cmd.getName(), path,
                 cmd.getVolumeId(), cmd.getFilesystem(), cmd.getQuotaBytes(), StorageServiceInstance.ResourceState.Creating,
@@ -4174,11 +4180,27 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
 
     private boolean preserveCsiAttachedNfsPosix(final StorageServiceInstanceVO instance, final CreateStorageNfsExportCmd cmd,
             final VolumeVO volume) {
-        return volume != null && instance.getVmId() != null && instance.getVmId().equals(volume.getInstanceId())
-                && ("pvc-" + volume.getUuid().replace("-", "")).equals(cmd.getName())
-                && "MOUNT_EXISTING".equalsIgnoreCase(cmd.getImportMode()) && cmd.getRelativePath() == null
+        return isCsiAttachedFileRoot(instance, volume, cmd.getName(), cmd.getImportMode(), cmd.getRelativePath())
                 && cmd.getOwnerUid() == null && cmd.getOwnerGid() == null && cmd.getMode() == null
                 && !Boolean.TRUE.equals(cmd.getRecursivePermission());
+    }
+
+    private boolean isCsiAttachedFileRoot(final StorageServiceInstanceVO instance, final VolumeVO volume, final String name,
+            final String importMode, final String relativePath) {
+        return volume != null && instance.getVmId() != null && instance.getVmId().equals(volume.getInstanceId())
+                && ("pvc-" + volume.getUuid().replace("-", "")).equals(name)
+                && "MOUNT_EXISTING".equalsIgnoreCase(importMode) && relativePath == null;
+    }
+
+    private String configureCsiAttachedFileRoot(final String raw, final VolumeVO volume) {
+        JsonObject config = parseJsonObject(raw);
+        String mountRoot = "/srv/ablestack-storage/volumes/" + volume.getUuid();
+        config.addProperty("volumeMountPath", mountRoot);
+        config.addProperty("backingPath", mountRoot);
+        config.addProperty("createDirectory", false);
+        config.addProperty("csiAttachedVolumeRoot", true);
+        config.remove("relativeSharePath");
+        return GSON.toJson(config);
     }
 
     protected boolean preserveInitialImportedNfsPosix(StorageServiceInstanceVO instance, CreateStorageNfsExportCmd cmd) {
@@ -4311,6 +4333,9 @@ public class StorageServiceManagerImpl extends ManagerBase implements StorageSer
         final JsonObject config = parseJsonObject(share.getConfigJson()).deepCopy();
         if (!config.has("volumeMountPath") || config.get("volumeMountPath").isJsonNull()) {
             config.addProperty("volumeMountPath", resolveFileShareVolumeMountRoot(instance, volume, share.getPath()));
+        }
+        if (getBoolean(config, "csiAttachedVolumeRoot", false)) {
+            payload.addProperty("path", "");
         }
         config.remove("devicePath");
         final JsonObject inspection = getJsonObject(config, "lastInspection");

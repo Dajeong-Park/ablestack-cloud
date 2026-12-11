@@ -146,13 +146,14 @@ public class KubernetesSharedFSCsiAccess implements SharedFSCsiAccess {
         String protocol = command.contains("Nfs") ? "nfs" : command.contains("Smb") ? "smb" :
                 command.contains("Iscsi") ? "iscsi" : command.contains("NvmeOf") ? "nvmeof" : "";
         if (!arg(args, "backingpath").isEmpty() || !arg(args, "relativepath").isEmpty()
-                || !arg(args, "directorypolicyid").isEmpty() || !arg(args, "listenip").isEmpty()
-                || !arg(args, "listenips").isEmpty()) {
+                || !arg(args, "directorypolicyid").isEmpty() || !arg(args, "listenips").isEmpty()
+                || (!"enableStorageServiceProtocol".equals(command) && !arg(args, "listenip").isEmpty())) {
             return false;
         }
         switch (command) {
             case "enableStorageServiceProtocol":
                 return java.util.Set.of("nfs", "smb", "iscsi", "nvmeof").contains(arg(args,"protocol").toLowerCase(Locale.ROOT).replace("_", ""))
+                        && validListenIP(cluster, fs, args)
                         && arg(args, "endpointid").isEmpty() && arg(args, "port").isEmpty()
                         && (arg(args, "protocolmode").isEmpty() || "V4_ONLY".equals(arg(args, "protocolmode")));
             case "prepareStorageServiceNvmeOfVm":
@@ -208,6 +209,15 @@ public class KubernetesSharedFSCsiAccess implements SharedFSCsiAccess {
 
     private String arg(Map<String, Object[]> args, String key) {
         return SharedFSCsiAccess.value(args, key);
+    }
+
+    private boolean validListenIP(KubernetesClusterVO cluster, SharedFSVO fs, Map<String, Object[]> args) {
+        String ip = arg(args, "listenip");
+        if (!"SMB".equalsIgnoreCase(arg(args, "protocol"))) {
+            return ip.isEmpty();
+        }
+        return !ip.isEmpty() && fs.getVmId() != null && nics.listByVmId(fs.getVmId()).stream()
+                .anyMatch(nic -> Objects.equals(cluster.getNetworkId(), nic.getNetworkId()) && ip.equals(nic.getIPv4Address()));
     }
 
     private boolean isRootData(SharedFSVO fs, String dataID) {
