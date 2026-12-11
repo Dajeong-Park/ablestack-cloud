@@ -88,9 +88,11 @@ export default {
       this.$emit('close-action')
     },
     handleSubmit (e) {
-      e.preventDefault()
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault()
+      }
       if (this.isDeleting) return // Prevent double submission
-      this.formRef.value.validate().then(async () => {
+      this.formRef.value.validate().then(() => {
         if (this.form.name !== this.resource.name) {
           this.error = `${this.$t('message.error.account.delete.name.mismatch')}`
           return
@@ -98,56 +100,57 @@ export default {
         if (this.hasActiveResources) {
           return
         }
+        this.error = ''
         this.isDeleting = true
-        // Store the account ID and name before we close the modal
+        // Capture references and translated strings before closing the modal unmounts this component
         const accountId = this.resource.id
         const accountName = this.resource.name
+        const router = this.$router
+        const currentPath = this.$route ? this.$route.path : ''
+        const pollJob = this.$pollJob.bind(this)
+        const notifyError = this.$notifyError.bind(this)
+        const title = this.$t('label.action.delete.account')
+        const successMessage = `${this.$t('message.delete.account.success')} - ${accountName}`
+        const errorMessage = `${this.$t('message.delete.account.failed')} - ${accountName}`
+        const loadingMessage = `${this.$t('message.delete.account.processing')} - ${accountName}`
+        const catchMessage = this.$t('error.fetching.async.job.result')
+
+        const executeDelete = () => {
+          return postAPI('deleteAccount', {
+            id: accountId
+          }).then(response => {
+            pollJob({
+              jobId: response.deleteaccountresponse.jobid,
+              title,
+              description: accountId,
+              successMessage,
+              errorMessage,
+              loadingMessage,
+              catchMessage
+            })
+          }).catch(error => {
+            notifyError(error)
+            this.isDeleting = false
+          })
+        }
+
         // Close the modal first
         this.closeModal()
-        // Immediately navigate to the accounts page to avoid "unable to find account" errors
-        this.$router.push({ path: '/account' })
-          .then(() => {
-            // After successful navigation, start the deletion job
-            postAPI('deleteAccount', {
-              id: accountId
-            }).then(response => {
-              this.$pollJob({
-                jobId: response.deleteaccountresponse.jobid,
-                title: this.$t('label.action.delete.account'),
-                description: accountId,
-                successMessage: `${this.$t('message.delete.account.success')} - ${accountName}`,
-                errorMessage: `${this.$t('message.delete.account.failed')} - ${accountName}`,
-                loadingMessage: `${this.$t('message.delete.account.processing')} - ${accountName}`,
-                catchMessage: this.$t('error.fetching.async.job.result')
-              })
-            }).catch(error => {
-              this.$notifyError(error)
-              this.isDeleting = false
+        if (router && currentPath !== '/account') {
+          // Immediately navigate to the accounts page to avoid "unable to find account" errors
+          router.push({ path: '/account' })
+            .then(() => executeDelete())
+            .catch(err => {
+              console.error('Navigation failed:', err)
+              executeDelete()
             })
-          })
-          .catch(err => {
-            console.error('Navigation failed:', err)
-            this.isDeleting = false
-            // If navigation fails, still try to delete the account
-            // but don't navigate afterwards
-            postAPI('deleteAccount', {
-              id: accountId
-            }).then(response => {
-              this.$pollJob({
-                jobId: response.deleteaccountresponse.jobid,
-                title: this.$t('label.action.delete.account'),
-                description: accountId,
-                successMessage: `${this.$t('message.delete.account.success')} - ${accountName}`,
-                errorMessage: `${this.$t('message.delete.account.failed')} - ${accountName}`,
-                loadingMessage: `${this.$t('message.delete.account.processing')} - ${accountName}`,
-                catchMessage: this.$t('error.fetching.async.job.result')
-              })
-            }).catch(error => {
-              this.$notifyError(error)
-            })
-          })
+        } else {
+          executeDelete()
+        }
       }).catch((error) => {
-        this.formRef.value.scrollToField(error.errorFields[0].name)
+        if (error && error.errorFields && error.errorFields.length > 0 && this.formRef && this.formRef.value) {
+          this.formRef.value.scrollToField(error.errorFields[0].name)
+        }
       })
     }
   }
