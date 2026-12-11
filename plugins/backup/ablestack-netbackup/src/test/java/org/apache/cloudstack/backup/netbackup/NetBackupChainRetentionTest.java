@@ -1314,4 +1314,15 @@ public class NetBackupChainRetentionTest {
         assertTrue(state(child).pending.values().stream().anyMatch(p->p.target.equals(later.plusSeconds(86400).toString())));
     }
 
+    @Test public void finalizingTheSameBackupDoesNotRetryItsFailedPreparationExtension() {
+        Instant now=early.minusSeconds(86400);
+        BackupVO full=point(1,null,now.plusSeconds(300)), child=point(2,full,later);
+        child.setStatus(Backup.Status.BackingUp);
+        doThrow(new CloudRuntimeException("HTTP 500")).when(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+        at(now).protectAvailableRecovery(child,43200,false,null);
+        at(now.plusSeconds(30)).protectAvailableRecovery(child,0,true,null);
+        assertEquals("WARNING",state(child).state);
+        verify(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+    }
+
 }

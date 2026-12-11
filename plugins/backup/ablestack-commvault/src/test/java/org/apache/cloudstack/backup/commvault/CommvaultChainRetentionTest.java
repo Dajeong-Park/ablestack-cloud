@@ -413,4 +413,20 @@ public class CommvaultChainRetentionTest {
         assertEquals("WAITING",state(child).state);
     }
 
+    @Test public void committingMetadataDoesNotRepeatTheSameBackupsFailedExtension() {
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        ThirdPartyBackupManifest pending=manifest(child);
+        String metadataId=pending.getMetadata().externalId;
+        pending.getMetadata().completed=false;pending.getMetadata().externalId=null;pending.setComplete(false);
+        child.getDetails().put(ThirdPartyBackupManifest.DETAIL_KEY,pending.toJson());
+        doThrow(new CloudRuntimeException("HTTP 500")).when(client).retainArtifact(any(),anyLong());
+        at(now).protectAvailable(child,true,false);
+        pending.getMetadata().completed=true;pending.getMetadata().externalId=metadataId;pending.setComplete(true);
+        expirations.put(metadataId,later+60);
+        child.getDetails().put(ThirdPartyBackupManifest.DETAIL_KEY,pending.toJson());
+        at(now.plusSeconds(30)).protectAvailable(child,false,true);
+        assertEquals("WARNING",state(child).state);
+        verify(client).retainArtifact(any(),anyLong());
+    }
+
 }
