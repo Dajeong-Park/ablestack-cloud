@@ -60,6 +60,7 @@ public final class NetBackupChainRetention {
         public String previous;
         public String ticket;
         public long retryAt;
+        public long requesterBackupId;
     }
 
     private static final long EXTENSION_RECHECK_SECONDS = 300;
@@ -322,13 +323,11 @@ public final class NetBackupChainRetention {
             }
             Instant target = later(Instant.parse(pending.target), required(reference, number, true));
             if (current.state.preparationUntil != null) { target = later(target, Instant.parse(current.state.preparationUntil)); }
-            if (target.isAfter(Instant.parse(pending.target))) {
-                pending.target = AblestackNetBackupClient.retentionTarget(target).toString();
-                pending.retryAt = 0; // A new dependent point has a later required expiration.
-            }
-            if (pending.retryAt > clock.millis()) {
+            if (pending.retryAt > clock.millis() && current.backup.getId() <= pending.requesterBackupId) {
                 throw new ExtensionUnconfirmed("NetBackup retention extension will be checked at the next synchronization");
             }
+            pending.target = AblestackNetBackupClient.retentionTarget(target).toString();
+            pending.requesterBackupId = current.backup.getId();
             pending.retryAt = clock.instant().plusSeconds(EXTENSION_RECHECK_SECONDS).toEpochMilli();
             save(owner.backup, owner.state);
             try {
@@ -725,6 +724,7 @@ public final class NetBackupChainRetention {
         pending.target = target.toString();
         pending.previous = previous.toString();
         pending.retryAt = clock.instant().plusSeconds(EXTENSION_RECHECK_SECONDS).toEpochMilli();
+        pending.requesterBackupId = backup.getId();
         state.pending.put(key, pending);
         state.state = "WAITING";
         context.saveOwners();

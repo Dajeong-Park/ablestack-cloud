@@ -59,6 +59,7 @@ public final class CommvaultChainRetention {
         public long managed;
         public long pending;
         public long retryAt;
+        public long requesterBackupId;
     }
 
     public static final class State {
@@ -301,11 +302,13 @@ public final class CommvaultChainRetention {
             for (Reference reference : references.values()) {
                 if (!monitorOnly && reference.observed.retainedUntil < target) {
                     Copy copy = reference.copy;
-                    if (allowExtensionWarning && copy.pending >= target && copy.retryAt > clock.millis()) {
+                    if (allowExtensionWarning && copy.pending > 0 && copy.retryAt > clock.millis()
+                            && current.backup.getId() <= copy.requesterBackupId) {
                         throw new CloudRuntimeException("Commvault retention extension will be checked at the next synchronization");
                     }
                     copy.pending = target;
                     copy.retryAt = clock.instant().plusSeconds(RECHECK_SECONDS).toEpochMilli();
+                    copy.requesterBackupId = current.backup.getId();
                     save(reference.owner);
                     try {
                         client.retainArtifact(reference.observed, target);
