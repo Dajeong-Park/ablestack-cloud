@@ -347,7 +347,8 @@ def smb_share_membership_change(payload):
     retained = old_shares.keys() & new_shares.keys()
     return (bool(retained) and old_shares.keys() != new_shares.keys()
             and all(redact(old_shares[key]) == redact(new_shares[key])
-                    and new_shares[key] == redact(new_shares[key]) for key in retained))
+                    and not any(acl.get("password") for acl in new_shares[key].get("acls", []))
+                    for key in retained))
 
 
 class NfsIdentityMapping:

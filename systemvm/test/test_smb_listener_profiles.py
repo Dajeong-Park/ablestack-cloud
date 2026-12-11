@@ -35,7 +35,8 @@ class SmbListenerLaunchTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_share_membership_requires_unchanged_acl_and_endpoints(self):
-        old_share = {"uuid": "old", "acls": [{"principal": "reader", "permission": "READ_ONLY"}]}
+        old_share = {"uuid": "old", "acls": [
+            {"principal": "reader", "permission": "READ_ONLY", "config": {"passwordSupplied": True}}]}
         additional = {"uuid": "new", "acls": [{"principal": "writer", "password": "fixture"}]}
         old = {"listeners": [self.endpoint], "shares": [old_share]}
         new = {**old, "shares": [old_share, additional]}
