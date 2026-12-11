@@ -1241,4 +1241,38 @@ public class NetBackupChainRetentionTest {
     private NetBackupChainRetention.State state(Backup backup) {
         return new Gson().fromJson(backup.getDetail(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY), NetBackupChainRetention.State.class);
     }
+    @Test public void aFailedExtensionDoesNotBlockAnAvailableRecoveryPointAndRetriesOnlyOnTheNextSync() {
+        Instant now=early.minusSeconds(86400);
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        doThrow(new CloudRuntimeException("HTTP 500")).when(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+        at(now).protectAvailableRecovery(child,0,true,null);
+        assertEquals("WARNING",state(child).state);
+        assertEquals(early.toString(),state(child).verifiedUntil);
+        verify(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+        at(now.plusSeconds(30)).protectAvailableRecovery(child,0,true,null);
+        verify(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+        at(now.plusSeconds(301)).protectAvailableRecovery(child,0,true,null);
+        verify(client,times(2)).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+    }
+
+    @Test public void anMpaTicketIsObservedWithoutAnotherExtensionSubmission() {
+        Instant now=early.minusSeconds(86400);
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        doReturn(new AblestackNetBackupClient.ExpireImageResult(false,"approval-1"))
+                .when(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+        at(now).protectAvailableRecovery(child,0,true,null);
+        at(now.plusSeconds(301)).protectAvailableRecovery(child,0,true,null);
+        assertEquals("WARNING",state(child).state);
+        verify(client).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+    }
+
+    @Test public void anUnconfirmedCatalogCannotBeReportedAsAnAvailableWarning() {
+        Instant now=early.minusSeconds(86400);
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        expirations.remove(manifest(full).getOwnedArtifacts().get(0).externalId);
+        assertThrows(CloudRuntimeException.class,()->at(now).protectAvailableRecovery(child,0,true,null));
+        assertEquals("WAITING",state(child).state);
+        verify(client,never()).extendImageRetention(any(),anyBoolean(),anyString(),anyInt(),any());
+    }
+
 }

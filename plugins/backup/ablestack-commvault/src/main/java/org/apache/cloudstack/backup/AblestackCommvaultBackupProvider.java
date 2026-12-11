@@ -2545,6 +2545,7 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         if (backup.getStatus() == Backup.Status.BackedUp || backup.getStatus() == Backup.Status.Restoring) {
             try {
                 protectVolumeRetention(backup, false, true);
+                if (CommvaultChainRetention.isExpired(backup)) { expireVolumeBackup(backup, client, inventory); return; }
                 CommvaultChainRetention.State retention = new Gson().fromJson(
                         backup.getDetail(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY), CommvaultChainRetention.State.class);
                 if (backup.getStatus() == Backup.Status.BackedUp && retention != null && "COMPLETED".equals(retention.state)
@@ -2877,7 +2878,7 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         if (active && CommvaultChainRetention.isExpired(backup)) {
             throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: the selected recovery point has expired");
         }
-        new CommvaultChainRetention(getClient(backup.getZoneId()), backupDao, backupDetailsDao).protect(backup, active, complete);
+        new CommvaultChainRetention(getClient(backup.getZoneId()), backupDao, backupDetailsDao).protectAvailable(backup, active, complete);
     }
 
     private void sealParentBackupChainIfIncremental(final Backup backup, final String reason) {

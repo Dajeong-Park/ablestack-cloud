@@ -42,6 +42,7 @@ import com.google.gson.Gson;
 public final class CommvaultChainRetention {
     static final long LEASE_SECONDS = 1800;
     private static final long RENEW_BEFORE_SECONDS = 600;
+    private static final long RECHECK_SECONDS = 300;
     private final AblestackCommvaultClient client;
     private final BackupDao backups;
     private final BackupDetailsDao details;
@@ -57,6 +58,7 @@ public final class CommvaultChainRetention {
         public long original;
         public long managed;
         public long pending;
+        public long retryAt;
     }
 
     public static final class State {
@@ -140,6 +142,14 @@ public final class CommvaultChainRetention {
 
     /** A VM lock also serializes sibling points that need to extend the same parent Job. */
     public void protect(Backup backup, boolean active, boolean complete) {
+        protect(backup, active, complete, false);
+    }
+
+    public void protectAvailable(Backup backup, boolean active, boolean complete) {
+        protect(backup, active, complete, true);
+    }
+
+    private void protect(Backup backup, boolean active, boolean complete, boolean allowExtensionWarning) {
         try (Guard guard = acquire(backup.getVmId())) {
             if (backup instanceof BackupVO) { backups.loadDetails((BackupVO) backup); }
             Point current = new Point(backup);
@@ -151,7 +161,7 @@ public final class CommvaultChainRetention {
                 if (active && "COMPLETED".equals(current.state.state) && signature.equals(current.state.checkedManifest)
                         && clock.millis() - current.state.checkedAt < 60000
                         && current.state.preparationUntil > now + RENEW_BEFORE_SECONDS) { return; }
-                protectLocked(current, active, complete, signature, now);
+                protectLocked(current, active, complete, signature, now, allowExtensionWarning);
             } catch (RuntimeException error) {
                 current.state.state = "WAITING";
                 current.state.reason = "COMMVAULT_RETENTION_UNCONFIRMED: " + error.getMessage();
@@ -161,7 +171,7 @@ public final class CommvaultChainRetention {
         }
     }
 
-    private void protectLocked(Point current, boolean active, boolean complete, String signature, long now) {
+    private void protectLocked(Point current, boolean active, boolean complete, String signature, long now, boolean allowExtensionWarning) {
         Map<String, Point> owners = new LinkedHashMap<>();
         owners.put(current.backup.getUuid(), current);
         // Every referenced parent must still belong to this VM and expose the exact saved artifact.
@@ -219,11 +229,14 @@ public final class CommvaultChainRetention {
                 }
                 // Resolve a durable request before any other backup can submit an overlapping one.
                 if (copy.pending > 0) {
-                    if (observed.retainedUntil < copy.pending) {
+                    if (observed.retainedUntil < copy.pending && !allowExtensionWarning) {
                         throw new CloudRuntimeException("Commvault retention acceptance is pending for Job " + copy.jobId);
                     }
-                    copy.managed = copy.pending;
-                    copy.pending = 0;
+                    if (observed.retainedUntil >= copy.pending) {
+                        copy.managed = copy.pending;
+                        copy.pending = 0;
+                        copy.retryAt = 0;
+                    }
                 }
                 retentionReduced |= observed.retainedUntil < Math.max(copy.original, copy.managed);
                 if (observed.retainedUntil > Math.max(copy.original, copy.managed)) {
@@ -235,6 +248,24 @@ public final class CommvaultChainRetention {
         long ownedUntil = references.values().stream().filter(reference -> reference.owner == current)
                 .mapToLong(reference -> reference.observed.retainedUntil).min().orElse(0);
         long observedUntil = references.values().stream().mapToLong(reference -> reference.observed.retainedUntil).min().orElse(0);
+        if (allowExtensionWarning && !complete && observedUntil > 0 && observedUntil <= now) {
+            throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: a required chain artifact has expired");
+        }
+        if (allowExtensionWarning && complete && observedUntil > 0 && observedUntil <= now) {
+            // An expired dependency cannot be revived by retrying a retention request.
+            current.state.ownedUntil = ownedUntil;
+            current.state.leaseActive = false;
+            current.state.preparationUntil = 0;
+            current.state.checkedAt = clock.millis();
+            current.state.checkedManifest = signature;
+            current.state.protectedUntil = Instant.ofEpochSecond(observedUntil).toString();
+            current.state.state = "COMPLETED";
+            current.state.reason = "Commvault effective chain retention elapsed";
+            if (ownedUntil > now) { current.state.expired = true; current.state.state = "EXPIRED"; }
+            owners.values().forEach(this::save);
+            if (active || current.backup.getStatus() == Backup.Status.BackingUp) { throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: a required chain artifact has expired"); }
+            return;
+        }
         if (active && !references.isEmpty() && ((complete && ownedUntil > 0 && ownedUntil <= now)
                 || (!complete && ownedUntil == 0 && observedUntil <= now))) {
             throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: the selected recovery point has expired");
@@ -262,40 +293,69 @@ public final class CommvaultChainRetention {
             current.state.preparationUntil = now + LEASE_SECONDS;
         }
         long target = Math.max(nativeUntil, current.state.preparationUntil);
+        target = Math.max(target, references.values().stream().mapToLong(reference -> reference.copy.pending).max().orElse(0));
         // Persist originals for every owner before the first external write.
         owners.values().forEach(this::save);
         long verifiedUntil = Long.MAX_VALUE;
-        for (Reference reference : references.values()) {
-            if (!monitorOnly && reference.observed.retainedUntil < target) {
-                Copy copy = reference.copy;
-                copy.pending = target;
-                save(reference.owner);
-                try {
-                    client.retainArtifact(reference.observed, target);
-                } catch (AblestackCommvaultClient.RetentionUnsupported error) {
-                    copy.pending = 0;
-                    reference.owner.state.mode = "MONITOR_ONLY";
-                    save(reference.owner);
-                    monitorOnly = true;
-                } catch (AblestackCommvaultClient.RetentionRejected error) {
-                    copy.pending = 0;
-                    save(reference.owner);
-                    throw error;
-                }
-                if (!monitorOnly) {
-                    AblestackCommvaultClient.ArtifactRetention verified = client.artifactRetention(
-                            reference.artifact, reference.owner.manifest.getVmName());
-                    validateCopy(copy, verified, reference.artifact);
-                    if (verified.retainedUntil < target) {
-                        throw new CloudRuntimeException("Commvault accepted retention but the actual expiration is not confirmed: " + copy.jobId);
+        try {
+            for (Reference reference : references.values()) {
+                if (!monitorOnly && reference.observed.retainedUntil < target) {
+                    Copy copy = reference.copy;
+                    if (allowExtensionWarning && copy.pending >= target && copy.retryAt > clock.millis()) {
+                        throw new CloudRuntimeException("Commvault retention extension will be checked at the next synchronization");
                     }
-                    copy.managed = target;
-                    copy.pending = 0;
-                    reference.observed.retainedUntil = verified.retainedUntil;
+                    copy.pending = target;
+                    copy.retryAt = clock.instant().plusSeconds(RECHECK_SECONDS).toEpochMilli();
                     save(reference.owner);
+                    try {
+                        client.retainArtifact(reference.observed, target);
+                    } catch (AblestackCommvaultClient.RetentionUnsupported error) {
+                        copy.pending = 0;
+                        reference.owner.state.mode = "MONITOR_ONLY";
+                        save(reference.owner);
+                        monitorOnly = true;
+                    } catch (AblestackCommvaultClient.RetentionRejected error) {
+                        if (!allowExtensionWarning) { copy.pending = 0; }
+                        save(reference.owner);
+                        throw error;
+                    }
+                    if (!monitorOnly) {
+                        AblestackCommvaultClient.ArtifactRetention verified = client.artifactRetention(
+                                reference.artifact, reference.owner.manifest.getVmName());
+                        validateCopy(copy, verified, reference.artifact);
+                        if (verified.retainedUntil < target) {
+                            throw new CloudRuntimeException("Commvault accepted retention but the actual expiration is not confirmed: " + copy.jobId);
+                        }
+                        copy.managed = target;
+                        copy.pending = 0;
+                        reference.observed.retainedUntil = verified.retainedUntil;
+                        save(reference.owner);
+                    }
                 }
+                verifiedUntil = Math.min(verifiedUntil, reference.observed.retainedUntil);
             }
-            verifiedUntil = Math.min(verifiedUntil, reference.observed.retainedUntil);
+        } catch (RuntimeException extensionFailure) {
+            if (!allowExtensionWarning) { throw extensionFailure; }
+            long availableUntil = Long.MAX_VALUE;
+            long availableOwnedUntil = Long.MAX_VALUE;
+            for (Reference reference : references.values()) {
+                AblestackCommvaultClient.ArtifactRetention actual = client.artifactRetention(reference.artifact, reference.owner.manifest.getVmName());
+                validateCopy(reference.copy, actual, reference.artifact);
+                if (actual.retainedUntil <= now) { throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: a required chain artifact has expired"); }
+                availableUntil = Math.min(availableUntil, actual.retainedUntil);
+                if (reference.owner == current) { availableOwnedUntil = Math.min(availableOwnedUntil, actual.retainedUntil); }
+            }
+            if (availableUntil == Long.MAX_VALUE) { throw extensionFailure; }
+            current.state.state = "WARNING";
+            current.state.reason = "COMMVAULT_RETENTION_EXTENSION_FAILED: " + extensionFailure.getMessage();
+            current.state.ownedUntil = availableOwnedUntil == Long.MAX_VALUE ? 0 : availableOwnedUntil;
+            current.state.protectedUntil = Instant.ofEpochSecond(availableUntil).toString();
+            current.state.leaseActive = false;
+            current.state.preparationUntil = 0;
+            current.state.checkedAt = clock.millis();
+            current.state.checkedManifest = signature;
+            owners.values().forEach(this::save);
+            return;
         }
         current.state.mode = monitorOnly ? "MONITOR_ONLY" : "RETAIN";
         current.state.ownedUntil = references.values().stream().filter(reference -> reference.owner == current)
@@ -303,7 +363,7 @@ public final class CommvaultChainRetention {
         if (active && complete && verifiedUntil <= now) {
             throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: a required chain artifact has expired");
         }
-        current.state.state = "COMPLETED";
+        current.state.state = allowExtensionWarning && monitorOnly && verifiedUntil < target ? "WARNING" : "COMPLETED";
         current.state.reason = monitorOnly ? "Commvault Job retention API is unavailable; restore requires every chain artifact to remain present" : null;
         current.state.protectedUntil = verifiedUntil == Long.MAX_VALUE ? null : Instant.ofEpochSecond(verifiedUntil).toString();
         current.state.checkedAt = clock.millis();

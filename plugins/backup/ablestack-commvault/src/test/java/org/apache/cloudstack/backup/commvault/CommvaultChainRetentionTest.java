@@ -356,4 +356,46 @@ public class CommvaultChainRetentionTest {
         verify(client, never()).retainArtifact(any(), anyLong());
     }
 
+    @Test public void extensionFailureIsAWarningWhileTheWholeChainIsStillAvailable() {
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        doThrow(new CloudRuntimeException("HTTP 500")).when(client).retainArtifact(any(),anyLong());
+        at(now).protectAvailable(child,false,true);
+        assertEquals("WARNING",state(child).state);
+        assertTrue(state(child).reason.contains("HTTP 500"));
+        assertEquals(Instant.ofEpochSecond(early).toString(),state(child).protectedUntil);
+        assertFalse(state(child).leaseActive);
+        verify(client).retainArtifact(any(),anyLong());
+        at(now.plusSeconds(30)).protectAvailable(child,false,true);
+        verify(client).retainArtifact(any(),anyLong());
+        at(now.plusSeconds(301)).protectAvailable(child,false,true);
+        verify(client,times(2)).retainArtifact(any(),anyLong());
+    }
+
+    @Test public void aLaterSynchronizationObservesAnAcceptedExtensionBeforeResubmitting() {
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        doThrow(new CloudRuntimeException("Response lost")).when(client).retainArtifact(any(),anyLong());
+        at(now).protectAvailable(child,false,true);
+        expirations.replaceAll((key,value)->later);
+        at(now.plusSeconds(301)).protectAvailable(child,false,true);
+        assertEquals("COMPLETED",state(child).state);
+        verify(client).retainArtifact(any(),anyLong());
+    }
+
+    @Test public void anExpiredDependencyCannotBeResurrectedByBestEffortRetention() {
+        BackupVO full=point(1,null,now.minusSeconds(1).getEpochSecond()), child=point(2,full,later);
+        at(now).protectAvailable(child,false,true);
+        assertTrue(CommvaultChainRetention.isExpired(child));
+        assertEquals("EXPIRED",state(child).state);
+        assertThrows(CloudRuntimeException.class,()->at(now).protectAvailable(child,true,true));
+        verify(client,never()).retainArtifact(any(),anyLong());
+    }
+
+    @Test public void failedQueriesAreNotTreatedAsAvailableRecoveryPoints() {
+        BackupVO full=point(1,null,early), child=point(2,full,later);
+        expirations.remove("10");
+        assertThrows(CloudRuntimeException.class,()->at(now).protectAvailable(child,false,true));
+        assertEquals("WAITING",state(child).state);
+        verify(client,never()).retainArtifact(any(),anyLong());
+    }
+
 }
