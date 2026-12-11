@@ -76,7 +76,8 @@ public class CreateBackupScheduleCmd extends BaseCmd {
     private String timezone;
 
     @Parameter(name = ApiConstants.MAX_BACKUPS, type = CommandType.INTEGER,
-            since = "4.21.0", description = ApiConstants.PARAMETER_DESCRIPTION_MAX_BACKUPS)
+            since = "4.21.0", description = ApiConstants.PARAMETER_DESCRIPTION_MAX_BACKUPS +
+                    " Not supported for NetBackup, Veeam or Commvault; omit or set to 0 and configure retention on the external solution.")
     private Integer maxBackups;
 
     @Parameter(name = "veeamfullretentiondays", type = CommandType.INTEGER, since = "4.23.0",
