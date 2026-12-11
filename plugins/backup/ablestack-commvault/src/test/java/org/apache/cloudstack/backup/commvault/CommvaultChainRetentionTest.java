@@ -264,4 +264,96 @@ public class CommvaultChainRetentionTest {
         verify(lock, never()).unlock();
         verify(lock).releaseRef();
     }
+    @Test public void expiredButPresentPointCannotBeExtendedByStartingARestore() {
+        BackupVO full = point(1, null, now.minusSeconds(60).getEpochSecond());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(full, true, true));
+        verify(client, never()).retainArtifact(any(), anyLong());
+    }
+
+    @Test public void expirationUsesTheVerifiedDateIncludingAnEarlierChainExtension() {
+        BackupVO full = point(1, null, early);
+        BackupVO leaf = point(2, full, later);
+        protect(leaf);
+        protect(full);
+        assertEquals(later, state(full).ownedUntil);
+        assertEquals(later, state(leaf).ownedUntil);
+    }
+
+    @Test public void anExpiredNativeDateDoesNotInvalidateAStillProtectedParent() {
+        BackupVO full = point(1, null, now.minusSeconds(60).getEpochSecond());
+        BackupVO leaf = point(2, full, later);
+        protect(leaf);
+        at(now).protect(full, true, true);
+        assertEquals(later, state(full).ownedUntil);
+    }
+
+    @Test public void anUnstartedIncrementalCannotResurrectAnExpiredParent() {
+        BackupVO full = point(1, null, now.minusSeconds(60).getEpochSecond());
+        BackupVO child = point(2, full, later);
+        ThirdPartyBackupManifest pending = manifest(child);
+        pending.getOwnedArtifacts().forEach(a -> { a.completed = false; a.externalId = null; a.jobId = null; });
+        pending.setComplete(false);
+        child.getDetails().put(ThirdPartyBackupManifest.DETAIL_KEY, pending.toJson());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(child, true, false));
+        verify(client, never()).retainArtifact(any(), anyLong());
+    }
+
+    @Test public void expirationCannotBeOverwrittenByAnotherProtectionPass() {
+        BackupVO full = point(1, null, early);
+        protect(full);
+        CommvaultChainRetention.State receipt = state(full);
+        receipt.expired = true;
+        full.getDetails().put(ThirdPartyBackupManifest.RETENTION_PROTECTION_KEY, new Gson().toJson(receipt));
+        clearInvocations(client, details);
+        assertThrows(CloudRuntimeException.class, () -> protect(full));
+        verifyNoInteractions(client, details);
+        assertTrue(CommvaultChainRetention.isExpired(full));
+    }
+
+    @Test public void chainProtectionPreservesExistingManifestSerialization() {
+        BackupVO full = point(1, null, early);
+        BackupVO leaf = point(2, full, later);
+        String originalFull = full.getDetail(ThirdPartyBackupManifest.DETAIL_KEY);
+        String originalLeaf = leaf.getDetail(ThirdPartyBackupManifest.DETAIL_KEY);
+        protect(leaf);
+        assertEquals(originalFull, full.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+        assertEquals(originalLeaf, leaf.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+        verify(details, never()).addDetail(anyLong(), eq(ThirdPartyBackupManifest.DETAIL_KEY), anyString(), anyBoolean());
+    }
+
+    @Test public void otherProviderManifestsAreNeverQueriedOrModified() {
+        for (String provider : List.of("ablestack-veeam", "ablestack-netbackup")) {
+            BackupVO full = point(1, null, early);
+            String json = full.getDetail(ThirdPartyBackupManifest.DETAIL_KEY).replace("ablestack-commvault", provider);
+            full.getDetails().put(ThirdPartyBackupManifest.DETAIL_KEY, json);
+            assertThrows(CloudRuntimeException.class, () -> protect(full));
+            assertEquals(json, full.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+        }
+        verifyNoInteractions(client, details);
+    }
+
+    @Test public void externallyShortenedAndExpiredRetentionIsNotExtendedBackToTheOldReceipt() {
+        BackupVO full = point(1, null, early);
+        BackupVO leaf = point(2, full, later);
+        protect(leaf);
+        expirations.replaceAll((key, value) -> now.minusSeconds(60).getEpochSecond());
+        clearInvocations(client);
+        protect(leaf);
+        assertEquals("COMPLETED", state(leaf).state);
+        assertTrue(state(leaf).ownedUntil < now.getEpochSecond());
+        verify(client, never()).retainArtifact(any(), anyLong());
+        assertThrows(CloudRuntimeException.class, () -> at(now).protect(leaf, true, true));
+        verify(client, never()).retainArtifact(any(), anyLong());
+    }
+
+    @Test public void externalExpiryIsHonoredEvenWhenMoldNeverExtendedTheJob() {
+        BackupVO full = point(1, null, early);
+        protect(full);
+        expirations.replaceAll((key, value) -> now.minusSeconds(60).getEpochSecond());
+        protect(full);
+        assertEquals("COMPLETED", state(full).state);
+        assertTrue(state(full).ownedUntil < now.getEpochSecond());
+        verify(client, never()).retainArtifact(any(), anyLong());
+    }
+
 }

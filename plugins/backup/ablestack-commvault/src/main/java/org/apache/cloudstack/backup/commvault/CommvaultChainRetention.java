@@ -27,6 +27,8 @@ import org.apache.cloudstack.backup.BackupVO;
 import org.apache.cloudstack.backup.ThirdPartyBackupManifest;
 import org.apache.cloudstack.backup.ThirdPartyBackupRestore;
 import org.apache.cloudstack.backup.ThirdPartyBackupVolumeService;
+import org.apache.cloudstack.backup.ThirdPartyExternalRestore;
+import org.apache.cloudstack.backup.AblestackBackupFrameworkUtils;
 import org.apache.cloudstack.backup.dao.BackupDao;
 import org.apache.cloudstack.backup.dao.BackupDetailsDao;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -64,6 +66,8 @@ public final class CommvaultChainRetention {
         public String mode = "RETAIN";
         public String reason;
         public String protectedUntil;
+        public long ownedUntil;
+        public boolean expired;
         public boolean leaseActive;
         public long preparationUntil;
         public long checkedAt;
@@ -86,6 +90,9 @@ public final class CommvaultChainRetention {
                 throw new CloudRuntimeException("Commvault retention cannot change a backup pending deletion");
             }
             state = readState(backup);
+            if (state.expired) {
+                throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: the recovery point has already expired");
+            }
         }
     }
 
@@ -115,13 +122,25 @@ public final class CommvaultChainRetention {
         this.clock = clock;
     }
 
+    /** Expiration and renewal serialize on the same VM lock across management servers. */
+    public static final class Guard implements AutoCloseable {
+        private final GlobalLock lock;
+        private Guard(GlobalLock lock) { this.lock = lock; }
+        @Override public void close() { lock.unlock(); lock.releaseRef(); }
+    }
+
+    public static Guard acquire(long vmId) {
+        GlobalLock lock = GlobalLock.getInternLock("backup.commvault.retention." + vmId);
+        if (!lock.lock(1)) {
+            lock.releaseRef();
+            throw new CloudRuntimeException("Commvault retention is being reconciled; retry shortly");
+        }
+        return new Guard(lock);
+    }
+
     /** A VM lock also serializes sibling points that need to extend the same parent Job. */
     public void protect(Backup backup, boolean active, boolean complete) {
-        GlobalLock lock = GlobalLock.getInternLock("backup.commvault.retention." + backup.getVmId());
-        boolean acquired = false;
-        try {
-            acquired = lock.lock(1);
-            if (!acquired) { throw new CloudRuntimeException("Commvault retention is being reconciled; retry shortly"); }
+        try (Guard guard = acquire(backup.getVmId())) {
             if (backup instanceof BackupVO) { backups.loadDetails((BackupVO) backup); }
             Point current = new Point(backup);
             try {
@@ -139,9 +158,6 @@ public final class CommvaultChainRetention {
                 save(current);
                 throw new CloudRuntimeException(current.state.reason, error);
             }
-        } finally {
-            if (acquired) { lock.unlock(); }
-            lock.releaseRef();
         }
     }
 
@@ -175,6 +191,7 @@ public final class CommvaultChainRetention {
         Map<String, Reference> references = new LinkedHashMap<>();
         long nativeUntil = 0;
         boolean monitorOnly = false;
+        boolean retentionReduced = false;
         for (Point owner : owners.values()) {
             monitorOnly |= "MONITOR_ONLY".equals(owner.state.mode);
             for (ThirdPartyBackupManifest.Artifact artifact : owner.manifest.getOwnedArtifacts()) {
@@ -208,14 +225,36 @@ public final class CommvaultChainRetention {
                     copy.managed = copy.pending;
                     copy.pending = 0;
                 }
-                if (copy.managed > 0 && observed.retainedUntil < copy.managed) {
-                    throw new CloudRuntimeException("Commvault retention was reduced externally for Job " + copy.jobId);
-                }
+                retentionReduced |= observed.retainedUntil < Math.max(copy.original, copy.managed);
                 if (observed.retainedUntil > Math.max(copy.original, copy.managed)) {
                     copy.original = observed.retainedUntil;
                 }
                 nativeUntil = Math.max(nativeUntil, copy.original);
             }
+        }
+        long ownedUntil = references.values().stream().filter(reference -> reference.owner == current)
+                .mapToLong(reference -> reference.observed.retainedUntil).min().orElse(0);
+        long observedUntil = references.values().stream().mapToLong(reference -> reference.observed.retainedUntil).min().orElse(0);
+        if (active && !references.isEmpty() && ((complete && ownedUntil > 0 && ownedUntil <= now)
+                || (!complete && ownedUntil == 0 && observedUntil <= now))) {
+            throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: the selected recovery point has expired");
+        }
+        if (retentionReduced) {
+            if (active || !complete || ownedUntil == 0 || ownedUntil > now) {
+                throw new CloudRuntimeException("Commvault retention was reduced externally; chain protection is unconfirmed");
+            }
+            // An operator may shorten retention outside Mold. Confirmed expired files
+            // must reach expiration cleanup rather than being extended back to an old receipt.
+            current.state.leaseActive = false;
+            current.state.preparationUntil = 0;
+            current.state.ownedUntil = ownedUntil;
+            current.state.protectedUntil = Instant.ofEpochSecond(observedUntil).toString();
+            current.state.state = "COMPLETED";
+            current.state.reason = "Commvault effective retention elapsed after an external change";
+            current.state.checkedAt = clock.millis();
+            current.state.checkedManifest = signature;
+            owners.values().forEach(this::save);
+            return;
         }
         current.state.leaseActive = active;
         if (!active) { current.state.preparationUntil = 0; }
@@ -259,6 +298,11 @@ public final class CommvaultChainRetention {
             verifiedUntil = Math.min(verifiedUntil, reference.observed.retainedUntil);
         }
         current.state.mode = monitorOnly ? "MONITOR_ONLY" : "RETAIN";
+        current.state.ownedUntil = references.values().stream().filter(reference -> reference.owner == current)
+                .mapToLong(reference -> reference.observed.retainedUntil).min().orElse(0);
+        if (active && complete && verifiedUntil <= now) {
+            throw new CloudRuntimeException("COMMVAULT_RETENTION_EXPIRED: a required chain artifact has expired");
+        }
         current.state.state = "COMPLETED";
         current.state.reason = monitorOnly ? "Commvault Job retention API is unavailable; restore requires every chain artifact to remain present" : null;
         current.state.protectedUntil = verifiedUntil == Long.MAX_VALUE ? null : Instant.ofEpochSecond(verifiedUntil).toString();
@@ -269,8 +313,15 @@ public final class CommvaultChainRetention {
 
     public static boolean hasRestoreReaders(Backup backup) {
         return backup.getStatus() == Backup.Status.Restoring
+                || java.util.Set.of("STARTING", "RUNNING").contains(StringUtils.defaultString(
+                        backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL)))
+                || StringUtils.isNotBlank(backup.getDetail(ThirdPartyExternalRestore.PENDING_KEY))
                 || (StringUtils.isNotBlank(backup.getDetail(ThirdPartyBackupRestore.PLAN_KEY))
                     && !"COMPLETED".equals(backup.getDetail(ThirdPartyBackupRestore.CLEANUP_STATE_KEY)));
+    }
+
+    public static boolean isExpired(Backup backup) {
+        return readState(backup).expired;
     }
 
     private static boolean sameArtifact(ThirdPartyBackupManifest.Artifact first, ThirdPartyBackupManifest.Artifact second) {

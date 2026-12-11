@@ -6348,22 +6348,18 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         String name = updateBackupOfferingCmd.getName();
         String description = updateBackupOfferingCmd.getDescription();
         Boolean allowUserDrivenBackups = updateBackupOfferingCmd.getAllowUserDrivenBackups();
-        String retentionPeriod = updateBackupOfferingCmd.getRetentionPeriod();
         List<Long> domainIds = updateBackupOfferingCmd.getDomainIds();
 
         BackupOfferingVO backupOfferingVO = backupOfferingDao.findById(id);
         if (backupOfferingVO == null) {
             throw new InvalidParameterValueException(String.format("Unable to find Backup Offering with id: [%s].", id));
         }
-        String externalId = backupOfferingVO.getExternalId();
-        Long zoneId = backupOfferingVO.getZoneId();
-        String providerName = backupOfferingVO.getProvider();
 
         accountManager.checkAccess(CallContext.current().getCallingAccount(), backupOfferingVO);
 
         logger.debug("Trying to update Backup Offering {} to {}.",
-                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(backupOfferingVO, "uuid", "name", "description", "userDrivenBackupAllowed", "retentionPeriod"),
-                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(updateBackupOfferingCmd, "name", "description", "allowUserDrivenBackups", "retentionPeriod"));
+                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(backupOfferingVO, "uuid", "name", "description", "userDrivenBackupAllowed"),
+                ReflectionToStringBuilderUtils.reflectOnlySelectedFields(updateBackupOfferingCmd, "name", "description", "allowUserDrivenBackups"));
 
         BackupOfferingVO offering = backupOfferingDao.createForUpdate(id);
         List<String> fields = new ArrayList<>();
@@ -6391,19 +6387,6 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         }
         List<Long> filteredDomainIds = domainHelper.filterChildSubDomains(domainIds);
         Collections.sort(filteredDomainIds);
-
-        if (retentionPeriod != null) {
-            final BackupProvider provider = getBackupProvider(providerName);
-            if (!provider.supportsRetentionPlanUpdate()) {
-                throw new CloudRuntimeException("Failed to update backup offering, Because the backup offering provider is not set to commvault.");
-            }
-            boolean result = provider.updateBackupPlan(zoneId, retentionPeriod, externalId);
-            if (!result) {
-                throw new CloudRuntimeException("Failed to update plan retention period.");
-            }
-            offering.setRetentionPeriod(retentionPeriod);
-            fields.add("retentionPeriod: " + retentionPeriod);
-        }
 
         boolean success = backupOfferingDao.update(id, offering);
         if (!success) {
