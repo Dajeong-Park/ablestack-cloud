@@ -44,7 +44,7 @@ GFS2와 RBD는 물리 스토리지 풀 선택이며 NFS, SMB, iSCSI와 NVMe-oF�
 | `mold-sharedfs-nfs` | `nfs` | `Filesystem` / `ReadWriteMany` | NFSv4.1 export와 허용 노드 IP ACL | `mount.nfs`, POSIX UID/GID, root squash |
 | `mold-sharedfs-smb` | `smb` | `Filesystem` / `ReadWriteMany` | SMB3 share, 전용 서비스 계정과 share ACL | `mount.cifs`와 PVC 전용 인증 정보 |
 | `mold-sharedfs-iscsi` | `iscsi` | `Block` 또는 `Filesystem` / `ReadWriteOnce` | 대상 IQN, LUN, initiator IQN ACL과 CHAP | `iscsiadm` 로그인, 지정 LUN 식별 |
-| `mold-sharedfs-nvmeof` | `nvmeof` | `Block` 또는 `Filesystem` / `ReadWriteOnce` | NVMe/TCP subsystem, namespace, host NQN ACL과 DH-HMAC-CHAP | `nvme-cli` 연결, 지정 namespace 식별 |
+| `mold-sharedfs-nvmeof` | `nvmeof` | `Block` 또는 `Filesystem` / `ReadWriteOnce` | NVMe/TCP subsystem, namespace와 Host NQN ACL | `nvme-cli` 연결, 지정 namespace 식별 |
 
 첫 검증 범위는 192의 Linux amd64/KVM 노드다. 파일 모드는 서버가 관리하는 파일시스템을 마운트한다. 블록의 `Filesystem` 모드는 노드에서 확인된 빈 장치를 한 번 포맷하고, `Block` 모드는 장치를 Pod의 `volumeDevices`에 전달한다. 블록 다중 쓰기의 지원 조건은 클러스터 파일시스템, 예약 및 장애 시 펜싱 검증이다.
 
@@ -62,8 +62,6 @@ parameters:
   csi.cloudstack.apache.org/network-id: "<CKS 네트워크 UUID>"
   csi.cloudstack.apache.org/service-offering-id: "<SharedFS 컴퓨트 오퍼링 UUID>"
   csi.cloudstack.apache.org/disk-offering-id: "<DATA 디스크 오퍼링 UUID>"
-  csi.storage.k8s.io/node-stage-secret-name: "${pv.name}"
-  csi.storage.k8s.io/node-stage-secret-namespace: mold-csi-auth
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: false
@@ -113,13 +111,13 @@ CSI는 기존 Mold SharedFS와 Storage Service API를 사용한다. Mold는 CKS 
 | NFS | `createStorageNfsExport`로 전용 DATA에 export를 만든다. `createStorageNfsAcl`로 허용 노드를 반영한다. |
 | SMB | `createStorageSmbShare`에서 DATA별 share와 로컬 서비스 계정을 구성한다. 초기 인증 프로파일은 SMB3의 인증된 로컬 계정이다. |
 | iSCSI | `createStorageIscsiTarget`에 전용 DATA와 LUN을 지정한다. `createStorageIscsiAcl`에 노드 IQN과 CHAP을 적용한다. |
-| NVMe-oF | `prepareStorageServiceNvmeOfVm`으로 NVMe/TCP의 `KERNEL_NVMET` 프로파일을 확인한다. `createStorageNvmeOfSubsystem`, `createStorageNvmeOfNamespace`, `createStorageNvmeOfHostAcl`로 subsystem·namespace·접근권을 구성한다. |
+| NVMe-oF | `prepareStorageServiceNvmeOfVm`으로 `KERNEL_NVMET`을 확인한다. `allowAnyHost=false`로 서브시스템을 만들고, namespace와 CKS 노드의 Host NQN ACL을 구성한다. DH-HMAC-CHAP 없이 NVMe/TCP로 연결하며 스토리지 네트워크 격리와 Host NQN 허용 목록으로 접근 범위를 제한한다. |
 
 ## 소유권, 재시도와 안전한 회수
 
 - CSI는 외부 프로비저너가 전달하는 `pvc-<UID>`를 검증한다. 새 SharedFS의 생성 요청 키와 이름은 클러스터와 PVC의 UUID에서 계산한다. 재사용 시에는 해당 클러스터의 PVC별 DATA 이름을 조회해 기존 요청을 이어간다. 같은 이름으로 사양이 다르거나 DATA가 여러 개 발견되면 충돌을 반환한다.
 - 프로토콜 변경은 Mold의 구성 사전검사, revision 및 요청 ID를 사용한다. 반복 호출은 이미 적용된 구성과 ACL을 조회한다. 블록 대상의 새 쓰기 노드는 Mold 구성 잠금 안에서 검사한다.
-- SMB, CHAP과 DH-HMAC-CHAP 비밀은 드라이버에 필요한 Kubernetes Secret으로 전달한다. 정적 PV에서 Secret이 필요한 프로토콜은 관리자가 ControllerPublish 및 NodeStage Secret 참조를 선언한다.
+- SMB 암호와 iSCSI CHAP 비밀은 드라이버에 필요한 Kubernetes Secret으로 전달한다. 정적 PV에서 Secret이 필요한 프로토콜은 관리자가 ControllerPublish 및 NodeStage Secret 참조를 선언한다.
 - 기존 SharedFS를 재사용한 PVC를 삭제할 때 해당 PVC의 접근점과 DATA만 회수한다. 새 SharedFS를 만든 PVC의 삭제는 공유 중인 DATA가 있는 동안 서버 삭제를 보류한다. 정적 PV에서는 데이터와 기존 접근점을 보존한다.
 
 ## 폐쇄망 배포와 수용 시험
@@ -130,7 +128,7 @@ CSI는 기존 Mold SharedFS와 Storage Service API를 사용한다. Mold는 CKS 
 |---|---|
 | 자동 생성·연결 | 프로토콜별 초기 상태에서 PVC를 선언한다. SharedFS VM·DATA·접근점·ACL이 자동으로 생기고, 결과 PV의 드라이버가 `csi.cloudstack.apache.org`이며 Pod가 해당 데이터를 사용할 수 있는지 확인한다. |
 | 파일 RWX | NFS와 SMB 각각에서 두 워커가 동시 마운트하고 교차 읽기·쓰기와 체크섬을 검증한다. 미승인 노드·인증 주체의 접근을 거부한다. |
-| 블록 RWO | iSCSI와 NVMe/TCP 각각에서 raw Block과 Filesystem을 검증한다. IQN/LUN 또는 NQN/NSID와 실제 장치가 일치하고, 다른 노드로 이동할 때 이전 쓰기 세션이 해제됐는지 확인한다. |
+| 블록 RWO | iSCSI와 NVMe/TCP 각각에서 raw Block과 Filesystem을 검증한다. IQN/LUN 또는 NQN/NSID와 실제 장치가 일치하고, NVMe-oF는 CHAP 없이 허용된 Host NQN에서 연결하며, 다른 노드로 이동할 때 이전 쓰기 세션이 해제됐는지 확인한다. |
 | 기존 SharedFS와 PV | NFS PVC가 연결된 SharedFS에 SMB 또는 블록 PVC를 추가한다. SharedFS UUID 일치와 DATA UUID 분리를 확인한다. 기존 PV의 프로토콜만 활성화하고 기존 파일의 체크섬과 권한을 검증한다. |
 | 장애·복구 | 단계별 응답 유실, 컨트롤러 재시작, 인증 실패 및 중복 PVC 요청을 주입한다. 같은 소유권 아래 구성 자원이 하나씩 유지되고 사용자 자원에 영향이 없는지 대조한다. |
 | 회수·회귀 | 네 프로토콜의 Retain·Delete, 기존 GFS2·RBD RWO, CSI 자동 설치, 외부 차단과 패키지 오프라인 사용을 검증한다. |

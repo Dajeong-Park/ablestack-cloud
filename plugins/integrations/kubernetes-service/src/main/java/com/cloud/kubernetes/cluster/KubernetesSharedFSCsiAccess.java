@@ -199,7 +199,9 @@ public class KubernetesSharedFSCsiAccess implements SharedFSCsiAccess {
             case "createStorageNvmeOfHostAcl":
                 var hostSubsystem = targets.findByUuid(arg(args, "subsystemid"));
                 return hostSubsystem != null && safeTargetName(cluster, fs, "nqn", hostSubsystem.getTargetName())
-                        && allowedInitiator(cluster, command, args) && "true".equals(arg(args, "dhchapenabled"));
+                        && allowedInitiator(cluster, command, args) && "false".equals(arg(args, "dhchapenabled"))
+                        && arg(args, "dhchapctrlenabled").isEmpty() && arg(args, "dhchapkey").isEmpty()
+                        && arg(args, "dhchapctrlkey").isEmpty();
             case "detachStorageServiceBackingVolume":
                 return reuseData(cluster, fs, arg(args,"volumeid"));
             default:
