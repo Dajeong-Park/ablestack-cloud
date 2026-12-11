@@ -92,6 +92,10 @@ import org.apache.cloudstack.api.command.user.kubernetes.cluster.AddVirtualMachi
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.CreateKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.PreviewCniConfigurationCmd;
 import org.apache.cloudstack.userdata.UserDataManager;
+import org.apache.cloudstack.storage.datastore.db.ImageStoreDao;
+import org.apache.cloudstack.storage.datastore.db.ImageStoreVO;
+import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreVO;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.DeleteKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.GetKubernetesClusterConfigCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.ListKubernetesClustersCmd;
@@ -153,6 +157,7 @@ import com.cloud.api.query.vo.UserVmJoinVO;
 import com.cloud.bgp.BGPService;
 import com.cloud.capacity.CapacityManager;
 import com.cloud.dc.ClusterDetailsDao;
+import com.cloud.dc.dao.HostPodDao;
 import com.cloud.dc.ClusterDetailsVO;
 import com.cloud.dc.ClusterVO;
 import com.cloud.dc.DataCenter;
@@ -390,6 +395,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected UserDataDao userDataDao;
     @Inject
     protected VMTemplateDao templateDao;
+    @Inject
+    protected TemplateDataStoreDao cksIsoStoreDao;
+    @Inject
+    protected ImageStoreDao cksImageStoreDao;
+    @Inject
+    protected HostPodDao cksHostPodDao;
     @Inject
     protected TemplateJoinDao templateJoinDao;
     @Inject
@@ -1946,6 +1957,27 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 () -> CniConfigurationReferences.withLock(cmd.getCniConfigId(), () -> createManagedClusterWithVersionLock(cmd)));
     }
 
+    private void verifyCsiIsoBeforeProvisioning(KubernetesSupportedVersion version, long zoneId) {
+        VMTemplateVO iso = templateDao.findById(version.getIsoId());
+        TemplateDataStoreVO replica = cksIsoStoreDao.findByTemplateZoneReady(version.getIsoId(), zoneId);
+        if (iso == null || replica == null) {
+            throw new InvalidParameterValueException("The selected CSI ISO must be ready in the target zone");
+        }
+        ImageStoreVO store = cksImageStoreDao.findById(replica.getDataStoreId());
+        if (store == null) {
+            throw new InvalidParameterValueException("The CSI ISO secondary storage is unavailable");
+        }
+        try {
+            KubernetesCsiIso.verify(KubernetesCsiIso.resolve(store.getUrl(), replica.getInstallPath()),
+                    iso.getChecksum(), version.getSemanticVersion());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CloudRuntimeException("CSI ISO storage preflight was interrupted", e);
+        } catch (java.io.IOException | IllegalArgumentException e) {
+            throw new InvalidParameterValueException("CSI ISO storage preflight failed: " + e.getMessage());
+        }
+    }
+
     private KubernetesCluster createManagedClusterWithVersionLock(CreateKubernetesClusterCmd cmd) throws CloudRuntimeException {
         if (!KubernetesServiceEnabled.value()) {
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
@@ -1961,6 +1993,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 CONTROL.name(), controlNodeCount, ETCD.name(), etcdNodes);
         final Account owner = accountService.getActiveAccountById(cmd.getEntityOwnerId());
         final KubernetesSupportedVersion clusterKubernetesVersion = kubernetesSupportedVersionDao.findById(cmd.getKubernetesVersionId());
+        if (cmd.getEnableCsi()) {
+            verifyCsiIsoBeforeProvisioning(clusterKubernetesVersion, zone.getId());
+        }
+        if (cmd.getPodCidr() != null && cmd.getCniConfigId() != null) {
+            throw new InvalidParameterValueException("Configure the Pod CIDR in the selected custom CNI configuration");
+        }
         final Hypervisor.HypervisorType hypervisor = cmd.getHypervisorType();
         final Long asNumber = cmd.getAsNumber();
 
@@ -1991,6 +2029,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         final VMTemplateVO workerNodeTemplate = getKubernetesServiceTemplate(zone, hypervisorType, templateNodeTypeMap, WORKER, clusterKubernetesVersion);
         final VMTemplateVO etcdNodeTemplate = getKubernetesServiceTemplate(zone, hypervisorType, templateNodeTypeMap, ETCD, clusterKubernetesVersion);
         final Network defaultNetwork = getKubernetesClusterNetworkIfMissing(cmd.getName(), zone, owner, (int)controlNodeCount, (int)clusterSize, cmd.getExternalLoadBalancerIpAddress(), cmd.getNetworkId(), asNumber);
+        final String podCidr = cmd.getCniConfigId() == null && (cmd.getEnableCsi() || cmd.getPodCidr() != null)
+                ? KubernetesPodNetwork.select(cmd.getPodCidr(), defaultNetwork.getCidr(),
+                        ApiServiceConfiguration.getApiServletPathValue(), cksHostPodDao.listByDataCenterId(zone.getId()).stream()
+                                .map(pod -> pod.getCidrAddress() + "/" + pod.getCidrSize()).collect(Collectors.toList()))
+                : null;
 
         final SecurityGroup finalSecurityGroup = securityGroup;
         final KubernetesClusterVO cluster = Transaction.execute(new TransactionCallback<KubernetesClusterVO>() {
@@ -2033,6 +2076,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 kubernetesClusterDao.persist(newCluster);
                 persistAffinityGroupMappings(newCluster.getId(), affinityGroupNodeTypeMap);
                 addKubernetesClusterDetails(newCluster, defaultNetwork, cmd);
+                if (podCidr != null) {
+                    kubernetesClusterDetailsDao.addDetail(newCluster.getId(), KubernetesPodNetwork.CIDR_DETAIL, podCidr, false);
+                }
                 return newCluster;
             }
         });
@@ -2395,6 +2441,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             roleService.createRolePermission(role, new Rule(apiName), RolePermissionEntity.Permission.ALLOW,
                     String.format("Allow %s", apiName));
         }
+        for (String command : new java.util.TreeSet<>(org.apache.cloudstack.storage.sharedfs.SharedFSCsiAccess.COMMANDS)) {
+            roleService.createRolePermission(role, new Rule(command), RolePermissionEntity.Permission.ALLOW, "Allow " + command);
+        }
         roleService.createRolePermission(role, new Rule("*"), RolePermissionEntity.Permission.DENY,
                 "Deny all");
         logger.debug(String.format("Created default role for Kubernetes service account in projects: %s", role));
@@ -2423,6 +2472,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             }
         }
         java.util.Set<String> previousDefault = new java.util.HashSet<>(expected);
+        previousDefault.removeAll(org.apache.cloudstack.storage.sharedfs.SharedFSCsiAccess.COMMANDS);
         previousDefault.removeAll(Arrays.asList("listCapabilities", "listZones", "listDiskOfferings", "listTags",
                 "createTags", "deleteTags", "listPortForwardingRules", "listNetworkACLLists"));
         if (!present.containsAll(previousDefault)) {
@@ -3661,6 +3711,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {
             KubernetesServiceEnabled,
+            KubernetesSharedFSCsiAccess.ApprovedSharedFSSources,
             KubernetesClusterNetworkOffering,
             KubernetesClusterStartTimeout,
             KubernetesClusterScaleTimeout,

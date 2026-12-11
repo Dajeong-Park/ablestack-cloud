@@ -216,6 +216,14 @@ public class CreateKubernetesClusterCmd extends BaseAsyncCreateCmd {
     @Parameter(name = ApiConstants.ENABLE_CSI, type = CommandType.BOOLEAN, description = "if true, setups up CloudStack CSI driver", since = "4.22.0")
     private Boolean enableCsi;
 
+    @Parameter(name = "podcidr", type = CommandType.STRING,
+            description = "IPv4 Pod CIDR for the built-in CNI; must not overlap guest, Service or Mold API networks.")
+    private String podCidr;
+
+    public String getPodCidr() {
+        return podCidr;
+    }
+
     @Parameter(name=ApiConstants.AS_NUMBER, type=CommandType.LONG, description="the AS Number of the network")
     private Long asNumber;
 
