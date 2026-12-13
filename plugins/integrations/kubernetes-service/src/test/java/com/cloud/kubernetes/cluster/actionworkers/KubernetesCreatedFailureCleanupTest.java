@@ -201,8 +201,9 @@ public class KubernetesCreatedFailureCleanupTest {
         Mockito.when(retired.getState()).thenReturn(com.cloud.vm.VirtualMachine.State.Destroyed);
         Mockito.when(details.findDetail(3L, "networkCleanup"))
                 .thenReturn(new KubernetesClusterDetailsVO(3L, "networkCleanup", "false", true));
-        Mockito.when(worker.vmInstanceDao.listNonRemovedVmsByTypeAndNetwork(Mockito.eq(7L), Mockito.any()))
-                .thenReturn(java.util.List.of(worker.userVmDao.findById(11L), worker.userVmDao.findById(12L), retired));
+        java.util.List<VMInstanceVO> networkVms = java.util.List.of(
+                worker.userVmDao.findById(11L), worker.userVmDao.findById(12L), retired);
+        Mockito.when(worker.vmInstanceDao.listNonRemovedVmsByTypeAndNetwork(Mockito.eq(7L), Mockito.any())).thenReturn(networkVms);
         assertTrue(worker.reconcileUninstalledNodeProvisioningFailure(nodes));
 
         Mockito.when(retired.getState()).thenReturn(com.cloud.vm.VirtualMachine.State.Running);
