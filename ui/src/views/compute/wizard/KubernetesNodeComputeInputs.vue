@@ -71,4 +71,19 @@ export default {
 .cks-node-compute :deep(.ant-input-number) {
   width: 100%;
 }
+
+@media (max-width: 600px) {
+  .cks-node-compute :deep(.ant-form-item-row) {
+    display: block;
+  }
+
+  .cks-node-compute :deep(.ant-form-item-label) {
+    padding: 0 0 4px;
+    text-align: start;
+  }
+
+  .cks-node-compute :deep(.ant-form-item) {
+    margin-bottom: 12px;
+  }
+}
 </style>
