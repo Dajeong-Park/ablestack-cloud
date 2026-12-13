@@ -163,16 +163,15 @@ export default {
 }
 /* AntD's mobile form columns must keep the account label and input stacked. */
 .account-delete-form .account-delete-field {
-  display: flex;
-  flex-direction: column;
-  flex-wrap: nowrap;
+  display: block;
+  min-width: 0;
   margin-bottom: 0;
 }
 .account-delete-field :deep(.ant-form-item-label),
 .account-delete-field :deep(.ant-form-item-control) {
-  flex: 0 0 auto;
   width: 100%;
   min-width: 0;
+  max-width: 100%;
 }
 .account-delete-hint {
   margin: 0 0 8px;
