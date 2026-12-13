@@ -17,35 +17,32 @@
 
 <template>
   <a-form
-    class="form"
+    class="account-delete-form"
     :ref="formRef"
     :model="form"
     :rules="rules"
     layout="vertical"
     @finish="handleSubmit"
     v-ctrl-enter="handleSubmit"
-   >
-    <div style="margin-bottom: 10px">
-      <a-alert type="warning">
-        <template #message>
-          <div v-html="$t('message.delete.account.warning')"></div>
-        </template>
-    </a-alert>
-    </div>
-    <div style="margin-bottom: 10px">
-      <a-alert>
-        <template #message>
-          <div v-html="$t('message.delete.account.confirm')"></div>
-        </template>
-      </a-alert>
-    </div>
-    <a-form-item name="name" ref="name">
+  >
+    <a-alert type="warning" show-icon :message="$t('message.delete.account.warning')" />
+    <a-form-item
+      name="name"
+      html-for="account-delete-name"
+      :label="$t('label.account.name')"
+      :validate-status="error ? 'error' : undefined"
+      :help="error || undefined"
+      class="account-delete-field">
+      <p id="account-delete-name-hint" class="account-delete-hint">
+        {{ $t('message.delete.account.confirm') }}
+      </p>
       <a-input
+        id="account-delete-name"
         v-model:value="form.name"
         :placeholder="$t('label.enter.account.name')"
-        style="width: 100%"/>
+        aria-describedby="account-delete-name-hint"
+        @update:value="error = ''" />
     </a-form-item>
-    <p v-if="error" class="error">{{ error }}</p>
     <MoldDialogActions>
       <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
       <a-button type="primary" ref="submit" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
@@ -157,25 +154,17 @@ export default {
 }
 </script>
 
-<style lang="scss" scoped>
-.form {
-  width: 80vw;
-  @media (min-width: 500px) {
-    width: 400px;
-  }
+<style scoped>
+.account-delete-form {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-.actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 20px;
-  button {
-    &:not(:last-child) {
-      margin-right: 10px;
-    }
-  }
+.account-delete-field {
+  margin-bottom: 0;
 }
-.error {
-  color: red;
-  margin-top: 10px;
+.account-delete-hint {
+  margin: 0 0 8px;
 }
 </style>
