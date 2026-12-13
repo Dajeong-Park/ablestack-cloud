@@ -457,6 +457,7 @@
 
     <bean id="sharedFSCapacityService" class="org.apache.cloudstack.storage.sharedfs.SharedFSCapacityService" />
 
+    <bean id="sharedFSAllocationValidator" class="org.apache.cloudstack.storage.sharedfs.SharedFSAllocationValidator" />
     <bean id="sharedFSComputeCoordinator" class="org.apache.cloudstack.storage.sharedfs.SharedFSComputeCoordinator" />
     <bean id="sharedFSServiceImpl" class="org.apache.cloudstack.storage.sharedfs.SharedFSServiceImpl">
         <property name="sharedFSProviders" value="#{sharedFSProvidersRegistry.registered}" />
