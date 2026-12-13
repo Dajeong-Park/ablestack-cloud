@@ -33,6 +33,7 @@ import com.cloud.capacity.CapacityManager;
 import com.cloud.capacity.dao.CapacityDao;
 import com.cloud.dc.DataCenter;
 import com.cloud.dc.dao.DataCenterDao;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.exception.ResourceAllocationException;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
@@ -212,8 +213,12 @@ public class SharedFSComputeCoordinator {
                 && Objects.equals(instance.getServiceOfferingId(), vm.getServiceOfferingId()), "COMPUTE_BINDING_CHANGED");
         VolumeVO root = volumes.findByInstance(vm.getId()).stream()
                 .filter(volume -> Volume.Type.ROOT.equals(volume.getVolumeType())).findFirst().orElse(null);
-        Map<String, String> rootAllocation = allocationValidator.requireVolume(root, true, "COMPUTE_ROOT_PROVISIONING_UNSUPPORTED");
-        return new Context(fs, instance, vm, host, template, current, root, rootAllocation);
+        try {
+            Map<String, String> rootAllocation = allocationValidator.requireVolume(root, true, "COMPUTE_ROOT_PROVISIONING_UNSUPPORTED");
+            return new Context(fs, instance, vm, host, template, current, root, rootAllocation);
+        } catch (InvalidParameterValueException unsupportedRoot) {
+            throw new CloudRuntimeException("COMPUTE_ROOT_PROVISIONING_UNSUPPORTED", unsupportedRoot);
+        }
     }
 
     private SharedFSVO accessible(long id) {
