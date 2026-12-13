@@ -7594,6 +7594,7 @@
   "label.edit.acl": "ACL 편집",
   "label.edit.nic": "NIC 편집",
   "label.enable.csi": "ABLESTACK CSI 드라이버 활성화",
+  "message.kubernetes.custom.compute.invalid": "사용자 지정 컴퓨트 오퍼링을 쓰는 각 역할의 vCPU, CPU 속도, 메모리를 허용 범위에 맞게 입력하세요.",
   "label.kubernetes.nvidia.addon": "NVIDIA device plugin",
   "label.kubernetes.nvidia.auto": "지원되는 GPU worker에서 자동 활성화",
   "label.kubernetes.nvidia.external": "외부 관리",

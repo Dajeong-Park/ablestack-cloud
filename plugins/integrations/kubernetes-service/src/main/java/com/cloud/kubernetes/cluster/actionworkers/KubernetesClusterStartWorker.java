@@ -245,7 +245,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         }
         Network.IpAddresses addrs = new Network.IpAddresses(controlNodeIp, null);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(CONTROL, serviceOffering);
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));
         }
@@ -422,7 +422,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         networkIds.add(kubernetesCluster.getNetworkId());
         Network.IpAddresses addrs = new Network.IpAddresses(null, null);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(CONTROL, serviceOffering);
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));
         }
@@ -492,7 +492,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         }
         List<Long> affinityGroupIds = getMergedAffinityGroupIds(ETCD, domainId, accountId);
         String hostName = etcdNodeHostnames.get(etcdNodeIndex);
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(ETCD, serviceOffering);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));

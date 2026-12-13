@@ -206,7 +206,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
     protected DeployDestination plan(final long nodesCount, final DataCenter zone, final ServiceOffering offering,
             final Long domainId, final Long accountId, final Hypervisor.HypervisorType hypervisorType,
             CPU.CPUArch arch, KubernetesClusterNodeType nodeType) throws InsufficientServerCapacityException {
-        final int cpu_requested = offering.getCpu() * offering.getSpeed();
+        final long cpu_requested = offering.getCpu().longValue() * offering.getSpeed();
         final long ram_requested = offering.getRamSize() * 1024L * 1024L;
         boolean useDedicatedHosts = false;
         List<HostVO> hosts = new ArrayList<>();
@@ -273,7 +273,8 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
                 if (logger.isDebugEnabled()) {
                     logger.debug(String.format("Checking host : %s for capacity already reserved %d", h.getName(), reserved));
                 }
-                if (capacityManager.checkIfHostHasCapacity(h, cpu_requested * reserved, ram_requested * reserved, false, cpuOvercommitRatio, memoryOvercommitRatio, true)) {
+                if (cpu_requested * reserved <= Integer.MAX_VALUE && capacityManager.checkIfHostHasCapacity(h,
+                        (int) (cpu_requested * reserved), ram_requested * reserved, false, cpuOvercommitRatio, memoryOvercommitRatio, true)) {
                     logger.debug("Found host {} with enough capacity: CPU={} RAM={}", h.getName(), cpu_requested * reserved, toHumanReadableSize(ram_requested * reserved));
                     hostEntry.setValue(new Pair<HostVO, Integer>(h, reserved));
                     suitable_host_found = true;
@@ -446,7 +447,7 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
         Account owner = accountDao.findById(kubernetesCluster.getAccountId());
         Network.IpAddresses addrs = new Network.IpAddresses(null, null);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(WORKER, serviceOffering);
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));
         }
