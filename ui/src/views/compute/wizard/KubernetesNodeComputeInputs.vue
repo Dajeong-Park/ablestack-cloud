@@ -16,7 +16,7 @@
 // under the License.
 
 <template>
-  <div class="cks-node-compute" :data-node-compute-role="role">
+  <div class="mold-form-grid cks-node-compute" :data-node-compute-role="role">
     <a-form-item
       v-for="field in fields"
       :key="field.key"
@@ -73,15 +73,6 @@ export default {
 }
 
 @media (max-width: 600px) {
-  .cks-node-compute :deep(.ant-form-item-row) {
-    display: block;
-  }
-
-  .cks-node-compute :deep(.ant-form-item-label) {
-    padding: 0 0 4px;
-    text-align: start;
-  }
-
   .cks-node-compute :deep(.ant-form-item) {
     margin-bottom: 12px;
   }
