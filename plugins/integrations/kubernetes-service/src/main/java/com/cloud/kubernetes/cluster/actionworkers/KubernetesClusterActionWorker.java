@@ -104,6 +104,7 @@ import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.KubernetesNvidiaAddon;
+import com.cloud.kubernetes.cluster.KubernetesNodeComputeOffering;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterAffinityGroupMapDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDao;
 import com.cloud.kubernetes.cluster.dao.KubernetesClusterDetailsDao;
@@ -1212,7 +1213,16 @@ public class KubernetesClusterActionWorker {
             logger.error(msg);
             throw new CloudRuntimeException(msg);
         }
-        return serviceOfferingDao.findById(offeringId);
+        return KubernetesNodeComputeOffering.fromCluster(serviceOfferingDao, kubernetesClusterDetailsDao,
+                cluster.getId(), nodeType.name(), serviceOfferingDao.findById(offeringId));
+    }
+
+    protected Map<String, String> getNodeComputeParameters(KubernetesClusterNodeType nodeType, ServiceOffering offering) {
+        if (!offering.isDynamic()) {
+            return new HashMap<>();
+        }
+        return KubernetesNodeComputeOffering.parameters(kubernetesClusterDetailsDao, kubernetesCluster.getId(),
+                nodeType.name(), serviceOfferingDao.findById(offering.getId()));
     }
 
     protected boolean isDefaultTemplateUsed() {

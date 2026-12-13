@@ -7012,6 +7012,7 @@
   "label.edit.acl": "Edit ACL",
   "label.edit.nic": "Edit NIC",
   "label.enable.csi": "Enable ABLESTACK CSI Driver",
+  "message.kubernetes.custom.compute.invalid": "Enter valid CPU cores, CPU speed and memory for each role that uses a custom compute offering.",
   "label.kubernetes.nvidia.addon": "NVIDIA device plugin",
   "label.kubernetes.nvidia.auto": "Automatic for supported GPU workers",
   "label.kubernetes.nvidia.external": "External management",
