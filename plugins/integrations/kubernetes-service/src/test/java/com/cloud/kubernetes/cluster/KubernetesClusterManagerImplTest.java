@@ -394,8 +394,6 @@ public class KubernetesClusterManagerImplTest {
 
     @Test
     public void testClusterCapacity() {
-        long workerOfferingId = 1L;
-        long controlOfferingId = 2L;
         long workerCount = 2L;
         long controlCount = 2L;
 
@@ -407,9 +405,7 @@ public class KubernetesClusterManagerImplTest {
         Map<String, Long> nodeCount = Map.of(WORKER.name(), workerCount, CONTROL.name(), controlCount);
 
         ServiceOfferingVO workerOffering = Mockito.mock(ServiceOfferingVO.class);
-        Mockito.when(serviceOfferingDao.findById(workerOfferingId)).thenReturn(workerOffering);
         ServiceOfferingVO controlOffering = Mockito.mock(ServiceOfferingVO.class);
-        Mockito.when(serviceOfferingDao.findById(controlOfferingId)).thenReturn(controlOffering);
         Mockito.when(workerOffering.getCpu()).thenReturn(workerOfferingCpus);
         Mockito.when(workerOffering.getRamSize()).thenReturn(workerOfferingMemory);
         Mockito.when(controlOffering.getCpu()).thenReturn(controlOfferingCpus);

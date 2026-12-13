@@ -53,6 +53,8 @@ public class KubernetesNodeComputeOfferingTest {
     public void validatesCustomParametersAndPersistsRoleAndOfferingIdentity() {
         ServiceOfferingVO base = mock(ServiceOfferingVO.class);
         when(base.isDynamic()).thenReturn(true);
+        when(base.getCpu()).thenReturn(null);
+        when(base.getRamSize()).thenReturn(null);
         when(base.getId()).thenReturn(51L);
         when(base.getSpeed()).thenReturn(2000);
         UserVmManager vmManager = mock(UserVmManager.class);
@@ -87,6 +89,8 @@ public class KubernetesNodeComputeOfferingTest {
 
         ServiceOfferingVO base = mock(ServiceOfferingVO.class);
         when(base.isDynamic()).thenReturn(true);
+        when(base.getCpu()).thenReturn(null);
+        when(base.getRamSize()).thenReturn(null);
         when(base.getSpeed()).thenReturn(2000);
         assertThrows(InvalidParameterValueException.class, () -> KubernetesNodeComputeOffering.resolve(
                 "WORKER", base, Map.of("cpunumber", "3", "cpuspeed", "2100", "memory", "4096"), null, null));
