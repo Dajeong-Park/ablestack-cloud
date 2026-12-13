@@ -260,6 +260,9 @@ public class KubernetesClusterResourceModifierActionWorker extends KubernetesClu
                 if (StringUtils.isNotEmpty(offering.getHostTag()) && !(h.getHostTags() != null && h.getHostTags().contains(offering.getHostTag()))) {
                     continue;
                 }
+                if (offering.isDynamic() && !capacityManager.checkIfHostHasCpuCapability(h, offering.getCpu(), offering.getSpeed())) {
+                    continue;
+                }
                 int reserved = hp.second();
                 if (affinityConstraints.hasHostAntiAffinity && reserved > 0) {
                     continue;

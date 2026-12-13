@@ -806,7 +806,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 Pair<HostVO, Integer> hp = hostEntry.getValue();
                 HostVO hostVO = hp.first();
                 hostDao.loadHostTags(hostVO);
-                if (!hostVO.checkHostServiceOfferingTags(offering)) {
+                if (!hostVO.checkHostServiceOfferingTags(offering) || (offering.isDynamic()
+                        && !capacityManager.checkIfHostHasCpuCapability(hostVO, offering.getCpu(), offering.getSpeed()))) {
                     continue;
                 }
                 int reserved = hp.second();
