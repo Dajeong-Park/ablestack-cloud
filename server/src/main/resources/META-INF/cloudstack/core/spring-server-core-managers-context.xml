@@ -318,6 +318,8 @@
 
     <bean id="vmGuestNetworkCollector" class="com.cloud.vm.guestnetwork.VmGuestNetworkCollector" />
 
+    <bean id="vmObservationServiceImpl" class="com.cloud.vm.observation.VmObservationServiceImpl" />
+
     <bean id="storagePoolAutomationImpl" class="com.cloud.storage.StoragePoolAutomationImpl" />
 
     <bean id="domainManagerImpl" class="com.cloud.user.DomainManagerImpl" />

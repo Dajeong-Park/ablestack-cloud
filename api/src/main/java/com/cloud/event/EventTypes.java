@@ -879,6 +879,13 @@ public class EventTypes {
     // DISASTER RECOVERY
     public static final String EVENT_DISASTER_RECOVERY_CLUSTER = "DISASTER.RECOVERY.CLUSTER";
 
+    public static final String EVENT_VM_OBSERVATION_DEGRADED = "VM.OBSERVATION.DEGRADED";
+    public static final String EVENT_VM_OBSERVATION_ATTENTION = "VM.OBSERVATION.ATTENTION";
+    public static final String EVENT_VM_OBSERVATION_STOP_DETECTED = "VM.OBSERVATION.STOP.DETECTED";
+    public static final String EVENT_VM_OBSERVATION_STALE = "VM.OBSERVATION.STALE";
+    public static final String EVENT_VM_OBSERVATION_RESUMED = "VM.OBSERVATION.RESUMED";
+    public static final String EVENT_VM_OBSERVATION_CLEARED = "VM.OBSERVATION.CLEARED";
+
     // FTCTL protection
     public static final String EVENT_FTCTL_PROTECTION_REGISTER = "FTCTL.PROTECTION.REGISTER";
     public static final String EVENT_FTCTL_PROTECTION_STATE_UPDATE = "FTCTL.PROTECTION.STATE.UPDATE";
@@ -1484,6 +1491,13 @@ public class EventTypes {
 
         // Disaster Recovery Cluster
         entityEventDetails.put(EVENT_DISASTER_RECOVERY_CLUSTER, "DisasterRecoveryCluster");
+
+        entityEventDetails.put(EVENT_VM_OBSERVATION_DEGRADED, VirtualMachine.class);
+        entityEventDetails.put(EVENT_VM_OBSERVATION_ATTENTION, VirtualMachine.class);
+        entityEventDetails.put(EVENT_VM_OBSERVATION_STOP_DETECTED, VirtualMachine.class);
+        entityEventDetails.put(EVENT_VM_OBSERVATION_STALE, VirtualMachine.class);
+        entityEventDetails.put(EVENT_VM_OBSERVATION_RESUMED, VirtualMachine.class);
+        entityEventDetails.put(EVENT_VM_OBSERVATION_CLEARED, VirtualMachine.class);
 
         // FTCTL protection
         entityEventDetails.put(EVENT_FTCTL_PROTECTION_REGISTER, VirtualMachine.class);
