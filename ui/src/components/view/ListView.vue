@@ -65,7 +65,7 @@
         </a-menu>
       </div>
     </template>
-    <template v-if="standardTable || isIsoMainList || isKubernetesIsoMainList || kmsTable || isUsageList" #headerCell="{ column }">
+    <template v-if="!isKubernetesMainList && (standardTable || isIsoMainList || isKubernetesIsoMainList || kmsTable || isUsageList)" #headerCell="{ column }">
       <a-popover v-if="isKubernetesIsoMainList && column.key === 'filtercolumn'" :visible="columnPickerVisible" @update:visible="columnPickerVisibility" trigger="click" placement="bottomRight">
         <template #content>
           <div ref="columnPickerContent" @vue:mounted="columnPickerContentMounted" class="kubernetes-iso-column-picker" role="group" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker">
@@ -1441,6 +1441,7 @@
 </template>
 
 <script>
+import { h } from 'vue'
 import { formatAllocatedMemory } from '@/utils/units'
 import { allocationLabel, diskOfferingStorageLabel } from '@/utils/volumeAllocation'
 import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
@@ -1777,6 +1778,7 @@ export default {
     },
     tableScrollSelector () { return tableScrollSelector },
     isVmMainList () { return this.$route.path === '/vm' && !this.resourcePath },
+    isKubernetesMainList () { return this.$route.path === '/kubernetes' && !this.resourcePath },
     standardTable () {
       return this.standardList ?? Boolean(this.$route.name && this.$route.path !== '/dashboard' && !this.$route.params?.id && !this.resourcePath)
     },
@@ -1797,7 +1799,15 @@ export default {
         hideSelectAll: this.standardTable && !this.multipleSelection
       }
     },
-    tableColumns () { return this.standardTable && this.tableSelection ? moldListColumnsWithFixedSelection(this.displayColumns) : this.displayColumns },
+    tableColumns () {
+      const columns = this.standardTable && this.tableSelection ? moldListColumnsWithFixedSelection(this.displayColumns) : this.displayColumns
+      if (!this.isKubernetesMainList) return columns
+
+      // Ant Design can evaluate headerCell slots outside Vue's render cycle on refresh.
+      return columns.map(column => typeof column.title === 'string' && column.title
+        ? { ...column, title: () => h(TableOverflowText, { text: column.title }) }
+        : column)
+    },
     standardTableScroll () {
       if (this.isVmMainList) return this.vmTableScroll
       return moldListScroll(this.displayColumns, this.tableScroll || this.kmsTableScroll || this.systemOfferingTableScroll ||
