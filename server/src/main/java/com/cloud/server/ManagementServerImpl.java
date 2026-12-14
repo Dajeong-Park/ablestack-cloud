@@ -996,6 +996,7 @@ import com.cloud.vm.VirtualMachineManager;
 import com.cloud.vm.VirtualMachineProfile;
 import com.cloud.vm.VirtualMachineProfileImpl;
 import com.cloud.vm.VmInstanceGroupNames;
+import com.cloud.vm.observation.VmObservationService;
 import com.cloud.vm.dao.ConsoleProxyDao;
 import com.cloud.vm.dao.DomainRouterDao;
 import com.cloud.vm.dao.InstanceGroupDao;
@@ -1147,6 +1148,8 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
     protected ConfigDepot _configDepot;
     @Inject
     private UserVmManager _userVmMgr;
+    @Inject
+    private VmObservationService vmObservationService;
     @Inject
     private AccountService _accountService;
     @Inject
@@ -7957,6 +7960,7 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         capabilities.put("allowUserExpungeRecoverVolume", allowUserExpungeRecoverVolume);
         capabilities.put("allowUserViewAllDomainAccounts", allowUserViewAllDomainAccounts);
         capabilities.put(ApiConstants.ALLOW_USER_FORCE_STOP_VM, allowUserForceStopVM);
+        capabilities.put(ApiConstants.VM_OBSERVATION_ENABLED, vmObservationService != null && vmObservationService.isEnabled());
         capabilities.put("kubernetesServiceEnabled", kubernetesServiceEnabled);
         capabilities.put("kubernetesClusterExperimentalFeaturesEnabled", kubernetesClusterExperimentalFeaturesEnabled);
         capabilities.put("customHypervisorDisplayName", HypervisorGuru.HypervisorCustomDisplayName.value());
