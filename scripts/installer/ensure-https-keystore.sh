@@ -89,16 +89,16 @@ sync_ca_trust_anchor() {
     fi
 }
 
-if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
-    sync_ca_trust_anchor
-    exit 0
-fi
-
 OPENSSL_BIN=""
 if command -v openssl >/dev/null 2>&1; then
     OPENSSL_BIN=$(command -v openssl)
 fi
 if [ -z "$OPENSSL_BIN" ]; then
+    if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
+        echo "WARNING: openssl not found; skipping HTTPS certificate renewal check." >&2
+        sync_ca_trust_anchor
+        exit 0
+    fi
     echo "ERROR: openssl not found; cannot generate Mold Root CA and HTTPS keystore." >&2
     exit 1
 fi
@@ -111,11 +111,6 @@ elif [ -x "/usr/bin/keytool" ]; then
 elif [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/keytool" ]; then
     KEYTOOL_BIN="${JAVA_HOME}/bin/keytool"
 fi
-
-mkdir -p "$KS_DIR"
-TMP_DIR=$(mktemp -d "${KS_DIR}/.mold-https-tmp.XXXXXX")
-chmod 0700 "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 generate_random_password() {
     local pass=""
@@ -207,6 +202,37 @@ is_legacy_selfsigned_keystore() {
     return 0
 }
 
+certificate_date_epoch() {
+    LC_ALL=C date -u -d "$1" +%s 2>/dev/null || LC_ALL=C date -j -u -f '%b %e %T %Y %Z' "$1" +%s
+}
+
+is_expired_mold_keystore() {
+    if [ -L "$KEYSTORE_PATH" ] || [ -z "$KEYSTORE_PASS" ] || [[ "$KEYSTORE_PASS" == ENC\(* ]] || [ -z "$KEYTOOL_BIN" ]; then
+        return 1
+    fi
+
+    # Only replace a single-entry keystore with the profile emitted by this script.
+    local listing cert subject san dates start end
+    listing=$(KS_PASS="$KEYSTORE_PASS" "$KEYTOOL_BIN" -J-Duser.language=en -J-Duser.country=US \
+        -list -keystore "$KEYSTORE_PATH" -storepass:env KS_PASS 2>/dev/null) || return 1
+    grep -Fxq 'Keystore type: PKCS12' <<< "$listing" || return 1
+    grep -Fxq 'Your keystore contains 1 entry' <<< "$listing" || return 1
+    grep -Eiq "^${KEYSTORE_ALIAS}, .*PrivateKeyEntry," <<< "$listing" || return 1
+    cert=$(KS_PASS="$KEYSTORE_PASS" "$KEYTOOL_BIN" -exportcert -rfc -alias "$KEYSTORE_ALIAS" \
+        -keystore "$KEYSTORE_PATH" -storepass:env KS_PASS 2>/dev/null) || return 1
+
+    dates=$("$OPENSSL_BIN" x509 -noout -dates <<< "$cert") || return 1
+    end=$(certificate_date_epoch "$(sed -n 's/^notAfter=//p' <<< "$dates")") || return 1
+    (( end <= $(date +%s) )) || return 1
+    "$OPENSSL_BIN" verify -no_check_time -purpose sslserver -trusted "$ROOT_CA_CRT" >/dev/null 2>&1 <<< "$cert" || return 1
+    subject=$("$OPENSSL_BIN" x509 -noout -subject -nameopt RFC2253 <<< "$cert") || return 1
+    [[ "$subject" =~ ^subject=[[:space:]]*CN=[A-Za-z0-9._-]+,OU=ABLESTACK,O=ABLECLOUD,C=KR$ ]] || return 1
+    san=$("$OPENSSL_BIN" x509 -noout -ext subjectAltName <<< "$cert") || return 1
+    grep -Eq '(^|[[:space:]])DNS:localhost, IP Address:127\.0\.0\.1(,|$)' <<< "$san" || return 1
+    start=$(certificate_date_epoch "$(sed -n 's/^notBefore=//p' <<< "$dates")") || return 1
+    (( end - start == SERVER_CERT_DAYS * 86400 ))
+}
+
 issue_server_keystore() {
     local short_host fqdn_host cn_raw cn
     short_host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "localhost")
@@ -293,6 +319,7 @@ EOF
         -CA "$ROOT_CA_CRT" -CAkey "$ROOT_CA_KEY" -CAserial "${TMP_DIR}/ca.srl" -CAcreateserial \
         -extfile "$srv_conf" -extensions v3_server \
         -out "$srv_crt" >/dev/null 2>&1
+    "$OPENSSL_BIN" verify -purpose sslserver -trusted "$ROOT_CA_CRT" "$srv_crt" >/dev/null
 
     KS_PASS="$KEYSTORE_PASS" "$OPENSSL_BIN" pkcs12 -export \
         -inkey "$srv_key" \
@@ -340,6 +367,27 @@ update_keystore_password_in_props() {
     set_cloud_perms "$tmp_props" 0640
     mv -f "$tmp_props" "$SERVER_PROPERTIES"
 }
+
+RENEW_MOLD="false"
+if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
+    if ! is_expired_mold_keystore; then
+        sync_ca_trust_anchor
+        exit 0
+    fi
+    RENEW_MOLD="true"
+fi
+
+mkdir -p "$KS_DIR"
+TMP_DIR=$(mktemp -d "${KS_DIR}/.mold-https-tmp.XXXXXX")
+chmod 0700 "$TMP_DIR"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+if [ "$RENEW_MOLD" = "true" ]; then
+    echo "Renewing expired Mold HTTPS certificate at '$KEYSTORE_PATH' using the existing Root CA."
+    issue_server_keystore
+    sync_ca_trust_anchor
+    exit 0
+fi
 
 if [ ! -s "$KEYSTORE_PATH" ]; then
     ensure_root_ca
