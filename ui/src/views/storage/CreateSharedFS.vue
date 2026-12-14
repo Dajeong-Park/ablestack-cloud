@@ -2495,7 +2495,7 @@ export default {
           filesystem: (snapshot.filesystem || 'XFS').toLowerCase(),
           quotabytes: this.toCapacityBytes(snapshot.smbquotaamount, snapshot.smbquotaunit),
           readonly: snapshot.smbreadonly,
-          browseable: snapshot.smbbrowseable,
+          browseable: snapshot.smbbrowseable, // codespell:ignore browseable
           guestok: snapshot.smbguestok,
           ...initialSmbAcl
         })
