@@ -1274,4 +1274,3 @@ def main() -> None:
         print("Then register a Mold backup schedule for each assigned VM. NetBackup policy runs select due schedules only.")
     else:
         print("No Mold VM schedule is required. NetBackup policy runs select eligible assigned VMs.")
-
