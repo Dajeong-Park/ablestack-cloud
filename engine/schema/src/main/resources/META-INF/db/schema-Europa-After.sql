@@ -1471,3 +1471,27 @@ CREATE TABLE IF NOT EXISTS cloud.sharedfs_deletion_operation (
  UNIQUE KEY uk_sharedfs_del_request(account_id,sharedfs_id,request_id),
  KEY idx_sharedfs_del_state(sharedfs_id,state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- System-managed current user VM observation. No API-mutated metadata or raw event log.
+CREATE TABLE IF NOT EXISTS `cloud`.`vm_observation_current` (
+    `vm_id` bigint unsigned NOT NULL,
+    `host_id` bigint unsigned NOT NULL,
+    `account_id` bigint unsigned NOT NULL,
+    `placement_revision` bigint unsigned NOT NULL,
+    `boot_id` char(36) NOT NULL,
+    `generation_hash` char(64) NOT NULL,
+    `source_epoch` char(36) NOT NULL,
+    `last_seq` bigint unsigned NOT NULL,
+    `last_event_id` varchar(128) NOT NULL,
+    `incident_ref` varchar(40) DEFAULT NULL,
+    `decision` varchar(32) NOT NULL,
+    `availability` varchar(24) NOT NULL,
+    `observed_at` datetime(3) NOT NULL,
+    `received_at` datetime(3) NOT NULL,
+    `age_at_receive_ms` bigint unsigned NOT NULL,
+    `payload_json` text NOT NULL,
+    PRIMARY KEY (`vm_id`),
+    KEY `i_vm_observation_host_age` (`host_id`, `availability`, `received_at`),
+    CONSTRAINT `fk_vm_observation_current_vm` FOREIGN KEY (`vm_id`) REFERENCES `vm_instance` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `ck_vm_observation_payload` CHECK (OCTET_LENGTH(`payload_json`) <= 8192)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -15049,6 +15049,48 @@
       }
     ]
   },
+  "vm.observation.enabled": {
+    "description": [
+      {
+        "enSource": "Collect read-only KVM VM observations from explicitly enabled hosts.",
+        "ko": "명시적으로 허용한 호스트에서 KVM 가상머신의 읽기 전용 관측 자료를 수집합니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Vm observation enabled",
+        "ko": "가상머신 관측 사용"
+      }
+    ]
+  },
+  "vm.observation.host.ids": {
+    "description": [
+      {
+        "enSource": "Comma-separated host database IDs. Empty or malformed lists allow no agents.",
+        "ko": "호스트의 데이터베이스 ID를 쉼표로 구분해 입력합니다. 목록이 비어 있거나 형식이 잘못되면 모든 에이전트의 수집을 차단합니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Vm observation host ids",
+        "ko": "가상머신 관측 대상 호스트 ID"
+      }
+    ]
+  },
+  "vm.observation.stale.seconds": {
+    "description": [
+      {
+        "enSource": "Maximum usable age of a VM observation in seconds.",
+        "ko": "가상머신 관측 자료를 유효한 것으로 판단하는 최대 경과 시간입니다. 단위는 초입니다."
+      }
+    ],
+    "displaytext": [
+      {
+        "enSource": "Vm observation stale seconds",
+        "ko": "가상머신 관측 자료 유효 시간(초)"
+      }
+    ]
+  },
   "vm.op.cancel.interval": {
     "description": [
       {

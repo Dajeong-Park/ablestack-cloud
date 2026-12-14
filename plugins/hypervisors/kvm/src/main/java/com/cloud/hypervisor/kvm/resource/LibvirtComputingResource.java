@@ -153,6 +153,7 @@ import org.xml.sax.SAXException;
 
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
+import com.cloud.agent.api.GetVmObservationBatchCommand;
 import com.cloud.agent.api.HostVmStateReportEntry;
 import com.cloud.agent.api.ListHostDeviceCommand;
 import com.cloud.agent.api.ListHostHbaDeviceCommand;
@@ -5443,6 +5444,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         fillNetworkInformation(cmd);
         privateIp = cmd.getPrivateIpAddress();
         cmd.getHostDetails().putAll(getVersionStrings());
+        cmd.getHostDetails().put(GetVmObservationBatchCommand.CAPABILITY, GetVmObservationBatchCommand.VERSION);
         cmd.getHostDetails().put("pvlan.guard.version", "1");
         cmd.getHostDetails().put("pvlan.default.bridge", getGuestBridgeName());
         cmd.getHostDetails().put("pvlan.supported.bridges", getGuardedPvlanBridges());

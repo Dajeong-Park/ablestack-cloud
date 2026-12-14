@@ -128,6 +128,10 @@ public class CapabilitiesResponse extends BaseResponse {
     @Param(description = "true if users are allowed to force stop a vm, false otherwise", since = "4.20.0")
     private boolean allowUserForceStopVM;
 
+    @SerializedName(ApiConstants.VM_OBSERVATION_ENABLED)
+    @Param(description = "Whether read-only VM observation summaries are enabled")
+    private boolean vmObservationEnabled;
+
     @SerializedName("kubernetesserviceenabled")
     @Param(description = "True if Kubernetes Service plugin is enabled, false otherwise")
     private boolean kubernetesServiceEnabled;
@@ -294,6 +298,10 @@ public class CapabilitiesResponse extends BaseResponse {
 
     public void setAllowUserViewAllDomainAccounts(boolean allowUserViewAllDomainAccounts) {
         this.allowUserViewAllDomainAccounts = allowUserViewAllDomainAccounts;
+    }
+
+    public void setVmObservationEnabled(boolean vmObservationEnabled) {
+        this.vmObservationEnabled = vmObservationEnabled;
     }
 
     public void setAllowUserForceStopVM(boolean allowUserForceStopVM) {

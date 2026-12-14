@@ -27,7 +27,7 @@ describe('Bulk action lifecycle', () => {
   beforeEach(() => jest.clearAllMocks())
   it('preserves operation statuses when list refresh reconnects selected rows', () => {
     const selectedItems = [{ id: 'a', status: 'success', jobid: 'job' }]
-    const vm = { showGroupActionModal: true, selectedItems, selectedRowKeys: ['a'], items: [{ id: 'a', status: 'Started' }] }
+    const vm = { $route: { name: 'vm', meta: { name: 'vm' } }, showGroupActionModal: true, selectedItems, selectedRowKeys: ['a'], items: [{ id: 'a', status: 'Started' }] }
     AutogenView.methods.onRowSelectionChange.call(vm, ['a'])
     expect(vm.selectedItems).toBe(selectedItems)
     expect(vm.selectedItems[0].status).toBe('success')

@@ -75,6 +75,11 @@
           <router-link class="vm-display-name" :to="{ path: '/vm/' + record.id }">{{ vmDisplayName(record) }}</router-link>
         </a-tooltip>
       </span>
+      <KeyboardTooltip v-else-if="isVmMainList && column.key === 'observation'" :title="$t('vm.obs.state.' + observationKey(record))">
+        <router-link :to="{ path: '/vm/' + record.id, query: { tab: 'details' } }" class="vm-observation-link">
+          <a-badge :status="observationTone(observationKey(record)) === 'info' ? 'default' : observationTone(observationKey(record))" :text="$t('vm.obs.short.' + observationKey(record))" />
+        </router-link>
+      </KeyboardTooltip>
       <TableOverflowText
         v-else-if="isVmMainList && vmTextColumns.has(column.key)"
         :text="text ?? ''"
@@ -1525,6 +1530,7 @@ import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import SharedFSCapacitySummary from '@/views/storage/SharedFSCapacitySummary.vue'
 import SharedFSBootRecoverySummary from '@/views/storage/SharedFSBootRecoverySummary.vue'
 
+import { observationKey, observationTone } from '@/utils/vmObservation'
 import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 import VpnUserValue from '@/components/widgets/VpnUserValue'
 import { vpnUserListQuery } from '@/utils/vpnUserSearch'
@@ -1541,6 +1547,7 @@ const vmColumnWidths = {
   displayname: 252,
   instancename: 112,
   state: 116,
+  observation: 156,
   resources: 176,
   qemuagentversion: 92,
   ipaddress: 182,
@@ -1610,6 +1617,7 @@ export default {
   props: {
     tableScroll: { type: Object, default: null },
     detailTab: Boolean,
+    vmReadFailed: Boolean,
     viewportScroll: { type: Boolean, default: false },
     viewportScope: { type: [String, Number], default: undefined },
     standardList: { type: Boolean, default: undefined },
@@ -2000,6 +2008,8 @@ export default {
     }
   },
   methods: {
+    observationKey (record) { return observationKey(record, this.vmReadFailed) },
+    observationTone,
     storageOperationLabel,
     allocationLabel,
     diskOfferingStorageLabel,
@@ -2815,6 +2825,18 @@ export default {
 </script>
 
 <style>
+.vm-observation-link {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ui-text-primary);
+}
+.vm-observation-link:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.vm-observation-link:hover .ant-badge-status-text { text-decoration: underline; }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-default { background-color: var(--ui-text-secondary); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-success { background-color: var(--ui-success-text); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-warning { background-color: var(--ui-warning-text); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-error { background-color: var(--ui-error-text); }
 .vm-display-name { display: inline-block; max-width: min(320px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 
 :deep(.ant-table-thead) {

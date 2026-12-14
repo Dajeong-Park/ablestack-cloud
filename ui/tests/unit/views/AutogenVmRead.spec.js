@@ -44,3 +44,93 @@ test('basic-only direct detail uses allowed API and preserves ISO metadata', asy
 test('neither grant sends no broad/empty command or stale selection', async () => { const c = context({}); c.items = [{ id }]; c.selectedRowKeys = [id]; await c.fetchData(); expect(callAPI).not.toHaveBeenCalled(); expect(getAPI).not.toHaveBeenCalled(); expect(c.items).toEqual([]); expect(c.selectedRowKeys).toEqual([]); expect(c.listRefreshError).toBe(true) })
 test('metrics-only roles retain their previous allowed query', () => { expect(vmReadApi({ listVirtualMachinesMetrics: {} }, { metrics: false })).toBe('listVirtualMachinesMetrics'); expect(vmReadApi(caps, { metrics: false })).toBe('listVirtualMachines'); expect(vmReadApi(caps, { dataView: true })).toBe('listVirtualMachinesMetrics') })
 test('usage history deep link is not an unauthorized graph request', () => { const c = { $route: { query: { tab: 'stats' }, path: '/vm/' + id }, $store: { getters: { apis: { listVirtualMachines: {} } } } }; expect(InstanceTab.methods.resolveCurrentTabFromRoute.call(c)).toBe('details') })
+
+test.each([[false, false], [true, false], [false, true], [true, true]])('supported VM page uses one observation request (metrics=%s detail=%s)', async (metrics, detail) => {
+  const c = context(caps, detail, metrics)
+  c.isVmUi = true
+  c.$store.getters.features = { vmobservationenabled: true }
+  c.vmObservationEnabled = true
+  await c.fetchData()
+  expect(readCalls()).toHaveLength(1)
+  const [api, params] = readCalls()[0]
+  expect(api).toBe(detail || metrics ? 'listVirtualMachinesMetrics' : 'listVirtualMachines')
+  expect(params.details.split(',').filter(v => v === 'observation')).toHaveLength(1)
+  if (detail) expect(params.id).toBe(id)
+})
+
+test.each([403, 404, 503])('same VM keeps historical information only for transient failure %s', async status => {
+  const c = context(caps, true)
+  c.isVmUi = true
+  c.vmObservationEnabled = true
+  c.$store.getters.features = { vmobservationenabled: true }
+  await c.fetchData()
+  expect(c.resource.id).toBe(id)
+  c.resource.observation = { availability: 'AVAILABLE', decision: 'HEALTHY' }
+  const fail = async () => { throw Object.assign(new Error('failed'), { response: { status } }) }
+  callAPI.mockImplementation(fail)
+  getAPI.mockImplementation(fail)
+  await c.fetchData({ irefresh: true })
+  expect(c.listRefreshError).toBe(true)
+  if (status === 503) {
+    expect(c.resource.observation.decision).toBe('HEALTHY')
+  } else {
+    expect(c.resource).toEqual({})
+    expect(c.items).toEqual([])
+    expect(c.$emit).toHaveBeenCalledWith('change-resource', {})
+  }
+})
+
+test.each(['events', 'comments'])('unauthorized %s deep links return to the details tab', tab => {
+  const c = { $route: { query: { tab }, path: '/vm/' + id }, $store: { getters: { apis: { listVirtualMachines: {} } } } }
+  expect(InstanceTab.methods.resolveCurrentTabFromRoute.call(c)).toBe('details')
+})
+
+test('late capability discovery updates VM defaults without writing a preference or overriding an explicit hidden column', async () => {
+  const c = context(caps)
+  c.isVmUi = true
+  c.$store.dispatch = jest.fn()
+  c.vmObservationEnabled = false
+  c.$store.getters.features = {}
+  c.$route.meta.columns = () => c.vmObservationEnabled ? ['displayname', 'state', 'observation'] : ['displayname', 'state']
+  c.updateSelectedColumns = Autogen.methods.updateSelectedColumns.bind(c)
+  await c.fetchData()
+  expect(c.selectedColumns).toEqual(['displayname', 'state'])
+  c.listSchemaScope = null
+  c.vmObservationEnabled = true
+  c.$store.getters.features.vmobservationenabled = true
+  await c.fetchData({ irefresh: true })
+  expect(c.columns.map(column => column.key)).toEqual(['displayname', 'state', 'observation', 'filtercolumn'])
+  expect(c.$store.dispatch).not.toHaveBeenCalledWith('SetCustomColumns', expect.anything())
+  c.updateSelectedColumns('observation')
+  const stored = c.$store.getters.customColumns.u['/vm']
+  expect(stored).toEqual(['displayname', 'state'])
+  c.listSchemaScope = null
+  await c.fetchData({ irefresh: true })
+  expect(c.columns.map(column => column.key)).toEqual(['displayname', 'state', 'filtercolumn'])
+  c.updateSelectedColumns('observation')
+  expect(c.selectedColumns).toContain('observation')
+  expect(stored).toEqual(['displayname', 'state'])
+})
+
+test('concurrent refresh coalesces requests and a late response cannot populate a different project', async () => {
+  const c = context(caps)
+  c.isVmUi = true
+  c.vmObservationEnabled = true
+  c.$store.getters.features = { vmobservationenabled: true }
+  const pending = []
+  const wait = api => new Promise(resolve => pending.push(rows => resolve({ [api.toLowerCase() + 'response']: { virtualmachine: rows, count: rows.length } })))
+  callAPI.mockImplementation(wait)
+  getAPI.mockImplementation(wait)
+  const original = c.fetchData()
+  const repeat = c.fetchData({ irefresh: true })
+  expect(pending).toHaveLength(1)
+  c.$store.getters.project = { id: 'another-project' }
+  const newer = c.fetchData()
+  expect(pending).toHaveLength(2)
+  pending[1]([{ id: 'new', projectid: 'another-project', observation: { availability: 'PENDING' } }])
+  await newer
+  pending[0]([{ id, observation: { availability: 'AVAILABLE', decision: 'HEALTHY' } }])
+  await Promise.all([original, repeat])
+  expect(c.items.map(row => row.id)).toEqual(['new'])
+  expect(c.items[0].observation.availability).toBe('PENDING')
+})
