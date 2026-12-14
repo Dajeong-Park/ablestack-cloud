@@ -887,7 +887,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             response.setState(task.getState().name());
             changed = true;
         }
-        String statusMessage = buildN2KStatusMessage(normalizedStatus) + moldTlsFailureDescription(status.getDetails());
+        String statusMessage = buildN2KStatusMessage(normalizedStatus, status.getDetails());
         if (!StringUtils.equals(task.getDescription(), statusMessage)) {
             task.setDescription(statusMessage);
             response.setDescription(statusMessage);
@@ -909,7 +909,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         ImportVmTask.TaskState previousTaskState = task.getState();
         ImportVmTask.V2KStep v2kStep = getProgressiveV2KStep(task != null ? task.getV2kStep() : null, getV2KStepFromStatus(status));
         String v2kStepName = v2kStep.name();
-        String v2kStatusMessage = buildV2KStatusMessage(status) + moldTlsFailureDescription(status.getDetails());
+        String v2kStatusMessage = buildV2KStatusMessage(status);
         String descriptionWithoutV2K = stripV2KStatusLine(task.getDescription());
         String mergedDescription = mergeV2KStatusAndDescription(v2kStatusMessage, descriptionWithoutV2K);
 
@@ -1168,11 +1168,11 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     private String moldTlsFailureDescription(String errorCode) {
         switch (StringUtils.defaultString(errorCode)) {
             case "MOLD_TLS_CERTIFICATE_VERIFY_FAILED":
-                return " | MOLD_TLS_CERTIFICATE_VERIFY_FAILED: Verify the Mold API certificate chain, name and expiry.";
+                return "MOLD_TLS_CERTIFICATE_VERIFY_FAILED: Check the Mold certificate chain, endpoint name and expiry. | ";
             case "MOLD_TLS_CA_INVALID":
-                return " | MOLD_TLS_CA_INVALID: Check the Mold API CA bundle on the conversion worker.";
+                return "MOLD_TLS_CA_INVALID: Check the Mold API CA bundle on the conversion worker. | ";
             case "MOLD_TLS_HANDSHAKE_FAILED":
-                return " | MOLD_TLS_HANDSHAKE_FAILED: Check the worker's HTTPS connection to the Mold API.";
+                return "MOLD_TLS_HANDSHAKE_FAILED: Check the worker's HTTPS connection to the Mold API. | ";
             default:
                 return "";
         }
@@ -1279,8 +1279,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     }
 
     private String buildV2KStatusMessage(AblestackV2KStatusAnswer status) {
-        return String.format("%sPHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
-                V2K_STATUS_PREFIX,
+        return String.format("%s%sPHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
+                V2K_STATUS_PREFIX, moldTlsFailureDescription(status.getDetails()),
                 StringUtils.defaultString(status.getPhase(), "-"),
                 StringUtils.defaultString(status.getMigrationState(), "-"),
                 StringUtils.defaultString(status.getMigrationStep(), "-"),
@@ -1288,8 +1288,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
                 StringUtils.defaultString(status.getWorkdir(), "-"));
     }
 
-    private String buildN2KStatusMessage(ImportVmTaskStatus status) {
-        return String.format("[N2K] PHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
+    private String buildN2KStatusMessage(ImportVmTaskStatus status, String errorCode) {
+        return String.format("[N2K] %sPHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
+                moldTlsFailureDescription(errorCode),
                 StringUtils.defaultString(status.getCurrentPhase(), "-"),
                 StringUtils.defaultString(status.getMigrationState(), "-"),
                 StringUtils.defaultString(status.getMigrationStep(), "-"),
