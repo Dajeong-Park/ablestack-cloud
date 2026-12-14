@@ -23,8 +23,9 @@ CA_TRUST_ANCHOR="${CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-root-c
 LEGACY_CA_TRUST_ANCHOR="${LEGACY_CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-selfsigned.crt}"
 KEYSTORE_ALIAS="ABLECLOUD MOLD"
 ROOT_CA_CN="ABLECLOUD MOLD Root CA"
-ROOT_CA_DAYS=3650
-SERVER_CERT_DAYS=800
+ROOT_CA_DAYS=18250
+SERVER_CERT_DAYS=3650
+LEGACY_SERVER_CERT_DAYS=800
 
 if [ ! -f "$SERVER_PROPERTIES" ]; then
     exit 0
@@ -230,7 +231,7 @@ is_expired_mold_keystore() {
     san=$("$OPENSSL_BIN" x509 -noout -ext subjectAltName <<< "$cert") || return 1
     grep -Eq '(^|[[:space:]])DNS:localhost, IP Address:127\.0\.0\.1(,|$)' <<< "$san" || return 1
     start=$(certificate_date_epoch "$(sed -n 's/^notBefore=//p' <<< "$dates")") || return 1
-    (( end - start == SERVER_CERT_DAYS * 86400 ))
+    (( end - start == SERVER_CERT_DAYS * 86400 || end - start == LEGACY_SERVER_CERT_DAYS * 86400 ))
 }
 
 issue_server_keystore() {
