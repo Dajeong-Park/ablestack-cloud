@@ -159,16 +159,26 @@ public class VmObservationDao {
     }
 
     public List<Target> lockExpired(long hostId, long now, long staleMs) {
-        String sql = COLUMNS + SOURCE + USERS + "AND o.host_id=? AND v.host_id=o.host_id AND v.state='Running' "
+        // A locking range scan for every host can contend with concurrent page
+        // commits even when there are no expired samples. Find candidates first.
+        String sql = "SELECT v.uuid" + SOURCE + USERS + "AND o.host_id=? AND v.host_id=o.host_id AND v.state='Running' "
                 + "AND v.hypervisor_type='KVM' AND v.update_count=o.placement_revision AND v.account_id=o.account_id "
                 + "AND o.availability IN ('AVAILABLE','UNAVAILABLE') AND (o.received_at>? OR TIMESTAMPDIFF(MICROSECOND,o.received_at,?) "
-                + ">= 1000 * (? - CAST(o.age_at_receive_ms AS SIGNED))) ORDER BY v.id LIMIT 100 FOR UPDATE";
+                + ">= 1000 * (? - CAST(o.age_at_receive_ms AS SIGNED))) ORDER BY v.id LIMIT 100";
         try (PreparedStatement ps = TransactionLegacy.currentTxn().prepareStatement(sql)) {
             ps.setLong(1, hostId);
             ps.setTimestamp(2, new Timestamp(now));
             ps.setTimestamp(3, new Timestamp(now));
             ps.setLong(4, staleMs);
-            return lockedTargets(ps);
+            List<String> candidates = new ArrayList<>();
+            try (ResultSet rows = ps.executeQuery()) {
+                while (rows.next()) {
+                    candidates.add(rows.getString(1));
+                }
+            }
+            // lockPage validates current ownership, host and execution state.
+            // The caller rechecks expiry against this locked, current value.
+            return lockPage(hostId, candidates);
         } catch (SQLException e) {
             throw new CloudRuntimeException("Unable to check expired VM observations", e);
         }

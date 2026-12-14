@@ -206,7 +206,13 @@ public class VmObservationServiceImpl extends ManagerBase implements VmObservati
                         try {
                             collect(host);
                         } catch (Exception e) {
-                            LOGGER.warn("VM observation collection deferred for host {} ({})", host, e.getClass().getSimpleName());
+                            Throwable cause = e;
+                            while (cause.getCause() != null && cause.getCause() != cause) {
+                                cause = cause.getCause();
+                            }
+                            String code = cause instanceof java.sql.SQLException
+                                    ? ((java.sql.SQLException) cause).getSQLState() : cause.getClass().getSimpleName();
+                            LOGGER.warn("VM observation collection deferred for host {} ({} / {})", host, e.getClass().getSimpleName(), code);
                         } finally {
                             active.remove(host);
                         }
