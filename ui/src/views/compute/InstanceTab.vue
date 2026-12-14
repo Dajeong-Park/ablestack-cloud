@@ -28,6 +28,7 @@
       @change="handleChangeTab">
       <a-tab-pane :tab="$t('label.details')" key="details">
         <KubernetesNodeNotice :resource="resource" />
+        <VmObservation v-if="$route.meta?.name === 'vm'" :resource="resource" :read-failed="readFailed" @tab="handleChangeTab" />
         <a-alert v-if="vm.qemuagentversion === 'Not Installed'" :message="$t('message.alert.qemuagentversion')" type="error" show-icon class="vm-summary-notice" />
         <a-alert v-if="protectionLookupFailed" type="warning" show-icon class="protection-tab-notice">
           <template #message>{{ $t('message.vm.protection.lookup.failed') }}</template>
@@ -190,6 +191,7 @@ import FtctlTab from '@/views/compute/FtctlTab.vue'
 import VmBackupsTab from '@/views/compute/VmBackupsTab.vue'
 import VmSnapshotsTab from '@/views/compute/VmSnapshotsTab.vue'
 import VmProcessesTab from '@/views/compute/VmProcessesTab.vue'
+import VmObservation from '@/views/compute/VmObservation.vue'
 import vmProtectionTabs from '@/utils/vmProtectionTabs'
 
 export default {
@@ -197,6 +199,7 @@ export default {
   directives: { scrollActivity },
   components: {
     KubernetesNodeNotice,
+    VmObservation,
     VmDevicesTab,
     ResourceLayout,
     DetailsTab,
@@ -221,6 +224,7 @@ export default {
   },
   mixins: [mixinDevice, vmProtectionTabs],
   props: {
+    readFailed: Boolean,
     viewportScroll: { type: Boolean, default: false },
     resource: {
       type: Object,
@@ -450,6 +454,8 @@ export default {
       if (tab === 'disasterrecoverycluster') {
         return 'drplans'
       }
+      if (tab === 'events' && !this.$store.getters.apis?.listEvents) return 'details'
+      if (tab === 'comments' && !this.$store.getters.apis?.listAnnotations) return 'details'
       if (tab === 'stats' && !('listVirtualMachinesUsageHistory' in this.$store.getters.apis)) return 'details'
       return tab || 'details'
     },
@@ -520,6 +526,8 @@ export default {
       }
     },
     async handleChangeTab (activeKey) {
+      const required = { events: 'listEvents', comments: 'listAnnotations', stats: 'listVirtualMachinesUsageHistory' }
+      if (required[activeKey] && !this.$store.getters.apis?.[required[activeKey]]) return
       if ((activeKey === 'ftctl' && !this.showFtTab) || (activeKey === 'drplans' && !this.showDrTab)) return
       // Load host device data only when the device tab is selected.
       if (activeKey === 'hostdevices') {
