@@ -53,7 +53,7 @@ public final class MoldRootCaCertIssuer {
     static final String ROOT_CA_CERT_FILENAME = "mold-root-ca.crt";
     static final String ROOT_CA_KEY_FILENAME = "mold-root-ca.key";
     static final String ROOT_CA_ALIAS = "mold-root-ca";
-    static final int SERVER_CERT_VALIDITY_DAYS = 800;
+    static final int SERVER_CERT_VALIDITY_DAYS = 3650;
     static final int SERVER_KEY_SIZE = 2048;
     static final String SIGNATURE_ALGORITHM = "SHA256withRSA";
     private static final Pattern SAFE_DNS_PATTERN = Pattern.compile("^[A-Za-z0-9._-]+$");

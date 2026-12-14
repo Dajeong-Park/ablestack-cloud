@@ -80,9 +80,8 @@ public class KubernetesAirGapPreflightTest {
             list.append(archive).append(' ').append(repository).append('\n');
         }
         profile.add("images", images);
-        byte[] manifest = """
-                {"profile":"mold-cks-csi","kubernetes_version":"1.37.1","architecture":"amd64"}
-                """.getBytes(StandardCharsets.UTF_8);
+        byte[] manifest = "{\"profile\":\"mold-cks-csi\",\"kubernetes_version\":\"1.37.1\",\"architecture\":\"amd64\"}\n"
+                .getBytes(StandardCharsets.UTF_8);
         byte[] profileBytes = profile.toString().getBytes(StandardCharsets.UTF_8);
         KubernetesCsiIso.verifyMetadata(manifest, profileBytes, deployment, snapshots, list.toString(), files, "1.37.1");
         assertThrows(IOException.class, () -> KubernetesCsiIso.verifyMetadata(manifest, profileBytes,

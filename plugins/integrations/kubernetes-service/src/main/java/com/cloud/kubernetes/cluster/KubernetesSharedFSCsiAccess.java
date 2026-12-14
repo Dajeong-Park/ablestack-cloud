@@ -37,7 +37,6 @@ import com.cloud.vm.dao.UserVmDao;
 import org.apache.cloudstack.acl.apikeypair.ApiKeyPair;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
-import com.google.gson.JsonParser;
 import org.apache.cloudstack.storage.dataservice.StorageAccessRuleVO;
 import org.apache.cloudstack.storage.dataservice.StorageBlockTargetVO;
 import org.apache.cloudstack.storage.dataservice.StorageFileShareVO;
