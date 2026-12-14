@@ -2833,7 +2833,7 @@ export default {
 }
 .vm-observation-link:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .vm-observation-link:hover .ant-badge-status-text { text-decoration: underline; }
-.vm-observation-link .ant-badge-status-dot.ant-badge-status-default { background-color: var(--ui-text-muted); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-default { background-color: var(--ui-text-secondary); }
 .vm-observation-link .ant-badge-status-dot.ant-badge-status-success { background-color: var(--ui-success-text); }
 .vm-observation-link .ant-badge-status-dot.ant-badge-status-warning { background-color: var(--ui-warning-text); }
 .vm-observation-link .ant-badge-status-dot.ant-badge-status-error { background-color: var(--ui-error-text); }

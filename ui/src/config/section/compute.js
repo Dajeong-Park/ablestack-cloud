@@ -202,7 +202,7 @@ export default {
           'templatetype', 'serviceofferingname', 'gpucount', 'isdynamicallyscalable', 'haenable', 'hypervisor', 'arch', 'boottype', 'bootmode', 'account',
           'domain', 'zonename', 'userdataid', 'userdataname', 'userdataparams', 'userdatadetails', 'userdatapolicy',
           'hostcontrolstate', 'vbmcport', 'deleteprotection', { field: 'clonefaststatus', customTitle: 'sharedmountpoint.clone.flatten.status' }]
-        const listZoneHaveSGEnabled = store.getters.zones.filter(zone => zone.securitygroupsenabled === true)
+        const listZoneHaveSGEnabled = Array.isArray(store.getters.zones) ? store.getters.zones.filter(zone => zone.securitygroupsenabled === true) : []
         if (!listZoneHaveSGEnabled || listZoneHaveSGEnabled.length === 0) {
           return fields
         }

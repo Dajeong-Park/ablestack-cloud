@@ -6100,6 +6100,15 @@ export default {
 @media (max-width: 767px) {
   .account-standard-page .breadcrumb-card { margin-left: -12px; margin-right: -12px; }
 }
+// Bulk actions must not cover the metrics or project switches on laptops.
+@media (min-width: 768px) {
+  .vm-list-page .breadcrumb-toolbar-row:has(.vm-list-bulk-toolbar) {
+    flex-wrap: wrap;
+
+    .breadcrumb-toolbar-path { flex-shrink: 0; }
+    .vm-list-bulk-toolbar { flex-shrink: 0; }
+  }
+}
 @media (min-width: 1200px) and (max-width: 1350px) {
   .breadcrumb-toolbar-actions.vm-list-bulk-toolbar {
     gap: 5px;

@@ -242,7 +242,10 @@ test.each(['protection', 'closed', 'forced', 'session', 'project'])('no power op
   expect(c.postSnapshotAwareAction).not.toHaveBeenCalled()
 })
 
-test('mixed protected batch never opens the progress window or starts a partial request', async () => {
+test.each([
+  { ftctlprotected: true },
+  { drvmoperationrestrictions: { stop: 'OPERATION_BLOCKED' } }
+])('mixed protected batch never opens progress or starts a partial request for %o', async protection => {
   preparePowerReview()
   c.dataView = false
   c.selectedItems = [c.resource, { ...c.resource, id: 'second' }]
@@ -251,7 +254,7 @@ test('mixed protected batch never opens the progress window or starts a partial 
   c.currentAction.vmPowerTargets = vmPowerTargets(c.selectedItems)
   c.currentAction.groupMap = jest.fn()
   c.callGroupApi = jest.fn()
-  getAPI.mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [c.resource, { ...c.selectedItems[1], ftctlprotected: true }] } })
+  getAPI.mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [c.resource, { ...c.selectedItems[1], ...protection }] } })
   c.handleSubmit({})
   await flushPromises()
   expect(c.vmActionError).toBe('vm.obs.power.blocked')

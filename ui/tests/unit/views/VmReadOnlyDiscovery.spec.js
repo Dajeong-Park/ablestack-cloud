@@ -54,20 +54,31 @@ test('allowed annotations remain independent from provider network discovery', a
   expect(getAPI).toHaveBeenCalledTimes(1)
   expect(getAPI.mock.calls[0][0]).toBe('listAnnotations')
 })
-test('provider discovery keeps both independent read grants and uses the same VM identity', async () => {
+function networkReader () {
   const c = instance({ listVirtualMachines: {}, listNetworks: {} })
-  getAPI.mockImplementation(async api => api === 'listNetworks' ? { listnetworksresponse: { network: [{ id: 'network' }] } } : { listvirtualmachinesresponse: { virtualmachine: [{ id }] } })
-  await InstanceTab.methods.fetchData.call(c); await flushPromises()
-  expect(getAPI).toHaveBeenCalledWith('listVirtualMachines', { id, networkid: 'network', listall: true })
+  c.vm.nic = [{ networkid: 'network' }, { networkid: 'network' }]
+  c.securityGroupFetchVersion = 0
+  for (const name of ['vmSecurityGroupOwner', 'vmSecurityGroupNetworks', 'vmSecurityGroupScope']) {
+    Object.defineProperty(c, name, { get: () => InstanceTab.computed[name].call(c) })
+  }
+  return c
+}
+test('provider discovery only queries networks attached to the current VM', async () => {
+  const c = networkReader()
+  getAPI.mockResolvedValue({ listnetworksresponse: { network: [{ id: 'network' }] } })
+  await InstanceTab.methods.fetchSecurityGroupSupport.call(c)
+  expect(getAPI).toHaveBeenCalledTimes(1)
+  expect(getAPI).toHaveBeenCalledWith('listNetworks', expect.objectContaining({ id: 'network', supportedservices: 'SecurityGroup' }), { preserveOnFailure: true })
   expect(c.securityGroupNetworkProviderUseThisVM).toBe(true)
 })
-test.each(['grant', 'resource'])('a late network result cannot query a VM after %s changes', async change => {
-  const c = instance({ listVirtualMachines: {}, listNetworks: {} }); let finish
+test.each(['grant', 'resource'])('a late network result is discarded after %s changes', async change => {
+  const c = networkReader(); let finish
   getAPI.mockImplementation(() => new Promise(resolve => { finish = resolve }))
-  await InstanceTab.methods.fetchData.call(c)
+  const pending = InstanceTab.methods.fetchSecurityGroupSupport.call(c)
   if (change === 'grant') c.$store.getters.apis = { listVirtualMachines: {} }
-  else c.dataResource = { id: 'other' }
-  finish({ listnetworksresponse: { network: [{ id: 'network' }] } }); await flushPromises()
+  else c.vm = { id: 'other' }
+  finish({ listnetworksresponse: { network: [{ id: 'network' }] } })
+  await pending
   expect(getAPI).toHaveBeenCalledTimes(1)
   expect(c.securityGroupNetworkProviderUseThisVM).toBe(false)
 })

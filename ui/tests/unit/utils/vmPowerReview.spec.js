@@ -58,6 +58,19 @@ test.each([
   expect(await check(reader([vm, { ...second, ...change }]), [vm, second])).toEqual(error('blocked'))
 })
 
+test.each([
+  ['startVirtualMachine', 'Stopped', 'start'],
+  ['stopVirtualMachine', 'Running', 'stop'],
+  ['rebootVirtualMachine', 'Running', 'reboot']
+])('DR restrictions that appeared after confirmation block the entire %s batch', async (api, state, operation) => {
+  const getters = { ...base, apis: { ...base.apis, [api]: {} } }
+  const rows = [vm, second].map(row => ({ ...row, state }))
+  const blocked = { ...rows[1], drvmoperationrestrictions: { [operation]: 'OPERATION_BLOCKED' } }
+  expect(await check(reader([rows[0], blocked]), rows, { getters, api })).toEqual(error('blocked'))
+  const other = { ...rows[1], drvmoperationrestrictions: { migrate: 'OPERATION_BLOCKED' } }
+  expect(await check(reader([rows[0], other]), rows, { getters, api })).toEqual({})
+})
+
 test('an unexpected, missing, duplicate or cross-tenant target never replaces the approved identity', async () => {
   for (const rows of [[], [second], [vm, vm], [{ ...vm, projectid: 'other' }], [{ ...vm, account: 'other' }]]) {
     expect(await check(reader(rows))).toEqual({ error: 'vm.obs.power.changed' })

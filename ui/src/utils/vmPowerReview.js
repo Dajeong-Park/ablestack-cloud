@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 import { isFastClonePowerOperationBlocked } from '@/utils/fastClone'
 import { isFtProtected } from '@/utils/ftctlOperationPolicy'
 import { vmReadApi } from '@/utils/vmRead'
@@ -43,7 +44,7 @@ const options = { preserveOnFailure: true, timeout: 15000 }
 function permitted (api, row) {
   const starting = api === 'startVirtualMachine'
   if (!row.id || row.removed || row.state !== (starting ? 'Stopped' : 'Running')) return false
-  if (isFastClonePowerOperationBlocked(row, [], starting)) return false
+  if (drVmOperationReason(row, api) || isFastClonePowerOperationBlocked(row, [], starting)) return false
   if (api === 'stopVirtualMachine' && isFtProtected(row)) return false
   if (api === 'rebootVirtualMachine' && row.hostcontrolstate === 'Offline') return false
   return observationKey(row) !== 'protected'

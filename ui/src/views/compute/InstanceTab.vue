@@ -480,7 +480,7 @@ export default {
       const results = await Promise.allSettled(this.vmSecurityGroupNetworks.map(id => getAPI('listNetworks',
         { id, supportedservices: 'SecurityGroup', ignoreproject: true, projectid: this.vmSecurityGroupOwner.projectid },
         { preserveOnFailure: true }).then(json => (json.listnetworksresponse?.network || []).some(network => network.id === id))))
-      if (this.listRefreshDisposed || version !== this.securityGroupFetchVersion || scope !== this.vmSecurityGroupScope) return
+      if (this.listRefreshDisposed || version !== this.securityGroupFetchVersion || scope !== this.vmSecurityGroupScope || !this.$store.getters.apis?.listNetworks) return
       this.securityGroupNetworkProviderUseThisVM = results.some(result => result.status === 'fulfilled' && result.value)
     },
     listDiskOfferings () {
