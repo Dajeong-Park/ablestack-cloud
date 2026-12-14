@@ -36,7 +36,7 @@ under the License.
 | boot_id, boottime_ms | UUID 문자열, 0 이상 정수 필수 | 현재 호스트 부팅 ID와 일치, 부팅 후 경과 ms |
 | scan_id, stage, event, result, dry_run | 문자열 | 같은 scan.start에서 시작한 정기 scan의 detect 이벤트. result=ok는 이벤트 처리 성공 |
 | ts | ISO 8601 문자열 필수 | 시간대 포함. 원래 표시 시각을 보존하며 경과 시간은 boottime_ms 사용 |
-| vm, vm_uuid, generation | VM 표본에서 필수 | 사용자 VM 형식, 도메인 UUID 및 같은 UUID:QEMU PID:시작틱. VM 이름은 유형 필터로만 사용 |
+| vm, vm_uuid, generation | VM 표본에서 필수 | 가져온 VM의 원래 이름도 허용합니다. 시스템 VM은 제외하며, UUID와 실행 세대(UUID:QEMU PID:시작틱)를 검증합니다. 소유권은 관리 서버에서 현재 배치와 VM 유형까지 대조합니다. |
 | incident_id | 문자열 선택 | 사건에만 부여. 식별자가 없는 정상 표본도 수집 |
 | mode, policy_version | 문자열 선택 | 누락·불명은 정책 미확인. 워커 검증에는 정책 해시 필수 |
 | details | 객체 필수 | 원본의 숫자 문자열은 범위를 점검해 64비트 정수로 변환. 미검사·미지원·누락은 빈 값으로 유지 |

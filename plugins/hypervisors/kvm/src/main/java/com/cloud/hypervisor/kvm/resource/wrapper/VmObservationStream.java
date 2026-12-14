@@ -40,7 +40,10 @@ final class VmObservationStream {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_-]{1,96}");
     private static final Pattern UUID = Pattern.compile("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}");
-    private static final Pattern USER_VM = Pattern.compile("i-[0-9]+-[0-9]+-VM");
+    // Imported KVM guests can retain their original domain names. Only the
+    // management server can establish ownership (VM UUID, host, type and placement).
+    private static final Pattern DOMAIN = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
+    private static final Pattern SYSTEM_VM = Pattern.compile("(?i)(?:scvm|ccvm|[rsv]-[0-9]+-VM)");
     private static final Pattern NUMBER = Pattern.compile("0|[1-9][0-9]{0,18}");
     private static final Set<String> DECISIONS = Set.of("HEALTHY", "QMP_DEGRADED", "GUEST_UNRESPONSIVE",
             "HOST_DEGRADED", "STORAGE_DEGRADED", "IO_STALLED", "PROTECTED", "UNKNOWN", "SUSPECT",
@@ -171,7 +174,7 @@ final class VmObservationStream {
                 return null;
             }
             if (!scans.containsKey(scan) || !regular(event) || !"detect".equals(text(event, "stage"))
-                    || !USER_VM.matcher(text(event, "vm")).matches()
+                    || !DOMAIN.matcher(text(event, "vm")).matches() || SYSTEM_VM.matcher(text(event, "vm")).matches()
                     || !("vm.decision".equals(type) || "vm.activity".equals(type) || "vm.operation_guard".equals(type))) {
                 return null;
             }

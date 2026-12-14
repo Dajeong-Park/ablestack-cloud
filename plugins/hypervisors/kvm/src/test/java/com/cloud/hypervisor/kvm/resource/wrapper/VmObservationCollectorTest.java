@@ -138,6 +138,19 @@ public class VmObservationCollectorTest {
     }
 
     @Test
+    public void acceptsImportedDomainOnlyWithVerifiedUuidAndGeneration() throws IOException {
+        line(activity(1900).put("vm", "imported-worker"));
+        line(decision(2000, "HEALTHY").put("vm", "imported-worker"));
+        line(decision(2100, "UNKNOWN").put("vm", "r-12-VM"));
+        line(decision(2200, "UNKNOWN").put("vm", "imported-worker").put("vm_uuid", BOOT));
+        GetVmObservationBatchAnswer answer = poll(null);
+        assertEquals(1, items(answer).size());
+        assertEquals("HEALTHY", items(answer).get(0).get("decision").asText());
+        assertEquals(140, items(answer).get(0).get("net_rx_packets").asInt());
+        assertFalse(answer.getItemsJson().contains("imported-worker"));
+    }
+
+    @Test
     public void rejectsWrongScopeAndNeverJoinsAnUnverifiedGeneration() throws IOException {
         line(decision(1100, "HEALTHY").put("dry_run", "1"));
         line(decision(1200, "HEALTHY").put("scan_id", "manual"));
