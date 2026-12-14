@@ -329,8 +329,12 @@ PY
   local tmp rc http_code body api_err
   local curl_args=(--silent --show-error)
   # Match preconfiguration for temporary Host-to-Mold HTTPS calls.
-  if [[ "${MOLD_API_SKIP_TLS_VERIFY:-true}" == "true" && "$url" == https://* ]]; then
-    curl_args+=(--insecure)
+  if [[ "${url}" == https://* ]]; then
+    if [[ -n "${MOLD_API_CA_FILE:-}" ]]; then
+      curl_args+=(--cacert "${MOLD_API_CA_FILE}")
+    elif [[ "${MOLD_API_SKIP_TLS_VERIFY:-true}" == "true" ]]; then
+      curl_args+=(--insecure)
+    fi
   fi
   tmp="$(mktemp)"
   http_code="$(curl "${curl_args[@]}" --connect-timeout 10 --max-time 120 -o "$tmp" -w '%{http_code}' "$url")" || {
