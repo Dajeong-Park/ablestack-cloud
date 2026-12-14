@@ -65,22 +65,6 @@
         </a-menu>
       </div>
     </template>
-    <template v-if="!isKubernetesMainList && (standardTable || isIsoMainList || isKubernetesIsoMainList || kmsTable || isUsageList)" #headerCell="{ column }">
-      <a-popover v-if="isKubernetesIsoMainList && column.key === 'filtercolumn'" :visible="columnPickerVisible" @update:visible="columnPickerVisibility" trigger="click" placement="bottomRight">
-        <template #content>
-          <div ref="columnPickerContent" @vue:mounted="columnPickerContentMounted" class="kubernetes-iso-column-picker" role="group" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker">
-            <a-checkbox v-for="key in columnKeys" :key="getColumnKey(key)" :checked="selectedColumns.includes(getColumnKey(key))" @change="updateSelectedColumns(key)">{{ $t('label.' + String(getColumnTitle(key)).toLowerCase()) }}</a-checkbox>
-          </div>
-        </template>
-        <a-button ref="columnPickerTrigger" type="text" size="small" class="kubernetes-iso-columns-trigger" :aria-expanded="columnPickerVisible" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker"><filter-outlined /></a-button>
-      </a-popover>
-      <keyboard-tooltip v-else-if="isKubernetesIsoMainList && typeof column.title === 'string' && column.title" :title="column.title"><span tabindex="0" class="kubernetes-iso-header-text">{{ column.title }}</span></keyboard-tooltip>
-      <TableOverflowText v-else-if="isUsageList || (kmsTable && column.key !== 'filtercolumn')" :text="column.title" />
-      <TableOverflowText v-else-if="isVmMainList && typeof column.title === 'string' && column.title" :text="column.title" />
-      <a-tooltip v-else-if="isIsoMainList && column.sorter" :title="$t('message.iso.search.sort.page')" :trigger="['hover', 'focus']"><span tabindex="0">{{ column.title }}</span></a-tooltip>
-      <TableOverflowText v-else-if="standardTable && typeof column.title === 'string' && column.title" :text="column.title" />
-      <span v-else>{{ column.title }}</span>
-    </template>
     <template #bodyCell="{ column, text, record }">
       <span v-if="isVmMainList && column.key === 'displayname'" class="vm-list-name">
         <span class="vm-list-name-icon">
@@ -1479,6 +1463,7 @@ import { kmsDetailLocation } from '@/utils/kmsNavigation'
 import { kmsListRoute } from '@/utils/kmsSearch'
 import { kmsCellLabel, kmsTableColumns } from '@/utils/kmsPresentation'
 import TableOverflowText from '@/components/view/TableOverflowText'
+import ListColumnPicker from '@/components/view/ListColumnPicker'
 import { kubernetesIsoDetailQuery } from '@/utils/kubernetesIsoSearch'
 import { isoDetailQuery } from '@/utils/isoSearch'
 import { templateDetailQuery } from '@/utils/templateSearch'
@@ -1527,7 +1512,7 @@ import cronstrue from 'cronstrue/i18n'
 import moment from 'moment-timezone'
 import { timeZoneName } from '@/utils/timezone'
 import { FileTextOutlined } from '@ant-design/icons-vue'
-import { Empty } from 'ant-design-vue'
+import { Empty, Tooltip } from 'ant-design-vue'
 import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import SharedFSCapacitySummary from '@/views/storage/SharedFSCapacitySummary.vue'
 import SharedFSBootRecoverySummary from '@/views/storage/SharedFSBootRecoverySummary.vue'
@@ -1778,7 +1763,6 @@ export default {
     },
     tableScrollSelector () { return tableScrollSelector },
     isVmMainList () { return this.$route.path === '/vm' && !this.resourcePath },
-    isKubernetesMainList () { return this.$route.path === '/kubernetes' && !this.resourcePath },
     standardTable () {
       return this.standardList ?? Boolean(this.$route.name && this.$route.path !== '/dashboard' && !this.$route.params?.id && !this.resourcePath)
     },
@@ -1801,12 +1785,50 @@ export default {
     },
     tableColumns () {
       const columns = this.standardTable && this.tableSelection ? moldListColumnsWithFixedSelection(this.displayColumns) : this.displayColumns
-      if (!this.isKubernetesMainList) return columns
+      if (!(this.standardTable || this.isIsoMainList || this.isKubernetesIsoMainList || this.kmsTable || this.isUsageList)) return columns
 
       // Ant Design can evaluate headerCell slots outside Vue's render cycle on refresh.
-      return columns.map(column => typeof column.title === 'string' && column.title
-        ? { ...column, title: () => h(TableOverflowText, { text: column.title }) }
-        : column)
+      return columns.map(column => {
+        if (this.isKubernetesIsoMainList && column.key === 'filtercolumn') {
+          return {
+            ...column,
+            title: () => h(ListColumnPicker, {
+              visible: this.columnPickerVisible,
+              columns: this.columnKeys.map(name => ({
+                key: this.getColumnKey(name),
+                label: this.$t('label.' + String(this.getColumnTitle(name)).toLowerCase())
+              })),
+              selectedColumns: this.selectedColumns,
+              onVisibility: this.columnPickerVisibility,
+              onContentMounted: this.columnPickerContentMounted,
+              onClose: this.closeColumnPicker,
+              onToggle: this.updateSelectedColumns
+            })
+          }
+        }
+        const { title } = column
+        if (typeof title !== 'string' || !title) return column
+        if (this.isKubernetesIsoMainList) {
+          return {
+            ...column,
+            title: () => h(KeyboardTooltip, { title }, {
+              default: () => h('span', { tabindex: 0, class: 'kubernetes-iso-header-text' }, title)
+            })
+          }
+        }
+        if (this.isIsoMainList && column.sorter) {
+          return {
+            ...column,
+            title: () => h(Tooltip, { title: this.$t('message.iso.search.sort.page'), trigger: ['hover', 'focus'] }, {
+              default: () => h('span', { tabindex: 0 }, title)
+            })
+          }
+        }
+        if (this.standardTable || this.isUsageList || (this.kmsTable && column.key !== 'filtercolumn')) {
+          return { ...column, title: () => h(TableOverflowText, { text: title }) }
+        }
+        return column
+      })
     },
     standardTableScroll () {
       if (this.isVmMainList) return this.vmTableScroll
@@ -2019,19 +2041,19 @@ export default {
       const input = vnode.el?.querySelector('input')
       if (this.columnPickerVisible && input) input.focus()
     },
-    columnPickerVisibility (visible) {
+    columnPickerVisibility (visible, getRefs = () => this.$refs) {
       this.columnPickerVisible = visible
       if (visible) {
         this.$nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
-          const input = this.$refs.columnPickerContent?.querySelector('input')
+          const input = getRefs().columnPickerContent?.querySelector('input')
           if (this.columnPickerVisible && input) input.focus()
         })))
       }
     },
-    closeColumnPicker () {
+    closeColumnPicker (getRefs = () => this.$refs) {
       this.columnPickerVisible = false
       this.$nextTick(() => {
-        const trigger = this.$refs.columnPickerTrigger?.$el
+        const trigger = getRefs().columnPickerTrigger?.$el
         if (trigger) trigger.focus()
       })
     },
@@ -3061,16 +3083,13 @@ export default {
 <style scoped>
 .kubernetes-iso-list-table { min-width:0; max-width:100%; }
 .kubernetes-iso-list-table:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
-.kubernetes-iso-columns-trigger { width:24px; min-width:24px; padding:0; color:var(--ui-text-secondary); }
 .kubernetes-iso-list-table :deep(th:last-child) { padding-left:4px; padding-right:4px; }
-.kubernetes-iso-column-picker { display:grid; gap:8px; min-width:180px; max-width:calc(100vw - 48px); }
 .kms-table { min-width: 0; max-width: 100%; }
 .kms-table:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 .kms-table :deep(.ant-table-cell) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kms-table :deep(.ant-table-column-title), .usage-records-list-table :deep(.ant-table-column-title) { min-width: 0; }
 .kms-table :deep(a.table-overflow-text) { color: var(--ui-link); }
-.kubernetes-iso-column-picker :deep(.ant-checkbox-wrapper) { margin-left:0; }
-.kubernetes-iso-header-text { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kubernetes-iso-list-table :deep(.kubernetes-iso-header-text) { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .kubernetes-iso-list-table :deep(th), .kubernetes-iso-list-table :deep(td) { white-space:nowrap; }
 .kubernetes-iso-list-table :deep(.ant-table-column-title) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .kubernetes-iso-list-table :deep(.ant-table-cell) { overflow:hidden; }
