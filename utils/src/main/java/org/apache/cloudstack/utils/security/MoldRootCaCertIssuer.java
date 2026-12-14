@@ -144,6 +144,10 @@ public final class MoldRootCaCertIssuer {
                 && Files.isReadable(caDir.resolve(ROOT_CA_KEY_FILENAME));
     }
 
+    public static Path getRootCaCertificatePath() {
+        return resolveRootCaDir().resolve(ROOT_CA_CERT_FILENAME);
+    }
+
     /**
      * Issues a server certificate for the given system VM using the local Mold Root CA if available.
      */

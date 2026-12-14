@@ -24,6 +24,7 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -83,6 +84,7 @@ import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationSe
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.gpu.GpuDevice;
 import org.apache.cloudstack.userdata.UserDataManager;
+import org.apache.cloudstack.utils.security.MoldRootCaCertIssuer;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.io.IOUtils;
@@ -915,8 +917,15 @@ public class KubernetesClusterActionWorker {
                 return false;
             }
             copyScriptFile(publicIpAddress, sshPort, currentScript, deploySecretsScriptFilename);
+            String apiUrl = StringUtils.trimToEmpty(ApiServiceConfiguration.getApiServletPathValue());
             String command = String.format("sudo %s/%s -u '%s' -k '%s' -s '%s'",
-                scriptPath, deploySecretsScriptFilename, ApiServiceConfiguration.getApiServletPathValue(), keys[0], keys[1]);
+                scriptPath, deploySecretsScriptFilename, apiUrl, keys[0], keys[1]);
+            if ("https".equalsIgnoreCase(URI.create(apiUrl).getScheme())) {
+                Path caCertificate = MoldRootCaCertIssuer.getRootCaCertificatePath();
+                if (Files.exists(caCertificate)) {
+                    command += " --mold-ca-base64 '" + Base64.encodeBase64String(Files.readAllBytes(caCertificate)) + "'";
+                }
+            }
             command += " -c '" + kubernetesCluster.getUuid() + "'";
             Account account = accountDao.findById(kubernetesCluster.getAccountId());
             if (account != null && account.getType() == Account.Type.PROJECT) {

@@ -285,6 +285,7 @@ display-text />
           <AffinityGroupPolicy v-else-if="$route.meta.name === 'affinitygroup' && item === 'type'" :type="dataResource.type" />
           <div v-else-if="$route.meta.name === 'kubernetes' && ['autoscalingenabled', 'csienabled'].includes(item)">{{ $t(dataResource[item] ? 'label.enabled' : 'label.disabled') }}</div>
           <div v-else-if="$route.meta.name === 'kubernetes' && item === 'clustertype'">{{ $t(dataResource[item] === 'ExternalManaged' ? 'label.external.managed' : 'label.cloud.managed') }}</div>
+          <div v-else-if="item === 'memory'">{{ formatAllocatedMemory(dataResource.memory) }}</div>
           <div v-else-if="$route.meta.name === 'vm' && item === 'vbmcport'">
             <span>{{ dataResource[item] === 'None' ? $t('label.vbmc.Unallocated') : dataResource[item] }}</span>
           </div>
@@ -409,7 +410,7 @@ display-text />
             </div>
           </div>
           <div v-else-if="$route.meta.name === 'computeoffering' && offeringDetails.includes(item)">
-            {{ dataResource.serviceofferingdetails[item] }}
+            {{ ['minmemory', 'maxmemory'].includes(item) ? formatAllocatedMemory(dataResource.serviceofferingdetails[item]) : dataResource.serviceofferingdetails[item] }}
           </div>
           <div v-else-if="item === 'headers'" style="white-space: pre-line;">
             {{ dataResource[item] }}
@@ -584,6 +585,7 @@ display-text />
 </template>
 
 <script>
+import { formatAllocatedMemory } from '@/utils/units'
 import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import RuntimeCatalogValue from '@/components/view/RuntimeCatalogValue'
 import { hostStatusColor, hostStatusLabel } from '@/utils/hostPresentation'
@@ -802,6 +804,7 @@ export default {
     }
   },
   methods: {
+    formatAllocatedMemory,
     diskOfferingStorageLabel,
     gpuInventoryMode,
     profileVram,
@@ -873,6 +876,9 @@ export default {
       return detailsKeys
     },
     getDetailTitle (detail) {
+      if (this.$route.meta.name === 'computeoffering' && ['minmemory', 'maxmemory'].includes(detail)) {
+        return detail === 'minmemory' ? 'label.memory.minimum' : 'label.memory.maximum'
+      }
       if (this.$route.meta.name === 'gpudevices' && detail === 'busaddress') {
         return this.dataResource.gpudevicetype === 'MDEV' ? 'label.vm.gpu.mdev.uuid' : 'label.vm.gpu.pci.address'
       }
