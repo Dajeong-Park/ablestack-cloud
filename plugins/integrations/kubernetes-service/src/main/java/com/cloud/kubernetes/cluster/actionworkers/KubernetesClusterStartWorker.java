@@ -245,7 +245,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         }
         Network.IpAddresses addrs = new Network.IpAddresses(controlNodeIp, null);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(CONTROL, serviceOffering);
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));
         }
@@ -422,7 +422,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         networkIds.add(kubernetesCluster.getNetworkId());
         Network.IpAddresses addrs = new Network.IpAddresses(null, null);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(CONTROL, serviceOffering);
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));
         }
@@ -492,7 +492,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         }
         List<Long> affinityGroupIds = getMergedAffinityGroupIds(ETCD, domainId, accountId);
         String hostName = etcdNodeHostnames.get(etcdNodeIndex);
-        Map<String, String> customParameterMap = new HashMap<String, String>();
+        Map<String, String> customParameterMap = getNodeComputeParameters(ETCD, serviceOffering);
         long rootDiskSize = kubernetesCluster.getNodeRootDiskSize();
         if (rootDiskSize > 0) {
             customParameterMap.put("rootdisksize", String.valueOf(rootDiskSize));
@@ -963,6 +963,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logTransitStateAndThrow(Level.ERROR, String.format("Failed to initialize Kubernetes CSI driver for cluster : %s",
                     kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.CreateFailed);
         }
+        reconcileNvidiaAddon();
         updateLoginUserDetails(clusterVMs.stream().map(InternalIdentity::getId).collect(Collectors.toList()));
         kubernetesClusterDetailsDao.addDetail(kubernetesCluster.getId(), "lifecycle.provisioning.phase", "Ready", false);
         stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
@@ -1035,6 +1036,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
             logTransitStateAndThrow(Level.ERROR, String.format("Failed to start HA Kubernetes cluster : %s as CoreDNS is not Ready on distinct nodes",
                     kubernetesCluster.getName()), kubernetesCluster.getId(), KubernetesCluster.Event.OperationFailed);
         }
+        reconcileNvidiaAddon();
         stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);
         if (logger.isInfoEnabled()) {
             logger.info("Kubernetes cluster: {} successfully started", kubernetesCluster);
@@ -1080,6 +1082,7 @@ public class KubernetesClusterStartWorker extends KubernetesClusterResourceModif
         if (!validateStartedNodes(startTimeoutTime) || !reconcileRuntimeComponents()) {
             return false;
         }
+        reconcileNvidiaAddon();
         // mark the cluster to be running
         stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.RecoveryRequested);
         stateTransitTo(kubernetesCluster.getId(), KubernetesCluster.Event.OperationSucceeded);

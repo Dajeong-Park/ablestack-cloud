@@ -556,6 +556,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                     EuropaSchemaUpgrade.migrate(conn);
                     executeViewScripts();
                 });
+                runEuropaPhase(conn, EuropaSchemaUpgrade.UBUNTU_2604_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateUbuntu2604GuestOs(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.S5A, () -> {
                     EuropaComputeSchemaUpgrade.migrate(conn);
                     executeViewScripts();
@@ -613,6 +615,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 runEuropaPhase(conn, EuropaBackupConfigUpgrade.VEEAM_VOLUME_PHASE, () -> EuropaBackupConfigUpgrade.migrate(conn));
                 runEuropaPhase(conn, EuropaBackupConfigUpgrade.RETIRED_SETTINGS_PHASE,
                         () -> EuropaBackupConfigUpgrade.migrateRetiredSettings(conn));
+                runEuropaPhase(conn, com.cloud.upgrade.dao.EuropaSharedVolumeReferenceUpgrade.PHASE,
+                        () -> com.cloud.upgrade.dao.EuropaSharedVolumeReferenceUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-vm-clone-batch-v1", () -> com.cloud.upgrade.dao.EuropaVmCloneBatchUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-vm-storage-operation-v1", () -> com.cloud.upgrade.dao.EuropaVmStorageOperationUpgrade.migrate(conn));
                 runEuropaPhase(conn, "europa-4.23-volume-storage-operation-v1",

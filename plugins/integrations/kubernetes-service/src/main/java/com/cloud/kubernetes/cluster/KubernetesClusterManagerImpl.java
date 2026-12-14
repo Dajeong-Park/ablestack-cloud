@@ -179,6 +179,8 @@ import com.cloud.exception.ResourceUnavailableException;
 import com.cloud.host.Host;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
+import com.cloud.gpu.dao.GpuCardDao;
+import com.cloud.gpu.dao.VgpuProfileDao;
 import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNodeType;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterActionWorker;
@@ -290,6 +292,7 @@ import com.cloud.utils.net.NetUtils;
 import com.cloud.vm.NicVO;
 import com.cloud.vm.UserVmService;
 import com.cloud.vm.VMInstanceVO;
+import com.cloud.vm.UserVmManager;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -391,6 +394,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
     protected VpcOfferingDao kubernetesVpcOfferingDao;
     @Inject
     protected ServiceOfferingDao serviceOfferingDao;
+    @Inject
+    protected UserVmManager userVmManager;
+    @Inject
+    protected GpuCardDao gpuCardDao;
+    @Inject
+    protected VgpuProfileDao vgpuProfileDao;
     @Inject
     protected UserDataDao userDataDao;
     @Inject
@@ -711,6 +720,10 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (serviceOffering.isDynamic()) {
             throw new InvalidParameterValueException(String.format("Custom service offerings are not supported for creating clusters, service offering ID: %s", serviceOffering.getUuid()));
         }
+        validateResolvedServiceOffering(serviceOffering, version);
+    }
+
+    private void validateResolvedServiceOffering(final ServiceOffering serviceOffering, final KubernetesSupportedVersion version) {
         if (serviceOffering.getCpu() < MIN_KUBERNETES_CLUSTER_NODE_CPU || serviceOffering.getRamSize() < MIN_KUBERNETES_CLUSTER_NODE_RAM_SIZE) {
             throw new InvalidParameterValueException(String.format("Kubernetes cluster cannot be created with service offering ID: %s, Kubernetes cluster Template needs minimum %d vCPUs and %d MB RAM", serviceOffering.getUuid(), MIN_KUBERNETES_CLUSTER_NODE_CPU, MIN_KUBERNETES_CLUSTER_NODE_RAM_SIZE));
         }
@@ -757,7 +770,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
 
     private DeployDestination plan(final long nodesCount, final DataCenter zone, final ServiceOffering offering,
                                    final Long domainId, final Long accountId, Hypervisor.HypervisorType hypervisorType) throws InsufficientServerCapacityException {
-        final int cpu_requested = offering.getCpu() * offering.getSpeed();
+        final long cpu_requested = offering.getCpu().longValue() * offering.getSpeed();
         final long ram_requested = offering.getRamSize() * 1024L * 1024L;
         boolean useDedicatedHosts = false;
         Long group = getExplicitAffinityGroup(domainId);
@@ -793,7 +806,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 Pair<HostVO, Integer> hp = hostEntry.getValue();
                 HostVO hostVO = hp.first();
                 hostDao.loadHostTags(hostVO);
-                if (!hostVO.checkHostServiceOfferingTags(offering)) {
+                if (!hostVO.checkHostServiceOfferingTags(offering) || (offering.isDynamic()
+                        && !capacityManager.checkIfHostHasCpuCapability(hostVO, offering.getCpu(), offering.getSpeed()))) {
                     continue;
                 }
                 int reserved = hp.second();
@@ -806,7 +820,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 if (logger.isDebugEnabled()) {
                     logger.debug("Checking host: {} for capacity already reserved {}", hostVO, reserved);
                 }
-                if (capacityManager.checkIfHostHasCapacity(hostVO, cpu_requested * reserved, ram_requested * reserved, false, cpuOvercommitRatio, memoryOvercommitRatio, true)) {
+                if (cpu_requested * reserved <= Integer.MAX_VALUE && capacityManager.checkIfHostHasCapacity(hostVO,
+                        (int) (cpu_requested * reserved), ram_requested * reserved, false, cpuOvercommitRatio, memoryOvercommitRatio, true)) {
                     logger.debug("Found host {} to have enough capacity, CPU={} RAM={}", hostVO, cpu_requested * reserved, toHumanReadableSize(ram_requested * reserved));
                     hostEntry.setValue(new Pair<HostVO, Integer>(hostVO, reserved));
                     suitable_host_found = true;
@@ -1042,6 +1057,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         response.setClusterType(kubernetesCluster.getClusterType());
         response.setCsiEnabled(kubernetesCluster.isCsiEnabled());
         Map<String, String> cleanupDetails = kubernetesClusterDetailsDao.listDetailsKeyPairs(kubernetesCluster.getId());
+        String nvidiaAddonMode = cleanupDetails.getOrDefault(KubernetesNvidiaAddon.MODE, KubernetesNvidiaAddon.OFF);
+        boolean nvidiaAddonStopped = KubernetesNvidiaAddon.AUTO.equals(nvidiaAddonMode)
+                && kubernetesCluster.getState() == KubernetesCluster.State.Stopped;
+        response.setNvidiaAddon(nvidiaAddonMode,
+                nvidiaAddonStopped ? "Stopped" : cleanupDetails.get(KubernetesNvidiaAddon.STATUS),
+                nvidiaAddonStopped ? null : cleanupDetails.get(KubernetesNvidiaAddon.REASON));
         response.setCleanupStatus(cleanupDetails.get("cleanup.status"));
         response.setCleanupPhase(cleanupDetails.get("cleanup.phase"));
         response.setCleanupRemaining(cleanupDetails.get("cleanup.remaining"));
@@ -1196,7 +1217,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
     }
 
-    private void validateManagedKubernetesClusterCreateParameters(final CreateKubernetesClusterCmd cmd) throws CloudRuntimeException {
+    private Map<String, KubernetesNodeComputeOffering> validateManagedKubernetesClusterCreateParameters(final CreateKubernetesClusterCmd cmd) throws CloudRuntimeException {
         ApiServiceConfiguration.validateEndpointUrl();
         final String name = cmd.getName();
         final Long zoneId = cmd.getZoneId();
@@ -1277,7 +1298,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             throw new InvalidParameterValueException(String.format("ISO associated with version ID: %s is not in Ready state for datacenter ID: %s",  clusterKubernetesVersion.getUuid(), zone.getUuid()));
         }
 
-        validateServiceOfferingsForNodeTypes(serviceOfferingNodeTypeMap, defaultServiceOfferingId, cmd.getEtcdNodes(), clusterKubernetesVersion);
+        Map<String, KubernetesNodeComputeOffering> nodeOfferings = resolveServiceOfferingsForNodeTypes(
+                serviceOfferingNodeTypeMap, defaultServiceOfferingId, cmd.getEtcdNodes(), clusterKubernetesVersion, cmd.getNodeComputeSpecs());
 
         validateSshKeyPairForKubernetesCreateParameters(sshKeyPair, owner);
 
@@ -1309,6 +1331,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (!KubernetesClusterExperimentalFeaturesEnabled.value() && !StringUtils.isAllEmpty(dockerRegistryUrl, dockerRegistryUserName, dockerRegistryPassword)) {
             throw new CloudRuntimeException(String.format("Private registry for the Kubernetes cluster is an experimental feature. Use %s configuration for enabling experimental features", KubernetesClusterExperimentalFeaturesEnabled.key()));
         }
+        return nodeOfferings;
     }
 
     protected Set<String> strictRootStorageTags(ServiceOffering offering) {
@@ -1369,36 +1392,30 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         requireRouterStorageTags(routerOfferingId == null ? null : serviceOfferingDao.findById(routerOfferingId), required);
     }
 
-    protected void validateServiceOfferingsForNodeTypes(Map<String, Long> map,
-                                                        Long defaultServiceOfferingId,
-                                                        Long etcdNodes,
-                                                        KubernetesSupportedVersion clusterKubernetesVersion) {
-        for (String key : CLUSTER_NODES_TYPES_LIST) {
-            validateServiceOfferingForNode(map, defaultServiceOfferingId, key, etcdNodes, clusterKubernetesVersion);
+    protected Map<String, KubernetesNodeComputeOffering> resolveServiceOfferingsForNodeTypes(Map<String, Long> map,
+            Long defaultServiceOfferingId, Long etcdNodes, KubernetesSupportedVersion version, Map<String, Map<?, ?>> specs) {
+        Map<String, KubernetesNodeComputeOffering> roles = new HashMap<>();
+        for (String role : CLUSTER_NODES_TYPES_LIST) {
+            if (ETCD.name().equals(role) && (etcdNodes == null || etcdNodes == 0)) {
+                if (specs.containsKey(role)) {
+                    throw new InvalidParameterValueException("Specify an etcd compute profile only when external etcd nodes are requested");
+                }
+                continue;
+            }
+            Long offeringId = map.getOrDefault(role, defaultServiceOfferingId);
+            ServiceOfferingVO raw = offeringId == null ? null : serviceOfferingDao.findById(offeringId);
+            if (raw == null) {
+                throw new InvalidParameterValueException("Specify serviceofferingid or a compute offering for the Kubernetes " + role + " nodes");
+            }
+            KubernetesNodeComputeOffering offering = KubernetesNodeComputeOffering.resolve(role, raw, specs.get(role), userVmManager, serviceOfferingDao);
+            if (raw.isDynamic()) {
+                validateResolvedServiceOffering(offering.getOffering(), version);
+            } else {
+                validateServiceOffering(raw, version);
+            }
+            roles.put(role, offering);
         }
-    }
-
-    protected void validateServiceOfferingForNode(Map<String, Long> map,
-                                                  Long defaultServiceOfferingId,
-                                                  String key, Long etcdNodes,
-                                                  KubernetesSupportedVersion clusterKubernetesVersion) {
-        if (ETCD.name().equalsIgnoreCase(key) && (etcdNodes == null || etcdNodes == 0)) {
-            return;
-        }
-        Long serviceOfferingId = map.getOrDefault(key, defaultServiceOfferingId);
-        ServiceOffering serviceOffering = serviceOfferingId != null ? serviceOfferingDao.findById(serviceOfferingId) : null;
-        if (serviceOffering == null) {
-            throw new InvalidParameterValueException("When serviceofferingid is not specified, " +
-                    "service offerings for each node type must be specified in the nodeofferings parameter.");
-        }
-        try {
-            validateServiceOffering(serviceOffering, clusterKubernetesVersion);
-        } catch (InvalidParameterValueException e) {
-            String msg = String.format("Given service offering ID: %s for %s nodes is not suitable for the Kubernetes cluster version %s - %s",
-                    serviceOffering, key, clusterKubernetesVersion, e.getMessage());
-            logger.error(msg);
-            throw new InvalidParameterValueException(msg);
-        }
+        return roles;
     }
 
     private Network getKubernetesClusterNetworkIfMissing(final String clusterName, final DataCenter zone,  final Account owner, final int controlNodesCount,
@@ -1653,19 +1670,19 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 kubernetesCluster.getAccountId());
     }
 
-    protected void ensureResourceLimitsForCreate(Account owner, Map<String, Long> offerings,
-                                                 Map<String, Long> counts, Long defaultOfferingId, Long rootGiB) {
+    protected void ensureResourceLimitsForCreate(Account owner, Map<String, KubernetesNodeComputeOffering> offerings,
+                                                 Map<String, Long> counts, Long rootGiB) {
         long vms = 0, cpu = 0, memoryMb = 0, rootBytes = 0;
         try {
             for (String role : CLUSTER_NODES_TYPES_LIST) {
                 long count = counts.getOrDefault(role, 0L);
                 if (count < 0) { throw new InvalidParameterValueException("Invalid Kubernetes node count"); }
                 if (count == 0) { continue; }
-                Long id = offerings.getOrDefault(role, defaultOfferingId);
-                ServiceOffering offering = id == null ? null : serviceOfferingDao.findById(id);
+                KubernetesNodeComputeOffering compute = offerings.get(role);
+                ServiceOffering offering = compute == null ? null : compute.getOffering();
                 if (offering == null || offering.getCpu() == null || offering.getCpu() < 1
                         || offering.getRamSize() == null || offering.getRamSize() < 1) {
-                    throw new InvalidParameterValueException("Invalid fixed service offering for Kubernetes node type " + role);
+                    throw new InvalidParameterValueException("Invalid compute resources for Kubernetes node type " + role);
                 }
                 vms = Math.addExact(vms, count);
                 cpu = Math.addExact(cpu, Math.multiplyExact(count, offering.getCpu().longValue()));
@@ -1719,7 +1736,8 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             offeringId = cluster.getServiceOfferingId();
         }
 
-        ServiceOffering so = serviceOfferingDao.findById(offeringId);
+        ServiceOffering so = KubernetesNodeComputeOffering.fromCluster(serviceOfferingDao, kubernetesClusterDetailsDao,
+                cluster.getId(), WORKER.name(), serviceOfferingDao.findById(offeringId));
         if (so == null) {
             throw new InvalidParameterValueException(String.format("Invalid service offering for node type %s", WORKER.name()));
         }
@@ -1746,12 +1764,23 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 if (serviceOffering == null) {
                     throw new InvalidParameterValueException("Failed to find service offering ID: " + serviceOfferingId);
                 }
-                checkServiceOfferingForNodesScale(serviceOffering, kubernetesCluster, clusterVersion);
+                if (ETCD.name().equals(key) && (kubernetesCluster.getEtcdNodeCount() == null || kubernetesCluster.getEtcdNodeCount() == 0)) {
+                    continue;
+                }
                 Long nodeTypeOfferingId = getExistingServiceOfferingIdForNodeType(key, kubernetesCluster);
                 if (nodeTypeOfferingId == null) {
                     nodeTypeOfferingId = kubernetesCluster.getServiceOfferingId();
                 }
-                final ServiceOffering existingServiceOffering = serviceOfferingDao.findById(nodeTypeOfferingId);
+                if (serviceOffering.isDynamic()) {
+                    if (Objects.equals(nodeTypeOfferingId, serviceOfferingId)) {
+                        continue;
+                    }
+                    throw new InvalidParameterValueException("A new custom compute offering requires role specifications at cluster creation");
+                }
+                checkServiceOfferingForNodesScale(serviceOffering, kubernetesCluster, clusterVersion);
+                final ServiceOffering existingServiceOffering = KubernetesNodeComputeOffering.fromCluster(
+                        serviceOfferingDao, kubernetesClusterDetailsDao, kubernetesCluster.getId(), key,
+                        serviceOfferingDao.findById(nodeTypeOfferingId));
                 if (existingServiceOffering == null) {
                     throw new InvalidParameterValueException("Failed to find current service offering for Kubernetes node type " + key);
                 }
@@ -1765,7 +1794,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                             + ": strict disk offering ID must match the current service offering");
                 }
                 if (KubernetesCluster.State.Running.equals(kubernetesCluster.getState()) && (serviceOffering.getRamSize() < existingServiceOffering.getRamSize() ||
-                        serviceOffering.getCpu() * serviceOffering.getSpeed() < existingServiceOffering.getCpu() * existingServiceOffering.getSpeed())) {
+                        serviceOffering.getCpu().longValue() * serviceOffering.getSpeed() < existingServiceOffering.getCpu().longValue() * existingServiceOffering.getSpeed())) {
                     logAndThrow(Level.WARN, String.format("Kubernetes cluster cannot be scaled down for service offering. Service offering : %s offers lesser resources as compared to service offering : %s of Kubernetes cluster : %s",
                             serviceOffering.getName(), existingServiceOffering.getName(), kubernetesCluster.getName()));
                 }
@@ -1852,13 +1881,21 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         if (serviceOffering == null) {
             throw new CloudRuntimeException(String.format("Invalid service offering associated with Kubernetes cluster : %s", kubernetesCluster.getName()));
         }
-        if (serviceOffering.getCpu() < upgradeVersion.getMinimumCpu()) {
-            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be upgraded with Kubernetes version : %s which needs minimum %d vCPUs while associated service offering : %s offers only %d vCPUs",
-                    kubernetesCluster.getName(), upgradeVersion.getName(), upgradeVersion.getMinimumCpu(), serviceOffering.getName(), serviceOffering.getCpu()));
+        if (!serviceOffering.isDynamic()) {
+            validateKubernetesUpgradeOffering(kubernetesCluster, upgradeVersion, serviceOffering);
         }
-        if (serviceOffering.getRamSize() < upgradeVersion.getMinimumRamSize()) {
-            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be upgraded with Kubernetes version : %s which needs minimum %d MB RAM while associated service offering : %s offers only %d MB RAM",
-                    kubernetesCluster.getName(), upgradeVersion.getName(), upgradeVersion.getMinimumRamSize(), serviceOffering.getName(), serviceOffering.getRamSize()));
+        for (String role : CLUSTER_NODES_TYPES_LIST) {
+            if (ETCD.name().equals(role) && (kubernetesCluster.getEtcdNodeCount() == null || kubernetesCluster.getEtcdNodeCount() == 0)) {
+                continue;
+            }
+            Long offeringId = getExistingServiceOfferingIdForNodeType(role, kubernetesCluster);
+            ServiceOfferingVO raw = serviceOfferingDao.findByIdIncludingRemoved(
+                    offeringId == null ? kubernetesCluster.getServiceOfferingId() : offeringId);
+            if (raw != null && (raw.isDynamic() || serviceOffering.isDynamic())) {
+                ServiceOffering resolved = KubernetesNodeComputeOffering.fromCluster(serviceOfferingDao,
+                        kubernetesClusterDetailsDao, kubernetesCluster.getId(), role, raw);
+                validateKubernetesUpgradeOffering(kubernetesCluster, upgradeVersion, resolved);
+            }
         }
         validateKubernetesUpgradeTarget(clusterVersion, upgradeVersion);
 
@@ -1868,6 +1905,18 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         }
         if (CollectionUtils.isEmpty(templateJoinDao.newTemplateView(iso, zone.getId(), true))) {
             throw new InvalidParameterValueException(String.format("ISO associated with version : %s is not in Ready state for datacenter : %s",  upgradeVersion.getName(), zone.getName()));
+        }
+    }
+
+    private void validateKubernetesUpgradeOffering(KubernetesCluster cluster, KubernetesSupportedVersion upgradeVersion,
+                                                   ServiceOffering serviceOffering) {
+        if (serviceOffering.getCpu() < upgradeVersion.getMinimumCpu()) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be upgraded with Kubernetes version : %s which needs minimum %d vCPUs while associated service offering : %s offers only %d vCPUs",
+                    cluster.getName(), upgradeVersion.getName(), upgradeVersion.getMinimumCpu(), serviceOffering.getName(), serviceOffering.getCpu()));
+        }
+        if (serviceOffering.getRamSize() < upgradeVersion.getMinimumRamSize()) {
+            throw new InvalidParameterValueException(String.format("Kubernetes cluster : %s cannot be upgraded with Kubernetes version : %s which needs minimum %d MB RAM while associated service offering : %s offers only %d MB RAM",
+                    cluster.getName(), upgradeVersion.getName(), upgradeVersion.getMinimumRamSize(), serviceOffering.getName(), serviceOffering.getRamSize()));
         }
     }
 
@@ -1983,7 +2032,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
         }
 
-        validateManagedKubernetesClusterCreateParameters(cmd);
+        Map<String, KubernetesNodeComputeOffering> effectiveOfferings = validateManagedKubernetesClusterCreateParameters(cmd);
 
         final DataCenter zone = dataCenterDao.findById(cmd.getZoneId());
         final long controlNodeCount = cmd.getControlNodes();
@@ -2013,9 +2062,9 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 accountId = account.getId();
             }
         }
-        ensureResourceLimitsForCreate(owner, serviceOfferingNodeTypeMap, nodeTypeCount,
-                defaultServiceOfferingId, cmd.getNodeRootDiskSize());
-        Hypervisor.HypervisorType hypervisorType = getHypervisorTypeAndValidateNodeDeployments(serviceOfferingNodeTypeMap, defaultServiceOfferingId, nodeTypeCount, zone, domainId, accountId, hypervisor);
+        ensureResourceLimitsForCreate(owner, effectiveOfferings, nodeTypeCount, cmd.getNodeRootDiskSize());
+        Hypervisor.HypervisorType hypervisorType = getHypervisorTypeAndValidateNodeDeployments(
+                effectiveOfferings, nodeTypeCount, zone, domainId, accountId, hypervisor);
 
         SecurityGroup securityGroup = null;
         if (zone.isSecurityGroupEnabled()) {
@@ -2027,6 +2076,11 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         final VMTemplateVO finalTemplate = getKubernetesServiceTemplate(zone, hypervisorType, templateNodeTypeMap, DEFAULT, clusterKubernetesVersion);
         final VMTemplateVO controlNodeTemplate = getKubernetesServiceTemplate(zone, hypervisorType, templateNodeTypeMap, CONTROL, clusterKubernetesVersion);
         final VMTemplateVO workerNodeTemplate = getKubernetesServiceTemplate(zone, hypervisorType, templateNodeTypeMap, WORKER, clusterKubernetesVersion);
+        final ServiceOffering workerOffering = serviceOfferingDao.findById(serviceOfferingNodeTypeMap.getOrDefault(WORKER.name(), defaultServiceOfferingId));
+        final boolean supportedNvidiaWorker = clusterSize > 0 && hypervisorType == Hypervisor.HypervisorType.KVM
+                && KubernetesNvidiaAddon.supportsTemplate(workerNodeTemplate)
+                && KubernetesNvidiaAddon.passthroughGpuCount(workerOffering, vgpuProfileDao, gpuCardDao) > 0;
+        final String nvidiaAddonMode = KubernetesNvidiaAddon.resolveMode(cmd.getNvidiaAddonMode(), supportedNvidiaWorker);
         final VMTemplateVO etcdNodeTemplate = getKubernetesServiceTemplate(zone, hypervisorType, templateNodeTypeMap, ETCD, clusterKubernetesVersion);
         final Network defaultNetwork = getKubernetesClusterNetworkIfMissing(cmd.getName(), zone, owner, (int)controlNodeCount, (int)clusterSize, cmd.getExternalLoadBalancerIpAddress(), cmd.getNetworkId(), asNumber);
         final String podCidr = cmd.getCniConfigId() == null && (cmd.getEnableCsi() || cmd.getPodCidr() != null)
@@ -2039,7 +2093,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         final KubernetesClusterVO cluster = Transaction.execute(new TransactionCallback<KubernetesClusterVO>() {
             @Override
             public KubernetesClusterVO doInTransaction(TransactionStatus status) {
-                Pair<Long, Long> capacityPair = calculateClusterCapacity(serviceOfferingNodeTypeMap, nodeTypeCount, defaultServiceOfferingId);
+                Pair<Long, Long> capacityPair = calculateClusterCapacity(effectiveOfferings, nodeTypeCount);
                 final long cores = capacityPair.first();
                 final long memory = capacityPair.second();
 
@@ -2076,6 +2130,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
                 kubernetesClusterDao.persist(newCluster);
                 persistAffinityGroupMappings(newCluster.getId(), affinityGroupNodeTypeMap);
                 addKubernetesClusterDetails(newCluster, defaultNetwork, cmd);
+                // General cluster details are saved as a replacement set.
+                effectiveOfferings.forEach((role, offering) -> offering.persist(kubernetesClusterDetailsDao, newCluster.getId(), role));
+                kubernetesClusterDetailsDao.addDetail(newCluster.getId(), KubernetesNvidiaAddon.MODE, nvidiaAddonMode, false);
+                if (KubernetesNvidiaAddon.AUTO.equals(nvidiaAddonMode)) {
+                    kubernetesClusterDetailsDao.addDetail(newCluster.getId(), KubernetesNvidiaAddon.STATUS, "Pending", false);
+                }
                 if (podCidr != null) {
                     kubernetesClusterDetailsDao.addDetail(newCluster.getId(), KubernetesPodNetwork.CIDR_DETAIL, podCidr, false);
                 }
@@ -2090,15 +2150,14 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return cluster;
     }
 
-    protected Pair<Long, Long> calculateClusterCapacity(Map<String, Long> map, Map<String, Long> nodeTypeCount, Long defaultServiceOfferingId) {
+    protected Pair<Long, Long> calculateClusterCapacity(Map<String, KubernetesNodeComputeOffering> effectiveOfferings, Map<String, Long> nodeTypeCount) {
         long cores = 0L;
         long memory = 0L;
         for (String key : CLUSTER_NODES_TYPES_LIST) {
             if (nodeTypeCount.getOrDefault(key, 0L) == 0) {
                 continue;
             }
-            Long serviceOfferingId = map.getOrDefault(key, defaultServiceOfferingId);
-            ServiceOffering serviceOffering = serviceOfferingDao.findById(serviceOfferingId);
+            ServiceOffering serviceOffering = effectiveOfferings.get(key).getOffering();
             Long nodes = nodeTypeCount.get(key);
             cores = cores + (serviceOffering.getCpu() * nodes);
             memory = memory + (serviceOffering.getRamSize() * nodes);
@@ -2106,8 +2165,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return new Pair<>(cores, memory);
     }
 
-    protected Hypervisor.HypervisorType getHypervisorTypeAndValidateNodeDeployments(Map<String, Long> serviceOfferingNodeTypeMap,
-                                                                                    Long defaultServiceOfferingId,
+    protected Hypervisor.HypervisorType getHypervisorTypeAndValidateNodeDeployments(Map<String, KubernetesNodeComputeOffering> effectiveOfferings,
                                                                                     Map<String, Long> nodeTypeCount,
                                                                                     DataCenter zone, Long domainId, Long accountId,
                                                                                     Hypervisor.HypervisorType hypervisorType) {
@@ -2116,14 +2174,12 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
             if (!nodeTypeCount.containsKey(nodeType)) {
                 continue;
             }
-            Long serviceOfferingId = serviceOfferingNodeTypeMap.getOrDefault(nodeType, defaultServiceOfferingId);
-            ServiceOffering serviceOffering = serviceOfferingDao.findById(serviceOfferingId);
-            Long nodes = nodeTypeCount.getOrDefault(nodeType, defaultServiceOfferingId);
+            Long nodes = nodeTypeCount.getOrDefault(nodeType, 0L);
+            if (nodes == 0) {
+                continue;
+            }
+            ServiceOffering serviceOffering = effectiveOfferings.get(nodeType).getOffering();
             try {
-                if (nodeType.equalsIgnoreCase(ETCD.name()) &&
-                        (!serviceOfferingNodeTypeMap.containsKey(ETCD.name()) || nodes == 0)) {
-                    continue;
-                }
                 DeployDestination deployDestination = plan(nodes, zone, serviceOffering, domainId, accountId, hypervisorType);
                 if (deployDestination.getCluster() == null) {
                     logAndThrow(Level.ERROR, String.format("Creating Kubernetes cluster failed due to error while finding suitable deployment plan for cluster in zone : %s", zone.getName()));
