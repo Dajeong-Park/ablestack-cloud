@@ -793,7 +793,7 @@
       </template>
       <template v-if="column.key === 'memory' && $route.path.split('/')[1] !== 'kubernetes'">
         <span>{{ record.serviceofferingdetails?.minmemory && record.serviceofferingdetails?.maxmemory ?
-          `${record.serviceofferingdetails.minmemory} - ${record.serviceofferingdetails.maxmemory}` : record.memory
+          `${formatAllocatedMemory(record.serviceofferingdetails.minmemory)} - ${formatAllocatedMemory(record.serviceofferingdetails.maxmemory)}` : formatAllocatedMemory(record.memory)
           }}</span>
       </template>
       <template v-if="column.key === 'quotastate'">
@@ -821,7 +821,7 @@
               <template #title>{{ $t('label.memory') }}</template>
               <font-awesome-icon :icon="['fa-solid', 'fa-memory']" class="resource-icon" />
             </a-tooltip>
-            <span class="resource-value">{{ $route.meta.name === 'vm' ? formatAllocatedMemory(record.memory) : `${record.memory} MB` }}</span>
+            <span class="resource-value">{{ formatAllocatedMemory(record.memory) }}</span>
           </span>
         </div>
       </template>
@@ -1441,6 +1441,7 @@
 </template>
 
 <script>
+import { formatAllocatedMemory } from '@/utils/units'
 import { allocationLabel, diskOfferingStorageLabel } from '@/utils/volumeAllocation'
 import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import { runtimeCatalogListQuery } from '@/utils/runtimeCatalog'
@@ -2697,12 +2698,7 @@ export default {
     hasValue (value) {
       return value !== undefined && value !== null && value !== ''
     },
-    formatAllocatedMemory (memoryMb) {
-      const memoryGb = Number(memoryMb) / 1024
-      const useTb = memoryGb >= 1024
-      const value = useTb ? memoryGb / 1024 : memoryGb
-      return `${Number(value.toFixed(3))} ${useTb ? 'TB' : 'GB'}`
-    },
+    formatAllocatedMemory,
     getRemainingLeaseText (leaseDuration) {
       if (leaseDuration > 0) {
         return leaseDuration + (leaseDuration === 1 ? ' day' : ' days')
