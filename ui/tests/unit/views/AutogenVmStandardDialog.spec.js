@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 import Autogen from '@/views/AutogenView'
-import { postAPI } from '@/api'
+import { getAPI, postAPI } from '@/api'
+import { vmPowerTargets } from '@/utils/vmPowerReview'
 import { flushPromises } from '@vue/test-utils'
 import { computed, nextTick, reactive, watch } from 'vue'
 import store from '@/store'
@@ -198,4 +199,115 @@ test.each(['target', 'token', 'project', 'role', 'route', 'permission'])('%s cha
     expect(c.showAction).toBe(false)
     expect(c.closeAction).toHaveBeenCalledTimes(1)
   } finally { stop() }
+})
+
+function preparePowerReview () {
+  c.$route.meta.name = 'vm'
+  c.$store.getters.apis.listVirtualMachines = {}
+  c.$store.getters.features = { vmobservationenabled: true }
+  c.currentAction.vmPowerTargets = vmPowerTargets([c.resource])
+  getAPI.mockReset()
+  getAPI.mockResolvedValueOnce({ listapisresponse: { api: [{ name: 'stopVirtualMachine', params: [{ name: 'forced' }] }] } })
+}
+
+test('explicit approval is required and a second click cannot duplicate a pending stop', async () => {
+  preparePowerReview()
+  let respond
+  getAPI.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+  expect(c.postSnapshotAwareAction).not.toHaveBeenCalled()
+  c.execSubmit({}); c.execSubmit({})
+  await flushPromises()
+  expect(getAPI).toHaveBeenCalledTimes(2)
+  expect(c.postSnapshotAwareAction).not.toHaveBeenCalled()
+  respond({ listvirtualmachinesresponse: { virtualmachine: [c.resource] } })
+  await flushPromises()
+  expect(c.postSnapshotAwareAction).toHaveBeenCalledTimes(1)
+  expect(c.postSnapshotAwareAction.mock.calls[0][1]).toMatchObject({ id, forced: false })
+})
+
+test.each(['protection', 'closed', 'forced', 'session', 'project'])('no power operation is dispatched if %s changes during verification', async reason => {
+  preparePowerReview()
+  let respond
+  getAPI.mockImplementationOnce(() => new Promise(resolve => { respond = resolve }))
+  c.execSubmit({})
+  await flushPromises()
+  const fresh = { ...c.resource }
+  if (reason === 'protection') fresh.ftctlprotected = true
+  if (reason === 'closed') c.showAction = false
+  if (reason === 'forced') c.form.forced = true
+  if (reason === 'session') c.$store.state.user.token = 'another'
+  if (reason === 'project') c.$store.getters.project = { id: 'different' }
+  respond({ listvirtualmachinesresponse: { virtualmachine: [fresh] } })
+  await flushPromises()
+  expect(c.postSnapshotAwareAction).not.toHaveBeenCalled()
+})
+
+test('mixed protected batch never opens the progress window or starts a partial request', async () => {
+  preparePowerReview()
+  c.dataView = false
+  c.selectedItems = [c.resource, { ...c.resource, id: 'second' }]
+  c.selectedRowKeys = [id, 'second']
+  c.currentAction.invokedAsGroupAction = true
+  c.currentAction.vmPowerTargets = vmPowerTargets(c.selectedItems)
+  c.currentAction.groupMap = jest.fn()
+  c.callGroupApi = jest.fn()
+  getAPI.mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [c.resource, { ...c.selectedItems[1], ftctlprotected: true }] } })
+  c.handleSubmit({})
+  await flushPromises()
+  expect(c.vmActionError).toBe('vm.obs.power.blocked')
+  expect(c.vmActionValidationPending).toBe(false)
+  expect(c.showGroupActionModal).toBeFalsy()
+  expect(c.callGroupApi).not.toHaveBeenCalled()
+})
+
+test('unknown stop result is not retried on delayed shutdown or external restart', async () => {
+  preparePowerReview()
+  getAPI.mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [c.resource] } })
+  c.postSnapshotAwareAction.mockRejectedValueOnce(new Error('timeout'))
+  c.execSubmit({})
+  await flushPromises()
+  expect(c.vmActionError).toBe('vm.obs.power.unknown')
+  c.resource.state = 'Stopped'
+  await flushPromises()
+  c.resource.state = 'Running'
+  c.execSubmit({})
+  await flushPromises()
+  expect(c.postSnapshotAwareAction).toHaveBeenCalledTimes(1)
+  expect(c.handleResponse).not.toHaveBeenCalled()
+})
+
+test('changed evidence resets force and only the next explicit confirmation can dispatch', async () => {
+  preparePowerReview()
+  c.form.forced = true
+  const row = { ...c.resource, observation: { availability: 'AVAILABLE', decision: 'QMP_DEGRADED' } }
+  getAPI.mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [row] } })
+    .mockResolvedValueOnce({ listapisresponse: { api: [{ name: 'stopVirtualMachine' }] } })
+    .mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [row] } })
+  c.execSubmit({})
+  await flushPromises()
+  expect(c.vmActionError).toBe('vm.obs.power.reconfirm')
+  expect(c.currentAction.vmPowerTargets[0].observation.decision).toBe('QMP_DEGRADED')
+  expect(c.form.forced).toBe(false)
+  expect(c.postSnapshotAwareAction).not.toHaveBeenCalled()
+  c.execSubmit({})
+  await flushPromises()
+  expect(c.postSnapshotAwareAction).toHaveBeenCalledTimes(1)
+  expect(c.postSnapshotAwareAction.mock.calls[0][1].forced).toBe(false)
+})
+
+test('a verified group calls the existing API once per approved ID in selection order', async () => {
+  preparePowerReview()
+  c.dataView = false
+  c.items = c.selectedItems = [c.resource, { ...c.resource, id: 'second' }]
+  c.selectedRowKeys = [id, 'second']
+  c.currentAction.invokedAsGroupAction = true
+  c.currentAction.vmPowerTargets = vmPowerTargets(c.selectedItems)
+  c.currentAction.groupMap = (ids, form) => ids.map(id => ({ id, forced: form.forced }))
+  c.callGroupApi = jest.fn().mockResolvedValue(true)
+  c.chosenColumns = []
+  getAPI.mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [...c.items].reverse() } })
+  c.handleSubmit({})
+  c.handleSubmit({})
+  await flushPromises()
+  expect(c.callGroupApi.mock.calls.map(([params]) => params)).toEqual([{ id, forced: false }, { id: 'second', forced: false }])
 })

@@ -431,7 +431,8 @@
             <PublicIpReleaseSummary v-if="publicIpReleaseDialog" :resources="currentAction.invokedAsGroupAction ? selectedItems : [currentAction.resource || resource]" />
             <VmSnapshotSummary v-if="currentAction.api === 'createVMSnapshot'" vm-only :snapshot="{ virtualmachineid: currentAction.resource.id, virtualmachinename: currentAction.resource.displayname || currentAction.resource.name, virtualmachineinstancename: currentAction.resource.instancename, virtualmachinestate: currentAction.resource.state }" />
             <InstanceGroupDeleteSummary v-if="currentAction.api === 'deleteInstanceGroup'" :groups="currentAction.vmGroupTargets || []" />
-            <span v-if="currentAction.message">
+            <VmPowerImpact v-if="currentAction.vmPowerTargets" :targets="currentAction.vmPowerTargets" :api="currentAction.api" />
+            <span v-else-if="currentAction.message">
               <div v-if="selectedRowKeys.length > 0 && currentAction.invokedAsGroupAction">
                 <a-alert
                   v-if="['delete-outlined', 'DeleteOutlined', 'poweroff-outlined', 'PoweroffOutlined'].includes(currentAction.icon)"
@@ -917,6 +918,7 @@
           v-if="(!(isVpnUser || isLdapUi || isOauthUi) || !listRefreshError) && (!(isPrimaryStorageList || isSecondaryStorageList) || !listRefreshError || items.length)"
           :loading="sharedFSContentLoading || isVpnUser && vpnUserProjectSwitching || (isLdapUi || isOauthUi) && listRequestPending"
           :columns="presentedColumns"
+          :vm-read-failed="isVmUi && listRefreshError"
           :kms-table="kmsListRoute($route)"
           :items="visibleListItems"
           :viewport-scope="viewportListScope"
@@ -982,6 +984,7 @@ import { createListRefresh, listRowKey, canRefreshList } from '@/utils/listRefre
 import { ref, reactive, toRaw, h, markRaw, defineAsyncComponent } from 'vue'
 import SharedFSFormDialog from '@/components/storage/SharedFSFormDialog'
 import { Button } from 'ant-design-vue'
+import { supportsVmObservation, vmObservationDetails } from '@/utils/vmObservation'
 import { vmReadApi, vmMetricsAvailable } from '@/utils/vmRead'
 import { getAPI, postAPI, callAPI } from '@/api'
 import { freshSnapshotContext } from '@/utils/vmSnapshotList'
@@ -996,6 +999,8 @@ import { listGroupActionAvailable } from '@/utils/moldListSelection'
 import { snapshotSearchError, snapshotSearchPermissionError, snapshotSearchQuery, snapshotCopyList, snapshotListRoute } from '@/utils/storageSnapshotSearch'
 import { canDeletePolicy } from '@/utils/snapshotPolicyDeletion'
 import { snapshotBusy, snapshotSubmissions, trackUnknownSnapshotSubmission } from '@/utils/vmSnapshotActions'
+import { isVmPowerAction, vmPowerTargets, reviewVmPower } from '@/utils/vmPowerReview'
+import VmPowerImpact from '@/views/compute/VmPowerImpact'
 import VmSnapshotSummary from '@/components/view/VmSnapshotSummary'
 import { mixinDevice } from '@/utils/mixin.js'
 import { genericCompare } from '@/utils/sort.js'
@@ -1115,6 +1120,7 @@ export default {
     ListView,
     MoldListPagination,
     ActionButton,
+    VmPowerImpact,
     VmSnapshotSummary,
     InstanceGroupDeleteSummary,
     InstanceGroupQueryStatus,
@@ -1500,6 +1506,12 @@ export default {
         this.fetchData()
       }
     },
+    vmObservationEnabled (value, previous) {
+      if (this.isVmUi && value !== previous) {
+        this.listSchemaScope = null
+        this.fetchData({ irefresh: true })
+      }
+    },
     vmDialogScope: {
       // Row actions assign their target before opening. Handle that change now,
       // rather than closing the newly opened dialog in the next update cycle.
@@ -1700,6 +1712,7 @@ export default {
     isGuestNetworkList () { return !this.dataView && guestNetworkRoute(this.$route) },
     isGuestNetworkUi () { return ['guestnetwork', 'networkoffering'].includes(this.$route.meta?.name) },
     isProjectUi () { return this.$route.meta?.name === 'project' },
+    vmObservationEnabled () { return this.isVmUi && supportsVmObservation(this.$store.getters) },
     isVmUi () { return this.$route.meta?.name === 'vm' },
     isRuntimeCatalog () { return this.$route.meta?.name === 'runtimebundle' },
     isVmList () { return !this.dataView && this.isVmUi },
@@ -2313,7 +2326,7 @@ export default {
       } else if (this.$route.meta?.name === 'cniconfiguration' && this.$route.params?.id) {
         routeKey = cniHistoryRouteKey(this.$route)
       }
-      return JSON.stringify([routeKey, ...(['template', 'iso', 'vm', 'kubernetesiso', 'ldapsetting', 'oauthsetting'].includes(this.$route.meta?.name) ? [this.$store.getters.userInfo?.roletype, this.$store.getters.userInfo?.roleid, this.$store.state?.user?.token, Object.keys(this.$store.getters.apis || {}).sort()] : []), ...(guestNetworkRoute(this.$route) ? [this.guestNetworkAuth] : []), ...(publicIpRoute(this.$route) ? [this.publicIpAuth] : []), ...(asnRoute(this.$route) ? [this.asnSearchAuth] : []), ...(this.s2sGatewaySearchAuth ? [this.s2sGatewaySearchAuth] : []), ...((snapshotListRoute(this.$route) || snapshotDetailRoute(this.$route) || policyDetailRoute(this.$route) || snapshotPolicyListRoute(this.$route) || this.isObjectStorageUi) ? [this.$store.getters.userInfo?.roletype, this.$store.state?.user?.token, this.$store.getters.userInfo?.roleid, ...(snapshotDetailRoute(this.$route) ? [snapshotDetailPermissions(this.$store.getters)] : []), ...(policyDetailRoute(this.$route) ? [this.$store.getters.userInfo?.roleid, policyDetailPermissions(this.$store.getters)] : [])] : []), this.$store.getters.project?.id,
+      return JSON.stringify([routeKey, this.vmObservationEnabled, ...(['template', 'iso', 'vm', 'kubernetesiso', 'ldapsetting', 'oauthsetting'].includes(this.$route.meta?.name) ? [this.$store.getters.userInfo?.roletype, this.$store.getters.userInfo?.roleid, this.$store.state?.user?.token, Object.keys(this.$store.getters.apis || {}).sort()] : []), ...(guestNetworkRoute(this.$route) ? [this.guestNetworkAuth] : []), ...(publicIpRoute(this.$route) ? [this.publicIpAuth] : []), ...(asnRoute(this.$route) ? [this.asnSearchAuth] : []), ...(this.s2sGatewaySearchAuth ? [this.s2sGatewaySearchAuth] : []), ...((snapshotListRoute(this.$route) || snapshotDetailRoute(this.$route) || policyDetailRoute(this.$route) || snapshotPolicyListRoute(this.$route) || this.isObjectStorageUi) ? [this.$store.getters.userInfo?.roletype, this.$store.state?.user?.token, this.$store.getters.userInfo?.roleid, ...(snapshotDetailRoute(this.$route) ? [snapshotDetailPermissions(this.$store.getters)] : []), ...(policyDetailRoute(this.$route) ? [this.$store.getters.userInfo?.roleid, policyDetailPermissions(this.$store.getters)] : [])] : []), this.$store.getters.project?.id,
         this.$store.getters.userInfo?.id, this.$store.getters.metrics, this.$store.getters.listAllProjects])
     },
     getStyle () {
@@ -2987,7 +3000,7 @@ export default {
             key: key,
             title: publicIpRoute(this.$route) && key === 'allocated' ? this.$t('label.public.ip.allocated') : this.$route.name === 'sharedfs' && key === 'capacity' ? this.$t('label.storage.capacity.column') : this.$route.name === 'sharedfs' && key === 'sizegb' ? this.$t('label.storage.capacity.initial') : this.$t('label.' + String(title).toLowerCase()),
             dataIndex: key,
-            sorter: kubernetesIsoQuery ? kubernetesIsoSortFields.includes(key) && !!kubernetesIsoCapability('read', this.$store.getters).parameters.sortkey && !!kubernetesIsoCapability('read', this.$store.getters).parameters.sortorder : this.$route.name === 'sharedfs' && ['capacity', 'bootrecovery'].includes(key) ? false : this.$route.name === 'vmsnapshot' ? ['displayname', 'state', 'type', 'current', 'created'].includes(key) : sorter,
+            sorter: key === 'observation' ? false : kubernetesIsoQuery ? kubernetesIsoSortFields.includes(key) && !!kubernetesIsoCapability('read', this.$store.getters).parameters.sortkey && !!kubernetesIsoCapability('read', this.$store.getters).parameters.sortorder : this.$route.name === 'sharedfs' && ['capacity', 'bootrecovery'].includes(key) ? false : this.$route.name === 'vmsnapshot' ? ['displayname', 'state', 'type', 'current', 'created'].includes(key) : sorter,
             ...((this.$route.name === 'vmsnapshot' || ['vmgroup', 'cniconfiguration', 'guestnetwork', 'kubernetesiso', 'zone', 'host'].includes(this.$route.meta?.name)) ? { sortOrder: (this.$route.query.sortkey || (this.$route.name === 'vmsnapshot' ? 'created' : '')) === key ? (this.$route.query.sortorder === 'asc' ? 'ascend' : 'descend') : null } : {}),
             ...(this.$route.name === 'snapshot' ? storageSnapshotSortColumn(key, this.$route.query) : {}),
             ...(snapshotPolicyListRoute(this.$route) ? snapshotPolicySortColumn(key, this.$route.query, this.$t) : {})
@@ -2998,7 +3011,13 @@ export default {
         if (['autoscalevmgroup', 'sharedfs'].includes(this.$route.name)) this.columns = this.allColumns.filter(column => this.selectedColumns.includes(column.dataIndex))
 
         const requiredCopyColumns = this.isSnapshotCopyList ? this.columns.filter(column => ['copy', 'datastorename'].includes(column.key)) : []
-        if (!store.getters.metrics || (isoQuery && !this.dataView)) {
+        if (this.isVmUi && !store.getters.metrics) {
+          // A late capability response may add a column. Only explicit choices are preferences.
+          const saved = this.$store.getters.customColumns[this.$store.getters.userInfo.id]?.[this.$route.path]
+          if (Array.isArray(saved)) this.selectedColumns = [...saved]
+          if (this.$store.getters.listAllProjects && !this.projectView && !this.selectedColumns.includes('project')) this.selectedColumns.push('project')
+          this.updateSelectedColumns()
+        } else if (!store.getters.metrics || (isoQuery && !this.dataView)) {
           if (!this.$store.getters.customColumns[this.$store.getters.userInfo.id]) {
             this.$store.getters.customColumns[this.$store.getters.userInfo.id] = {}
             this.$store.getters.customColumns[this.$store.getters.userInfo.id][this.$route.path] = this.selectedColumns
@@ -3048,6 +3067,7 @@ export default {
         if (kubernetesIsoQuery && !this.columns.some(column => column.key === 'filtercolumn')) this.updateSelectedColumns()
 
         this.chosenColumns = this.columns.filter(column => {
+          if (column.key === 'observation') return false
           return ![this.$t('label.state'), this.$t('label.hostname'), this.$t('label.hostid'), this.$t('label.zonename'),
             this.$t('label.zone'), this.$t('label.zoneid'), this.$t('label.ip'), this.$t('label.ipaddress'), this.$t('label.privateip'),
             this.$t('label.linklocalip'), this.$t('label.size'), this.$t('label.sizegb'), this.$t('label.current'),
@@ -3280,6 +3300,7 @@ export default {
       }
       if (['listVirtualMachines', 'listVirtualMachinesMetrics'].includes(requestApi)) {
         params = sshKeyPairVmParams(params, this.$route.query)
+        if (this.$route.meta?.name === 'vm') params.details = vmObservationDetails(params.details, this.$store.getters)
       }
       const templateQuery = this.$route.meta?.name === 'template'
       if (templateQuery) params = templateRequestParams(params, this.dataView, this.$store.getters)
@@ -3531,10 +3552,15 @@ export default {
             if (this.$refs.listview) this.$refs.listview.resetSelection()
           }
           const code = Number(Object.values(error?.response?.data || {}).find(value => value?.errorcode)?.errorcode || error?.response?.status)
-          if (!sameList || [401, 403, 431, 432, 531].includes(code) || ((snapshotDetail || policyDetail) && code === 404)) {
+          if (!sameList || [401, 403, 431, 432, 531].includes(code) || ((snapshotDetail || policyDetail || this.isVmUi) && code === 404)) {
             this.items = []; this.resource = {}; this.itemCount = 0; this.listLoadedScope = null
             this.resetSelection()
             if (this.$refs.listview) this.$refs.listview.resetSelection()
+            if (this.isVmUi) {
+              this.$emit('change-resource', this.resource)
+              this.detailActionsVisible = false
+              if (this.showAction) this.closeAction()
+            }
           }
           if (isAutoScheduled) throw error
           return
@@ -4270,6 +4296,12 @@ export default {
         this.resource = targets[0]; this.showAction = true
         return
       }
+      if (this.$route.meta?.name === 'vm' && isVmPowerAction(action.api)) {
+        const rows = isGroupAction ? this.selectedItems : [action.resource || this.resource]
+        if (!rows?.length || rows.some(row => !row?.id) || (isGroupAction &&
+            (rows.length !== this.selectedRowKeys.length || rows.some(row => !this.selectedRowKeys.includes(row.id))))) return
+        action = { ...action, vmPowerTargets: vmPowerTargets(rows) }
+      }
       if (isVmIdentityRoute(this.$route) && action.api === 'startVirtualMachine' && !isGroupAction) {
         const generation = this.storageActionGeneration
         this.currentAction = { ...action, standardDialogSize: 'md', invokedAsGroupAction: false, vmStartCurrent: () => this.showAction && generation === this.storageActionGeneration }
@@ -4479,6 +4511,7 @@ export default {
       if (action.dataView && listIconForFillValues.includes(action.icon)) {
         this.fillEditFormFieldValues()
       }
+      if (action.vmPowerTargets && this.currentAction.paramFields.some(field => field.name === 'forced')) this.form.forced = false
       if (['createNetworkACLList', 'updateNetworkACLList'].includes(action.api) &&
           this.currentAction.paramFields.some(field => field.name === 'fordisplay')) {
         this.form.fordisplay = action.api === 'createNetworkACLList' ? true : action.resource.fordisplay
@@ -4785,6 +4818,25 @@ export default {
       event.stopPropagation()
       if (!event.repeat) this.handleSubmit(event)
     },
+    async verifyVmPower (action, scope, consent) {
+      const ids = () => action.invokedAsGroupAction ? this.selectedRowKeys : [this.resource.id]
+      const requested = [...ids()]
+      const intent = JSON.stringify(requested)
+      const current = () => action === this.currentAction && this.showAction && scope === vmEditScope(this.resource, this.$route, this.$store)
+      const result = await reviewVmPower(getAPI, action.api, action.vmPowerTargets, requested, this.$store.getters, this.form, current)
+      if (!current()) return false
+      if (intent !== JSON.stringify(ids()) || consent !== JSON.stringify(this.form)) {
+        this.vmActionError = this.$t('vm.obs.power.changed')
+        return false
+      }
+      if (result.targets) action.vmPowerTargets = result.targets
+      if (result.error) {
+        this.vmActionError = this.$t(result.error)
+        if ('forced' in this.form) this.form.forced = false
+        return false
+      }
+      return true
+    },
     handleSubmit (e) {
       if (this.currentAction.api === 'downloadEvents' || isEventMutation(this.currentAction.api)) return
       if (this.$route.meta?.name === 'kubernetesiso' && !canKubernetesIsoAction(Object.keys(kubernetesIsoApis).find(key => kubernetesIsoApis[key] === this.currentAction?.api), this.resource, this.$store.getters)) return
@@ -4792,8 +4844,12 @@ export default {
       this.promises = []
       const groupDeletion = this.currentAction.api === 'deleteInstanceGroup' && this.currentAction.invokedAsGroupAction
       const selectedKeys = groupDeletion ? (this.currentAction.vmGroupTargets || []).map(group => group.id) : (this.currentAction.listToolbarTargetKeys || this.selectedRowKeys)
+      if (this.currentAction.vmPowerTargets && this.currentAction.invokedAsGroupAction && (this.dataView || !selectedKeys.length)) {
+        this.vmActionError = this.$t('vm.obs.power.changed')
+        return
+      }
       if (!this.dataView && this.currentAction.invokedAsGroupAction && selectedKeys.length > 0) {
-        if (selectedKeys.length > 0) {
+        const showProgress = () => {
           this.bulkColumns = bulkColumns(this.chosenColumns)
           this.selectedItems = (groupDeletion ? this.currentAction.vmGroupTargets : this.selectedItems).map(v => ({ ...v, status: 'InProgress' }))
           this.bulkColumns.splice(0, 0, {
@@ -4814,10 +4870,18 @@ export default {
         const vmScope = this.vmStandardDialog ? vmEditScope(this.resource, this.$route, this.$store) : null
         const vmTargets = vmScope ? JSON.stringify(selectedKeys) : null
         const vmGeneration = this.storageActionGeneration
-        if (vmScope) this.vmActionValidationPending = true
-        this.formRef.value.validate().then(() => {
-          if (vmScope && (!this.showAction || submittedAction !== this.currentAction || vmScope !== vmEditScope(this.resource, this.$route, this.$store) || vmTargets !== JSON.stringify(this.selectedRowKeys))) return
+        if (vmScope) { this.vmActionValidationPending = true; this.vmActionError = '' }
+        const consent = submittedAction.vmPowerTargets && JSON.stringify(this.form)
+        if (!consent) showProgress()
+        this.formRef.value.validate().then(async () => {
+          const current = () => this.showAction && submittedAction === this.currentAction &&
+            vmScope === vmEditScope(this.resource, this.$route, this.$store) && vmTargets === JSON.stringify(this.selectedRowKeys)
+          if (vmScope && (!current() || (consent && !(await this.verifyVmPower(submittedAction, vmScope, consent))) || !current())) {
+            if (submittedAction === this.currentAction) this.vmActionValidationPending = false
+            return
+          }
           if (vmScope) this.vmActionValidationPending = false
+          if (consent) showProgress()
           if (submittedAction.listToolbarTargetKeys && submittedAction !== this.currentAction) return
           const values = toRaw(this.form)
           this.actionLoading = true
@@ -4859,6 +4923,9 @@ export default {
         const vmScope = this.vmStandardDialog ? vmEditScope(this.resource, this.$route, this.$store) : null
         postAPI(action.api, params).then(json => {
           if (vmScope && (vmGeneration !== this.storageActionGeneration || vmScope !== vmEditScope(this.resource, this.$route, this.$store))) { resolve(false); return }
+          if (action.vmPowerTargets && !Object.values(json || {}).some(value => value?.jobid)) {
+            throw Object.assign(new Error(this.$t('vm.obs.power.unknown')), { trackingStatus: 'unknown' })
+          }
           resolve(this.handleResponse(json, resourceName, this.getDataIdentifier(params), action, false, selectedItems))
           if (!vmScope || this.currentAction === action) this.closeAction()
         }).catch(error => {
@@ -4868,7 +4935,10 @@ export default {
             return
           }
           if (selectedItems === this.selectedItems && selectedItems.length !== 0) {
-            if (isVmGroupAction(action.api)) this.notifyVmGroupError(error)
+            if (action.vmPowerTargets && (!error.response || error.response.status >= 500 || error.trackingStatus === 'unknown')) {
+              error = { trackingStatus: 'unknown' }
+              this.$message.warning(this.$t('vm.obs.power.unknown'))
+            } else if (isVmGroupAction(action.api)) this.notifyVmGroupError(error)
             else this.$notifyError(error)
             eventBus.emit('update-resource-state', { selectedItems, resource: this.getDataIdentifier(params), state: error.trackingStatus === 'unknown' ? 'unknown' : 'failed' })
           }
@@ -4984,9 +5054,15 @@ export default {
       if (vmScope && (this.vmActionValidationPending || this.vmActionUnknown)) return
       if (vmScope) { this.vmActionValidationPending = true; this.vmActionError = '' }
       if (e && typeof e.preventDefault === 'function') e.preventDefault()
-      this.formRef.value.validate().then(() => {
+      const consent = submittedAction.vmPowerTargets && JSON.stringify(this.form)
+      this.formRef.value.validate().then(async () => {
         if (projectScope && (!this.showAction || submittedAction !== this.currentAction || projectScope !== this.listScope() || this.actionLoading)) return
         if (vmScope && (!this.showAction || submittedAction !== this.currentAction || vmScope !== vmEditScope(this.resource, this.$route, this.$store))) return
+        if (vmScope && consent && (!(await this.verifyVmPower(submittedAction, vmScope, consent)) ||
+            !this.showAction || submittedAction !== this.currentAction || vmScope !== vmEditScope(this.resource, this.$route, this.$store))) {
+          if (submittedAction === this.currentAction) this.vmActionValidationPending = false
+          return
+        }
         if (vmScope) this.vmActionValidationPending = false
         if (sshActionScope && (sshActionScope !== this.listScope() || !this.canExecuteSshKeyPairAction(submittedAction))) return
         let values = toRaw(this.form)
@@ -5145,7 +5221,7 @@ export default {
           if (roleEditId && (action !== this.currentAction || roleEditId !== this.resource.id)) return
           if (vmScope && (action !== this.currentAction || vmScope !== vmEditScope(this.resource, this.$route, this.$store))) return
           if (vmScope && ['startVirtualMachine', 'stopVirtualMachine', 'rebootVirtualMachine', 'restoreVirtualMachine'].includes(action.api) && !Object.values(json || {}).some(value => value?.jobid)) {
-            this.vmActionUnknown = true; this.vmActionError = this.$t('message.vm.start.unknown'); return
+            this.vmActionUnknown = true; this.vmActionError = this.$t(action.vmPowerTargets ? 'vm.obs.power.unknown' : 'message.vm.start.unknown'); return
           }
           if (action.api === 'executeWebhookDelivery' && this.$route.meta?.name === 'webhookdeliveries') {
             const delivery = json?.executewebhookdeliveryresponse?.webhookdelivery
@@ -5181,7 +5257,7 @@ export default {
           if (vmScope && (action !== this.currentAction || vmScope !== vmEditScope(this.resource, this.$route, this.$store))) return
           if (vmScope) {
             this.vmActionUnknown = !error.response || error.response.status >= 500
-            this.vmActionError = this.vmActionUnknown ? this.$t('message.vm.start.unknown') : Object.values(error.response?.data || {}).find(value => value?.errortext)?.errortext || this.$t('error.fetching.data')
+            this.vmActionError = this.vmActionUnknown ? this.$t(action.vmPowerTargets ? 'vm.obs.power.unknown' : 'message.vm.start.unknown') : Object.values(error.response?.data || {}).find(value => value?.errortext)?.errortext || this.$t('error.fetching.data')
           }
           if (roleEditId) {
             if (action === this.currentAction && roleEditId === this.resource.id) {
@@ -5257,6 +5333,7 @@ export default {
         filterColumn.width = 'auto'
       }
       this.columns.push(filterColumn)
+      if (this.isVmUi && !name) return
       if (this.$route.meta?.name === 'iso') this.columns = this.columns.map(column => isoColumn(column, this.$route.query, this.$t))
       if (!this.$store.getters.customColumns[this.$store.getters.userInfo.id]) {
         this.$store.getters.customColumns[this.$store.getters.userInfo.id] = {}

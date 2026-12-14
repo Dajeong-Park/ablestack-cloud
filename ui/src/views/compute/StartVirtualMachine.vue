@@ -17,8 +17,13 @@
 
 <template>
   <section class="vm-start form-layout" @keydown.ctrl.enter.prevent="!$event.repeat && handleSubmit($event)">
-    <p ref="targetHeading" tabindex="-1" class="vm-action-target"><strong>{{ vmDisplayName(resource) }}</strong><br /><code>{{ resource.id }}</code></p>
-    <a-alert type="warning" show-icon :message="$t('message.action.start.instance')" />
+    <div ref="targetHeading" tabindex="-1" class="vm-action-target">
+      <VmPowerImpact v-if="powerTargets" :targets="powerTargets" api="startVirtualMachine" />
+      <template v-else>
+        <strong>{{ vmDisplayName(resource) }}</strong><br /><code>{{ resource.id }}</code>
+        <a-alert type="warning" show-icon :message="$t('message.action.start.instance')" />
+      </template>
+    </div>
     <a-alert v-if="error" class="vm-start-error" type="error" show-icon :message="error" />
     <p v-if="unknown" role="status">{{ $t('message.vm.start.unknown') }}</p>
     <p v-if="!canStart && !unknown" role="status">{{ $t('message.vm.start.unavailable') }}</p>
@@ -54,17 +59,20 @@
 </template>
 <script>
 import { getAPI, postAPI } from '@/api'
+import VmPowerImpact from '@/views/compute/VmPowerImpact'
+import { reviewVmPower } from '@/utils/vmPowerReview'
 import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { vmDisplayName, vmEditScope } from '@/utils/vmIdentity'
 const descriptors = { podid: ['listPods', 'listpodsresponse', 'pod'], clusterid: ['listClusters', 'listclustersresponse', 'cluster'], hostid: ['listHosts', 'listhostsresponse', 'host'] }
 export default {
   name: 'StartVirtualMachine',
-  components: { MoldDialogActions },
+  components: { MoldDialogActions, VmPowerImpact },
   props: { resource: { type: Object, required: true }, action: { type: Object, default: () => ({}) } },
-  data () { return { form: {}, apiParams: {}, options: { podid: [], clusterid: [], hostid: [] }, lookup: {}, lookupVersion: {}, active: true, generation: 0, submitting: false, error: '', unknown: false } },
+  data () { return { reviewed: null, form: {}, apiParams: {}, options: { podid: [], clusterid: [], hostid: [] }, lookup: {}, lookupVersion: {}, active: true, generation: 0, submitting: false, error: '', unknown: false } },
   computed: {
     startScope () { return JSON.stringify([vmEditScope(this.resource, this.$route, this.$store), this.resource.zoneid]) },
     busy () { return this.submitting },
+    powerTargets () { return this.reviewed || this.action.currentAction?.vmPowerTargets },
     canStart () { return this.active && !!this.$store.state?.user?.token && !!this.resource.id && this.resource.state === 'Stopped' && 'startVirtualMachine' in (this.$store.getters.apis || {}) && (!this.action.currentAction?.vmStartCurrent || this.action.currentAction.vmStartCurrent()) },
     selectionReady () { return Object.keys(descriptors).every(key => !this.form[key] || this.lookup[key] === 'ready' && this.options[key].some(row => row.id === this.form[key])) }
   },
@@ -81,6 +89,7 @@ export default {
     initForm () {
       this.generation++; this.submitting = false; this.error = ''; this.unknown = false
       this.apiParams = this.$getApiParams('startVirtualMachine') || {}
+      this.reviewed = null
       this.form = this.supports('considerlasthost') ? { considerlasthost: true } : {}
       this.options = { podid: [], clusterid: [], hostid: [] }; this.lookupVersion = {}; this.lookup = {}
       this.fetchPlacement()
@@ -115,10 +124,20 @@ export default {
       if (typeof this.$refs.startForm?.validate !== 'function') return
       const scope = this.startScope; const generation = this.generation
       const current = () => this.active && scope === this.startScope && generation === this.generation && (!this.action.currentAction?.vmStartCurrent || this.action.currentAction.vmStartCurrent())
+      const consent = JSON.stringify(this.form)
       this.submitting = true; this.error = ''
       try {
         await this.$refs.startForm?.validate?.()
         if (!current() || !this.canStart || !this.selectionReady) return
+        if (this.powerTargets) {
+          const result = await reviewVmPower(getAPI, 'startVirtualMachine', this.powerTargets, [this.resource.id], this.$store.getters, this.form, current)
+          if (!current() || !this.canStart || !this.selectionReady) return
+          if (result.targets) this.reviewed = result.targets
+          if (result.error || consent !== JSON.stringify(this.form)) {
+            this.error = this.$t(result.error || 'vm.obs.power.changed')
+            return
+          }
+        }
         const params = { id: this.resource.id }
         for (const [key, value] of Object.entries(this.form)) if (this.supports(key) && (value || value === false || value === 0)) params[key] = value
         const name = vmDisplayName(this.resource)

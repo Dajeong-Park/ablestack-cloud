@@ -65,7 +65,7 @@
             :resource="tabResource(tabs[0])"
             :loading="loading"
             :tab="tabs[0].name"
-            v-bind="hasOwnTabs ? { viewportScroll } : $route.meta?.name === 'kubernetesiso' && ['details','zones'].includes(tabs[0].name) ? { observation: kubernetesIsoObservation } : {}"
+            v-bind="hasOwnTabs ? { viewportScroll, ...($route.meta?.name === 'vm' ? { readFailed } : {}) } : $route.meta?.name === 'kubernetesiso' && ['details','zones'].includes(tabs[0].name) ? { observation: kubernetesIsoObservation } : {}"
             v-on="tabListeners(tabs[0])" />
         </div>
         <a-tabs
