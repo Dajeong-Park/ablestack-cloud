@@ -26,6 +26,7 @@ import com.cloud.agent.api.Answer;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.utils.script.OutputInterpreter;
 import com.cloud.utils.script.Script;
+import com.google.gson.JsonObject;
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
@@ -90,7 +91,13 @@ public class LibvirtAblestackN2KStatusCommandWrapperTest {
     @Test
     public void executeReportsFailedPhase2InsteadOfTheEarlierCompletedPhase1() throws IOException {
         Path workdir = temporaryFolder.newFolder("phase2-failed").toPath();
-        Files.writeString(workdir.resolve("runner.json"), "{\"state\":\"failed\",\"split\":\"phase2\",\"exit_code\":44}");
+        Path runnerPath = workdir.resolve("runner.json");
+        JsonObject runner = new JsonObject();
+        runner.addProperty("state", "failed");
+        runner.addProperty("split", "phase2");
+        runner.addProperty("exit_code", 44);
+        runner.addProperty("workdir", workdir.toString());
+        Files.writeString(runnerPath, runner.toString());
         AblestackN2KStatusCommand cmd = new AblestackN2KStatusCommand("rhel", workdir.toString());
         String statusJson = "{\"runtime\":{\"split\":{\"phase1\":{\"done\":true}}},\"phases\":{}}";
 
@@ -104,6 +111,12 @@ public class LibvirtAblestackN2KStatusCommandWrapperTest {
             Assert.assertEquals("phase2", answer.getPhase());
             Assert.assertEquals("failed", answer.getMigrationState());
             Assert.assertEquals("PHASE2_FAILED", answer.getDisplayStep());
+
+            runner.addProperty("workdir", workdir.resolveSibling("previous-run").toString());
+            Files.writeString(runnerPath, runner.toString());
+            AblestackN2KStatusAnswer otherRun = (AblestackN2KStatusAnswer) new LibvirtAblestackN2KStatusCommandWrapper().execute(cmd, libvirtComputingResource);
+            Assert.assertEquals("phase1", otherRun.getPhase());
+            Assert.assertEquals("completed", otherRun.getMigrationState());
         }
     }
 

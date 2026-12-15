@@ -60,7 +60,8 @@ final class ImportTaskDisplay {
         if (payload == null) {
             return;
         }
-        response.setDisplayStep(StringUtils.defaultIfBlank(payload.get("displaystep"), response.getDisplayStep()));
+        response.setDisplayStep(resolveN2KCutoverDisplayStep(task,
+                StringUtils.defaultIfBlank(payload.get("displaystep"), response.getDisplayStep())));
         response.setSyncProgressLabel(payload.get("syncprogresslabel"));
         response.setSyncDoneBytes(parseLong(payload.get("syncdonebytes")));
         response.setSyncTotalBytes(parseLong(payload.get("synctotalbytes")));
@@ -120,7 +121,17 @@ final class ImportTaskDisplay {
         if (task.getState() == ImportVmTask.TaskState.Completed || StringUtils.equals(task.getV2kStep(), ImportVmTask.V2KStep.Completed.name())) {
             return "Migration Completed";
         }
-        return normalizeDisplayStep(task.getMigrationStep(), task.getV2kStep());
+        return resolveN2KCutoverDisplayStep(task, normalizeDisplayStep(task.getMigrationStep(), task.getV2kStep()));
+    }
+
+    static String resolveN2KCutoverDisplayStep(ImportVMTaskVO task, String displayStep) {
+        if (ImportVmTask.MigrationTool.AblestackN2K.getValue().equals(task.getMigrationTool())
+                && ImportVmTask.MigrationPhase.Phase2.getValue().equals(task.getCurrentPhase())
+                && task.getState() != ImportVmTask.TaskState.Completed
+                && StringUtils.equalsAnyIgnoreCase(displayStep, "Migration Completed", "MIGRATION_COMPLETED")) {
+            return task.getState() == ImportVmTask.TaskState.Failed ? "phase2_failed" : "Cutover in progress";
+        }
+        return displayStep;
     }
 
     static String normalizeDisplayStep(String primaryStep, String fallbackStep) {

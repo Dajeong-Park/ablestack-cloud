@@ -26,6 +26,7 @@ import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.ImportVMTaskDao;
 import com.cloud.vm.dao.ImportVMTaskEventDao;
 import com.cloud.vm.dao.UserVmDao;
+import org.apache.cloudstack.api.response.ImportVMTaskResponse;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -107,6 +108,35 @@ public class ImportVmTasksManagerImplAblestackTest {
         Assert.assertEquals("******", sanitized.get("password"));
         Assert.assertEquals("******", sanitized.get("apiSecretKey"));
         Assert.assertEquals("admin", sanitized.get("usernamehint"));
+    }
+
+    @Test
+    public void n2kCutoverDoesNotShowCompletionFromWorkerOrStoredProgressWhileRunning() {
+        ImportVMTaskVO task = new ImportVMTaskVO();
+        task.setMigrationTool(ImportVmTask.MigrationTool.AblestackN2K.getValue());
+        task.setState(ImportVmTask.TaskState.Running);
+        task.setCurrentPhase("phase2");
+        task.setV2kStep(ImportVmTask.V2KStep.Phase2_In_Progress.name());
+        task.setStatusJson("{\"displaystep\":\"Migration Completed\"}");
+        AblestackN2KStatusAnswer status = new AblestackN2KStatusAnswer(null, true, "OK", "phase1", "completed",
+                "cleanup", "100%", "/workdir", "{}", "ablestack-cloud", null);
+        status.setDisplayStep("MIGRATION_COMPLETED");
+
+        ImportVmTaskStatus running = ReflectionTestUtils.invokeMethod(manager, "normalizeN2KStatusForTask", task, status);
+        Assert.assertEquals("running", running.getMigrationState());
+        Assert.assertEquals("Cutover in progress", running.getDisplayStep());
+
+        ImportVMTaskResponse response = new ImportVMTaskResponse();
+        ImportTaskDisplay.applyStoredSyncProgress(response, task);
+        Assert.assertEquals("Cutover in progress", response.getDisplayStep());
+
+        status.setDisplayStep("FINAL_SYNC");
+        ImportVmTaskStatus syncing = ReflectionTestUtils.invokeMethod(manager, "normalizeN2KStatusForTask", task, status);
+        Assert.assertEquals("Final Sync", syncing.getDisplayStep());
+
+        task.setState(ImportVmTask.TaskState.Completed);
+        ImportVmTaskStatus completed = ReflectionTestUtils.invokeMethod(manager, "normalizeN2KStatusForTask", task, status);
+        Assert.assertEquals("Migration Completed", completed.getDisplayStep());
     }
 
     @Test

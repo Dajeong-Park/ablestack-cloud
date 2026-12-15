@@ -1092,14 +1092,16 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         if (ImportVmTask.V2KStep.Phase2_In_Progress.name().equals(v2kStep)) {
             return new ImportVmTaskStatus(ImportVmTask.MigrationPhase.Phase2.getValue(),
                     ImportVmTask.MigrationState.Running.getValue(), ImportVmTask.V2KStep.Phase2_In_Progress.name(),
-                    workdir, normalizedStatus.getSyncPhysical(), normalizedStatus.getDisplayStep(), normalizedStatus.getSyncProgressLabel(),
+                    workdir, normalizedStatus.getSyncPhysical(),
+                    ImportTaskDisplay.resolveN2KCutoverDisplayStep(task, normalizedStatus.getDisplayStep()), normalizedStatus.getSyncProgressLabel(),
                     normalizedStatus.getSyncDoneBytes(), normalizedStatus.getSyncTotalBytes(), normalizedStatus.getSyncPercent(),
                     normalizedStatus.getSyncCumulativeDoneBytes(), normalizedStatus.getSyncCumulativeKnownBytes(), normalizedStatus.getSyncCumulativePercent());
         }
         if (ImportVmTask.V2KStep.Phase2_Completed.name().equals(v2kStep)) {
             return new ImportVmTaskStatus(ImportVmTask.MigrationPhase.Phase2.getValue(),
                     ImportVmTask.MigrationState.Completed.getValue(), ImportVmTask.V2KStep.Phase2_Completed.name(),
-                    workdir, StringUtils.defaultIfBlank(normalizedStatus.getSyncPhysical(), "100%"), normalizedStatus.getDisplayStep(),
+                    workdir, StringUtils.defaultIfBlank(normalizedStatus.getSyncPhysical(), "100%"),
+                    ImportTaskDisplay.resolveN2KCutoverDisplayStep(task, normalizedStatus.getDisplayStep()),
                     normalizedStatus.getSyncProgressLabel(), normalizedStatus.getSyncDoneBytes(), normalizedStatus.getSyncTotalBytes(),
                     normalizedStatus.getSyncPercent(), normalizedStatus.getSyncCumulativeDoneBytes(), normalizedStatus.getSyncCumulativeKnownBytes(),
                     normalizedStatus.getSyncCumulativePercent());

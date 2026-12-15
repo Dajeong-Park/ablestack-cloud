@@ -5225,12 +5225,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         try {
+            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
             DataStoreTO targetStorageLocation = getPrimaryStorageLocationTO(targetStoragePool);
             UnmanagedInstanceTO sourceInstance = getNutanixSourceInstanceForTask(task, prismEndpoint, username, password, cmd.isInsecure(), cmd.getBoundSourceCredential());
             AblestackV2KTargetStoragePlan targetStoragePlan = resolveAblestackV2KTargetStoragePlan(task.getSourceVMName(),
                     sourceInstance, targetStorageLocation, task.getCreated());
             String nfsHost = null;
-            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
             startNutanixInstanceToKVMUsingAblestackN2K(task.getSourceVMName(), sourceInstance, convertHost, targetStorageLocation,
                     prismEndpoint, username, password, "phase2", "v3", cmd.isInsecure(), task.getWorkdir(), nfsHost,
                     targetStoragePlan, task, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap, targetVmName, targetVmName,
@@ -5239,6 +5239,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         } catch (RuntimeException e) {
             logger.error(String.format("Error while executing ablestack-n2k phase2 workflow for task %s", task.getUuid()), e);
             cleanupAblestackN2KWorkdir(task, convertHost);
+            task.setMigrationStep("phase2_failed");
             importVmTasksManager.updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed,
                     StringUtils.defaultIfBlank(e.getMessage(), "ablestack-n2k phase2 workflow failed"));
             throw e;
