@@ -4349,6 +4349,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         Map<String, Long> nicNetworkMap = getTaskNicNetworkMap(task);
         String targetVmName = StringUtils.defaultIfBlank(task.getTargetVMName(), task.getDisplayName());
         task = claimV2KPhase2(task);
+        boolean launchAccepted = false;
         try {
             if (task.getCreated() == null) {
                 throw new CloudRuntimeException(String.format("Import VM task %s does not have created timestamp required for stable ablestack-v2k target disk naming",
@@ -4362,11 +4363,17 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             startVmwareInstanceToKVMUsingAblestackV2K(task.getSourceVMName(), sourceInstance, convertHost,
                     targetStorageLocation, vcenter, username, password, "phase2", task.getCreated(), task.getWorkdir(), targetStoragePlan,
                     task, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap, targetVmName, targetVmName, false, getSourceGuestCredentials(cmd), cmd.getBoundSourceCredential());
+            launchAccepted = true;
             triggerAblestackV2KPhase2MonitoringInBackground(task.getUuid());
         } catch (RuntimeException e) {
             logger.error(String.format("Error while executing ablestack-v2k phase2 workflow for task %s", task.getUuid()), e);
             if (!isV2KRegistrationOnly(task)) {
                 cleanupAblestackV2KDomain(task, convertHost);
+            }
+            if (!launchAccepted) {
+                task.setV2kStep(ImportVmTask.V2KStep.Phase1_Completed.name());
+                task.setCurrentPhase(ImportVmTask.MigrationPhase.Phase1.getValue());
+                task.setMigrationStep(ImportVmTask.V2KStep.Phase1_Completed.name());
             }
             importVmTasksManager.updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed, StringUtils.defaultIfBlank(e.getMessage(), "ablestack-v2k phase2 workflow failed"));
             throw e;
