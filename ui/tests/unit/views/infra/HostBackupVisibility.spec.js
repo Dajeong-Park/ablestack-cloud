@@ -81,10 +81,21 @@ test('a response from the previous Host Zone cannot enable integrations for the 
   route.params.id = 'host-2'
   await w.setProps({ resource: host('host-2', 'zone-2') })
   await flushPromises()
-  expect(w.vm.hostBackupProviders).toEqual(['ablestack-veeam'])
+  expect(w.vm.hostBackupProviders).toEqual([])
   resolvers.forEach(resolve => resolve(config('ablestack-netbackup')))
   await flushPromises()
-  expect(w.vm.hostBackupProviders).toEqual(['ablestack-veeam'])
+  expect(w.vm.hostBackupProviders).toEqual([])
+  expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['label.details'])
+  expect(w.find('[data-backup-pane]').exists()).toBe(false)
+})
+
+test.each(['ablestack-veeam', 'bx', 'ablestack-nas', 'netbackup', 'veeam'])('%s cannot open host integration even through a direct link', async provider => {
+  getAPI.mockResolvedValue(config(provider))
+  const { wrapper: w, router } = open(host(), 'backup.integration')
+  await flushPromises()
+  expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['label.details'])
+  expect(w.find('[data-backup-pane]').exists()).toBe(false)
+  expect(router.replace).toHaveBeenCalledWith({ path: '/host/host-1', query: { tab: 'details' } })
 })
 
 test('refresh reevaluates settings without clearing an already visible tab while the query is pending', async () => {

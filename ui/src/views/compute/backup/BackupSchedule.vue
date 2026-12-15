@@ -23,40 +23,14 @@
       :dataSource="dataSchedules"
       :rowKey="record => record.intervaltype"
       :pagination="false"
+      :scroll="{ x: 800 }"
       :loading="loading">
       <template #bodyCell="{ column, text, record }">
-        <template v-if="column.key === 'icon'" :name="text">
-          <label class="interval-icon">
-            <span v-if="record.intervaltype==='HOURLY'">
-              <clock-circle-outlined />
-            </span>
-            <span class="custom-icon icon-daily" v-else-if="record.intervaltype==='DAILY'">
-              <calendar-outlined />
-            </span>
-            <span class="custom-icon icon-weekly" v-else-if="record.intervaltype==='WEEKLY'">
-              <calendar-outlined />
-            </span>
-            <span class="custom-icon icon-monthly" v-else-if="record.intervaltype==='MONTHLY'">
-              <calendar-outlined />
-            </span>
-          </label>
-        </template>
         <template v-if="column.key === 'intervaltype'" :name="text">
-          <label>{{ record.intervaltype }}</label>
+          {{ intervalText(record.intervaltype) }}
         </template>
         <template v-if="column.key === 'time'" :name="text">
-          <label class="interval-content">
-            <span v-if="record.intervaltype==='HOURLY'">{{ record.schedule + ' ' + $t('label.min.past.hour') }}</span>
-            <span v-else>{{ record.schedule.split(':')[1] + ':' + record.schedule.split(':')[0] }}</span>
-          </label>
-        </template>
-        <template v-if="column.key === 'interval'" :name="text">
-          <span v-if="record.intervaltype==='WEEKLY'">
-            {{ `${$t('label.every')} ${$t(listDayOfWeek[record.schedule.split(':')[2] - 1])}` }}
-          </span>
-          <span v-else-if="record.intervaltype==='MONTHLY'">
-            {{ `${$t('label.day')} ${record.schedule.split(':')[2]} ${$t('label.of.month')}` }}
-          </span>
+          {{ scheduleText(record) }}
         </template>
         <template v-if="column.key === 'quiescevm'" :name="text">
           <label>
@@ -99,6 +73,7 @@
 <script>
 import { postAPI } from '@/api'
 import { timeZoneName } from '@/utils/timezone'
+import { policyInterval } from '@/utils/snapshotPolicyPresentation'
 import TooltipButton from '@/components/widgets/TooltipButton'
 
 export default {
@@ -139,35 +114,28 @@ export default {
     columns () {
       const cols = [
         {
-          key: 'icon',
-          title: '',
-          dataIndex: 'icon',
-          width: 30
-        },
-        {
+          key: 'intervaltype',
           title: this.$t('label.intervaltype'),
-          dataIndex: 'intervaltype'
+          dataIndex: 'intervaltype',
+          width: 100
         },
         {
           key: 'time',
           title: this.$t('label.time'),
-          dataIndex: 'schedule'
-        },
-        {
-          key: 'interval',
-          title: '',
-          dataIndex: 'interval'
+          dataIndex: 'schedule',
+          width: 160
         }
       ]
       if (this.showRetention && !this.dataSource.some(item => item.retentionmanagedexternally)) {
-        cols.push({ key: 'keep', title: this.$t('label.keep'), dataIndex: 'maxbackups' })
+        cols.push({ key: 'keep', title: this.$t('label.keep'), dataIndex: 'maxbackups', width: 70 })
       }
       const hasQuiesce = this.dataSource.some(item => 'quiescevm' in item)
       if (hasQuiesce) {
         cols.push({
           key: 'quiescevm',
           title: this.$t('label.quiescevm'),
-          dataIndex: 'quiescevm'
+          dataIndex: 'quiescevm',
+          width: 110
         })
       }
       cols.push(
@@ -179,7 +147,8 @@ export default {
         {
           key: 'isolated',
           title: this.$t('label.backup.isolated'),
-          dataIndex: 'isolated'
+          dataIndex: 'isolated',
+          width: 100
         },
         {
           key: 'actions',
@@ -203,6 +172,7 @@ export default {
     }
   },
   watch: {
+    actionLoading (busy) { this.$emit('busy-change', busy) },
     dataSource: {
       deep: true,
       handler (newData) {
@@ -211,6 +181,16 @@ export default {
     }
   },
   methods: {
+    intervalText (value) { return policyInterval(value, this.$t) },
+    scheduleText (record) {
+      const parts = String(record.schedule ?? '').split(':')
+      if (record.intervaltype === 'HOURLY') return parts[0] + this.$t('label.min.past.hour')
+      if (parts.length < 2) return '—'
+      const time = parts[1].padStart(2, '0') + ':' + parts[0].padStart(2, '0')
+      if (record.intervaltype === 'WEEKLY') return time + ' · ' + this.$t('label.every') + ' ' + this.$t('label.' + this.listDayOfWeek[Number(parts[2]) - 1])
+      if (record.intervaltype === 'MONTHLY') return time + ' · ' + this.$t('label.backup.schedule.month.day', { day: Number(parts[2]) })
+      return time
+    },
     handleClickDelete (record) {
       if (this.deleteFn) {
         this.deleteFn(record)
@@ -241,47 +221,11 @@ export default {
 </script>
 
 <style scoped lang="less">
+.list-schedule { min-width: 0; }
+
 .schedule-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-}
-
-.interval-icon {
-  span {
-    position: relative;
-    font-size: 18px;
-  }
-
-  .custom-icon:before {
-    font-size: 8px;
-    position: absolute;
-    top: 8px;
-    left: 3.5px;
-    color: #000;
-    font-weight: 700;
-    line-height: 1.7;
-  }
-
-  .icon-daily:before {
-    content: "01";
-    left: 5px;
-    top: 7px;
-    line-height: 1.9;
-  }
-
-  .icon-weekly:before {
-    content: "1-7";
-    left: 3px;
-    line-height: 1.7;
-  }
-
-  .icon-monthly:before {
-    content: "***";
-  }
-}
-
-:deep(.ant-btn) > .anticon {
-  line-height: 1.8;
+  gap: 6px;
 }
 </style>

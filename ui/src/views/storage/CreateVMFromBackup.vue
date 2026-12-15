@@ -44,7 +44,7 @@
         </a-form-item>
       </a-form>
       </div>
-      <div class="backup-create-footer">
+      <MoldDialogActions :busy="loading">
         <a-button @click="closeAction">
           {{ $t('label.cancel') }}
         </a-button>
@@ -54,7 +54,7 @@
         <a-button style="margin-left: 10px" type="primary" ref="submit" :loading="loading" @click="handleSubmit">
           {{ $t('label.ok') }}
         </a-button>
-      </div>
+      </MoldDialogActions>
     </template>
     <DeployVMFromBackup
       v-else
@@ -66,6 +66,7 @@
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 import { h } from 'vue'
 import { getAPI, postAPI } from '@/api'
@@ -80,6 +81,7 @@ import DeployVMFromBackup from '@/components/view/DeployVMFromBackup'
 export default {
   name: 'CreateVMFromBackup',
   components: {
+    MoldDialogActions,
     DeployVMFromBackup,
     TooltipLabel
   },
@@ -394,48 +396,7 @@ export default {
 
 </script>
 
-<style lang="scss">
-// Both the VM tab and the generic backup action host this component. Scope the
-// modal contract to its content so cached/other action dialogs remain unchanged.
-.ant-modal-wrap:has(.backup-create-dialog) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  overflow: hidden;
-  &::before { display: none; }
-  .ant-modal {
-    top: 0 !important;
-    margin: 0;
-    padding: 0;
-    width: 680px !important;
-    max-width: 100%;
-  }
-  .ant-modal:has(.backup-create-dialog--configure) { width: 1200px !important; }
-  .ant-modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); }
-  .ant-modal-header { flex: none; }
-  .ant-modal-body { display: flex; flex-direction: column; min-height: 0; padding: 0; overflow: hidden; }
-  .backup-dialog { display: flex; flex-direction: column; min-height: 0; }
-}
-.backup-create-dialog {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  color: var(--ui-text-primary);
-  .backup-create-scroll { min-height: 0; overflow: auto; padding: 24px; }
-  .backup-create-footer {
-    flex: none;
-    display: flex;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 16px 24px;
-    border-top: 1px solid var(--ui-border);
-    margin: 0;
-    .ant-btn { margin: 0 !important; }
-  }
-}
+<style lang="scss" scoped>
+.backup-create-dialog { width: 100%; min-width: 0; color: var(--ui-text-primary); }
+.backup-create-scroll { min-width: 0; }
 </style>

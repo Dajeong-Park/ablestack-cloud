@@ -84,7 +84,7 @@
       </a-form-item>
       <a-form-item name="externalid" ref="externalid">
         <template #label>
-          <tooltip-label :title="$t('label.externalid')" :tooltip="apiParams.externalid.description"/>
+          <tooltip-label :title="$t(externalIdLabelKey)" :tooltip="apiParams.externalid.description"/>
         </template>
         <a-select
           allowClear
@@ -135,15 +135,16 @@
             </a-select-option>
           </a-select>
         </a-form-item>
-      <div :span="24" class="action-button">
+      <MoldDialogActions :busy="loading">
         <a-button :loading="loading" @click="closeAction">{{ this.$t('label.cancel') }}</a-button>
         <a-button :loading="loading" :disabled="providers.loading || externals.loading || !externalOptionsLoaded || !externals.opts.length" ref="submit" type="primary" @click="handleSubmit">{{ this.$t('label.ok') }}</a-button>
-      </div>
+      </MoldDialogActions>
     </a-form>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
@@ -154,6 +155,7 @@ import { loadBackupOfferingOptions } from '@/utils/backupOfferingOptions'
 export default {
   name: 'ImportBackupOffering',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     ResourceIcon
   },
@@ -194,6 +196,15 @@ export default {
     this.fetchData()
   },
   computed: {
+    externalIdLabelKey () {
+      const labels = {
+        'ablestack-nas': 'label.backup.repository',
+        'ablestack-commvault': 'label.backup.external.policy',
+        'ablestack-netbackup': 'label.backup.plugin',
+        'ablestack-veeam': 'label.backup.plugin'
+      }
+      return labels[(this.selectedProviderName || '').toLowerCase()] || 'label.externalid'
+    },
     isCommvaultProvider () {
       return this.selectedProviderName && this.selectedProviderName.toLowerCase() === 'ablestack-commvault'
     },
@@ -263,7 +274,7 @@ export default {
       this.providers.loading = true
       return getAPI('listBackupProvidersForZone', { zoneid: zoneId }).then(json => {
         if (!isCurrent()) return
-        this.providers.opts = json.listbackupprovidersforzoneresponse.providers || []
+        this.providers.opts = (json.listbackupprovidersforzoneresponse.providers || []).filter(provider => provider.name?.toLowerCase() !== 'kboss')
       }).catch(error => {
         if (isCurrent()) this.$notifyError(error)
       }).finally(() => {
@@ -414,10 +425,7 @@ export default {
 
 <style scoped lang="less">
 .form-layout {
-  width: 30vw;
-
-  @media (min-width: 500px) {
-    width: 450px;
-  }
+  width: 100%;
+  min-width: 0;
 }
 </style>

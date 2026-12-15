@@ -21,6 +21,8 @@
       <a-form layout="vertical">
         <a-form-item :label="$t('label.virtualmachine')" required>
           <a-select
+            id="backup-schedule-vm"
+            :disabled="scheduleBusy"
             v-model:value="selectedVMId"
             :placeholder="$t('label.select.vm')"
             :loading="vmsLoading"
@@ -44,6 +46,7 @@
         ref="backupScheduleWizard"
         :key="wizardRenderKey"
         :resource="selectedVM"
+        @busy-change="scheduleBusy = $event"
         @close-action="closeAction"
         @refresh="handleRefresh"
       />
@@ -52,6 +55,9 @@
       <div class="empty-state">
         <p>{{ $t('message.select.vm.to.continue') }}</p>
       </div>
+      <MoldDialogActions>
+        <a-button @click="closeAction">{{ $t('label.cancel') }}</a-button>
+      </MoldDialogActions>
     </div>
   </div>
   </template>
@@ -60,16 +66,19 @@
 import { getAPI } from '@/api'
 import { nextTick } from 'vue'
 import BackupScheduleWizard from '@/views/compute/BackupScheduleWizard'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 export default {
   name: 'CreateBackupSchedule',
   components: {
+    MoldDialogActions,
     BackupScheduleWizard
   },
   data () {
     return {
       vms: [],
       vmsLoading: false,
+      scheduleBusy: false,
       selectedVMId: null,
       selectedVM: null,
       wizardResetSeq: 0

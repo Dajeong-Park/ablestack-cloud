@@ -22,8 +22,9 @@ import { backupUtilPlugin } from '@/utils/plugins'
 import { mixinForm } from '@/utils/mixin'
 import { postAPI } from '@/api'
 import { isExternalRetentionManaged } from '@/utils/backupOfferingOptions'
+import ko from '../../../../public/locales/ko_KR.json'
 
-jest.mock('@/utils/timezone', () => ({ timeZone: () => Promise.resolve([]) }))
+jest.mock('@/utils/timezone', () => ({ timeZone: () => Promise.resolve([]), timeZoneName: value => value }))
 jest.mock('@/store', () => ({ getters: { apis: {}, userInfo: {} } }))
 jest.mock('@/api', () => ({ getAPI: jest.fn(), postAPI: jest.fn() }))
 
@@ -140,15 +141,16 @@ test.each(['ablestack-netbackup', 'ablestack-veeam'])('%s explains filesystem fr
   expect(FormSchedule.computed.quiesceVmTooltip.call(vm)).toBe('message.backup.volume.quiesce')
 })
 
-
 test.each(['ablestack-netbackup', 'ablestack-commvault', 'ablestack-veeam', 'ablestack-nas', 'netbackup', 'commvault', 'veeam'])('%s shows count input only when Mold owns retention', async provider => {
   const wrapper = mount(FormSchedule, {
     props: { resource: { id: 'vm-1', backupoffering: { provider } }, dataSource: [] },
     global: {
       provide: { refreshSchedule: jest.fn(), closeSchedule: jest.fn() },
       mocks: {
-        $t: key => key, $getApiParams: () => ({ quiescevm: {} }),
-        $store: { getters: { apis: {} } }, $isBackupProviderSupportsQuiesceVm: supportsQuiesce,
+        $t: key => key,
+        $getApiParams: () => ({ quiescevm: {} }),
+        $store: { getters: { apis: {} } },
+        $isBackupProviderSupportsQuiesceVm: supportsQuiesce,
         $notifyError: jest.fn()
       }
     }
@@ -171,4 +173,48 @@ test.each(['ablestack-nas', 'netbackup', 'commvault'])('%s retains its existing 
   FormSchedule.methods.handleSubmit.call(vm)
   await flushPromises()
   expect(postAPI.mock.calls[0][1]).toHaveProperty('maxbackups', 2)
+})
+
+async function mountScheduleList (dataSource) {
+  const wrapper = mount(BackupSchedule, {
+    props: { dataSource, showRetention: false, editable: true, deleteFn: jest.fn() },
+    global: {
+      provide: { refreshSchedule: jest.fn() },
+      mocks: { $t: (key, params = {}) => (ko[key] || key).replace(/\{(\w+)\}/g, (match, name) => params[name] ?? match) }
+    }
+  })
+  await flushPromises()
+  return wrapper
+}
+
+test('the empty schedule list has no untitled icon or recurrence columns', async () => {
+  const w = await mountScheduleList([])
+  expect(w.findAll('thead th').map(cell => cell.text())).toEqual([
+    'label.intervaltype', 'label.time', 'label.timezone', 'label.backup.isolated', 'label.actions'
+  ].map(key => ko[key]))
+  w.unmount()
+})
+
+test.each([
+  ['HOURLY', '15', '15분(매시)', ''],
+  ['DAILY', '15:03', '03:15', ''],
+  ['WEEKLY', '15:3:2', '03:15', '매 월요일'],
+  ['MONTHLY', '15:03:22', '03:15', '매월 22일']
+])('%s displays its localized interval, time and recurrence under the matching headers', async (intervaltype, schedule, time, recurrence) => {
+  const record = { id: 'schedule-1', intervaltype, schedule, timezone: 'Asia/Seoul', quiescevm: false, isolated: false }
+  const w = await mountScheduleList([record])
+  const headers = w.findAll('thead th').map(cell => cell.text())
+  expect(headers).toEqual(['label.intervaltype', 'label.time', 'label.quiescevm', 'label.timezone', 'label.backup.isolated', 'label.actions'].map(key => ko[key]))
+  const cells = w.findAll('tbody tr.ant-table-row > td')
+  expect(cells).toHaveLength(headers.length)
+  expect(cells[0].text()).toBe(ko['label.' + intervaltype.toLowerCase()])
+  expect(cells[1].text()).toContain(time)
+  if (recurrence) expect(cells[1].text()).toContain(recurrence)
+  expect(cells[3].text()).toBe('Asia/Seoul')
+  await cells[5].find('button[aria-label="' + ko['label.edit'] + '"]').trigger('click')
+  expect(w.emitted('edit')).toEqual([[record]])
+  await cells[5].find('button[aria-label="' + ko['label.delete'] + '"]').trigger('click')
+  expect(w.props('deleteFn')).toHaveBeenCalledWith(record)
+  expect(postAPI).not.toHaveBeenCalled()
+  w.unmount()
 })

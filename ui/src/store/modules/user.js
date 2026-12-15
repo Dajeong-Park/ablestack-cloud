@@ -16,6 +16,7 @@
 // under the License.
 
 import { discoverOptional, hasDiscoveryApi } from '@/utils/optionalDiscovery'
+import { loadBackupProvidersByZone } from '@/utils/backupProviderVisibility'
 import { toApiMetadata, toCachedApiMetadata } from '@/utils/apiMetadata'
 import { resetWallBannerDismissal } from '@/utils/wallAvailability'
 import Cookies from 'js-cookie'
@@ -403,6 +404,11 @@ const user = {
           commit('SET_FEATURES', result)
           commit('SET_DEFAULT_LISTVIEW_PAGE_SIZE', result.defaultuipagesize || 20)
           commit('SET_CUSTOM_HYPERVISOR_NAME', result.customhypervisordisplayname || 'Custom')
+          Promise.resolve(zonesRequest).then(async json => {
+            if (!current()) return
+            const backupProvidersByZone = await loadBackupProvidersByZone(discoverOptional, apis, json?.listzonesresponse?.zone)
+            if (current()) commit('SET_FEATURES', { ...state.features, backupProvidersByZone })
+          }).catch(() => {})
           // Optional integrations must not delay login or route creation.
           Promise.all([
             ['listHSMProfiles', { listall: true }, json => {
@@ -430,7 +436,7 @@ const user = {
           // A catalog-only role need not read infrastructure or networks to log in.
           // Clear old owner data before optionally discovering the current grants.
           commit('SET_ZONES', [])
-          zonesRequest = discoverOptional(apis, 'listZones', { ignoreproject: true })
+          zonesRequest = discoverOptional(apis, 'listZones', { ignoreproject: true, pagesize: -1 })
           zonesRequest.then(json => {
             if (current() && json) commit('SET_ZONES', json.listzonesresponse?.zone || [])
           })
@@ -682,6 +688,11 @@ const user = {
         ...state.features,
         backupProviderPlugins: backupProviderJson?.listconfigurationsresponse?.configuration?.[0]?.value || ''
       })
+      const zonesJson = await discoverOptional(apis, 'listZones', { ignoreproject: true, pagesize: -1 })
+      if (state.discoveryGeneration !== generation || state.apis !== apis) return
+      const backupProvidersByZone = await loadBackupProvidersByZone(discoverOptional, apis, zonesJson?.listzonesresponse?.zone)
+      if (state.discoveryGeneration !== generation || state.apis !== apis) return
+      commit('SET_FEATURES', { ...state.features, backupProvidersByZone })
       return result
     },
     async UpdateConfiguration ({ commit, state }) {
