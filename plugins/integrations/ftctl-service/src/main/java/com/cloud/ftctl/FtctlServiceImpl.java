@@ -5962,6 +5962,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             response.setResult(AUTO_FENCE_IN_PROGRESS.equals(outcome) ? "pending" : "blocked");
             response.setExitCode(null);
         }
+        publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                String.format("FT fence confirmation: %s (generation=%s, operation=%s, reason=%s)", outcome,
+                        getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION), getJsonString(operation, "operation"), reason));
         return response;
     }
 
@@ -7446,11 +7449,14 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             updateFtFailbackDetails(userVm, runtime, stage);
             if (isFtProtectionGeneration(userVm, generation) && "colo_running".equals(statusAnswer.getProtectionState()) &&
                     "mirroring".equals(statusAnswer.getTransportState()) && "primary".equals(statusAnswer.getActiveSide())) {
-                putVmDetail(virtualMachineId, DETAIL_FT_PROTECTED_GENERATION, generation);
-                if (StringUtils.isBlank(promotedGeneration) || ("complete".equals(stage) && !promotedGeneration.equals(generation)
-                        && "clear".equals(statusAnswer.getFencingState()))) {
-                    removeVmDetail(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
+                String previousGeneration = getDetailValue(virtualMachineId, DETAIL_FT_PROTECTED_GENERATION);
+                if (!generation.equals(previousGeneration)) {
+                    putVmDetail(virtualMachineId, DETAIL_FT_PROTECTED_GENERATION, generation);
                     removeVmDetail(virtualMachineId, DETAIL_FT_FENCE_OPERATION);
+                }
+                if (StringUtils.isNotBlank(promotedGeneration) && "complete".equals(stage) && !promotedGeneration.equals(generation)
+                        && "clear".equals(statusAnswer.getFencingState())) {
+                    removeVmDetail(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
                 }
                 reconcileRunningFtPrimary(userVm, protection);
             }

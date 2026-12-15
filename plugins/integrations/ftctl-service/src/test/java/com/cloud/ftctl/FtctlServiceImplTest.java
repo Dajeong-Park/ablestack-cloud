@@ -780,11 +780,16 @@ public class FtctlServiceImplTest {
 
         Mockito.when(userVm.getState()).thenReturn(VirtualMachine.State.Stopped);
         fence.addProperty("source_vm_uuid", "vm-uuid");
+        List<String> promotionRequests = new ArrayList<>();
         Mockito.when(agentManager.send(Mockito.eq(202L), Mockito.any(Command.class))).thenAnswer(invocation -> {
             FtctlActionCommand command = invocation.getArgument(1);
             com.google.gson.JsonObject reply = JsonParser.parseString(
                     command.getContextParam(FtctlActionCommand.FT_TARGET_PROMOTION_REQUEST)).getAsJsonObject();
             Assert.assertEquals(fence, reply.getAsJsonObject("fence"));
+            promotionRequests.add(reply.get("operation_id").getAsString());
+            if (promotionRequests.size() == 1) {
+                return null;
+            }
             reply.addProperty("result", "ok");
             reply.addProperty("active_side", "secondary");
             reply.addProperty("transport_state", "colo_failover");
@@ -801,12 +806,17 @@ public class FtctlServiceImplTest {
             Assert.assertNotNull(pending.getFenceOperationId());
             Assert.assertEquals(pending.getFenceOperationId(), ftctlService.confirmFtctlFence(101L).getFenceOperationId());
             ftctlService.reconcileCloudManagedFailovers();
+            FtctlActionResponse unconfirmed = ftctlService.confirmFtctlFence(101L);
+            Assert.assertEquals("attention_required", unconfirmed.getFenceOutcome());
+            Assert.assertEquals(pending.getFenceOperationId(), unconfirmed.getFenceOperationId());
+            ftctlService.reconcileCloudManagedFailovers();
             ftctlService.reconcileCloudManagedFailovers();
             FtctlActionResponse completed = ftctlService.confirmFtctlFence(101L);
             Assert.assertEquals("automatic_completed", completed.getFenceOutcome());
             Assert.assertEquals(pending.getFenceOperationId(), completed.getFenceOperationId());
+            Assert.assertEquals(List.of(pending.getFenceOperationId(), pending.getFenceOperationId()), promotionRequests);
         }
-        Mockito.verify(agentManager, Mockito.times(1)).send(Mockito.eq(202L), Mockito.any(Command.class));
+        Mockito.verify(agentManager, Mockito.times(2)).send(Mockito.eq(202L), Mockito.any(Command.class));
         Mockito.verify(userVmManager, Mockito.never()).startVirtualMachine(Mockito.anyLong(), Mockito.<Long>any(),
                 Mockito.<Map<VirtualMachineProfile.Param, Object>>any(), Mockito.<String>any());
         Assert.assertEquals("secondary", protection.getActiveSide());
