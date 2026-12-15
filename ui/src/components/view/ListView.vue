@@ -52,7 +52,7 @@
       >
         <a-menu>
           <a-menu-item
-            v-for="(column, idx) in columnKeys"
+            v-for="(column, idx) in visibleColumnKeys"
             :key="idx"
             @click="updateSelectedColumns(column)"
           >
@@ -713,10 +713,12 @@
         <span v-else>-</span>
       </template>
       <template v-if="column.key === 'compressionstatus'">
-        <status :text="text ? text : $t('label.unknown')" displayText />
+        <status v-if="isKbossBackupProvider(record)" :text="text ? text : $t('label.unknown')" displayText />
+        <span v-else>—</span>
       </template>
       <template v-if="column.key === 'validationstatus'">
         <RuntimeCatalogValue v-if="isRuntimeCatalogList" group="validationstatus" :value="text" status />
+        <span v-else-if="$route.meta?.name === 'backup' && !isKbossBackupProvider(record)">—</span>
         <status v-else :text="text ? text : $t('label.unknown')" displayText />
       </template>
       <template v-if="column.key === 'taken' && $route.meta?.name === 'guestvlans'">
@@ -1537,6 +1539,8 @@ import { vpnUserListQuery } from '@/utils/vpnUserSearch'
 import { publicIpDetailLocation } from '@/utils/publicIpSearch'
 import { s2sGatewayDetailLocation, vpnConnectionDetailLocation, vpnConnectionListRoute } from '@/utils/s2sGatewaySearch'
 import { vnfDetailLocation } from '@/utils/vnfSearch'
+import { backupColumnVisible } from '@/utils/backupProviderVisibility'
+import { isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 
 const vmTextColumns = new Set([
   'instancename', 'arch', 'project', 'backupofferingname', 'serviceofferingname', 'cputotal',
@@ -1884,8 +1888,12 @@ export default {
     kubernetesIsoReturnQuery () {
       return kubernetesIsoDetailQuery(this.$route.query, this.$store.getters, this.$store.state?.user?.token)
     },
+    visibleColumnKeys () {
+      return this.columnKeys.filter(column => backupColumnVisible(column, this.$store.getters, this.$route, this.items))
+    },
     displayColumns () {
-      const columns = this.isOrderUpdatable() ? this.columns : this.columns.filter(column => column.dataIndex !== 'order')
+      const available = this.columns.filter(column => backupColumnVisible(column, this.$store.getters, this.$route, this.items))
+      const columns = this.isOrderUpdatable() ? available : available.filter(column => column.dataIndex !== 'order')
       if (this.isVmMainList) return columns.map(column => ({ ...column, width: vmColumnWidths[column.key] || 112 }))
       if (this.kmsTable) return kmsTableColumns(columns)
       if (this.fixedOrderControls) {
@@ -2008,6 +2016,7 @@ export default {
     }
   },
   methods: {
+    isKbossBackupProvider,
     observationKey (record) { return observationKey(record, this.vmReadFailed) },
     observationTone,
     storageOperationLabel,

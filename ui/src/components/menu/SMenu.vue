@@ -75,6 +75,7 @@
 </template>
 
 <script>
+import { backupMenuVisible } from '@/utils/backupProviderVisibility'
 
 export default {
   name: 'SMenu',
@@ -118,7 +119,9 @@ export default {
       return keys
     },
     menuData () {
-      return this.menu.filter(item => !item.hidden)
+      return this.menu.filter(item => !item.hidden).map(item => item.children && !item.hideChildrenInMenu
+        ? { ...item, children: item.children.filter(child => backupMenuVisible(child.meta?.name || child.name, this.$store.getters)) }
+        : item).filter(item => backupMenuVisible(item.meta?.name || item.name, this.$store.getters))
     }
   },
   created () {

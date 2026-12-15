@@ -84,7 +84,7 @@
       </a-form-item>
       <a-form-item name="externalid" ref="externalid">
         <template #label>
-          <tooltip-label :title="$t('label.externalid')" :tooltip="apiParams.externalid.description"/>
+          <tooltip-label :title="$t(externalIdLabelKey)" :tooltip="apiParams.externalid.description"/>
         </template>
         <a-select
           allowClear
@@ -194,6 +194,15 @@ export default {
     this.fetchData()
   },
   computed: {
+    externalIdLabelKey () {
+      const labels = {
+        'ablestack-nas': 'label.backup.repository',
+        'ablestack-commvault': 'label.backup.external.policy',
+        'ablestack-netbackup': 'label.backup.plugin',
+        'ablestack-veeam': 'label.backup.plugin'
+      }
+      return labels[(this.selectedProviderName || '').toLowerCase()] || 'label.externalid'
+    },
     isCommvaultProvider () {
       return this.selectedProviderName && this.selectedProviderName.toLowerCase() === 'ablestack-commvault'
     },
@@ -263,7 +272,7 @@ export default {
       this.providers.loading = true
       return getAPI('listBackupProvidersForZone', { zoneid: zoneId }).then(json => {
         if (!isCurrent()) return
-        this.providers.opts = json.listbackupprovidersforzoneresponse.providers || []
+        this.providers.opts = (json.listbackupprovidersforzoneresponse.providers || []).filter(provider => provider.name?.toLowerCase() !== 'kboss')
       }).catch(error => {
         if (isCurrent()) this.$notifyError(error)
       }).finally(() => {

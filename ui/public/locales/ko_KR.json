@@ -1503,6 +1503,8 @@
   "label.backup.offering.assign": "백업 오퍼링 할당",
   "label.backup.offering.remove": "백업 오퍼링 제거",
   "label.backup.offerings": "백업 오퍼링",
+  "label.backup.external.policy": "외부 백업 정책",
+  "label.backup.plugin": "백업 플러그인",
   "label.backup.repository": "백업 저장소",
   "label.backup.restore": "가상머신 백업 복원",
   "label.backup.restore.requested": "가상머신 백업 복원 요청",

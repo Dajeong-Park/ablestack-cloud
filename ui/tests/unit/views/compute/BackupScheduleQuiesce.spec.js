@@ -140,15 +140,16 @@ test.each(['ablestack-netbackup', 'ablestack-veeam'])('%s explains filesystem fr
   expect(FormSchedule.computed.quiesceVmTooltip.call(vm)).toBe('message.backup.volume.quiesce')
 })
 
-
 test.each(['ablestack-netbackup', 'ablestack-commvault', 'ablestack-veeam', 'ablestack-nas', 'netbackup', 'commvault', 'veeam'])('%s shows count input only when Mold owns retention', async provider => {
   const wrapper = mount(FormSchedule, {
     props: { resource: { id: 'vm-1', backupoffering: { provider } }, dataSource: [] },
     global: {
       provide: { refreshSchedule: jest.fn(), closeSchedule: jest.fn() },
       mocks: {
-        $t: key => key, $getApiParams: () => ({ quiescevm: {} }),
-        $store: { getters: { apis: {} } }, $isBackupProviderSupportsQuiesceVm: supportsQuiesce,
+        $t: key => key,
+        $getApiParams: () => ({ quiescevm: {} }),
+        $store: { getters: { apis: {} } },
+        $isBackupProviderSupportsQuiesceVm: supportsQuiesce,
         $notifyError: jest.fn()
       }
     }

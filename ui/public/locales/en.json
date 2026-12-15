@@ -1541,6 +1541,8 @@
   "label.backup.offering.assign": "Assign Instance to backup offering",
   "label.backup.offering.remove": "Remove Instance from backup offering",
   "label.backup.offerings": "Backup offerings",
+  "label.backup.external.policy": "External backup policy",
+  "label.backup.plugin": "Backup plugin",
   "label.backup.repository": "Backup Repository",
   "label.backup.restore": "Restore Instance backup",
   "label.backup.restore.requested": "Instance backup restore requested",
