@@ -1438,7 +1438,15 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Inject
     private StorageCapacityAdmission storageCapacityAdmission;
 
-    private record KvmUnmanagedSource(String uuid, long hostId) { }
+    private static final class KvmUnmanagedSource {
+        private final String uuid;
+        private final long hostId;
+
+        private KvmUnmanagedSource(String uuid, long hostId) {
+            this.uuid = uuid;
+            this.hostId = hostId;
+        }
+    }
 
     private KvmUnmanagedSource getKvmUnmanagedSource(VMInstanceVO vm) {
         if (vm.getHypervisorType() != HypervisorType.KVM || vm.getType() != VirtualMachine.Type.User) {
@@ -1462,11 +1470,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     }
 
     private DeploymentPlan planKvmUnmanagedStart(VMInstanceVO vm, DeploymentPlan requested, KvmUnmanagedSource source) {
-        HostVO host = _hostDao.findById(source.hostId());
+        HostVO host = _hostDao.findById(source.hostId);
         if (host == null || host.getDataCenterId() != vm.getDataCenterId() || host.getHypervisorType() != HypervisorType.KVM) {
             throw new InvalidParameterValueException("The original KVM host is unavailable");
         }
-        if (requested != null && ((requested.getHostId() != null && requested.getHostId() != source.hostId())
+        if (requested != null && ((requested.getHostId() != null && requested.getHostId() != source.hostId)
                 || (requested.getClusterId() != null && !requested.getClusterId().equals(host.getClusterId())))) {
             throw new InvalidParameterValueException("First start of a re-registered KVM instance requires its original host");
         }
@@ -1786,10 +1794,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                     StartCommand command = new StartCommand(vmTO, dest.getHost(), getExecuteInSequence(vm.getHypervisorType()));
                     if (source != null) {
-                        if (destHostId != source.hostId()) {
+                        if (destHostId != source.hostId) {
                             throw new InvalidParameterValueException("First start of a re-registered KVM instance requires its original host");
                         }
-                        command.setStoppedKvmSourceUuid(source.uuid());
+                        command.setStoppedKvmSourceUuid(source.uuid);
                     }
                     updateStartCommandWithExternalDetails(dest.getHost(), vmTO, command);
                     cmds.addCommand(command);

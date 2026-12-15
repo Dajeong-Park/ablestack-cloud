@@ -104,8 +104,8 @@ final class LibvirtUnmanagedDomainHandoff {
                     throw new InternalErrorException("KVM start and original domain recovery failed: " + failure.getMessage()
                             + "; " + rollbackFailure.getMessage());
                 }
-                if (failure instanceof LibvirtException libvirtFailure) {
-                    throw libvirtFailure;
+                if (failure instanceof LibvirtException) {
+                    throw (LibvirtException) failure;
                 }
                 throw new InternalErrorException("Unable to transfer the original KVM EFI variables: " + failure.getMessage());
             }
@@ -151,11 +151,14 @@ final class LibvirtUnmanagedDomainHandoff {
                 continue;
             }
             String type = disk.getAttribute("type");
-            String attribute = switch (type) {
-                case "file" -> "file";
-                case "block" -> "dev";
-                default -> throw new InternalErrorException("Unsupported disk type for stopped KVM registration");
-            };
+            String attribute;
+            if ("file".equals(type)) {
+                attribute = "file";
+            } else if ("block".equals(type)) {
+                attribute = "dev";
+            } else {
+                throw new InternalErrorException("Unsupported disk type for stopped KVM registration");
+            }
             NodeList sources = disk.getElementsByTagName("source");
             NodeList drivers = disk.getElementsByTagName("driver");
             if (sources.getLength() == 0 || drivers.getLength() == 0) {

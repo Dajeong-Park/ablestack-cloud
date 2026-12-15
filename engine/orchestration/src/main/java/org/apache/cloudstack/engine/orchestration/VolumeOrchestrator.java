@@ -3022,7 +3022,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                 throw new CloudRuntimeException("The original KVM instance is already being registered");
             }
             try {
-                return Transaction.execute(status -> {
+                return Transaction.execute((TransactionCallback<DiskProfile>) status -> {
                     VolumeVO original = matchingUnmanagedVolume(source.getId(), pool, type, path, disk);
                     Map<String, String> evidence = readKvmAdoptionEvidence(original, pool, requested);
                     if (_volsDao.findByPoolIdAndPath(pool.getId(), path) != null) {
@@ -3051,7 +3051,7 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
                 .filter(volume -> Objects.equals(volume.getPoolId(), pool.getId()) && path.equals(volume.getPath()))
                 .filter(volume -> Objects.equals(volume.getSize(), disk.getCapacity()) && volume.getFormat() != null
                         && volume.getFormat().name().equalsIgnoreCase(disk.getImageFormat()))
-                .toList();
+                .collect(Collectors.toList());
         if (matches.size() != 1 || matches.get(0).getPassphraseId() != null) {
             throw new CloudRuntimeException("KVM volume adoption requires a unique original image with matching size and format");
         }
