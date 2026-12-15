@@ -306,10 +306,10 @@
       <template v-if="column.key === 'ispaused'">
         <status :text="text ? text : ''" displayText />
       </template>
-      <template v-if="column.key === 'cpunumber'">
+      <template v-if="column.key === 'cpunumber' && !($route.meta.name === 'kubernetes' && record.clustertype === 'ExternalManaged')">
         <span>{{ record.serviceofferingdetails?.mincpunumber && record.serviceofferingdetails?.maxcpunumber ? `${record.serviceofferingdetails.mincpunumber} - ${record.serviceofferingdetails.maxcpunumber}` : record.cpunumber }}</span>
       </template>
-      <template v-if="column.key === 'memory'">
+      <template v-if="column.key === 'memory' && !($route.meta.name === 'kubernetes' && record.clustertype === 'ExternalManaged')">
         <span>{{ record.serviceofferingdetails?.minmemory && record.serviceofferingdetails?.maxmemory ? `${record.serviceofferingdetails.minmemory} - ${record.serviceofferingdetails.maxmemory}` : record.memory }}</span>
       </template>
       <template v-if="column.key === 'quotastate'">
@@ -394,7 +394,7 @@
         <span v-else>{{ text }}</span>
       </template>
       <template v-if="column.key === 'diskofferingname'">
-        <router-link v-if="record.diskofferingname" :to="{ path: '/diskoffering/' + record.diskofferingid }">{{ text }}</router-link>
+        <router-link v-if="record.diskofferingname && record.diskofferingid && record.diskofferingcomputeonly !== true" :to="{ path: '/diskoffering/' + record.diskofferingid }">{{ text }}</router-link>
         <span v-else>{{ text }}</span>
       </template>
       <template v-for="(value, name) in thresholdMapping" :key="name">
