@@ -214,7 +214,7 @@ public class ImportVmCmd extends ImportUnmanagedInstanceCmd implements Migration
             type = CommandType.UUID,
             entityType = GuestOSResponse.class,
             since = "4.22.1",
-            description = "(only for importing VMs from VMware to KVM) optional - the ID of the guest OS for the imported VM.")
+            description = "Optional guest OS type for a VM imported into KVM.")
     private Long guestOsId;
 
     @Parameter(name = ApiConstants.USE_VDDK,

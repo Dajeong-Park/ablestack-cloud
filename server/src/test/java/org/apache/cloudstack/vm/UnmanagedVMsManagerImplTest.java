@@ -40,8 +40,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.cloud.offering.DiskOffering;
+import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotVO;
+import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.vm.ImportVMTaskVO;
 import org.apache.cloudstack.api.ApiConstants;
@@ -189,6 +191,9 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class UnmanagedVMsManagerImplTest {
+
+    @Mock
+    private GuestOSDao guestOSDao;
 
     @Spy
     @InjectMocks
@@ -1817,4 +1822,39 @@ public class UnmanagedVMsManagerImplTest {
         details.put("key", "not-a-number");
         unmanagedVMsManager.getDetailAsInteger("key", details);
     }
+
+    @Test
+    public void cloudImportKeepsGuestOsWhenRebuildingTargetContext() {
+        AblestackV2KTargetStoragePlan target = new AblestackV2KTargetStoragePlan(
+                "ablestack-cloud", "kvm-rbd", "rbd", "raw", null, null, null, null);
+        String beforeResume = "{\"guestOsId\":\"9912f8f7-a8bf-4b15-b4b3-000000002272\"}";
+        String resumed = unmanagedVMsManager.importTargetContext(target, "registeronly", true,
+                null, null, new UnmanagedInstanceTO(), beforeResume);
+        Assert.assertEquals(AblestackV2KTargetStoragePlan.guestOsId(beforeResume), AblestackV2KTargetStoragePlan.guestOsId(resumed));
+        Assert.assertTrue(AblestackV2KTargetStoragePlan.keepSourceVmRunning(resumed));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesExplicitTypeOverSourceAndTemplate() {
+        GuestOSVO selected = mock(GuestOSVO.class);
+        when(guestOSDao.findById(42L)).thenReturn(selected);
+        Assert.assertSame(selected, unmanagedVMsManager.resolveImportGuestOs(42L, 100L, null, new UnmanagedInstanceTO()));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesSourceDescription() {
+        UnmanagedInstanceTO source = new UnmanagedInstanceTO();
+        source.setOperatingSystem("Ubuntu 24.04 (64-bit)");
+        GuestOSVO ubuntu = mock(GuestOSVO.class);
+        when(guestOSDao.findOneByDisplayName(source.getOperatingSystem())).thenReturn(ubuntu);
+        Assert.assertSame(ubuntu, unmanagedVMsManager.resolveImportGuestOs(null, null, null, source));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesGenericTypeForUnknownSource() {
+        GuestOSVO fallback = mock(GuestOSVO.class);
+        when(guestOSDao.findOneByDisplayName("Other (64-bit)")).thenReturn(fallback);
+        Assert.assertSame(fallback, unmanagedVMsManager.resolveImportGuestOs(null, null, null, new UnmanagedInstanceTO()));
+    }
+
 }
