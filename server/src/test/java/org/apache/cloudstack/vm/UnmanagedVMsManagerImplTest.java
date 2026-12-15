@@ -40,8 +40,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.cloud.offering.DiskOffering;
+import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotVO;
+import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.vm.ImportVMTaskVO;
 import org.apache.cloudstack.api.ApiConstants;
@@ -190,10 +192,10 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 @RunWith(MockitoJUnitRunner.class)
 public class UnmanagedVMsManagerImplTest {
 
-    @Spy
     @Mock
-    private com.cloud.storage.dao.GuestOSDao guestOSDao;
+    private GuestOSDao guestOSDao;
 
+    @Spy
     @InjectMocks
     private UnmanagedVMsManagerImpl unmanagedVMsManager;
 
@@ -1823,25 +1825,25 @@ public class UnmanagedVMsManagerImplTest {
 
     @Test
     public void cloudImportGuestOsUsesExplicitTypeOverSourceAndTemplate() {
-        com.cloud.storage.GuestOSVO selected = mock(com.cloud.storage.GuestOSVO.class);
+        GuestOSVO selected = mock(GuestOSVO.class);
         when(guestOSDao.findById(42L)).thenReturn(selected);
-        org.junit.Assert.assertSame(selected, unmanagedVMsManager.resolveImportGuestOs(42L, 100L, null, new UnmanagedInstanceTO()));
+        Assert.assertSame(selected, unmanagedVMsManager.resolveImportGuestOs(42L, 100L, null, new UnmanagedInstanceTO()));
     }
 
     @Test
     public void cloudImportGuestOsUsesSourceDescription() {
         UnmanagedInstanceTO source = new UnmanagedInstanceTO();
         source.setOperatingSystem("Ubuntu 24.04 (64-bit)");
-        com.cloud.storage.GuestOSVO ubuntu = mock(com.cloud.storage.GuestOSVO.class);
+        GuestOSVO ubuntu = mock(GuestOSVO.class);
         when(guestOSDao.findOneByDisplayName(source.getOperatingSystem())).thenReturn(ubuntu);
-        org.junit.Assert.assertSame(ubuntu, unmanagedVMsManager.resolveImportGuestOs(null, null, null, source));
+        Assert.assertSame(ubuntu, unmanagedVMsManager.resolveImportGuestOs(null, null, null, source));
     }
 
     @Test
     public void cloudImportGuestOsUsesGenericTypeForUnknownSource() {
-        com.cloud.storage.GuestOSVO fallback = mock(com.cloud.storage.GuestOSVO.class);
+        GuestOSVO fallback = mock(GuestOSVO.class);
         when(guestOSDao.findOneByDisplayName("Other (64-bit)")).thenReturn(fallback);
-        org.junit.Assert.assertSame(fallback, unmanagedVMsManager.resolveImportGuestOs(null, null, null, new UnmanagedInstanceTO()));
+        Assert.assertSame(fallback, unmanagedVMsManager.resolveImportGuestOs(null, null, null, new UnmanagedInstanceTO()));
     }
 
 }
