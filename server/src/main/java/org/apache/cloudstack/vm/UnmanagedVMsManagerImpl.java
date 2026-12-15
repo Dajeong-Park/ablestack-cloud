@@ -147,6 +147,8 @@ import com.cloud.utils.DateUtil;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.GlobalLock;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.utils.net.NetUtils;
@@ -4293,6 +4295,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (task == null) {
             throw new InvalidParameterValueException(String.format("Unable to find import VM task with ID %s", cmd.getImportVmTaskId()));
         }
+        if (isCompletedV2KImport(task) || importVmTasksManager.recoverCompletedV2KCloudTask(task)) {
+            return;
+        }
         if (!StringUtils.equals(task.getV2kStep(), ImportVmTask.V2KStep.Phase1_Completed.name())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not ready for phase2 execution", cmd.getImportVmTaskId()));
         }
@@ -4343,6 +4348,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         Account owner = accountService.getActiveAccountById(task.getAccountId());
         Map<String, Long> nicNetworkMap = getTaskNicNetworkMap(task);
         String targetVmName = StringUtils.defaultIfBlank(task.getTargetVMName(), task.getDisplayName());
+        task = claimV2KPhase2(task);
         try {
             if (task.getCreated() == null) {
                 throw new CloudRuntimeException(String.format("Import VM task %s does not have created timestamp required for stable ablestack-v2k target disk naming",
@@ -4356,7 +4362,6 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             startVmwareInstanceToKVMUsingAblestackV2K(task.getSourceVMName(), sourceInstance, convertHost,
                     targetStorageLocation, vcenter, username, password, "phase2", task.getCreated(), task.getWorkdir(), targetStoragePlan,
                     task, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap, targetVmName, targetVmName, false, getSourceGuestCredentials(cmd), cmd.getBoundSourceCredential());
-            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
             triggerAblestackV2KPhase2MonitoringInBackground(task.getUuid());
         } catch (RuntimeException e) {
             logger.error(String.format("Error while executing ablestack-v2k phase2 workflow for task %s", task.getUuid()), e);
@@ -4366,6 +4371,28 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             importVmTasksManager.updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed, StringUtils.defaultIfBlank(e.getMessage(), "ablestack-v2k phase2 workflow failed"));
             throw e;
         }
+    }
+
+    private boolean isCompletedV2KImport(ImportVMTaskVO task) {
+        return ImportVmTask.MigrationTool.AblestackV2K.getValue().equals(task.getMigrationTool())
+                && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null;
+    }
+
+    protected ImportVMTaskVO claimV2KPhase2(ImportVMTaskVO observed) {
+        return Transaction.execute((TransactionCallback<ImportVMTaskVO>) transaction -> {
+            ImportVMTaskVO task = importVMTaskDao.lockRow(observed.getId(), true);
+            if (task == null || task.getRemoved() != null || task.getVmId() != null
+                    || !StringUtils.equals(task.getWorkdir(), observed.getWorkdir())
+                    || !ImportVmTask.V2KStep.Phase1_Completed.name().equals(task.getV2kStep())
+                    || (task.getState() != ImportVmTask.TaskState.Running && task.getState() != ImportVmTask.TaskState.Failed)) {
+                throw new InvalidParameterValueException("The import task is no longer ready for phase2 execution");
+            }
+            task.setState(ImportVmTask.TaskState.Running);
+            task.setErrorCode(null);
+            task.setDescription("Starting ablestack-v2k phase2");
+            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
+            return task;
+        });
     }
 
     protected void resumeAblestackV2KVmImport(ImportUnmanagedInstanceForAblestackV2KCmd cmd) {
@@ -4383,6 +4410,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
         if (!StringUtils.equals(task.getMigrationTool(), ImportVmTask.MigrationTool.AblestackV2K.getValue())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not an ablestack-v2k task", cmd.getImportVmTaskId()));
+        }
+        if (isCompletedV2KImport(task) || importVmTasksManager.recoverCompletedV2KCloudTask(task)) {
+            return;
         }
         String guestMode = validateV2KGuestConfigurationMode(cmd, task);
         if (resume && StringUtils.isBlank(task.getWorkdir())) {
@@ -4594,7 +4624,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         while (System.currentTimeMillis() < deadline) {
             AblestackV2KStatusAnswer status = getAblestackV2KStatus(convertHost, task.getSourceVMName(), task.getWorkdir());
             if (status != null) {
-                if (isFailedV2KMigrationState(status.getMigrationState())) {
+                if (isFailedV2KMigrationState(status.getMigrationState())
+                        && !"phase1".equalsIgnoreCase(status.getPhase())) {
                     throw new CloudRuntimeException(String.format("ablestack-v2k phase2 failed for task %s: %s / %s / %s",
                             task.getUuid(), status.getPhase(), status.getMigrationState(), status.getMigrationStep()));
                 }
