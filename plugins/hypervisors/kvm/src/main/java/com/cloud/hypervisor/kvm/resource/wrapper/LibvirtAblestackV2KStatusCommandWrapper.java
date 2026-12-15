@@ -214,6 +214,7 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
         String targetProvider = null;
         String cloudVmId = null;
         boolean registrationOnlyComplete = false;
+        boolean cloudCompletionVerified = false;
         Path manifestPath = resolveManifestPath(workdir);
         if (manifestPath != null) {
             try {
@@ -222,12 +223,19 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
                 cloudVmId = getJsonStringField(manifestJson, "vm_id");
                 JsonObject manifest = new JsonParser().parse(manifestJson).getAsJsonObject();
                 JsonObject target = getObject(manifest, "target");
+                JsonObject runtime = getObject(manifest, "runtime");
+                JsonObject cloud = runtime == null ? null : getObject(runtime, "cloud");
+                JsonObject checkpoint = cloud == null ? null : getObject(cloud, "checkpoint");
+                String checkpointVmId = checkpoint == null ? null : getString(checkpoint, "vm_id");
+                boolean verifiedCheckpoint = StringUtils.isNotBlank(checkpointVmId)
+                        && CLOUD_TARGET_PROVIDER.equals(getString(cloud, "provider"))
+                        && checkpointVmId.equals(getString(cloud, "vm_id"))
+                        && "true".equals(getString(cloud, "complete"))
+                        && "true".equals(getString(cloud, "validated"))
+                        && "true".equals(getString(checkpoint, "complete"));
                 if (target != null && "registration_only".equals(getString(target, "guest_config_completion"))) {
                     targetProvider = getString(target, "provider");
                     cloudVmId = null;
-                    JsonObject runtime = getObject(manifest, "runtime");
-                    JsonObject cloud = runtime == null ? null : getObject(runtime, "cloud");
-                    JsonObject checkpoint = cloud == null ? null : getObject(cloud, "checkpoint");
                     if (checkpoint != null && CLOUD_TARGET_PROVIDER.equals(targetProvider)
                             && "off".equals(getString(target, "guest_config_policy"))
                             && "true".equals(getString(cloud, "complete"))
@@ -241,6 +249,11 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
                         cloudVmId = getString(checkpoint, "vm_id");
                         registrationOnlyComplete = StringUtils.isNotBlank(cloudVmId) && cloudVmId.equals(getString(cloud, "vm_id"));
                     }
+                    cloudCompletionVerified = verifiedCheckpoint && registrationOnlyComplete;
+                } else if (verifiedCheckpoint) {
+                    cloudVmId = checkpointVmId;
+                    targetProvider = CLOUD_TARGET_PROVIDER;
+                    cloudCompletionVerified = true;
                 }
             } catch (IOException | RuntimeException e) {
                 logger.debug("Unable to read ablestack-v2k manifest from {}", manifestPath, e);
@@ -255,6 +268,7 @@ public class LibvirtAblestackV2KStatusCommandWrapper extends CommandWrapper<Able
         AblestackV2KStatusAnswer answer = new AblestackV2KStatusAnswer(cmd, true, details, phase, migrationState, migrationStep,
                 syncPhysical, workdir, targetProvider, cloudVmId);
         answer.setRegistrationOnlyComplete(registrationOnlyComplete);
+        answer.setCloudCompletionVerified(cloudCompletionVerified);
         return answer;
     }
 
