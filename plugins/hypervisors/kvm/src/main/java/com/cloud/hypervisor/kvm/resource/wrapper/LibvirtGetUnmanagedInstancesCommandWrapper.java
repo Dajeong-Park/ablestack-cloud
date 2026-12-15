@@ -33,7 +33,6 @@ import org.apache.commons.lang3.RandomStringUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
-import org.libvirt.DomainBlockInfo;
 import org.libvirt.LibvirtException;
 
 import java.util.ArrayList;
@@ -121,10 +120,14 @@ public final class LibvirtGetUnmanagedInstancesCommandWrapper extends CommandWra
 
             final UnmanagedInstanceTO instance = new UnmanagedInstanceTO();
             instance.setName(domain.getName());
-            instance.setCpuCores((int) LibvirtComputingResource.countDomainRunningVcpus(domain));
+            int configuredVcpus = parser.getConfiguredVcpuCount();
+            if (configuredVcpus <= 0) {
+                throw new CloudRuntimeException("Invalid vCPU count in unmanaged domain definition for " + instance.getName());
+            }
+            instance.setCpuCores(configuredVcpus);
 
-            if (parser.getCpuTuneDef() != null && instance.getCpuCores() != null) {
-                instance.setCpuSpeed(parser.getCpuTuneDef().getShares()/instance.getCpuCores());
+            if (parser.getCpuTuneDef() != null) {
+                instance.setCpuSpeed(parser.getCpuTuneDef().getShares() / configuredVcpus);
             }
             else {
                 instance.setCpuSpeed(200);
@@ -137,7 +140,7 @@ public final class LibvirtGetUnmanagedInstancesCommandWrapper extends CommandWra
             instance.setPowerState(getPowerState(libvirtComputingResource.getVmState(conn,domain.getName())));
             instance.setMemory((int) LibvirtComputingResource.getDomainMemory(domain) / 1024);
             instance.setNics(getUnmanagedInstanceNics(libvirtComputingResource, parser.getInterfaces()));
-            instance.setDisks(getUnmanagedInstanceDisks(parser.getDisks(),libvirtComputingResource, conn, domain.getName()));
+            instance.setDisks(getUnmanagedInstanceDisks(parser.getDisks(), libvirtComputingResource, domain));
             instance.setVncPassword(getFormattedVncPassword(parser.getVncPasswd()));
             if (parser.getBootType() != null) {
                 instance.setBootType(parser.getBootType().toString());
@@ -193,7 +196,8 @@ public final class LibvirtGetUnmanagedInstancesCommandWrapper extends CommandWra
         return nics;
     }
 
-    private List<UnmanagedInstanceTO.Disk> getUnmanagedInstanceDisks(List<LibvirtVMDef.DiskDef> disksInfo, LibvirtComputingResource libvirtComputingResource, Connect conn, String domainName) {
+    private List<UnmanagedInstanceTO.Disk> getUnmanagedInstanceDisks(List<LibvirtVMDef.DiskDef> disksInfo,
+            LibvirtComputingResource libvirtComputingResource, Domain domain) throws LibvirtException {
         final ArrayList<UnmanagedInstanceTO.Disk> disks = new ArrayList<>(disksInfo.size());
         int counter = 0;
         for (LibvirtVMDef.DiskDef diskDef : disksInfo) {
@@ -202,17 +206,8 @@ public final class LibvirtGetUnmanagedInstancesCommandWrapper extends CommandWra
             }
 
             final UnmanagedInstanceTO.Disk disk = new UnmanagedInstanceTO.Disk();
-            Long size = null;
-            try {
-                Domain dm = conn.domainLookupByName(domainName);
-                DomainBlockInfo blockInfo = dm.blockInfo(diskDef.getDiskLabel());
-                size = blockInfo.getCapacity();
-            } catch (LibvirtException e) {
-                throw new RuntimeException(e);
-            }
-
             disk.setPosition(counter);
-            disk.setCapacity(size);
+            disk.setCapacity(domain.blockInfo(diskDef.getDiskLabel()).getCapacity());
             disk.setDiskId(String.valueOf(counter++));
             disk.setLabel(diskDef.getDiskLabel());
             disk.setController(diskDef.getBusType().toString());
