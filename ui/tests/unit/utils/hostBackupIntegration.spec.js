@@ -17,14 +17,14 @@ const api = (global, zone) => jest.fn((command, params) => Promise.resolve(respo
 
 test('Global-only configuration is inherited without writing any Zone values', async () => {
   const read = api({ [enabled]: 'true', [provider]: 'ablestack-netbackup,ablestack-veeam' }, {})
-  expect(await loadHostBackupIntegrationProviders(read, 'zone-1')).toEqual(['ablestack-netbackup', 'ablestack-veeam'])
+  expect(await loadHostBackupIntegrationProviders(read, 'zone-1')).toEqual(['ablestack-netbackup'])
   expect(read).toHaveBeenCalledTimes(2)
   expect(read).toHaveBeenCalledWith('listConfigurations', { name: 'backup.framework.', zoneid: 'zone-1', pagesize: -1 }, { preserveOnFailure: true })
 })
 
 test('Zone provider overrides replace the Global provider list', async () => {
   const read = api({ [enabled]: 'true', [provider]: 'ablestack-netbackup' }, { [enabled]: 'true', [provider]: 'ablestack-veeam' })
-  expect(await loadHostBackupIntegrationProviders(read, 'zone-1')).toEqual(['ablestack-veeam'])
+  expect(await loadHostBackupIntegrationProviders(read, 'zone-1')).toEqual([])
 })
 
 test.each([['false', 'true'], ['true', 'false'], ['false', 'false']])('framework Global %s and Zone %s hide all host integrations', async (global, zone) => {
@@ -37,11 +37,11 @@ test('explicitly empty Zone providers do not fall back to Global', async () => {
 
 test('provider names use exact comma-separated tokens with whitespace and case normalization', async () => {
   const read = api({ [enabled]: 'true', [provider]: 'veeam,other-ablestack-netbackup, ABLESTACK-VEEAM , ablestack-netbackup,ablestack-netbackup' }, {})
-  expect(await loadHostBackupIntegrationProviders(read, 'zone-1')).toEqual(['ablestack-netbackup', 'ablestack-veeam'])
+  expect(await loadHostBackupIntegrationProviders(read, 'zone-1')).toEqual(['ablestack-netbackup'])
 })
 
-test('NAS, native NetBackup and native Veeam do not enable these host integration screens', async () => {
-  expect(await loadHostBackupIntegrationProviders(api({ [enabled]: 'true', [provider]: 'ablestack-nas,netbackup,veeam' }, {}), 'zone-1')).toEqual([])
+test('NAS, BX, native providers and ABLESTACK Veeam do not enable host integration', async () => {
+  expect(await loadHostBackupIntegrationProviders(api({ [enabled]: 'true', [provider]: 'ablestack-nas,bx,netbackup,veeam,ablestack-veeam' }, {}), 'zone-1')).toEqual([])
 })
 
 test.each([{}, { listconfigurationsresponse: { errorcode: 530 } }, { listconfigurationsresponse: { configuration: [], count: 2 } }])('an invalid or incomplete configuration response %p is rejected', async invalid => {
@@ -53,9 +53,11 @@ test('a failed Global/Zone request is not interpreted as successful activation',
   await expect(loadHostBackupIntegrationProviders(jest.fn().mockRejectedValue(new Error('offline')), 'zone-1')).rejects.toThrow('offline')
 })
 
-test('NetBackup requires its read API permission while Veeam remains independent', () => {
+test('only NetBackup with its read API permission enables host integration', () => {
   const host = { hypervisor: 'KVM', type: 'Routing', backupintegrationproviders: ['ablestack-netbackup', 'ablestack-veeam'] }
-  expect(hostBackupIntegrationProviders(host, {})).toEqual(['ablestack-veeam'])
+  expect(hostBackupIntegrationProviders(host, {})).toEqual([])
+  expect(hostBackupIntegrationProviders(host, { getNetBackupHostConfiguration: {} })).toEqual(['ablestack-netbackup'])
+  expect(hostBackupIntegrationProviders({ ...host, backupintegrationproviders: ['ablestack-veeam'] }, { getNetBackupHostConfiguration: {} })).toEqual([])
   expect(hostBackupIntegrationProviders({ ...host, hypervisor: 'VMware' }, { getNetBackupHostConfiguration: {} })).toEqual([])
   expect(hostBackupIntegrationProviders({ ...host, type: 'ConsoleProxy' }, { getNetBackupHostConfiguration: {} })).toEqual([])
 })

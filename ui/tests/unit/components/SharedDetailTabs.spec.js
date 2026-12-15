@@ -95,6 +95,21 @@ describe('shared detail refresh behavior', () => {
     expect(vm.handleStatsResponse).toHaveBeenCalledTimes(1)
     expect(vm.handleStatsResponse).toHaveBeenCalledWith({ period: 'new' })
   })
+  it('scopes VM metrics to its project and discards charts on 403 and grant removal', async () => {
+    const vm = statsContext()
+    vm.$route = { meta: { name: 'vm' }, path: '/vm/resource-1' }
+    vm.$store = { getters: { apis: { listVirtualMachinesUsageHistory: {} } } }
+    vm.resource.projectid = 'vm-project'
+    getAPI.mockRejectedValueOnce(Object.assign(new Error('access denied'), { response: { status: 403 } }))
+    await vm.fetchData()
+    expect(getAPI).toHaveBeenCalledWith('listVirtualMachinesUsageHistory', { id: vm.resource.id, projectid: vm.resource.projectid }, expect.anything())
+    expect(vm.chartLabels).toEqual([])
+    expect(vm.statsReadDenied).toBe(true)
+    getAPI.mockClear()
+    vm.$store.getters.apis = {}
+    await vm.fetchData()
+    expect(getAPI).not.toHaveBeenCalled()
+  })
   it('retains charts and reports stale data after a refresh failure', async () => {
     getAPI.mockRejectedValue(new Error('offline'))
     const vm = statsContext()

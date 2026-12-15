@@ -39,6 +39,10 @@ export default {
         },
         provider: {
           value: (record) => { return 'ablestack-nas' }
+        },
+        zoneid: {
+          api: 'listZones',
+          params: () => ({ available: true, pagesize: -1 })
         }
       }
     },

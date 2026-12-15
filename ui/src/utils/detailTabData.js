@@ -13,6 +13,10 @@ export function detailTabContext (vm, commands = []) {
 }
 
 export function detailTabProject (vm) {
+  if (vm.resourceType === 'VirtualMachine' || (vm.resourceType === 'UserVm' && vm.$route?.meta?.name === 'vm')) {
+    const projectid = vm.resource?.projectid || vm.$store?.getters?.project?.id
+    return projectid ? { projectid } : {}
+  }
   if (!['guestnetwork', 'publicip'].includes(vm.$route?.meta?.name)) return {}
   return vm.resource?.projectid ? { projectid: vm.resource.projectid } : { ignoreproject: true }
 }

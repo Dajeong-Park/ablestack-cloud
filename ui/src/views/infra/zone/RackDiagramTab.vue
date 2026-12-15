@@ -134,6 +134,24 @@
       </div>
     </div>
     <a-spin class="rack-diagram-content" :spinning="loading || saving">
+      <a-alert
+        v-if="duplicateHostLinks.length"
+        class="rack-host-link-warning"
+        :message="t('rackDiagram.duplicateHostLinks', { count: duplicateHostLinks.length })"
+        type="warning"
+        show-icon
+      >
+        <template #description>
+          <details>
+            <summary>{{ t('rackDiagram.duplicateHostLinkLocations') }}</summary>
+            <ul>
+              <li v-for="link in duplicateHostLinks" :key="link.hostId">
+                {{ link.name }} · {{ link.racks.join(', ') }}
+              </li>
+            </ul>
+          </details>
+        </template>
+      </a-alert>
       <div v-if="showRackList" class="rack-list-view">
         <div v-if="!parsedRacks.length" class="rack-list-grid rack-list-grid--empty">
           <button type="button" class="rack-list-add-card" @click="openRackModal('add')">
@@ -1059,287 +1077,334 @@
         </a-form-item>
       </a-form>
     </a-modal>
-    <a-modal
-      v-model:visible="deviceModalVisible"
-      :title="t('rackDiagram.deviceConfig')"
-      :ok-text="t('label.ok')"
-      :cancel-text="t('label.cancel')"
-      @ok="submitDeviceModal"
-      @cancel="closeDeviceModal"
-      :width="624"
-      destroyOnClose
+    <component
+      :is="isAddingDevice ? ResourceCreateWizard : MoldDialog"
+      v-if="deviceModalVisible"
+      ref="deviceWizard"
+      v-bind="deviceDialogProps"
     >
-      <a-form layout="vertical" class="device-config-form">
-        <a-card size="small" class="device-config-section" :title="t('rackDiagram.sectionBasicInfo')">
-        <a-form-item
-          :label="t('rackDiagram.deviceType')"
-          :required="true"
-          :validateStatus="deviceFormErrors.type ? 'error' : ''"
-          :help="deviceFormErrors.type"
+      <a-form layout="vertical" class="rack-device-form">
+        <section
+          v-show="!isAddingDevice || deviceWizardStep === 0"
+          class="resource-create-section"
+          data-wizard-step="0"
         >
-          <a-select v-model:value="deviceForm.type" style="width: 100%" @change="handleTypeChange">
-            <a-select-option value="server">{{ t('rackDiagram.deviceTypeServer') }}</a-select-option>
-            <a-select-option value="blade">{{ t('rackDiagram.deviceTypeBlade') }}</a-select-option>
-            <a-select-option value="switch">{{ t('rackDiagram.deviceTypeSwitch') }}</a-select-option>
-            <a-select-option value="router">{{ t('rackDiagram.deviceTypeRouter') }}</a-select-option>
-            <a-select-option value="loadbalancer">{{ t('rackDiagram.deviceTypeLoadBalancer') }}</a-select-option>
-            <a-select-option value="storage">{{ t('rackDiagram.deviceTypeStorage') }}</a-select-option>
-            <a-select-option value="nas">{{ t('rackDiagram.deviceTypeNas') }}</a-select-option>
-            <a-select-option value="firewall">{{ t('rackDiagram.deviceTypeFirewall') }}</a-select-option>
-            <a-select-option value="monitoring">{{ t('rackDiagram.deviceTypeMonitoring') }}</a-select-option>
-            <a-select-option value="kvm">{{ t('rackDiagram.deviceTypeKvm') }}</a-select-option>
-            <a-select-option value="cooling">{{ t('rackDiagram.deviceTypeCooling') }}</a-select-option>
-            <a-select-option value="ups">UPS</a-select-option>
-            <a-select-option value="patch">{{ t('rackDiagram.deviceTypePatch') }}</a-select-option>
-            <a-select-option value="pdu">PDU</a-select-option>
-            <a-select-option value="blank">{{ t('rackDiagram.deviceTypeBlank') }}</a-select-option>
-            <a-select-option value="custom">{{ t('rackDiagram.deviceTypeCustom') }}</a-select-option>
-          </a-select>
-        </a-form-item>
+          <h3 class="network-form-group-label">{{ t('rackDiagram.sectionBasicInfo') }}</h3>
+          <a-form-item
+            :label="t('rackDiagram.deviceType')"
+            :required="true"
+            :validateStatus="deviceFormErrors.type ? 'error' : ''"
+            :help="deviceFormErrors.type"
+          >
+            <a-select v-model:value="deviceForm.type" style="width: 100%" @change="handleTypeChange">
+              <a-select-option value="server">{{ t('rackDiagram.deviceTypeServer') }}</a-select-option>
+              <a-select-option value="blade">{{ t('rackDiagram.deviceTypeBlade') }}</a-select-option>
+              <a-select-option value="switch">{{ t('rackDiagram.deviceTypeSwitch') }}</a-select-option>
+              <a-select-option value="router">{{ t('rackDiagram.deviceTypeRouter') }}</a-select-option>
+              <a-select-option value="loadbalancer">{{ t('rackDiagram.deviceTypeLoadBalancer') }}</a-select-option>
+              <a-select-option value="storage">{{ t('rackDiagram.deviceTypeStorage') }}</a-select-option>
+              <a-select-option value="nas">{{ t('rackDiagram.deviceTypeNas') }}</a-select-option>
+              <a-select-option value="firewall">{{ t('rackDiagram.deviceTypeFirewall') }}</a-select-option>
+              <a-select-option value="monitoring">{{ t('rackDiagram.deviceTypeMonitoring') }}</a-select-option>
+              <a-select-option value="kvm">{{ t('rackDiagram.deviceTypeKvm') }}</a-select-option>
+              <a-select-option value="cooling">{{ t('rackDiagram.deviceTypeCooling') }}</a-select-option>
+              <a-select-option value="ups">UPS</a-select-option>
+              <a-select-option value="patch">{{ t('rackDiagram.deviceTypePatch') }}</a-select-option>
+              <a-select-option value="pdu">PDU</a-select-option>
+              <a-select-option value="blank">{{ t('rackDiagram.deviceTypeBlank') }}</a-select-option>
+              <a-select-option value="custom">{{ t('rackDiagram.deviceTypeCustom') }}</a-select-option>
+            </a-select>
+          </a-form-item>
 
-        <a-form-item
-          :label="t('rackDiagram.deviceName')"
-          v-if="deviceForm.type !== 'blank'"
-          :required="true"
-          :validateStatus="deviceFormErrors.label ? 'error' : ''"
-          :help="deviceFormErrors.label"
-        >
-          <a-input
-            v-model:value="deviceForm.label"
-            :placeholder="t('rackDiagram.deviceNamePlaceholder')"
-            allow-clear
-          />
-        </a-form-item>
+          <a-form-item
+            :label="t('rackDiagram.deviceName')"
+            v-if="deviceForm.type !== 'blank'"
+            :required="true"
+            :validateStatus="deviceFormErrors.label ? 'error' : ''"
+            :help="deviceFormErrors.label"
+          >
+            <a-input
+              v-model:value="deviceForm.label"
+              :placeholder="t('rackDiagram.deviceNamePlaceholder')"
+              allow-clear
+            />
+          </a-form-item>
 
-        <a-form-item :label="t('rackDiagram.selectInfraAsset')" v-if="deviceForm.type === 'server'">
-          <a-select
-            v-model:value="deviceForm.sourceRef"
-            :loading="inventoryLoading"
-            :options="inventoryOptions"
-            :show-search="true"
-            option-filter-prop="label"
-            :placeholder="t('rackDiagram.selectHost')"
-            allow-clear
-            style="width: 100%"
-            @change="handleSourceChange"
-          />
-        </a-form-item>
-
-        <a-form-item
-          :label="t('rackDiagram.customTypeName')"
-          v-if="deviceForm.type === 'custom'"
-          :required="true"
-          :validateStatus="deviceFormErrors.customType ? 'error' : ''"
-          :help="deviceFormErrors.customType"
-        >
-          <a-input v-model:value="deviceForm.customType" :placeholder="t('rackDiagram.customTypePlaceholder')" />
-        </a-form-item>
-
-        <a-form-item
-          :label="t('rackDiagram.height')"
-          :required="true"
-          :validateStatus="deviceFormErrors.height ? 'error' : ''"
-          :help="deviceFormErrors.height"
-        >
-        <a-input-number
-          v-model:value="deviceForm.height"
-          :min="1"
-          :max="maxAllowedHeight"
-          :precision="0"
-          style="width: 100%"
-        />
-        <div style="font-size: 12px; color: #888; margin-top: 4px;">
-          <InfoCircleOutlined style="margin-right: 4px;" />
-          {{ t('rackDiagram.maxAllowedHeightPrefix') }} <strong>{{ maxAllowedHeight }}U</strong> {{ t('rackDiagram.maxAllowedHeightSuffix') }}
-        </div>
-      </a-form-item>
-
-        </a-card>
-
-        <a-card size="small" class="device-config-section" :title="t('rackDiagram.hardwareInfo')">
-        <a-form-item :label="t('rackDiagram.hardwareInfo')" class="device-config-section-form-item">
-          <div class="device-hardware-form">
-            <div class="device-hardware-form-row">
-              <label>{{ t('rackDiagram.vendor') }}</label>
-              <a-auto-complete
-                v-model:value="deviceForm.hardwareInfo.vendor"
-                :options="hardwareVendorOptions"
-                :filter-option="filterHardwareVendorOption"
-                :placeholder="t('rackDiagram.vendorPlaceholder')"
-                style="width: 100%"
-              />
-            </div>
-            <div class="device-hardware-form-row">
-              <label>{{ t('rackDiagram.model') }}</label>
-              <a-input
-                v-model:value="deviceForm.hardwareInfo.model"
-                :maxlength="128"
-                :placeholder="t('rackDiagram.modelPlaceholder')"
-              />
-            </div>
-            <div class="device-hardware-form-row">
-              <label>{{ t('rackDiagram.serial') }}</label>
-              <a-input
-                v-model:value="deviceForm.hardwareInfo.serial"
-                :maxlength="128"
-                :placeholder="t('rackDiagram.serialPlaceholder')"
-              />
-            </div>
-            <div class="device-hardware-form-row">
-              <label>{{ t('rackDiagram.assetNo') }}</label>
-              <a-input
-                v-model:value="deviceForm.hardwareInfo.assetNo"
-                :maxlength="128"
-                :placeholder="t('rackDiagram.assetNoPlaceholder')"
-              />
-            </div>
-            <div class="device-hardware-form-row">
-              <label>{{ t('rackDiagram.purchaseDate') }}</label>
-              <a-date-picker
-                v-model:value="deviceForm.hardwareInfo.purchaseDate"
-                value-format="YYYY-MM-DD"
-                style="width: 100%"
-              />
-            </div>
-            <div class="device-hardware-form-row">
-              <label>{{ t('rackDiagram.maintenanceEndDate') }}</label>
-              <a-date-picker
-                v-model:value="deviceForm.hardwareInfo.maintenanceEndDate"
-                value-format="YYYY-MM-DD"
-                style="width: 100%"
-              />
-            </div>
-          </div>
-        </a-form-item>
-
-        </a-card>
-
-        <a-card size="small" class="device-config-section" :title="t('rackDiagram.deviceSpecs')">
-        <a-form-item :label="t('rackDiagram.deviceSpecs')" class="device-config-section-form-item">
-          <div class="quick-links-editor">
-            <a-table
-              size="small"
-              :pagination="false"
-              :data-source="deviceSpecRows"
-              :columns="deviceSpecColumns"
-              row-key="id"
+          <a-form-item
+            v-if="deviceForm.type === 'server'"
+            :label="t('rackDiagram.selectInfraAsset')"
+            :validate-status="deviceFormErrors.sourceRef ? 'error' : ''"
+            :help="deviceFormErrors.sourceRef"
+          >
+            <a-select
+              v-model:value="deviceForm.sourceRef"
+              :loading="inventoryLoading"
+              :options="deviceLinkOptions"
+              :virtual="false"
+              :show-search="true"
+              option-filter-prop="label"
+              :placeholder="t('rackDiagram.selectHost')"
+              allow-clear
+              style="width: 100%"
+              @change="handleSourceChange"
             >
-              <template #bodyCell="{ column, record, index }">
-                <template v-if="column.key === 'key'">
-                  <a-select
-                    v-model:value="record.key"
-                    :options="deviceSpecKeyOptions"
-                    :show-search="true"
-                    option-filter-prop="value"
-                    :filter-option="filterDeviceSpecKeyOption"
-                    :placeholder="t('rackDiagram.deviceSpecKeyPlaceholder')"
-                    style="width: 100%"
-                  />
-                </template>
-                <template v-else-if="column.key === 'value'">
-                  <span v-if="isNumericDeviceSpecRow(record)" class="device-spec-number-wrap">
-                    <a-input-number
-                      :value="getSpecNumericEditValue(record)"
-                      :min="0"
-                      :precision="getSpecNumericPrecision(record)"
-                      :placeholder="t('rackDiagram.deviceSpecValuePlaceholder')"
-                      @change="value => setSpecNumericEditValue(record, value)"
+              <template #option="{ label, hostLabel, linkConflict }">
+                <span class="rack-host-option-name">{{ hostLabel || label }}</span>
+                <span v-if="linkConflict" class="rack-host-option-location">{{ linkConflict }}</span>
+              </template>
+            </a-select>
+          </a-form-item>
+
+          <a-form-item
+            :label="t('rackDiagram.customTypeName')"
+            v-if="deviceForm.type === 'custom'"
+            :required="true"
+            :validateStatus="deviceFormErrors.customType ? 'error' : ''"
+            :help="deviceFormErrors.customType"
+          >
+            <a-input v-model:value="deviceForm.customType" :placeholder="t('rackDiagram.customTypePlaceholder')" />
+          </a-form-item>
+
+          <a-form-item
+            :label="t('rackDiagram.height')"
+            :required="true"
+            :validateStatus="deviceFormErrors.height ? 'error' : ''"
+            :help="deviceFormErrors.height"
+          >
+            <a-input-number
+              v-model:value="deviceForm.height"
+              :min="1"
+              :max="maxAllowedHeight"
+              :precision="0"
+              style="width: 100%"
+            />
+            <div style="font-size: 12px; color: #888; margin-top: 4px;">
+              <InfoCircleOutlined style="margin-right: 4px;" />
+              {{ t('rackDiagram.maxAllowedHeightPrefix') }} <strong>{{ maxAllowedHeight }}U</strong> {{ t('rackDiagram.maxAllowedHeightSuffix') }}
+            </div>
+          </a-form-item>
+        </section>
+
+        <section
+          v-show="!isAddingDevice || deviceWizardStep === 1"
+          class="resource-create-section"
+          data-wizard-step="1"
+        >
+          <h3 class="network-form-group-label">{{ t('rackDiagram.hardwareInfo') }}</h3>
+          <a-form-item :label="t('rackDiagram.hardwareInfo')" class="device-config-section-form-item">
+            <div class="device-hardware-form">
+              <div class="device-hardware-form-row">
+                <label>{{ t('rackDiagram.vendor') }}</label>
+                <a-auto-complete
+                  v-model:value="deviceForm.hardwareInfo.vendor"
+                  :options="hardwareVendorOptions"
+                  :filter-option="filterHardwareVendorOption"
+                  :placeholder="t('rackDiagram.vendorPlaceholder')"
+                  style="width: 100%"
+                />
+              </div>
+              <div class="device-hardware-form-row">
+                <label>{{ t('rackDiagram.model') }}</label>
+                <a-input
+                  v-model:value="deviceForm.hardwareInfo.model"
+                  :maxlength="128"
+                  :placeholder="t('rackDiagram.modelPlaceholder')"
+                />
+              </div>
+              <div class="device-hardware-form-row">
+                <label>{{ t('rackDiagram.serial') }}</label>
+                <a-input
+                  v-model:value="deviceForm.hardwareInfo.serial"
+                  :maxlength="128"
+                  :placeholder="t('rackDiagram.serialPlaceholder')"
+                />
+              </div>
+              <div class="device-hardware-form-row">
+                <label>{{ t('rackDiagram.assetNo') }}</label>
+                <a-input
+                  v-model:value="deviceForm.hardwareInfo.assetNo"
+                  :maxlength="128"
+                  :placeholder="t('rackDiagram.assetNoPlaceholder')"
+                />
+              </div>
+              <div class="device-hardware-form-row">
+                <label>{{ t('rackDiagram.purchaseDate') }}</label>
+                <a-date-picker
+                  v-model:value="deviceForm.hardwareInfo.purchaseDate"
+                  value-format="YYYY-MM-DD"
+                  style="width: 100%"
+                />
+              </div>
+              <div class="device-hardware-form-row">
+                <label>{{ t('rackDiagram.maintenanceEndDate') }}</label>
+                <a-date-picker
+                  v-model:value="deviceForm.hardwareInfo.maintenanceEndDate"
+                  value-format="YYYY-MM-DD"
+                  style="width: 100%"
+                />
+              </div>
+            </div>
+          </a-form-item>
+
+        </section>
+
+        <section
+          v-show="!isAddingDevice || deviceWizardStep === 2"
+          class="resource-create-section"
+          data-wizard-step="2"
+        >
+          <h3 class="network-form-group-label">{{ t('rackDiagram.deviceSpecs') }}</h3>
+          <a-form-item :label="t('rackDiagram.deviceSpecs')" class="device-config-section-form-item">
+            <div class="quick-links-editor">
+              <a-table
+                size="small"
+                :pagination="false"
+                :data-source="deviceSpecRows"
+                :columns="deviceSpecColumns"
+                row-key="id"
+              >
+                <template #bodyCell="{ column, record, index }">
+                  <template v-if="column.key === 'key'">
+                    <a-select
+                      v-model:value="record.key"
+                      :options="deviceSpecKeyOptions"
+                      :show-search="true"
+                      option-filter-prop="value"
+                      :filter-option="filterDeviceSpecKeyOption"
+                      :placeholder="t('rackDiagram.deviceSpecKeyPlaceholder')"
+                      style="width: 100%"
                     />
-                    <span v-if="getDeviceSpecUnit(record)" class="device-spec-unit">{{ getDeviceSpecUnit(record) }}</span>
-                  </span>
-                  <a-input
-                    v-else
-                    v-model:value="record.value"
-                    :placeholder="t('rackDiagram.deviceSpecValuePlaceholder')"
-                  />
+                  </template>
+                  <template v-else-if="column.key === 'value'">
+                    <span v-if="isNumericDeviceSpecRow(record)" class="device-spec-number-wrap">
+                      <a-input-number
+                        :value="getSpecNumericEditValue(record)"
+                        :min="0"
+                        :precision="getSpecNumericPrecision(record)"
+                        :placeholder="t('rackDiagram.deviceSpecValuePlaceholder')"
+                        @change="value => setSpecNumericEditValue(record, value)"
+                      />
+                      <span v-if="getDeviceSpecUnit(record)" class="device-spec-unit">{{ getDeviceSpecUnit(record) }}</span>
+                    </span>
+                    <a-input
+                      v-else
+                      v-model:value="record.value"
+                      :placeholder="t('rackDiagram.deviceSpecValuePlaceholder')"
+                    />
+                  </template>
+                  <template v-else-if="column.key === 'action'">
+                    <a-button
+                      size="small"
+                      type="text"
+                      danger
+                      @click="removeDeviceSpecRow(index)"
+                    >
+                      <template #icon><DeleteOutlined /></template>
+                    </a-button>
+                  </template>
                 </template>
-                <template v-else-if="column.key === 'action'">
-                  <a-button
-                    size="small"
-                    type="text"
-                    danger
-                    @click="removeDeviceSpecRow(index)"
-                  >
-                    <template #icon><DeleteOutlined /></template>
-                  </a-button>
-                </template>
-              </template>
-            </a-table>
-            <a-button size="small" type="dashed" class="quick-links-add-btn" @click="addDeviceSpecRow">
-              <template #icon><PlusOutlined /></template>
-              {{ t('rackDiagram.addSpecRow') }}
-            </a-button>
-          </div>
-        </a-form-item>
+              </a-table>
+              <a-button size="small" type="dashed" class="quick-links-add-btn" @click="addDeviceSpecRow">
+                <template #icon><PlusOutlined /></template>
+                {{ t('rackDiagram.addSpecRow') }}
+              </a-button>
+            </div>
+          </a-form-item>
 
-        </a-card>
+        </section>
 
-        <a-card size="small" class="device-config-section" :title="t('rackDiagram.deviceMemo')">
-        <a-form-item :label="t('rackDiagram.deviceMemo')" class="device-config-section-form-item">
-          <a-textarea
-            v-model:value="deviceForm.memo"
-            :rows="3"
-            :placeholder="t('rackDiagram.deviceMemoPlaceholder')"
-          />
-        </a-form-item>
-        </a-card>
-
-        <a-card size="small" class="device-config-section" :title="t('rackDiagram.quickLinks')">
-        <a-form-item
-          class="device-config-section-form-item"
-          :label="t('rackDiagram.quickLinks')"
-          :validateStatus="quickLinksError ? 'error' : ''"
-          :help="quickLinksError"
+        <section
+          v-show="!isAddingDevice || deviceWizardStep === 3"
+          class="resource-create-section"
+          data-wizard-step="3"
         >
-          <div class="quick-links-editor">
-            <a-table
-              size="small"
-              :pagination="false"
-              :data-source="quickLinkRows"
-              :columns="quickLinkColumns"
-              row-key="key"
-            >
-              <template #bodyCell="{ column, record, index }">
-                <template v-if="column.key === 'label'">
-                  <a-input
-                    v-model:value="record.label"
-                    :placeholder="t('rackDiagram.quickLinkNamePlaceholder')"
-                    @change="quickLinksError = ''"
-                  />
+          <h3 class="network-form-group-label">{{ t('rackDiagram.deviceMemo') }}</h3>
+          <a-form-item :label="t('rackDiagram.deviceMemo')" class="device-config-section-form-item">
+            <a-textarea
+              v-model:value="deviceForm.memo"
+              :rows="3"
+              :placeholder="t('rackDiagram.deviceMemoPlaceholder')"
+            />
+          </a-form-item>
+        </section>
+
+        <section
+          v-show="!isAddingDevice || deviceWizardStep === 4"
+          class="resource-create-section"
+          data-wizard-step="4"
+        >
+          <h3 class="network-form-group-label">{{ t('rackDiagram.quickLinks') }}</h3>
+          <a-form-item
+            class="device-config-section-form-item"
+            :label="t('rackDiagram.quickLinks')"
+            :validateStatus="quickLinksError ? 'error' : ''"
+            :help="quickLinksError"
+          >
+            <div class="quick-links-editor">
+              <a-table
+                size="small"
+                :pagination="false"
+                :data-source="quickLinkRows"
+                :columns="quickLinkColumns"
+                row-key="key"
+              >
+                <template #bodyCell="{ column, record, index }">
+                  <template v-if="column.key === 'label'">
+                    <a-input
+                      v-model:value="record.label"
+                      :placeholder="t('rackDiagram.quickLinkNamePlaceholder')"
+                      @change="quickLinksError = ''"
+                    />
+                  </template>
+                  <template v-else-if="column.key === 'url'">
+                    <a-input
+                      v-model:value="record.url"
+                      :placeholder="t('rackDiagram.quickLinkUrlPlaceholder')"
+                      @change="quickLinksError = ''"
+                    />
+                  </template>
+                  <template v-else-if="column.key === 'action'">
+                    <a-button
+                      size="small"
+                      type="text"
+                      danger
+                      @click="removeQuickLinkRow(index)"
+                    >
+                      <template #icon><DeleteOutlined /></template>
+                    </a-button>
+                  </template>
                 </template>
-                <template v-else-if="column.key === 'url'">
-                  <a-input
-                    v-model:value="record.url"
-                    :placeholder="t('rackDiagram.quickLinkUrlPlaceholder')"
-                    @change="quickLinksError = ''"
-                  />
-                </template>
-                <template v-else-if="column.key === 'action'">
-                  <a-button
-                    size="small"
-                    type="text"
-                    danger
-                    @click="removeQuickLinkRow(index)"
-                  >
-                    <template #icon><DeleteOutlined /></template>
-                  </a-button>
-                </template>
-              </template>
-            </a-table>
-            <a-button size="small" type="dashed" class="quick-links-add-btn" @click="addQuickLinkRow">
-              <template #icon><PlusOutlined /></template>
-              {{ t('rackDiagram.quickLinkAddRow') }}
-            </a-button>
-          </div>
-        </a-form-item>
-        </a-card>
+              </a-table>
+              <a-button size="small" type="dashed" class="quick-links-add-btn" @click="addQuickLinkRow">
+                <template #icon><PlusOutlined /></template>
+                {{ t('rackDiagram.quickLinkAddRow') }}
+              </a-button>
+            </div>
+          </a-form-item>
+        </section>
       </a-form>
-    </a-modal>
+      <mold-dialog-actions v-if="!isAddingDevice">
+        <a-button @click="closeDeviceModal">{{ t('label.cancel') }}</a-button>
+        <a-button type="primary" @click="submitDeviceModal">{{ t('label.ok') }}</a-button>
+      </mold-dialog-actions>
+      <template v-if="isAddingDevice" #summary>
+        <kubernetes-create-summary
+          title-key="label.vm.wizard.summary"
+          icon="cloud-server-outlined"
+          :name="(deviceForm.label || '').trim()"
+          :items="deviceWizardSummary"
+        />
+      </template>
+      <template v-if="isAddingDevice" #submit>
+        <a-button type="primary" @click="submitDeviceModal">{{ t('label.add') }}</a-button>
+      </template>
+    </component>
     <a-modal
       v-model:visible="assetLinkModalVisible"
       :title="t('rackDiagram.changeInfraAsset')"
       :ok-text="t('label.ok')"
       :cancel-text="t('label.cancel')"
+      :width="720"
       @ok="submitAssetLinkModal"
       @cancel="closeAssetLinkModal"
       destroyOnClose
@@ -1353,14 +1418,19 @@
       <a-select
         v-model:value="assetLinkDraft"
         :loading="inventoryLoading"
-        :options="inventoryOptions"
+        :options="assetLinkOptions"
+        :virtual="false"
         :show-search="true"
         option-filter-prop="label"
         :placeholder="t('rackDiagram.selectHost')"
         allow-clear
         style="width: 100%"
-        @change="handleAssetLinkDraftChange"
-      />
+      >
+        <template #option="{ label, hostLabel, linkConflict }">
+          <span class="rack-host-option-name">{{ hostLabel || label }}</span>
+          <span v-if="linkConflict" class="rack-host-option-location">{{ linkConflict }}</span>
+        </template>
+      </a-select>
     </a-modal>
     <a-modal
       v-model:visible="hostVmModalVisible"
@@ -1421,6 +1491,10 @@ import html2canvas from 'html2canvas'
 import { getAPI, postAPI } from '@/api'
 import { useRouter } from 'vue-router'
 import { useStore } from 'vuex'
+import ResourceCreateWizard from '@/views/compute/wizard/ResourceCreateWizard.vue'
+import MoldDialog from '@/components/view/MoldDialog.vue'
+import MoldDialogActions from '@/components/view/MoldDialogActions.vue'
+import KubernetesCreateSummary from '@/components/view/KubernetesCreateSummary.vue'
 import RackListCardIcon from './components/RackListCardIcon.vue'
 import RackHostStatusLed from './components/RackHostStatusLed.vue'
 import { getRackHostId, RACK_HOST_REFRESH_MS, rackHostStatusesKey, useRackHostStatus } from './rackHostStatus'
@@ -1615,6 +1689,19 @@ const sidePaneSlotStyle = computed(() => {
 
 // 데이터 모델
 const parsedRacks = ref([])
+const linkedHostPlacements = computed(() => {
+  const placements = new Map()
+  for (const rack of parsedRacks.value) {
+    if (!Array.isArray(rack?.items)) continue
+    for (const item of rack.items) {
+      const hostId = getRackHostId(item)
+      if (!hostId) continue
+      if (!placements.has(hostId)) placements.set(hostId, [])
+      placements.get(hostId).push({ rackName: rack.name, label: item.label })
+    }
+  }
+  return placements
+})
 const showRackList = ref(true)
 const rackListViewMode = ref('card')
 const selectedRackIndex = ref(-1)
@@ -1635,6 +1722,13 @@ const selectedDevice = computed(() => {
 })
 const rackHostStatus = useRackHostStatus(parsedRacks)
 provide(rackHostStatusesKey, rackHostStatus)
+const duplicateHostLinks = computed(() => [...linkedHostPlacements.value]
+  .filter(([, placements]) => placements.length > 1)
+  .map(([hostId, placements]) => ({
+    hostId,
+    name: rackHostStatus.hosts.get(hostId)?.host?.name || placements[0].label || hostId,
+    racks: [...new Set(placements.map(({ rackName }) => rackName))]
+  })))
 const selectedRackHostId = computed(() => getRackHostId(selectedDevice.value))
 const selectedDeviceHostStatus = computed(() => rackHostStatus.hosts.get(selectedRackHostId.value))
 const selectedDeviceHost = computed(() => selectedDeviceHostStatus.value?.host || null)
@@ -2159,6 +2253,12 @@ const handleAssetLinkDraftChange = (value) => {
 }
 
 const submitAssetLinkModal = () => {
+  const conflict = getHostLinkConflict(assetLinkDraft.value, selectedDevice.value)
+  if (conflict) {
+    message.warning(conflict)
+    return
+  }
+
   const before = JSON.stringify(getSideDraftSnapshot())
   selectedDeviceDraft.sourceRef = assetLinkDraft.value || null
   handleAssetLinkDraftChange(selectedDeviceDraft.sourceRef)
@@ -2555,6 +2655,12 @@ const handleImport = (event) => {
   reader.readAsText(file)
 }
 
+const cloneEquipment = (item) => {
+  const clone = { ...item }
+  if (typeof clone.sourceRef === 'string' && /^host:/i.test(clone.sourceRef)) clone.sourceRef = null
+  return clone
+}
+
 const cloneRack = (rIndex) => {
   const targetRack = parsedRacks.value[rIndex]
   const newRack = {
@@ -2563,7 +2669,7 @@ const cloneRack = (rIndex) => {
     createdAt: new Date().toISOString(),
     created: undefined,
     createDate: undefined,
-    items: targetRack.items.map(item => ({ ...item }))
+    items: targetRack.items.map(cloneEquipment)
   }
   const nextRacks = [...parsedRacks.value, newRack]
   if (!validateRackLayoutLimits(nextRacks)) return
@@ -2866,6 +2972,16 @@ const isMatched = (item) => {
 
 // ---------------- 장비 모달/관리 로직 ----------------
 const deviceModalVisible = ref(false)
+const isAddingDevice = ref(false)
+const deviceWizardStep = ref(0)
+const deviceWizard = ref(null)
+const deviceWizardStages = [
+  { id: 0, label: 'rackDiagram.sectionBasicInfo' },
+  { id: 1, label: 'rackDiagram.hardwareInfo' },
+  { id: 2, label: 'rackDiagram.deviceSpecs' },
+  { id: 3, label: 'rackDiagram.deviceMemo' },
+  { id: 4, label: 'rackDiagram.quickLinks' }
+]
 const targetItemIndex = ref(-1)
 
 const deviceForm = reactive({
@@ -2877,13 +2993,14 @@ const deviceForm = reactive({
   sourceRef: undefined,
   hardwareInfo: createEmptyHardwareInfo()
 })
-const deviceFormErrors = reactive({ type: '', label: '', customType: '', height: '' })
+const deviceFormErrors = reactive({ type: '', label: '', customType: '', height: '', sourceRef: '' })
 
 const clearDeviceFormErrors = () => {
   deviceFormErrors.type = ''
   deviceFormErrors.label = ''
   deviceFormErrors.customType = ''
   deviceFormErrors.height = ''
+  deviceFormErrors.sourceRef = ''
 }
 
 const validateDeviceModalForm = () => {
@@ -2908,7 +3025,10 @@ const validateDeviceModalForm = () => {
     deviceFormErrors.height = t('rackDiagram.msg.deviceLargerThanGap')
   }
 
-  return !deviceFormErrors.type && !deviceFormErrors.label && !deviceFormErrors.customType && !deviceFormErrors.height
+  if (deviceForm.type === 'server') {
+    deviceFormErrors.sourceRef = getHostLinkConflict(deviceForm.sourceRef, deviceModalItem.value)
+  }
+  return Object.values(deviceFormErrors).every(error => !error)
 }
 
 watch(() => deviceForm.type, () => {
@@ -2929,6 +3049,30 @@ watch(() => deviceForm.height, () => {
 
 const inventoryLoading = ref(false)
 const inventoryOptions = ref([])
+const deviceModalItem = computed(() => parsedRacks.value[targetRackIndex.value]?.items?.[targetItemIndex.value])
+const deviceLinkOptions = computed(() => getHostLinkOptions(deviceModalItem.value))
+const assetLinkOptions = computed(() => getHostLinkOptions(selectedDevice.value))
+
+const getHostLinkConflict = (sourceRef, currentItem) => {
+  const hostId = getRackHostId({ type: 'server', sourceRef })
+  if (!hostId || hostId === getRackHostId(currentItem)) return ''
+
+  const placements = linkedHostPlacements.value.get(hostId)
+  if (!placements) return ''
+  const racks = [...new Set(placements.map(({ rackName }) => rackName))].join(', ')
+  return t('rackDiagram.hostAlreadyLinked', { racks })
+}
+
+const getHostLinkOptions = (currentItem) => inventoryOptions.value.map(option => {
+  const conflict = getHostLinkConflict(option.value, currentItem)
+  return conflict ? {
+    ...option,
+    disabled: true,
+    label: `${option.label} · ${conflict}`,
+    hostLabel: option.label,
+    linkConflict: conflict
+  } : option
+})
 const hostCache = ref({})
 const hostVmModalVisible = ref(false)
 const hostVmModalTitle = ref(t('rackDiagram.hostVmList'))
@@ -3057,6 +3201,7 @@ const buildInventoryOptions = async () => {
 }
 
 const handleSourceChange = (value) => {
+  deviceFormErrors.sourceRef = ''
   if (!value) return
   const selected = inventoryOptions.value.find(o => o.value === value)
   if (!selected) return
@@ -3611,7 +3756,9 @@ const openDeviceModal = (rIndex, iIndex) => {
   targetItemIndex.value = iIndex
   const item = parsedRacks.value[rIndex].items[iIndex]
 
-  if (item.type === 'gap') {
+  isAddingDevice.value = item.type === 'gap'
+  deviceWizardStep.value = 0
+  if (isAddingDevice.value) {
     deviceForm.type = 'server'
     deviceForm.label = ''
     deviceForm.height = Math.min(2, maxAllowedHeight.value)
@@ -3667,7 +3814,10 @@ const closeDeviceModal = () => {
 }
 
 const submitDeviceModal = () => {
-  if (!validateDeviceModalForm()) return
+  if (!validateDeviceModalForm()) {
+    if (isAddingDevice.value && deviceWizard.value) deviceWizard.value.showInvalidField(0)
+    return
+  }
 
   const rIndex = targetRackIndex.value
   const iIndex = targetItemIndex.value
@@ -3679,7 +3829,10 @@ const submitDeviceModal = () => {
   const finalLabel = deviceForm.type === 'blank' ? (rawLabel || getDefaultLabel('blank')) : rawLabel
   const finalCustomType = rawCustomType || (deviceForm.type === 'custom' ? t('rackDiagram.customUnit') : '')
   const cleanHardwareInfo = validateHardwareInfo(deviceForm.hardwareInfo)
-  if (!cleanHardwareInfo) return
+  if (!cleanHardwareInfo) {
+    if (isAddingDevice.value && deviceWizard.value) deviceWizard.value.showInvalidField(1)
+    return
+  }
   const quickLinkParsed = parseQuickLinksRowsWithValidation(quickLinkRows.value)
   if (quickLinkParsed.errors.length > 0) {
     quickLinksError.value = quickLinkParsed.errors[0]
@@ -3748,11 +3901,52 @@ const submitDeviceModal = () => {
   closeDeviceModal()
 }
 
+const validateDeviceWizardStep = (step) => {
+  if (step === 0 && !validateDeviceModalForm()) return 'rackDiagram.msg.checkDeviceSetup'
+  if (step === 1 && !validateHardwareInfo(deviceForm.hardwareInfo)) return 'rackDiagram.msg.checkDeviceSetup'
+  return ''
+}
+
+const deviceDialogProps = computed(() => {
+  if (isAddingDevice.value) {
+    return {
+      title: t('rackDiagram.addDevice'),
+      step: deviceWizardStep.value,
+      stages: deviceWizardStages,
+      splitScroll: true,
+      grouped: true,
+      summaryTitleKey: 'label.vm.wizard.summary',
+      validateStep: validateDeviceWizardStep,
+      'onUpdate:step': step => { deviceWizardStep.value = step },
+      onClose: closeDeviceModal
+    }
+  }
+  return {
+    title: t('rackDiagram.deviceConfig'),
+    size: 'lg',
+    formActions: true,
+    onCancel: closeDeviceModal
+  }
+})
+
+const deviceWizardSummary = computed(() => {
+  const rack = parsedRacks.value[targetRackIndex.value]
+  const host = inventoryOptions.value.find(option => option.value === deviceForm.sourceRef)
+  return [
+    { label: 'rackDiagram.rackName', value: rack?.name },
+    { label: 'rackDiagram.deviceType', value: t(deviceTypeLabelKeys[deviceForm.type] || 'rackDiagram.deviceTypeCustom') },
+    { label: 'rackDiagram.height', value: deviceForm.height ? `${deviceForm.height}U` : undefined },
+    { label: 'rackDiagram.selectInfraAsset', value: host?.meta?.name || host?.label },
+    { label: 'rackDiagram.vendor', value: deviceForm.hardwareInfo.vendor },
+    { label: 'rackDiagram.model', value: deviceForm.hardwareInfo.model }
+  ]
+})
+
 const cloneItem = (rIndex, iIndex) => {
   const rack = parsedRacks.value[rIndex]
   const itemToClone = rack.items[iIndex]
   const neededHeight = itemToClone.height
-  const newItem = { ...itemToClone }
+  const newItem = cloneEquipment(itemToClone)
 
   const placeIntoGap = (gapIndex, placeAtBottom = false) => {
     const gap = rack.items[gapIndex]
@@ -4381,6 +4575,31 @@ onBeforeUnmount(() => {
   padding: 0 var(--rack-content-inset, 0px) var(--rack-content-bottom, 0px);
 }
 
+.rack-host-option-name,
+.rack-host-option-location {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rack-host-option-location {
+  color: var(--ui-text-secondary);
+  font-size: 12px;
+}
+
+.rack-host-link-warning {
+  margin-bottom: 12px;
+}
+
+.rack-host-link-warning summary {
+  cursor: pointer;
+}
+
+.rack-host-link-warning ul {
+  margin: 6px 0 0;
+  padding-inline-start: 20px;
+}
+
 /* 툴바 전체 컨테이너 (좌우 양끝 정렬) */
 .toolbar-container {
   display: flex !important;
@@ -4676,18 +4895,20 @@ onBeforeUnmount(() => {
 
 /* 화면 배율 텍스트 */
 .zoom-input {
-  width: 70px;
+  width: 84px;
   text-align: center;
   flex-shrink: 0;
 }
 
 .zoom-input :deep(.ant-input-number-input-wrap) {
   height: 100%;
+  /* Reserve the space occupied by Ant Design's overlaid steppers. */
+  margin-inline-end: 22px;
 }
 
 .zoom-input :deep(.ant-input-number-input) {
   height: 30px !important;
-  padding: 0 8px !important;
+  padding: 0 4px !important;
   line-height: 30px !important;
   text-align: center;
 }
@@ -6069,39 +6290,6 @@ onBeforeUnmount(() => {
   color: #334155;
 }
 
-.device-config-form {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.device-config-section {
-  border-radius: 8px;
-  border-color: rgba(0,0,0,0.06);
-  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
-}
-
-.device-config-section :deep(.ant-card-head) {
-  min-height: 38px;
-  padding: 0 14px;
-  border-bottom-color: rgba(0,0,0,0.06);
-}
-
-.device-config-section :deep(.ant-card-head-title) {
-  padding: 9px 0;
-  color: #111827;
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.device-config-section :deep(.ant-card-body) {
-  padding: 14px;
-}
-
-.device-config-section :deep(.ant-form-item:last-child) {
-  margin-bottom: 0;
-}
-
 .device-config-section-form-item :deep(.ant-form-item-label) {
   display: none;
 }
@@ -6127,6 +6315,16 @@ onBeforeUnmount(() => {
   grid-template-columns: 128px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
+}
+
+.rack-device-form .device-hardware-form-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.rack-device-form .device-hardware-form-row > label {
+  color: var(--ui-text-secondary);
+  font-weight: 400;
 }
 
 .device-hardware-form-row > label {

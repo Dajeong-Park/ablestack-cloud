@@ -161,7 +161,7 @@
               </a-form-item>
             </a-col>
           </a-row>
-          <div :span="24" class="action-button">
+          <MoldDialogActions v-if="active" :busy="actionLoading">
             <a-button
               :loading="actionLoading"
               @click="closeAction">
@@ -172,10 +172,10 @@
               ref="submit"
               :disabled="!!resource.backupblockedreason"
               type="primary"
-              htmlType="submit">
+              @click="handleSubmit">
               {{ $t('label.ok') }}
             </a-button>
-          </div>
+          </MoldDialogActions>
         </a-form>
       </div>
     </div>
@@ -191,14 +191,17 @@ import debounce from 'lodash/debounce'
 import dayjs from 'dayjs'
 import TooltipLabel from '@/components/widgets/TooltipLabel'
 import { isExternalRetentionManaged } from '@/utils/backupOfferingOptions'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 export default {
   name: 'FormSchedule',
   mixins: [mixinForm],
   components: {
+    MoldDialogActions,
     TooltipLabel
   },
   props: {
+    active: { type: Boolean, default: true },
     loading: {
       type: Boolean,
       default: false
@@ -255,6 +258,7 @@ export default {
     }
   },
   watch: {
+    actionLoading (busy) { this.$emit('busy-change', busy) },
     dataSource: {
       handler () {
         if (this.form.intervaltype && this.getNextAvailableIntervalType && this.isIntervalDisabled(this.form.intervaltype)) {

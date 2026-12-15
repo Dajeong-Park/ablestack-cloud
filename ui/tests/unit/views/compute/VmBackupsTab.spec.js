@@ -318,7 +318,7 @@ test('opens completed NetBackup image information even when the fresh row needs 
   expect(w.vm.selected.id).toBe(backup.id)
   expect(w.vm.actionApi).toBe('getBackupImageInfo')
   expect(w.vm.selectedAction.label).toBe('label.backup.image.information')
-  expect(w.vm.modalWidth).toBe(1200)
+  expect(w.vm.modalSize).toBe('xl')
   expect(postAPI).not.toHaveBeenCalled()
   w.unmount()
 })

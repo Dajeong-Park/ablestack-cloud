@@ -52,7 +52,7 @@
       >
         <a-menu>
           <a-menu-item
-            v-for="(column, idx) in columnKeys"
+            v-for="(column, idx) in visibleColumnKeys"
             :key="idx"
             @click="updateSelectedColumns(column)"
           >
@@ -75,6 +75,11 @@
           <router-link class="vm-display-name" :to="{ path: '/vm/' + record.id }">{{ vmDisplayName(record) }}</router-link>
         </a-tooltip>
       </span>
+      <KeyboardTooltip v-else-if="isVmMainList && column.key === 'observation'" :title="$t('vm.obs.state.' + observationKey(record))">
+        <router-link :to="{ path: '/vm/' + record.id, query: { tab: 'details' } }" class="vm-observation-link">
+          <a-badge :status="observationTone(observationKey(record)) === 'info' ? 'default' : observationTone(observationKey(record))" :text="$t('vm.obs.short.' + observationKey(record))" />
+        </router-link>
+      </KeyboardTooltip>
       <TableOverflowText
         v-else-if="isVmMainList && vmTextColumns.has(column.key)"
         :text="text ?? ''"
@@ -708,10 +713,12 @@
         <span v-else>-</span>
       </template>
       <template v-if="column.key === 'compressionstatus'">
-        <status :text="text ? text : $t('label.unknown')" displayText />
+        <status v-if="isKbossBackupProvider(record)" :text="text ? text : $t('label.unknown')" displayText />
+        <span v-else>—</span>
       </template>
       <template v-if="column.key === 'validationstatus'">
         <RuntimeCatalogValue v-if="isRuntimeCatalogList" group="validationstatus" :value="text" status />
+        <span v-else-if="$route.meta?.name === 'backup' && !isKbossBackupProvider(record)">—</span>
         <status v-else :text="text ? text : $t('label.unknown')" displayText />
       </template>
       <template v-if="column.key === 'taken' && $route.meta?.name === 'guestvlans'">
@@ -1225,7 +1232,7 @@
         <span v-else> {{ text }} </span>
       </template>
       <template v-if="column.key === 'order'">
-        <div class="shift-btns" :class="{ 'fixed-order-actions': fixedOrderControls }">
+        <div class="shift-btns">
           <a-tooltip
             :name="text"
             placement="top"
@@ -1238,7 +1245,9 @@
               @click="moveItemTop(record)"
               class="shift-btn"
             >
-              <DoubleLeftOutlined class="shift-btn shift-btn--rotated" />
+              <template #icon>
+                <DoubleLeftOutlined class="shift-btn--rotated" />
+              </template>
             </a-button>
           </a-tooltip>
           <a-tooltip placement="top">
@@ -1250,7 +1259,9 @@
               @click="moveItemBottom(record)"
               class="shift-btn"
             >
-              <DoubleRightOutlined class="shift-btn shift-btn--rotated" />
+              <template #icon>
+                <DoubleRightOutlined class="shift-btn--rotated" />
+              </template>
             </a-button>
           </a-tooltip>
           <a-tooltip placement="top">
@@ -1262,7 +1273,9 @@
               @click="moveItemUp(record)"
               class="shift-btn"
             >
-              <CaretUpOutlined class="shift-btn" />
+              <template #icon>
+                <CaretUpOutlined />
+              </template>
             </a-button>
           </a-tooltip>
           <a-tooltip placement="top">
@@ -1274,7 +1287,9 @@
               @click="moveItemDown(record)"
               class="shift-btn"
             >
-              <CaretDownOutlined class="shift-btn" />
+              <template #icon>
+                <CaretDownOutlined />
+              </template>
             </a-button>
           </a-tooltip>
         </div>
@@ -1517,12 +1532,15 @@ import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import SharedFSCapacitySummary from '@/views/storage/SharedFSCapacitySummary.vue'
 import SharedFSBootRecoverySummary from '@/views/storage/SharedFSBootRecoverySummary.vue'
 
+import { observationKey, observationTone } from '@/utils/vmObservation'
 import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 import VpnUserValue from '@/components/widgets/VpnUserValue'
 import { vpnUserListQuery } from '@/utils/vpnUserSearch'
 import { publicIpDetailLocation } from '@/utils/publicIpSearch'
 import { s2sGatewayDetailLocation, vpnConnectionDetailLocation, vpnConnectionListRoute } from '@/utils/s2sGatewaySearch'
 import { vnfDetailLocation } from '@/utils/vnfSearch'
+import { backupColumnVisible } from '@/utils/backupProviderVisibility'
+import { isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 
 const vmTextColumns = new Set([
   'instancename', 'arch', 'project', 'backupofferingname', 'serviceofferingname', 'cputotal',
@@ -1533,6 +1551,7 @@ const vmColumnWidths = {
   displayname: 252,
   instancename: 112,
   state: 116,
+  observation: 156,
   resources: 176,
   qemuagentversion: 92,
   ipaddress: 182,
@@ -1602,6 +1621,7 @@ export default {
   props: {
     tableScroll: { type: Object, default: null },
     detailTab: Boolean,
+    vmReadFailed: Boolean,
     viewportScroll: { type: Boolean, default: false },
     viewportScope: { type: [String, Number], default: undefined },
     standardList: { type: Boolean, default: undefined },
@@ -1868,8 +1888,12 @@ export default {
     kubernetesIsoReturnQuery () {
       return kubernetesIsoDetailQuery(this.$route.query, this.$store.getters, this.$store.state?.user?.token)
     },
+    visibleColumnKeys () {
+      return this.columnKeys.filter(column => backupColumnVisible(column, this.$store.getters, this.$route, this.items))
+    },
     displayColumns () {
-      const columns = this.isOrderUpdatable() ? this.columns : this.columns.filter(column => column.dataIndex !== 'order')
+      const available = this.columns.filter(column => backupColumnVisible(column, this.$store.getters, this.$route, this.items))
+      const columns = this.isOrderUpdatable() ? available : available.filter(column => column.dataIndex !== 'order')
       if (this.isVmMainList) return columns.map(column => ({ ...column, width: vmColumnWidths[column.key] || 112 }))
       if (this.kmsTable) return kmsTableColumns(columns)
       if (this.fixedOrderControls) {
@@ -1992,6 +2016,9 @@ export default {
     }
   },
   methods: {
+    isKbossBackupProvider,
+    observationKey (record) { return observationKey(record, this.vmReadFailed) },
+    observationTone,
     storageOperationLabel,
     allocationLabel,
     diskOfferingStorageLabel,
@@ -2807,6 +2834,18 @@ export default {
 </script>
 
 <style>
+.vm-observation-link {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ui-text-primary);
+}
+.vm-observation-link:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.vm-observation-link:hover .ant-badge-status-text { text-decoration: underline; }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-default { background-color: var(--ui-text-secondary); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-success { background-color: var(--ui-success-text); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-warning { background-color: var(--ui-warning-text); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-error { background-color: var(--ui-error-text); }
 .vm-display-name { display: inline-block; max-width: min(320px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 
 :deep(.ant-table-thead) {
@@ -2957,27 +2996,6 @@ export default {
 
   .shift-btns {
     display: flex;
-  }
-  .shift-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    font-size: 12px;
-
-    &:not(:last-child) {
-      margin-right: 5px;
-    }
-
-    &--rotated {
-      font-size: 10px;
-      transform: rotate(90deg);
-    }
-
-  }
-
-  .fixed-order-actions {
     gap: 4px;
 
     > :deep(.ant-tooltip-disabled-compatible-wrapper),
@@ -2989,6 +3007,17 @@ export default {
       margin: 0;
       padding: 0;
     }
+
+    :deep(button.shift-btn) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+  }
+
+  .shift-btn--rotated {
+    transform: rotate(90deg);
   }
 
   .alert-notification-threshold {

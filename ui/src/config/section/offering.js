@@ -17,6 +17,7 @@
 import { shallowRef, defineAsyncComponent } from 'vue'
 import store from '@/store'
 import { getAblestackBackupOfferingDeletionMessage } from '@/utils/ablestackBackupPolicy'
+import { configuredBackupProviders, hasConfiguredBackupProvider } from '@/utils/backupProviderVisibility'
 import { canManageStorageOffering } from '@/utils/storageManagement'
 
 const canManageOffering = record => canManageStorageOffering(record, store.getters.userInfo.roletype)
@@ -384,8 +385,8 @@ export default {
       docHelp: 'adminguide/virtual_machines.html#backup-offerings',
       permission: ['listBackupOfferings'],
       searchFilters: ['zoneid', 'domainid'],
-      columns: ['name', 'description', 'domain', 'zonename'],
-      details: ['name', 'id', 'description', 'externalid', 'domain', 'zone', 'allowuserdrivenbackups', 'created', 'backupofferingdetails'],
+      columns: ['name', 'provider', 'description', 'domain', 'zonename'],
+      details: ['name', 'id', 'provider', 'description', 'externalid', 'domain', 'zone', 'allowuserdrivenbackups', 'created', 'backupofferingdetails'],
       related: [{
         name: 'vm',
         title: 'label.instances',
@@ -409,6 +410,7 @@ export default {
         label: 'label.import.backup.offering',
         docHelp: 'adminguide/virtual_machines.html#importing-backup-offerings',
         listView: true,
+        show: () => configuredBackupProviders(store.getters).some(provider => provider !== 'kboss'),
         popup: true,
         component: shallowRef(defineAsyncComponent(() => import('@/views/offering/ImportBackupOffering.vue')))
       }, {
@@ -416,6 +418,7 @@ export default {
         icon: 'plus-outlined',
         label: 'label.create.backup.offering',
         listView: true,
+        show: () => hasConfiguredBackupProvider(store.getters, ['kboss']),
         popup: true,
         component: shallowRef(defineAsyncComponent(() => import('@/views/offering/CreateBackupOffering.vue')))
       }, {
@@ -432,7 +435,7 @@ export default {
         docHelp: 'adminguide/virtual_machines.html#importing-backup-offerings',
         dataView: true,
         popup: true,
-        show: (record) => { return (record.provider || '').toLowerCase() !== 'ablestack-commvault' },
+        show: (record) => { return !!record.provider && !['kboss', 'ablestack-commvault'].includes(record.provider.toLowerCase()) },
         component: shallowRef(defineAsyncComponent(() => import('@/views/offering/CloneBackupOffering.vue')))
       }, {
         api: 'deleteBackupOffering',

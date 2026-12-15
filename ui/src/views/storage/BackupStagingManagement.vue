@@ -212,17 +212,18 @@
         </a-collapse-panel>
       </a-collapse>
     </template>
-    <div class="staging-footer"><a-button :disabled="busy" @click="$emit('close-action')">{{ $t('label.close') }}</a-button></div>
+    <MoldDialogActions :busy="busy"><a-button :disabled="busy" @click="$emit('close-action')">{{ $t('label.close') }}</a-button></MoldDialogActions>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { getAPI, postAPI } from '@/api'
 import BackupCopyStatus from '@/components/view/BackupCopyStatus.vue'
 
 export default {
   name: 'BackupStagingManagement',
-  components: { BackupCopyStatus },
+  components: { MoldDialogActions, BackupCopyStatus },
   props: {
     resource: { type: Object, required: true },
     readOnly: { type: Boolean, default: false },
@@ -479,5 +480,4 @@ export default {
 .staging-actions, .staging-details, .staging-files-guide { margin-top: 16px; }
 .staging-management { overflow-wrap: anywhere; }
 .staging-management small { display: block; }
-.staging-footer { display: flex; justify-content: flex-end; margin-top: 16px; }
 </style>

@@ -98,6 +98,7 @@ import com.cloud.agent.api.GetGPUStatsAnswer;
 import com.cloud.agent.api.GetGPUStatsCommand;
 import com.cloud.agent.api.GetHostStatsAnswer;
 import com.cloud.agent.api.GetHostStatsCommand;
+import com.cloud.agent.api.GetVmObservationBatchCommand;
 import com.cloud.agent.api.GetVncPortAnswer;
 import com.cloud.agent.api.GetVncPortCommand;
 import com.cloud.agent.api.MaintainAnswer;
@@ -3809,6 +3810,18 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         }
     }
 
+    // Host details are upserted. A reconnect from an older agent must revoke
+    // any observation capability advertised by the previous connection.
+    static Map<String, String> observationCapability(HypervisorType type, Map<String, String> details, Map<String, String> startup) {
+        if (type != HypervisorType.KVM) {
+            return details;
+        }
+        Map<String, String> current = details == null ? new HashMap<>() : new HashMap<>(details);
+        String version = startup == null ? null : startup.get(GetVmObservationBatchCommand.CAPABILITY);
+        current.put(GetVmObservationBatchCommand.CAPABILITY, GetVmObservationBatchCommand.VERSION.equals(version) ? version : "0");
+        return current;
+    }
+
     @Override
     public HostVO fillRoutingHostVO(final HostVO host, final StartupRoutingCommand ssCmd, final HypervisorType hyType, Map<String, String> details, final List<String> hostTags) {
         if (host.getPodId() == null) {
@@ -3842,7 +3855,7 @@ public class ResourceManagerImpl extends ManagerBase implements ResourceManager,
         final DataCenterVO dc = _dcDao.findById(host.getDataCenterId());
         checkIPConflicts(pod, dc, ssCmd.getPrivateIpAddress(), ssCmd.getPublicIpAddress());
         host.setType(com.cloud.host.Host.Type.Routing);
-        host.setDetails(details);
+        host.setDetails(observationCapability(hyType, details, hostDetails));
         host.setCaps(ssCmd.getCapabilities());
         host.setCpuSockets(ssCmd.getCpuSockets());
         host.setCpus(ssCmd.getCpus());

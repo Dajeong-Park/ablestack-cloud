@@ -797,19 +797,20 @@
           <info-card :resource="vm" :title="$t('label.yourinstance')" @change-resource="(data) => resource = data" />
       </div>
     </div></div>
-            <div class="backup-create-footer">
+            <MoldDialogActions :busy="loading.deploy">
               <a-button @click="closeAction" :disabled="loading.deploy">
                 {{ $t('label.cancel') }}
               </a-button>
               <a-button style="margin-left: 10px" type="primary" ref="submit" @click="handleSubmit" :loading="loading.deploy">
                 {{ $t('label.create') }}
               </a-button>
-            </div>
+            </MoldDialogActions>
 
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { ref, reactive, toRaw, nextTick, h } from 'vue'
 import { Button } from 'ant-design-vue'
 import { affinitySelectionIds, affinitySelectionGroups, fetchAffinityGroupOptions } from '@/utils/affinityGroupSelection'
@@ -842,6 +843,7 @@ import InstanceNicsNetworkSelectListView from '@/components/view/InstanceNicsNet
 export default {
   name: 'Wizard',
   components: {
+    MoldDialogActions,
     OwnershipSelection,
     SshKeyPairSelection,
     UserDataSelection,
@@ -2863,7 +2865,7 @@ export default {
 </style>
 
 <style lang="scss" scoped>
-.backup-deploy-layout { display: flex; flex-direction: column; min-height: 0; width: 100%; overflow: hidden; }
+.backup-deploy-layout { display: flex; flex-direction: column; min-height: 0; width: 100%; }
 .backup-create-scroll { container-type: inline-size; }
 .backup-deploy-grid { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 16px; align-items: start; }
 .backup-deploy-form, .backup-deploy-summary { min-width: 0; }

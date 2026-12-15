@@ -32,21 +32,23 @@
         <ul><li v-for="point in displayedBackups" :key="point.id">{{ point.name || point.id }}<span v-if="point.type"> · {{ point.type }}</span></li></ul>
       </div>
     </a-spin>
-    <div class="backup-delete-footer">
+    <MoldDialogActions :busy="busy">
       <a-button :disabled="busy" @click="$emit('close-action')">{{ $t('label.cancel') }}</a-button>
       <a-button v-if="error" :disabled="busy || loading" @click="loadPlans">{{ $t('label.refresh') }}</a-button>
       <a-button type="primary" :loading="busy" :disabled="loading || !!error || !records.length" @click="submit">{{ $t('label.ok') }}</a-button>
-    </div>
+    </MoldDialogActions>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { getAPI, postAPI } from '@/api'
 import { isAblestackBackupProvider } from '@/utils/ablestackBackupPolicy'
 import { orderBackupDeletions, validBackupDeletionPlan, withinBackupDeletionPlan } from '@/utils/backupDeletion'
 
 export default {
   name: 'DeleteBackup',
+  components: { MoldDialogActions },
   props: {
     resource: { type: Object, default: () => ({}) },
     currentAction: { type: Object, default: () => ({}) },
@@ -196,7 +198,6 @@ export default {
 </script>
 
 <style scoped>
-.backup-delete-dialog { min-width: 420px; max-width: 800px; }
-.backup-delete-targets { margin-top: 16px; max-height: 350px; overflow-y: auto; overflow-wrap: anywhere; }
-.backup-delete-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.backup-delete-dialog { min-width: 0; width: 100%; }
+.backup-delete-targets { margin-top: 16px; overflow-wrap: anywhere; }
 </style>

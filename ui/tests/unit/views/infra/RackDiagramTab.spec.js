@@ -19,10 +19,12 @@ import { nextTick } from 'vue'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { message } from 'ant-design-vue'
 import { getAPI, postAPI } from '@/api'
+import MoldDialog from '@/components/view/MoldDialog.vue'
+import ResourceCreateWizard from '@/views/compute/wizard/ResourceCreateWizard.vue'
 import RackDiagramTab from '@/views/infra/zone/RackDiagramTab.vue'
 
 jest.mock('@/api', () => ({ getAPI: jest.fn(), postAPI: jest.fn() }))
-jest.mock('ant-design-vue/lib/message', () => ({ success: jest.fn(), error: jest.fn() }))
+jest.mock('ant-design-vue/lib/message', () => ({ success: jest.fn(), error: jest.fn(), warning: jest.fn() }))
 jest.mock('vue-router', () => ({ useRouter: () => ({}) }))
 jest.mock('vuex', () => ({ useStore: () => ({ getters: { darkMode: false } }) }))
 
@@ -33,10 +35,11 @@ beforeEach(async () => {
   jest.clearAllMocks()
   getAPI.mockImplementation(async command => {
     if (command === 'listZones') return { listzonesresponse: { zone: [{ id: 'zone-1', type: 'Core' }] } }
+    if (command === 'listHosts') return { listhostsresponse: { host: [] } }
     if (command === 'listRackLayouts') return { listracklayoutsresponse: { racklayout: [{ content: JSON.stringify(original) }] } }
     throw new Error(`Unexpected GET ${command}`)
   })
-  wrapper = shallowMount(RackDiagramTab, { global: { mocks: { $t: key => key }, stubs: { 'a-empty': true } } })
+  wrapper = shallowMount(RackDiagramTab, { global: { mocks: { $t: (key, params) => params?.racks ? key + ':' + params.racks : key }, stubs: { 'a-empty': true } } })
   await flushPromises()
 })
 
@@ -74,4 +77,113 @@ test('keeps edits available for retry when the POST fails', async () => {
   } finally {
     consoleError.mockRestore()
   }
+})
+
+test('uses the grouped Europa wizard to add equipment and preserves rack placement rules', async () => {
+  const view = wrapper.vm.$.setupState
+  view.openDeviceModal(0, 0)
+  await flushPromises()
+
+  const wizard = wrapper.getComponent(ResourceCreateWizard)
+  expect(wizard.props()).toMatchObject({ title: 'rackDiagram.addDevice', step: 0, splitScroll: true, grouped: true })
+  expect(wizard.props('validateStep')(0)).toBe('rackDiagram.msg.checkDeviceSetup')
+  expect(view.parsedRacks[0].items).toEqual([{ type: 'gap', height: 42 }])
+
+  view.deviceForm.label = 'New rack server'
+  wizard.vm.$emit('update:step', 1)
+  await nextTick()
+  expect(wizard.props('step')).toBe(1)
+  expect(wizard.props('validateStep')(0)).toBe('')
+  view.submitDeviceModal()
+  await nextTick()
+
+  expect(view.deviceModalVisible).toBe(false)
+  expect(view.parsedRacks[0].items).toEqual([
+    expect.objectContaining({ type: 'server', label: 'New rack server', height: 2 }),
+    { type: 'gap', height: 40 }
+  ])
+  expect(view.isDirty).toBe(true)
+  expect(postAPI).not.toHaveBeenCalled()
+
+  view.openDeviceModal(0, 0)
+  await nextTick()
+  expect(wrapper.findComponent(ResourceCreateWizard).exists()).toBe(false)
+  expect(wrapper.getComponent(MoldDialog).props()).toMatchObject({ title: 'rackDiagram.deviceConfig', size: 'lg', formActions: true })
+  expect(view.deviceForm.label).toBe('New rack server')
+})
+
+const rackHostRef = 'host:12345678-1234-1234-1234-123456789abc'
+const otherHostRef = 'host:abcdef12-1234-1234-1234-123456789abc'
+const equipment = { type: 'server', label: 'Host A', height: 2, sourceRef: rackHostRef, specs: [{ key: 'cpu', value: '4' }] }
+
+test('shows the connected rack and blocks new manual host links in both dialogs', async () => {
+  const view = wrapper.vm.$.setupState
+  view.parsedRacks = [
+    { name: 'Rack A', totalHeight: 4, items: [equipment, { type: 'gap', height: 2 }] },
+    { name: 'Rack B', totalHeight: 4, items: [{ ...equipment, label: 'Host B', sourceRef: otherHostRef }, { type: 'gap', height: 2 }] }
+  ]
+  view.inventoryOptions = [{ value: rackHostRef, label: 'Host A' }, { value: otherHostRef, label: 'Host B' }]
+  view.openDeviceModal(1, 1)
+  expect(view.deviceLinkOptions[0]).toMatchObject({ disabled: true, label: expect.stringContaining('Rack A') })
+
+  view.deviceForm.label = 'New device'
+  view.deviceForm.sourceRef = rackHostRef
+  view.submitDeviceModal()
+  expect(view.deviceModalVisible).toBe(true)
+  expect(view.deviceFormErrors.sourceRef).toContain('Rack A')
+  expect(view.parsedRacks[1].items[1].type).toBe('gap')
+  view.closeDeviceModal()
+
+  view.selectedDeviceRackIndex = 1
+  view.selectedDeviceItemIndex = 0
+  view.openAssetLinkModal()
+  expect(view.assetLinkOptions[0]).toMatchObject({ disabled: true, label: expect.stringContaining('Rack A') })
+  expect(view.assetLinkOptions[1].disabled).toBeUndefined()
+  view.assetLinkDraft = rackHostRef
+  view.submitAssetLinkModal()
+  expect(view.assetLinkModalVisible).toBe(true)
+  expect(message.warning).toHaveBeenCalledWith(expect.stringContaining('Rack A'))
+  expect(view.parsedRacks[1].items[0].sourceRef).toBe(otherHostRef)
+})
+
+test('clears just host links when cloning equipment or a rack', async () => {
+  const view = wrapper.vm.$.setupState
+  const storage = { type: 'storage', label: 'Storage', height: 2, sourceRef: 'storage:volume-1' }
+  view.parsedRacks = [{ name: 'Rack A', totalHeight: 6, items: [equipment, storage, { type: 'gap', height: 2 }] }]
+  view.cloneRack(0)
+  expect(view.parsedRacks[1].items).toEqual([{ ...equipment, sourceRef: null }, storage, { type: 'gap', height: 2 }])
+
+  view.cloneItem(0, 0)
+  expect(view.parsedRacks[0].items).toEqual([equipment, storage, { ...equipment, sourceRef: null }])
+  expect(view.duplicateHostLinks).toHaveLength(0)
+})
+
+test('warns about imported duplicates and still saves their original links', async () => {
+  const view = wrapper.vm.$.setupState
+  const layout = [
+    { name: 'Rack A', totalHeight: 2, items: [equipment] },
+    { name: 'Rack B', totalHeight: 2, items: [{ ...equipment, sourceRef: rackHostRef.toUpperCase() }] }
+  ]
+  const reader = jest.spyOn(FileReader.prototype, 'readAsText').mockImplementation(function () {
+    this.onload({ target: { result: JSON.stringify(layout) } })
+  })
+
+  try {
+    view.handleImport({ target: { files: [new File([], 'racks.json')], value: 'racks.json' } })
+  } finally {
+    reader.mockRestore()
+  }
+  await nextTick()
+  expect(view.duplicateHostLinks).toEqual([{
+    hostId: rackHostRef.slice(5),
+    name: 'Host A',
+    racks: ['Rack A', 'Rack B']
+  }])
+  view.openDeviceModal(0, 0)
+  expect(view.getHostLinkConflict(rackHostRef, view.deviceModalItem)).toBe('')
+  view.closeDeviceModal()
+
+  postAPI.mockResolvedValueOnce({})
+  expect(await view.saveRackData()).toBe(true)
+  expect(postAPI.mock.calls[0][1].content).toBe(JSON.stringify(layout))
 })
