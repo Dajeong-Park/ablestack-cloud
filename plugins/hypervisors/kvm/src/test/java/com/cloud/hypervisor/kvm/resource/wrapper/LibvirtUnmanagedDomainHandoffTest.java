@@ -94,6 +94,19 @@ public class LibvirtUnmanagedDomainHandoffTest {
     }
 
     @Test
+    public void leavesTheTargetRunningIfLibvirtLostTheStartAnswer() throws Exception {
+        Domain target = mock(Domain.class);
+        when(connection.domainCreateXML(TARGET_XML, 0)).thenThrow(mock(LibvirtException.class));
+        when(connection.domainLookupByUUIDString(TARGET_ID)).thenReturn(target);
+        when(target.isActive()).thenReturn(1);
+        when(target.getXMLDesc(1)).thenReturn(TARGET_XML);
+
+        LibvirtUnmanagedDomainHandoff.start(connection, NAME, SOURCE_ID, TARGET_ID, TARGET_XML);
+
+        verify(connection, never()).domainDefineXML(SOURCE_XML);
+    }
+
+    @Test
     public void rejectsAnActiveOriginalDomain() throws Exception {
         when(source.isActive()).thenReturn(1);
         assertThrows(InternalErrorException.class, () -> LibvirtUnmanagedDomainHandoff.start(connection, NAME, SOURCE_ID, TARGET_ID, TARGET_XML));

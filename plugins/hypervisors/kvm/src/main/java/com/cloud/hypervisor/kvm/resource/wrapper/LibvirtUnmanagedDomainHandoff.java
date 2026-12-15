@@ -34,6 +34,7 @@ import org.apache.cloudstack.utils.security.ParserUtils;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo.DomainState;
+import org.libvirt.Error.ErrorNumber;
 import org.libvirt.LibvirtException;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -95,6 +96,9 @@ final class LibvirtUnmanagedDomainHandoff {
                 }
             } catch (IOException | LibvirtException failure) {
                 try {
+                    if (targetAlreadyRunning(connection, targetUuid, target)) {
+                        return;
+                    }
                     if (movedNvram) {
                         Files.move(targetNvram, sourceNvram);
                     }
@@ -115,6 +119,31 @@ final class LibvirtUnmanagedDomainHandoff {
             } catch (LibvirtException ignored) {
                 // Releasing a handle must not change the outcome of the handoff.
             }
+        }
+    }
+
+    private static boolean targetAlreadyRunning(Connect connection, String targetUuid, Document target)
+            throws LibvirtException, InternalErrorException {
+        Domain domain;
+        try {
+            domain = connection.domainLookupByUUIDString(targetUuid);
+        } catch (LibvirtException e) {
+            if (e.getError() != null && e.getError().getCode() == ErrorNumber.VIR_ERR_NO_DOMAIN) {
+                return false;
+            }
+            throw e;
+        }
+        if (domain == null) {
+            return false;
+        }
+        try {
+            if (domain.isActive() != 1) {
+                throw new InternalErrorException("The target KVM definition exists after a failed start");
+            }
+            requireMatchingDisks(parse(domain.getXMLDesc(XML_SECURE)), target);
+            return true;
+        } finally {
+            domain.free();
         }
     }
 
