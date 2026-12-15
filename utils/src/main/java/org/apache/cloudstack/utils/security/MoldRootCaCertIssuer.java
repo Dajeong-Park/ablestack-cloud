@@ -194,7 +194,7 @@ public final class MoldRootCaCertIssuer {
             }
 
             String cn = StringUtils.isNotBlank(publicIp) ? publicIp.trim() : publicIp6.trim();
-            String subject = String.format("CN=%s, OU=ABLESTACK, O=ABLECLOUD, C=KR", cn);
+            String subject = String.format("CN=%s, OU=ABLESTACK, O=ABLESTACK, C=KR", cn);
 
             KeyPair serverKeyPair = CertUtils.generateRandomKeyPair(SERVER_KEY_SIZE);
             X509Certificate serverCert = CertUtils.generateServerCertificate(

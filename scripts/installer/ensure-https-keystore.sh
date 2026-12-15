@@ -21,9 +21,12 @@ set -euo pipefail
 SERVER_PROPERTIES="${SERVER_PROPERTIES:-/etc/cloudstack/management/server.properties}"
 CA_TRUST_ANCHOR="${CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-root-ca.crt}"
 LEGACY_CA_TRUST_ANCHOR="${LEGACY_CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-selfsigned.crt}"
+# Keep the keystore alias stable so existing managed certificates can be renewed.
 KEYSTORE_ALIAS="ABLECLOUD MOLD"
-ROOT_CA_CN="ABLECLOUD Root CA"
-SERVER_CERT_CN="CCVM"
+CERT_ORGANIZATION="ABLESTACK"
+CERT_ORGANIZATIONAL_UNIT="ABLESTACK"
+ROOT_CA_CN="ABLESTACK Root CA"
+SERVER_CERT_CN="ABLESTACK Cloud Center VM"
 ROOT_CA_DAYS=18250
 SERVER_CERT_DAYS=3650
 LEGACY_SERVER_CERT_DAYS=800
@@ -165,8 +168,8 @@ prompt = no
 
 [dn]
 C = KR
-O = ABLECLOUD
-OU = ABLESTACK
+O = ${CERT_ORGANIZATION}
+OU = ${CERT_ORGANIZATIONAL_UNIT}
 CN = ${ROOT_CA_CN}
 
 [v3_ca]
@@ -216,7 +219,7 @@ is_legacy_selfsigned_keystore() {
             ;;
     esac
     case "$owner" in
-        *"CN=${ROOT_CA_CN}"*)
+        *"CN=${ROOT_CA_CN}"*|*"CN=ABLECLOUD Root CA"*|*"CN=ABLECLOUD MOLD Root CA"*)
             return 1
             ;;
     esac
@@ -247,7 +250,11 @@ is_expired_mold_keystore() {
     (( end <= $(date +%s) )) || return 1
     "$OPENSSL_BIN" verify -no_check_time -purpose sslserver -trusted "$ROOT_CA_CRT" >/dev/null 2>&1 <<< "$cert" || return 1
     subject=$("$OPENSSL_BIN" x509 -noout -subject -nameopt RFC2253 <<< "$cert") || return 1
-    [[ "$subject" =~ ^subject=[[:space:]]*CN=[A-Za-z0-9._-]+,OU=ABLESTACK,O=ABLECLOUD,C=KR$ ]] || return 1
+    local portal_subject="^subject=[[:space:]]*CN=${SERVER_CERT_CN},OU=${CERT_ORGANIZATIONAL_UNIT},O=${CERT_ORGANIZATION},C=KR$"
+    local legacy_subject='^subject=[[:space:]]*CN=[A-Za-z0-9._-]+,OU=ABLESTACK,O=ABLECLOUD,C=KR$'
+    if [[ ! "$subject" =~ $portal_subject && ! "$subject" =~ $legacy_subject ]]; then
+        return 1
+    fi
     san=$("$OPENSSL_BIN" x509 -noout -ext subjectAltName <<< "$cert") || return 1
     grep -Eq '(^|[[:space:]])DNS:localhost, IP Address:127\.0\.0\.1(,|$)' <<< "$san" || return 1
     start=$(certificate_date_epoch "$(sed -n 's/^notBefore=//p' <<< "$dates")") || return 1
@@ -310,8 +317,8 @@ prompt = no
 
 [dn]
 C = KR
-O = ABLECLOUD
-OU = ABLESTACK
+O = ${CERT_ORGANIZATION}
+OU = ${CERT_ORGANIZATIONAL_UNIT}
 CN = ${SERVER_CERT_CN}
 
 [v3_req]
