@@ -69,6 +69,17 @@
               <a-form-item v-if="guidedKvm" :label="$t('label.guest.os')">
                 <a-input :value="resource.osdisplayname || resource.operatingsystem || $t('label.vmware.import.source.ip.unavailable')" readonly />
               </a-form-item>
+              <a-form-item v-if="isAblestackN2KImport" name="osid" :label="$t('label.guest.os')">
+                <a-select
+                  v-model:value="form.osid"
+                  :options="n2kGuestOsOptions"
+                  :loading="n2kGuestOsLoading"
+                  :placeholder="$t('label.vmware.import.automatic')"
+                  show-search
+                  allow-clear
+                  option-filter-prop="label"
+                  @dropdownVisibleChange="loadN2kGuestOsOptions" />
+              </a-form-item>
               <a-form-item name="osid" ref="osid" v-if="selectedVmwareVcenter">
                 <template #label>
                   <tooltip-label :title="$t('label.guest.os')" :tooltip="$t('label.select.guest.os.type')"/>
@@ -904,7 +915,9 @@ export default {
       managementError: '',
       preflightResult: null,
       n2kPreflightRequest: null,
-      n2kGuestTransport: ''
+      n2kGuestTransport: '',
+      n2kGuestOsOptions: [],
+      n2kGuestOsLoading: false
     }
   },
   beforeCreate () {
@@ -994,7 +1007,7 @@ export default {
         [this.wizardSourceLabel, this.wizardContext?.source],
         ['label.vmware.import.target', this.wizardContext?.target],
         ['label.vmware.import.method', this.$t(this.guidedKvm ? 'label.import.workspace.source.' + this.importsource : migrationMethod)],
-        ['label.guest.os', this.resource.guestOsMappings?.find(mapping => mapping.ostypeid === form.osid)?.osdisplayname || this.resource.osdisplayname || (this.guidedKvm ? this.$t('label.vmware.import.source.ip.unavailable') : '')],
+        ['label.guest.os', labelFor(this.n2kGuestOsOptions, form.osid) || this.resource.guestOsMappings?.find(mapping => mapping.ostypeid === form.osid)?.osdisplayname || this.resource.osdisplayname || (this.guidedKvm ? this.$t('label.vmware.import.source.ip.unavailable') : '')],
         ['label.domainid', labelFor(this.domainSelectOptions, form.domainid)],
         ['label.account', form.account || (this.managementRegistration && !form.projectid ? this.$store.getters.userInfo?.account : undefined)],
         ['label.project', labelFor(this.projectSelectOptions, form.projectid)],
@@ -1350,6 +1363,18 @@ export default {
   },
   methods: {
     showWizardStage (stage) { return !this.staged || this.wizardStage === stage },
+    async loadN2kGuestOsOptions (open) {
+      if (!open || this.n2kGuestOsLoading || this.n2kGuestOsOptions.length) return
+      this.n2kGuestOsLoading = true
+      try {
+        const result = await getAPI('listOsTypes')
+        this.n2kGuestOsOptions = (result.listostypesresponse?.ostype || []).map(os => ({ value: os.id, label: os.description }))
+      } catch (error) {
+        this.$notifyError(error)
+      } finally {
+        this.n2kGuestOsLoading = false
+      }
+    },
     async loadImageNetworks () {
       const key = this.imageNetworkKey
       if (!key || key === this.imageNetworkLoadedKey || this.imageNetworkRequest?.key === key) return
