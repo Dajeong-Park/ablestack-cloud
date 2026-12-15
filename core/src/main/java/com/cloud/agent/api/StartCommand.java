@@ -27,6 +27,15 @@ import java.util.List;
 /**
  */
 public class StartCommand extends Command {
+    private String stoppedKvmSourceUuid;
+
+    public String getStoppedKvmSourceUuid() {
+        return stoppedKvmSourceUuid;
+    }
+
+    public void setStoppedKvmSourceUuid(String stoppedKvmSourceUuid) {
+        this.stoppedKvmSourceUuid = stoppedKvmSourceUuid;
+    }
     VirtualMachineTO vm;
     String hostIp;
     boolean executeInSequence = false;

@@ -154,6 +154,10 @@ import com.cloud.storage.VMTemplateStorageResourceAssoc;
 import com.cloud.storage.Volume;
 import com.cloud.storage.Volume.Type;
 import com.cloud.storage.VolumeAllocationLifecycle;
+import com.cloud.storage.VolumeAllocationImport;
+import com.cloud.storage.VolumeAllocationPolicy;
+import com.cloud.utils.db.GlobalLock;
+import org.apache.cloudstack.vm.UnmanagedInstanceTO;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeDetailVO;
 import com.cloud.storage.VolumeVO;
@@ -2990,6 +2994,93 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
     public DiskProfile importVolume(Type type, String name, DiskOffering offering, Long sizeInBytes, Long minIops, Long maxIops,
                                     Long zoneId, HypervisorType hypervisorType, VirtualMachine vm, VirtualMachineTemplate template, Account owner,
                                     Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo) {
+        VolumeAllocationPolicy.requireLegacyExecution(_diskOfferingDetailDao.listDetailsKeyPairs(offering.getId()));
+        return persistImportedVolume(type, name, offering, sizeInBytes, minIops, maxIops, zoneId, vm, template, owner,
+                deviceId, poolId, poolType, path, chainInfo, getSupportedImageFormatForCluster(hypervisorType), Map.of());
+    }
+
+    @Override
+    public DiskProfile importUnmanagedKvmVolume(Type type, String name, DiskOffering offering, Long minIops, Long maxIops,
+            VirtualMachine vm, VirtualMachineTemplate template, Account owner, Long deviceId, StoragePool pool,
+            String path, String sourceUuid, UnmanagedInstanceTO.Disk disk) {
+        Map<String, String> requested = VolumeAllocationLifecycle.intent(_diskOfferingDetailDao.listDetailsKeyPairs(offering.getId()));
+        if (requested.isEmpty() || sourceUuid == null) {
+            return importVolume(type, name, offering, disk.getCapacity(), minIops, maxIops, vm.getDataCenterId(),
+                    HypervisorType.KVM, vm, template, owner, deviceId, pool.getId(), pool.getPoolType(), path, disk.getChainInfo());
+        }
+
+        VMInstanceVO source = vmInstanceDao.findByUuidIncludingRemoved(sourceUuid);
+        if (source == null || source.getRemoved() == null || source.getHypervisorType() != HypervisorType.KVM
+                || source.getAccountId() != owner.getId() || source.getDataCenterId() != vm.getDataCenterId()
+                || !source.getInstanceName().equals(vm.getInstanceName())) {
+            throw new CloudRuntimeException("KVM volume adoption requires the original unmanaged Mold instance");
+        }
+
+        GlobalLock lock = GlobalLock.getInternLock("kvm-volume-adopt-" + source.getId());
+        try {
+            if (!lock.lock(30)) {
+                throw new CloudRuntimeException("The original KVM instance is already being registered");
+            }
+            try {
+                return Transaction.execute(status -> {
+                    VolumeVO original = matchingUnmanagedVolume(source.getId(), pool, type, path, disk);
+                    Map<String, String> evidence = readKvmAdoptionEvidence(original, pool, requested);
+                    if (_volsDao.findByPoolIdAndPath(pool.getId(), path) != null) {
+                        throw new CloudRuntimeException("The original KVM volume is already managed");
+                    }
+                    return persistImportedVolume(type, name, offering, disk.getCapacity(), minIops, maxIops,
+                            vm.getDataCenterId(), vm, template, owner, deviceId, pool.getId(), pool.getPoolType(), path,
+                            disk.getChainInfo(), original.getFormat(), evidence);
+                });
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
+    private VolumeVO matchingUnmanagedVolume(long sourceId, StoragePool pool, Type type, String path, UnmanagedInstanceTO.Disk disk) {
+        boolean supportedPool = pool.getPoolType() == Storage.StoragePoolType.SharedMountPoint && !pool.isManaged()
+                || VolumeAllocationLifecycle.isRbdLiveMigrationPool(pool);
+        if (!supportedPool || !VolumeAllocationLifecycle.liveMigrationDiskPath(pool, path).equals(disk.getImagePath())) {
+            throw new CloudRuntimeException("KVM volume adoption requires the original image on a supported storage pool");
+        }
+        List<VolumeVO> matches = _volsDao.findIncludingRemovedByInstanceAndType(sourceId, type).stream()
+                .filter(volume -> volume.getRemoved() != null && volume.getState() == Volume.State.Expunged)
+                .filter(volume -> Objects.equals(volume.getPoolId(), pool.getId()) && path.equals(volume.getPath()))
+                .filter(volume -> Objects.equals(volume.getSize(), disk.getCapacity()) && volume.getFormat() != null
+                        && volume.getFormat().name().equalsIgnoreCase(disk.getImageFormat()))
+                .toList();
+        if (matches.size() != 1 || matches.get(0).getPassphraseId() != null) {
+            throw new CloudRuntimeException("KVM volume adoption requires a unique original image with matching size and format");
+        }
+        return matches.get(0);
+    }
+
+    private Map<String, String> readKvmAdoptionEvidence(VolumeVO original, StoragePool pool, Map<String, String> requested) {
+        Map<String, String> evidence = _volDetailDao.listDetailsKeyPairs(original.getId());
+        if (!requested.equals(VolumeAllocationLifecycle.intent(evidence))
+                || !VolumeAllocationPolicy.executionBackend(pool.getPoolType()).equals(evidence.get(VolumeAllocationPolicy.BACKEND))
+                || !"verified".equals(VolumeAllocationPolicy.describe(evidence, null, original.getFormat().name()).get("evidence"))
+                || evidence.containsKey(VolumeAllocationImport.REQUEST_ID) && !evidence.containsKey(VolumeAllocationImport.STARTED_AT)) {
+            throw new CloudRuntimeException("The original KVM volume does not have compatible allocation evidence");
+        }
+        Map<String, String> allocation = new HashMap<>(requested);
+        for (String key : List.of(VolumeAllocationPolicy.FIXED_POLICY, VolumeAllocationPolicy.EVIDENCE_VERSION,
+                VolumeAllocationPolicy.BACKEND, VolumeAllocationPolicy.OPERATION, VolumeAllocationPolicy.METHOD,
+                VolumeAllocationPolicy.OBSERVED_BYTES, VolumeAllocationPolicy.OBSERVED_AT, VolumeAllocationPolicy.OBSERVED_SOURCE)) {
+            if (evidence.containsKey(key)) {
+                allocation.put(key, evidence.get(key));
+            }
+        }
+        return allocation;
+    }
+
+    private DiskProfile persistImportedVolume(Type type, String name, DiskOffering offering, Long sizeInBytes,
+            Long minIops, Long maxIops, Long zoneId, VirtualMachine vm, VirtualMachineTemplate template, Account owner,
+            Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo, ImageFormat format,
+            Map<String, String> evidence) {
         if (sizeInBytes == null) {
             sizeInBytes = offering.getDiskSize();
         }
@@ -2997,7 +3088,6 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
         minIops = minIops != null ? minIops : offering.getMinIops();
         maxIops = maxIops != null ? maxIops : offering.getMaxIops();
 
-        com.cloud.storage.VolumeAllocationPolicy.requireLegacyExecution(_diskOfferingDetailDao.listDetailsKeyPairs(offering.getId()));
         VolumeVO vol = new VolumeVO(type, name, zoneId, owner.getDomainId(), owner.getId(), offering.getId(), offering.getProvisioningType(), sizeInBytes, minIops, maxIops, null);
         if (vm != null) {
             vol.setInstanceId(vm.getId());
@@ -3029,13 +3119,16 @@ public class VolumeOrchestrator extends ManagerBase implements VolumeOrchestrati
             vol.setDisplayVolume(userVm.isDisplayVm());
         }
 
-        vol.setFormat(getSupportedImageFormatForCluster(hypervisorType));
+        vol.setFormat(format);
         vol.setPoolId(poolId);
         vol.setPoolType(poolType);
         vol.setPath(path);
         vol.setChainInfo(chainInfo);
         vol.setState(Volume.State.Ready);
         vol = _volsDao.persist(vol);
+        for (Map.Entry<String, String> entry : evidence.entrySet()) {
+            _volDetailDao.addDetail(vol.getId(), entry.getKey(), entry.getValue(), false);
+        }
         return toDiskProfile(vol, offering);
     }
 

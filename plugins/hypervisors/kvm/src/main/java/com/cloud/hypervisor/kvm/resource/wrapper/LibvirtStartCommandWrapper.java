@@ -162,7 +162,12 @@ public final class LibvirtStartCommandWrapper extends CommandWrapper<StartComman
                 com.cloud.storage.MigrationGuestConfigurationPolicy.parse(guestConfiguration);
                 com.cloud.hypervisor.kvm.storage.MigrationGuestConfigurationExchange.requireChannel(vmFinalSpecification);
             }
-            libvirtComputingResource.startVM(conn, vmName, vmFinalSpecification);
+            if (command.getStoppedKvmSourceUuid() == null) {
+                libvirtComputingResource.startVM(conn, vmName, vmFinalSpecification);
+            } else {
+                LibvirtUnmanagedDomainHandoff.start(conn, vmName, command.getStoppedKvmSourceUuid(),
+                        vmSpec.getUuid(), vmFinalSpecification);
+            }
             if (pciPlan != null) {
                 org.libvirt.Domain observed = libvirtComputingResource.getDomain(conn, vmName);
                 try {

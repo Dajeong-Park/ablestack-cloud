@@ -17,6 +17,7 @@
 package com.cloud.vm;
 
 public interface VmDetailConstants {
+    String KVM_UNMANAGED_SOURCE = "kvm.unmanaged.source";
     String KVM_CLOCK_OS_FAMILY = "kvm.clock.os.family";
     String KVM_WINDOWS_RTC = "kvm.windows.rtc";
     String KEYBOARD = "keyboard";
