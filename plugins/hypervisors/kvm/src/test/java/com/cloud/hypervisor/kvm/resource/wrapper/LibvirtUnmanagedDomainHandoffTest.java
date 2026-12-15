@@ -107,6 +107,19 @@ public class LibvirtUnmanagedDomainHandoffTest {
     }
 
     @Test
+    public void acceptsTheRegisteredUuidAsAnExplicitEfiVariablePath() throws Exception {
+        String os = "<os><loader>/firmware.fd</loader><nvram>/var/lib/libvirt/qemu/nvram/%s.fd</nvram></os>";
+        String original = SOURCE_XML.replace("<devices>", String.format(os, SOURCE_ID) + "<devices>");
+        String target = TARGET_XML.replace("<devices>", String.format(os, TARGET_ID) + "<devices>");
+        when(source.getXMLDesc(1)).thenReturn(original);
+        when(connection.domainCreateXML(target, 0)).thenReturn(mock(Domain.class));
+
+        LibvirtUnmanagedDomainHandoff.start(connection, NAME, SOURCE_ID, TARGET_ID, target);
+
+        verify(source).undefine(8);
+    }
+
+    @Test
     public void rejectsAnActiveOriginalDomain() throws Exception {
         when(source.isActive()).thenReturn(1);
         assertThrows(InternalErrorException.class, () -> LibvirtUnmanagedDomainHandoff.start(connection, NAME, SOURCE_ID, TARGET_ID, TARGET_XML));

@@ -75,7 +75,9 @@ final class LibvirtUnmanagedDomainHandoff {
             String variableStore = text(original, "nvram");
             Path sourceNvram = variableStore == null ? null : checkedNvramPath(variableStore, sourceUuid);
             Path targetNvram = sourceNvram == null ? null : NVRAM_DIRECTORY.resolve(UUID.fromString(targetUuid) + ".fd");
-            if (sourceNvram != null && (text(target, "loader") == null || text(target, "nvram") != null
+            String specifiedTargetNvram = text(target, "nvram");
+            if (sourceNvram != null && (text(target, "loader") == null
+                    || specifiedTargetNvram != null && !targetNvram.toString().equals(specifiedTargetNvram)
                     || Files.exists(targetNvram, LinkOption.NOFOLLOW_LINKS))) {
                 throw new InternalErrorException("Cannot transfer the original KVM EFI variables to the registered instance");
             }
