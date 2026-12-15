@@ -1824,6 +1824,17 @@ public class UnmanagedVMsManagerImplTest {
     }
 
     @Test
+    public void cloudImportKeepsGuestOsWhenRebuildingTargetContext() {
+        AblestackV2KTargetStoragePlan target = new AblestackV2KTargetStoragePlan(
+                "ablestack-cloud", "kvm-rbd", "rbd", "raw", null, null, null, null);
+        String beforeResume = "{\"guestOsId\":\"9912f8f7-a8bf-4b15-b4b3-000000002272\"}";
+        String resumed = unmanagedVMsManager.importTargetContext(target, "registeronly", true,
+                null, null, new UnmanagedInstanceTO(), beforeResume);
+        Assert.assertEquals(AblestackV2KTargetStoragePlan.guestOsId(beforeResume), AblestackV2KTargetStoragePlan.guestOsId(resumed));
+        Assert.assertTrue(AblestackV2KTargetStoragePlan.keepSourceVmRunning(resumed));
+    }
+
+    @Test
     public void cloudImportGuestOsUsesExplicitTypeOverSourceAndTemplate() {
         GuestOSVO selected = mock(GuestOSVO.class);
         when(guestOSDao.findById(42L)).thenReturn(selected);
