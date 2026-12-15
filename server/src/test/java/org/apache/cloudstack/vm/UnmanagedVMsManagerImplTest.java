@@ -523,14 +523,18 @@ public class UnmanagedVMsManagerImplTest {
         ImportVMTaskVO task = new ImportVMTaskVO();
         task.setMigrationTool(ImportVmTask.MigrationTool.AblestackN2K.getValue());
         task.setV2kStep(ImportVmTask.V2KStep.Phase1_Completed.name());
+        task.setUuid("nutanix-task");
         task.setConvertHostId(17L);
         task.setV2kTargetStoragePoolId(19L);
+        task.setNicNetworkMap("{\"source-nic\":{\"network\":\"target-network\"}}");
+        when(networkDao.findByUuid("target-network")).thenReturn(mock(NetworkVO.class));
 
         ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
         when(cmd.getImportVmTaskId()).thenReturn("nutanix-task");
         when(cmd.getHost()).thenReturn("prism.example");
         when(cmd.getUsername()).thenReturn("review");
         when(cmd.getPassword()).thenReturn("test-credential");
+        when(cmd.getRequestedRetentionSeconds()).thenReturn(86400L);
         when(importVMTaskDao.findByUuid("nutanix-task")).thenReturn(task);
 
         HostVO host = mock(HostVO.class);
@@ -541,7 +545,9 @@ public class UnmanagedVMsManagerImplTest {
         when(primaryDataStoreDao.findById(19L)).thenReturn(pool);
         when(dataStoreManager.getPrimaryDataStore(19L)).thenThrow(new CloudRuntimeException("Target datastore unavailable"));
 
-        Assert.assertThrows(CloudRuntimeException.class, () -> unmanagedVMsManager.continueAblestackN2KVmImport(cmd));
+        CloudRuntimeException error = Assert.assertThrows(CloudRuntimeException.class,
+                () -> unmanagedVMsManager.continueAblestackN2KVmImport(cmd));
+        Assert.assertEquals("Target datastore unavailable", error.getMessage());
 
         InOrder calls = Mockito.inOrder(importVmTasksManager, dataStoreManager);
         calls.verify(importVmTasksManager).updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
