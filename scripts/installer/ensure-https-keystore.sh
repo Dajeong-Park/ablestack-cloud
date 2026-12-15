@@ -22,12 +22,21 @@ SERVER_PROPERTIES="${SERVER_PROPERTIES:-/etc/cloudstack/management/server.proper
 CA_TRUST_ANCHOR="${CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-root-ca.crt}"
 LEGACY_CA_TRUST_ANCHOR="${LEGACY_CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-selfsigned.crt}"
 KEYSTORE_ALIAS="ABLECLOUD MOLD"
-ROOT_CA_CN="ABLECLOUD MOLD Root CA"
+ROOT_CA_CN="ABLECLOUD Root CA"
+SERVER_CERT_CN="CCVM"
 ROOT_CA_DAYS=18250
 SERVER_CERT_DAYS=3650
 LEGACY_SERVER_CERT_DAYS=800
+SYNC_GRAFANA_ONLY="false"
+if [ "${1:-}" = "--sync-grafana-tls" ]; then
+    SYNC_GRAFANA_ONLY="true"
+fi
 
 if [ ! -f "$SERVER_PROPERTIES" ]; then
+    if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
+        echo "Missing Mold server properties at '$SERVER_PROPERTIES'." >&2
+        exit 1
+    fi
     exit 0
 fi
 
@@ -45,11 +54,18 @@ read_prop() {
 
 HTTPS_ENABLE=$(read_prop "https.enable" "false" | tr '[:upper:]' '[:lower:]')
 if [ "$HTTPS_ENABLE" != "true" ]; then
+    if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
+        echo "Enable Mold HTTPS before syncing Grafana TLS." >&2
+        exit 1
+    fi
     exit 0
 fi
 
 KEYSTORE_PATH=$(read_prop "https.keystore" "/etc/cloudstack/management/cloud.jks")
 KEYSTORE_PASS=$(read_prop "https.keystore.password" "")
+GRAFANA_HOME_DIR="${GRAFANA_HOME_DIR:-/usr/share/ablestack/ablestack-wall/grafana}"
+GRAFANA_TLS_DIR="${GRAFANA_HOME_DIR}/tls"
+GRAFANA_TLS_BACKUP_DIR="${GRAFANA_TLS_DIR}/.mold-tls-backups"
 
 KS_DIR=$(dirname "$KEYSTORE_PATH")
 ROOT_CA_KEY="${KS_DIR}/mold-root-ca.key"
@@ -95,6 +111,10 @@ if command -v openssl >/dev/null 2>&1; then
     OPENSSL_BIN=$(command -v openssl)
 fi
 if [ -z "$OPENSSL_BIN" ]; then
+    if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
+        echo "ERROR: openssl not found; cannot sync Grafana TLS." >&2
+        exit 1
+    fi
     if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
         echo "WARNING: openssl not found; skipping HTTPS certificate renewal check." >&2
         sync_ca_trust_anchor
@@ -235,12 +255,9 @@ is_expired_mold_keystore() {
 }
 
 issue_server_keystore() {
-    local short_host fqdn_host cn_raw cn
+    local short_host fqdn_host
     short_host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "localhost")
     fqdn_host=$(hostname -f 2>/dev/null || echo "$short_host")
-    cn_raw="${fqdn_host:-$short_host}"
-    cn=$(printf '%s' "${cn_raw:-localhost}" | tr -cd 'A-Za-z0-9._-')
-    cn="${cn:-localhost}"
 
     local san_list=("DNS:localhost" "IP:127.0.0.1")
     add_san() {
@@ -295,7 +312,7 @@ prompt = no
 C = KR
 O = ABLECLOUD
 OU = ABLESTACK
-CN = ${cn}
+CN = ${SERVER_CERT_CN}
 
 [v3_req]
 basicConstraints = critical, CA:false
@@ -344,7 +361,7 @@ EOF
 
     set_cloud_perms "$tmp_ks" 0640
     mv -f "$tmp_ks" "$KEYSTORE_PATH"
-    echo "Issued Mold Root CA-signed HTTPS keystore at '$KEYSTORE_PATH' (CN=${cn}, SAN=${san_ext})."
+    echo "Issued Mold Root CA-signed HTTPS keystore at '$KEYSTORE_PATH' (CN=${SERVER_CERT_CN}, SAN=${san_ext})."
 }
 
 update_keystore_password_in_props() {
@@ -369,6 +386,143 @@ update_keystore_password_in_props() {
     mv -f "$tmp_props" "$SERVER_PROPERTIES"
 }
 
+has_local_grafana() {
+    [ -x "${GRAFANA_HOME_DIR}/bin/grafana-server" ] || [ -x "${GRAFANA_HOME_DIR}/bin/grafana" ]
+}
+
+backup_grafana_tls() (
+    local entry timestamp backup
+    local files=()
+    shopt -s dotglob nullglob
+    for entry in "${GRAFANA_TLS_DIR}"/*; do
+        case "${entry##*/}" in
+            .sync.lock|.mold-tls.*|.mold-tls-backups) continue ;;
+        esac
+        files+=("$entry")
+    done
+    [ "${#files[@]}" -gt 0 ] || return 0
+
+    umask 077
+    [ ! -L "$GRAFANA_TLS_BACKUP_DIR" ] || return 1
+    install -d -m 0700 -- "$GRAFANA_TLS_BACKUP_DIR" || return 1
+    [ "$(stat -c '%u:%a' "$GRAFANA_TLS_BACKUP_DIR")" = "0:700" ] || return 1
+    timestamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
+    backup=$(mktemp -d "${GRAFANA_TLS_BACKUP_DIR}/${timestamp}.XXXXXX") || return 1
+    if ! mkdir -- "${backup}/tls" || ! cp -a -- "${files[@]}" "${backup}/tls/"; then
+        rm -rf -- "$backup"
+        return 1
+    fi
+    echo "Backed up existing Grafana TLS files to '${backup}/tls'."
+)
+
+sync_grafana_tls() (
+    if ! has_local_grafana; then
+        echo "Bundled Grafana was not found at '$GRAFANA_HOME_DIR'." >&2
+        return 1
+    fi
+    if [ "$(id -u)" -ne 0 ] || [ -L "$GRAFANA_TLS_DIR" ] || [ -L "$KEYSTORE_PATH" ] ||
+            [ ! -s "$KEYSTORE_PATH" ] || [ ! -s "$ROOT_CA_CRT" ] ||
+            [ -z "$KEYSTORE_PASS" ] || [[ "$KEYSTORE_PASS" == ENC\(* ]]; then
+        echo "Grafana TLS sync requires root and a local Mold-managed PKCS12 keystore." >&2
+        return 1
+    fi
+
+    umask 077
+    if [ ! -d "$GRAFANA_TLS_DIR" ]; then
+        mkdir -m 0700 -- "$GRAFANA_TLS_DIR" || return 1
+    fi
+    local tls_stat tls_uid tls_mode
+    tls_stat=$(stat -c '%u %a' "$GRAFANA_TLS_DIR") || return 1
+    read -r tls_uid tls_mode <<< "$tls_stat"
+    if [ "$tls_uid" != 0 ] || (( 8#$tls_mode & 022 )); then
+        echo "Grafana TLS directory must be owned by root and not writable by group or others." >&2
+        return 1
+    fi
+    exec 9>"${GRAFANA_TLS_DIR}/.sync.lock" || return 1
+    flock -x 9 || return 1
+
+    local stage cert key root_cert cert_pub key_pub file replacing=false
+    stage=$(mktemp -d "${GRAFANA_TLS_DIR}/.mold-tls.XXXXXX") || return 1
+    cleanup_grafana_tls() {
+        if [ "$replacing" = "true" ]; then
+            for file in wall.crt wall.key; do
+                if [ -e "${stage}/previous-${file}" ] || [ -L "${stage}/previous-${file}" ]; then
+                    if ! mv -Tf -- "${stage}/previous-${file}" "${GRAFANA_TLS_DIR}/${file}"; then
+                        echo "ERROR: Could not restore Grafana TLS files; originals remain in '$stage'." >&2
+                        return 1
+                    fi
+                else
+                    rm -f -- "${GRAFANA_TLS_DIR}/${file}" || return 1
+                fi
+            done
+        fi
+        rm -rf -- "$stage"
+    }
+    trap cleanup_grafana_tls EXIT
+    cert="${stage}/wall.crt"
+    key="${stage}/wall.key"
+
+    KS_PASS="$KEYSTORE_PASS" "$OPENSSL_BIN" pkcs12 -in "$KEYSTORE_PATH" -passin env:KS_PASS -clcerts -nokeys |
+        "$OPENSSL_BIN" x509 -out "$cert" || return 1
+    root_cert=$(KS_PASS="$KEYSTORE_PASS" "$OPENSSL_BIN" pkcs12 -in "$KEYSTORE_PATH" -passin env:KS_PASS -cacerts -nokeys |
+        "$OPENSSL_BIN" x509) || return 1
+    [ "$root_cert" = "$("$OPENSSL_BIN" x509 -in "$ROOT_CA_CRT")" ] || return 1
+    "$OPENSSL_BIN" verify -purpose sslserver -trusted "$ROOT_CA_CRT" "$cert" >/dev/null || return 1
+    printf '%s\n' "$root_cert" >> "$cert" || return 1
+
+    KS_PASS="$KEYSTORE_PASS" "$OPENSSL_BIN" pkcs12 -in "$KEYSTORE_PATH" -passin env:KS_PASS -nocerts -nodes |
+        "$OPENSSL_BIN" pkey -out "$key" || return 1
+    cert_pub=$("$OPENSSL_BIN" x509 -in "$cert" -pubkey -noout) || return 1
+    key_pub=$("$OPENSSL_BIN" pkey -in "$key" -pubout) || return 1
+    [ "$cert_pub" = "$key_pub" ] || return 1
+    chmod 0644 "$cert" || return 1
+    chmod 0600 "$key" || return 1
+
+    if cmp -s "$cert" "${GRAFANA_TLS_DIR}/wall.crt" && cmp -s "$key" "${GRAFANA_TLS_DIR}/wall.key"; then
+        return 0
+    fi
+
+    # Keep the previous pair until both files have been replaced.
+    for file in wall.crt wall.key; do
+        if [ -e "${GRAFANA_TLS_DIR}/${file}" ] || [ -L "${GRAFANA_TLS_DIR}/${file}" ]; then
+            [ -f "${GRAFANA_TLS_DIR}/${file}" ] || return 1
+            cp -a -- "${GRAFANA_TLS_DIR}/${file}" "${stage}/previous-${file}" || return 1
+            if command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+                chcon --reference="${GRAFANA_TLS_DIR}/${file}" "${stage}/${file}" || return 1
+            fi
+        fi
+    done
+    if ! backup_grafana_tls; then
+        echo "ERROR: Could not back up Grafana TLS files in '$GRAFANA_TLS_BACKUP_DIR'; existing files were not replaced." >&2
+        return 1
+    fi
+    replacing=true
+    mv -Tf -- "$cert" "${GRAFANA_TLS_DIR}/wall.crt" || return 1
+    mv -Tf -- "$key" "${GRAFANA_TLS_DIR}/wall.key" || return 1
+    replacing=false
+    echo "Updated Grafana TLS files from the Mold HTTPS keystore."
+
+    # The bundled service has no reload action; do not start it if it is stopped.
+    if ! systemctl --no-block try-restart grafana-server.service; then
+        echo "WARNING: Grafana TLS files were updated, but Grafana must be restarted to use them." >&2
+    fi
+)
+
+sync_grafana_after_issuance() {
+    has_local_grafana || return 0
+    if ! sync_grafana_tls; then
+        echo "WARNING: Grafana TLS sync failed; run $0 --sync-grafana-tls to retry." >&2
+    fi
+}
+
+if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
+    if ! sync_grafana_tls; then
+        echo "ERROR: Could not sync Grafana TLS from '$KEYSTORE_PATH'." >&2
+        exit 1
+    fi
+    exit 0
+fi
+
 RENEW_MOLD="false"
 if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
     if ! is_expired_mold_keystore; then
@@ -386,6 +540,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 if [ "$RENEW_MOLD" = "true" ]; then
     echo "Renewing expired Mold HTTPS certificate at '$KEYSTORE_PATH' using the existing Root CA."
     issue_server_keystore
+    sync_grafana_after_issuance
     sync_ca_trust_anchor
     exit 0
 fi
@@ -406,6 +561,7 @@ if [ ! -s "$KEYSTORE_PATH" ]; then
     if [ "$GENERATED_PASS" = "true" ]; then
         update_keystore_password_in_props
     fi
+    sync_grafana_after_issuance
     sync_ca_trust_anchor
     exit 0
 fi
@@ -423,5 +579,6 @@ fi
 ensure_root_ca
 if [ "$UPGRADE_LEGACY" = "true" ]; then
     issue_server_keystore
+    sync_grafana_after_issuance
 fi
 sync_ca_trust_anchor
