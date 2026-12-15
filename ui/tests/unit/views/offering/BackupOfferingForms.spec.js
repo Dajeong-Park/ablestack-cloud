@@ -206,3 +206,13 @@ test('every new message has English and Korean text and Commvault messages stay 
 test('backup offering details do not display a Mold retention policy', () => {
   expect(offerings.children.find(section => section.name === 'backupoffering').details).not.toContain('retentionperiod')
 })
+
+test('BX import keeps its provider, external plan ID and user-driven backup setting', async () => {
+  const ctx = context(ImportOffering, 'bx')
+  mockLists(['ABLESTACK'])
+  await ctx.fetchExternal('zone-a', 'bx')
+  ctx.form.externalid = 'ABLESTACK'
+  postAPI.mockResolvedValue({ importbackupofferingresponse: { jobid: 'job' } })
+  await ctx.handleSubmit()
+  expect(postAPI).toHaveBeenCalledWith('importBackupOffering', expect.objectContaining({ provider: 'bx', externalid: 'ABLESTACK', zoneid: 'zone-a', allowuserdrivenbackups: true }))
+})

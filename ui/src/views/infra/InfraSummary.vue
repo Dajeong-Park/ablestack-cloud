@@ -231,7 +231,6 @@
 </template>
 
 <script>
-import { backupMenuVisible } from '@/utils/backupProviderVisibility'
 import scrollActivity from '@/utils/scrollActivity'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
@@ -289,7 +288,7 @@ export default {
     visibleSummaryGroups () {
       return this.summaryGroups
         .map(group => {
-          const items = group.items.filter(section => this.routes[section] && backupMenuVisible(section === 'backuprepositories' ? 'backuprepository' : section, this.$store.getters))
+          const items = group.items.filter(section => this.routes[section])
           return { ...group, items }
         })
         .filter(group => group.items.length)

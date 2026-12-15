@@ -17,8 +17,6 @@
 
 import { isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 
-export const backupRepositoryProviders = ['nas', 'bx', 'ablestack-nas']
-
 export const configuredBackupProviders = (getters, zoneId) => {
   const zones = getters?.features?.backupProvidersByZone || {}
   return [...new Set(zoneId ? zones[zoneId] || [] : Object.values(zones).flat())]
@@ -26,9 +24,6 @@ export const configuredBackupProviders = (getters, zoneId) => {
 
 export const hasConfiguredBackupProvider = (getters, providers, zoneId) =>
   configuredBackupProviders(getters, zoneId).some(provider => providers.includes(provider))
-
-export const backupMenuVisible = (name, getters) =>
-  name !== 'backuprepository' || hasConfiguredBackupProvider(getters, backupRepositoryProviders)
 
 // listBackupProviders lists installed plugins, including plugins that are not configured.
 // The Zone API also checks the effective backup.framework.enabled setting.

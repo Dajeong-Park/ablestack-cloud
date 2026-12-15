@@ -18,28 +18,34 @@
 <template>
   <div class="backup-layout backup-schedule-wizard">
     <a-tabs :key="`tabs-${resource?.id}-${innerRenderKey}`" v-model:activeKey="activeTab" :animated="false">
-      <a-tab-pane :tab="$t('label.schedule')" key="1">
+      <a-tab-pane :tab="$t('label.schedule')" key="1" :disabled="saving">
         <FormSchedule
           :key="`form-${resource?.id}-${innerRenderKey}-${editingSchedule?.id || 'new'}`"
           :loading="loading"
           :resource="resource"
           :dataSource="dataSource"
           :editingSchedule="editingSchedule"
+          :active="activeTab === '1'"
+          @busy-change="saving = $event"
           @close-action="closeAction"
           @refresh="handleRefresh"/>
       </a-tab-pane>
-      <a-tab-pane :tab="$t('label.scheduled.backups')" key="2">
+      <a-tab-pane :tab="$t('label.scheduled.backups')" key="2" :disabled="saving">
         <BackupSchedule
           :key="`backup-${resource?.id}-${innerRenderKey}`"
           :loading="loading"
           :resource="resource"
           :dataSource="dataSource"
           :editable="true"
+          @busy-change="saving = $event"
           @edit="handleEditSchedule"
           @refresh="handleRefresh"
           @close-action="closeAction" />
       </a-tab-pane>
     </a-tabs>
+    <MoldDialogActions v-if="activeTab === '2'" :busy="saving">
+      <a-button @click="closeAction">{{ $t('label.close') }}</a-button>
+    </MoldDialogActions>
   </div>
 </template>
 
@@ -47,10 +53,12 @@
 import { getAPI } from '@/api'
 import FormSchedule from '@views/compute/backup/FormSchedule'
 import BackupSchedule from '@views/compute/backup/BackupSchedule'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 export default {
   name: 'BackupScheduleWizard',
   components: {
+    MoldDialogActions,
     FormSchedule,
     BackupSchedule
   },
@@ -63,6 +71,7 @@ export default {
   data () {
     return {
       loading: false,
+      saving: false,
       dataSource: [],
       innerRenderKey: 0,
       activeTab: '1',
@@ -81,6 +90,7 @@ export default {
     this.fetchData()
   },
   watch: {
+    saving (busy) { this.$emit('busy-change', busy) },
     'resource.id': {
       immediate: false,
       handler () {
@@ -129,43 +139,7 @@ export default {
 
 <style scoped lang="less">
   .backup-layout {
-    width: 80vw;
-    @media (min-width: 800px) {
-      width: 600px;
-    }
-  }
-</style>
-
-<style lang="less">
-// Both the VM action menu and the backup tab host this component in a modal.
-.ant-modal-wrap:has(.backup-schedule-wizard) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  .ant-modal {
-    top: 0 !important;
-    width: 680px !important;
-    margin: 0;
-    padding-bottom: 0;
-    max-width: calc(100vw - 32px);
-  }
-  .ant-modal-body {
-    max-height: ~"min(650px, calc(100dvh - 130px))";
-    overflow-y: auto;
-  }
-  .backup-dialog,
-  .backup-schedule-wizard,
-  .backup-schedule-wizard > .ant-tabs {
     width: 100%;
+    min-width: 0;
   }
-  .backup-schedule-wizard {
-    .action-button {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-      padding-top: 16px;
-      margin: 0;
-    }
-  }
-}
 </style>

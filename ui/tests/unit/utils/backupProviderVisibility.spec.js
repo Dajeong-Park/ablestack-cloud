@@ -11,7 +11,7 @@
 
 import { reactive } from 'vue'
 import { shallowMount } from '@vue/test-utils'
-import { backupColumnVisible, backupMenuVisible, configuredBackupProviders, loadBackupProvidersByZone } from '@/utils/backupProviderVisibility'
+import { backupColumnVisible, configuredBackupProviders, loadBackupProvidersByZone } from '@/utils/backupProviderVisibility'
 import offerings from '@/config/section/offering'
 import repository from '@/config/section/infra/backupRepositories'
 import ListView from '@/components/view/ListView.vue'
@@ -55,19 +55,20 @@ test('does not discover providers without permission or trust an inherited API g
 })
 
 test.each([
-  [[], false, false, false],
-  [['kboss'], true, false, false],
-  [['ablestack-nas'], false, true, true],
-  [['ablestack-commvault'], false, true, false],
-  [['ablestack-netbackup'], false, true, false],
-  [['ablestack-veeam'], false, true, false],
-  [['veeam', 'networker'], false, true, false],
-  [['kboss', 'ablestack-nas'], true, true, true]
-])('shows the supported offering and repository actions for %j', (providers, create, importOffering, addRepository) => {
+  [[], false, false],
+  [['kboss'], true, false],
+  [['ablestack-nas'], false, true],
+  [['bx'], false, true],
+  [['nas'], false, true],
+  [['ablestack-commvault'], false, true],
+  [['ablestack-netbackup'], false, true],
+  [['ablestack-veeam'], false, true],
+  [['veeam', 'networker'], false, true],
+  [['kboss', 'ablestack-nas'], true, true]
+])('shows the supported offering actions for %j', (providers, create, importOffering) => {
   configure({ zone: providers })
   expect(action('createBackupOffering').show()).toBe(create)
   expect(action('importBackupOffering').show()).toBe(importOffering)
-  expect(repository.actions.find(action => action.api === 'addBackupRepository').show()).toBe(addRepository)
   expect(action('cloneBackupOffering').show({ provider: 'kboss' })).toBe(false)
   expect(action('cloneBackupOffering').show({ provider: 'ablestack-commvault' })).toBe(false)
 })
@@ -78,11 +79,12 @@ test('a global provider setting alone cannot reveal actions before Zone discover
   expect(action('importBackupOffering').show()).toBe(false)
 })
 
-test('repository creation offers only Zones configured for its ABLESTACK NAS provider', () => {
-  configure({ nas: ['ablestack-nas'], kboss: ['kboss'], thirdparty: ['ablestack-netbackup'], disabled: [] })
-  const filter = repository.actions.find(action => action.api === 'addBackupRepository').mapping.zoneid.filter
-  expect(['nas', 'kboss', 'thirdparty', 'disabled'].filter(id => filter({ id }))).toEqual(['nas'])
-  expect(repository.actions.find(action => action.api === 'addBackupRepository').mapping.zoneid.params()).toEqual({ available: true, pagesize: -1 })
+test('repository creation has no provider or Zone visibility restriction and preserves its existing request provider', () => {
+  const action = repository.actions.find(action => action.api === 'addBackupRepository')
+  expect(action.show).toBeUndefined()
+  expect(action.mapping.zoneid.filter).toBeUndefined()
+  expect(action.mapping.zoneid.params()).toEqual({ available: true, pagesize: -1 })
+  expect(action.mapping.provider.value({})).toBe('ablestack-nas')
 })
 
 test('KBOSS status columns follow the filtered Zone; users can see their own KBOSS backups', () => {
@@ -113,14 +115,11 @@ test('the table and column picker hide saved KBOSS columns and react to provider
   wrapper.unmount()
 })
 
-test('the repository menu follows provider changes without regenerating routes', () => {
+test.each([undefined, {}, { zone: [] }, { zone: ['kboss'] }, { zone: ['bx'] }, { zone: ['ablestack-nas'] }])('the repository menu is visible regardless of provider discovery %j', zones => {
   const menu = [{ name: 'infra', children: [{ name: 'host' }, { name: 'backuprepository' }] }]
-  configure({ zone: ['kboss'] })
+  configure(zones)
   const ctx = { menu, $store: store }
-  expect(SMenu.computed.menuData.call(ctx)[0].children.map(child => child.name)).toEqual(['host'])
-  configure({ zone: ['ablestack-nas'] })
   expect(SMenu.computed.menuData.call(ctx)[0].children.map(child => child.name)).toEqual(['host', 'backuprepository'])
-  expect(backupMenuVisible('backuprepository', store.getters)).toBe(true)
 })
 
 function createContext () {

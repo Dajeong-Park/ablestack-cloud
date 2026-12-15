@@ -15,9 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import store from '@/store'
-import { hasConfiguredBackupProvider } from '@/utils/backupProviderVisibility'
-
 export default {
   name: 'backuprepository',
   title: 'label.backup.repository',
@@ -33,7 +30,6 @@ export default {
       icon: 'plus-outlined',
       label: 'label.backup.repository.add',
       listView: true,
-      show: () => hasConfiguredBackupProvider(store.getters, ['ablestack-nas']),
       args: [
         'name', 'provider', 'address', 'type', 'mountopts', 'zoneid', 'crosszoneinstancecreation'
       ],
@@ -46,8 +42,7 @@ export default {
         },
         zoneid: {
           api: 'listZones',
-          params: () => ({ available: true, pagesize: -1 }),
-          filter: zone => hasConfiguredBackupProvider(store.getters, ['ablestack-nas'], zone.id)
+          params: () => ({ available: true, pagesize: -1 })
         }
       }
     },
