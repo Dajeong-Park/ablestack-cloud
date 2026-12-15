@@ -853,7 +853,7 @@ describe('Views > compute > FtctlTab.vue', () => {
 
     const pending = { fencegeneration: generation, fenceoperationid: 'operation-1', fenceoutcome: 'automatic_in_progress' }
     current = { ...current, ...pending }
-    await poll.successMethod({ jobresult: pending })
+    await poll.successMethod({ jobresult: { ftctlaction: pending } })
     expect(wrapper.text()).toContain('message.ftctl.fence.automatic.progress')
     expect(wrapper.vm.lastAction.success).toBe(false)
     expect(wrapper.vm.actionDisabledReason('confirmFtctlFence')).toBe('message.ftctl.fence.automatic.progress')

@@ -1943,12 +1943,14 @@ export default {
     },
     extractActionResponsePayload (response, commandName) {
       const responseName = `${commandName.toLowerCase()}response`
-      return response?.[responseName] || response || {}
+      const payload = response?.[responseName] || response || {}
+      return payload.ftctlaction || payload
     },
     extractJobPayload (result, commandName) {
       const responseName = `${commandName.toLowerCase()}response`
       const jobResult = result?.jobresult || {}
-      return jobResult?.[responseName] || jobResult || {}
+      const payload = jobResult?.[responseName] || jobResult
+      return payload.ftctlaction || payload
     },
     extractJobId (payload) {
       return payload?.jobid || payload?.jobId || null
