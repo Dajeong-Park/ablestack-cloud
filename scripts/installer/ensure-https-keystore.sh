@@ -22,7 +22,8 @@ SERVER_PROPERTIES="${SERVER_PROPERTIES:-/etc/cloudstack/management/server.proper
 CA_TRUST_ANCHOR="${CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-root-ca.crt}"
 LEGACY_CA_TRUST_ANCHOR="${LEGACY_CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-selfsigned.crt}"
 KEYSTORE_ALIAS="ABLECLOUD MOLD"
-ROOT_CA_CN="ABLECLOUD MOLD Root CA"
+ROOT_CA_CN="ABLECLOUD Root CA"
+SERVER_CERT_CN="CCVM"
 ROOT_CA_DAYS=18250
 SERVER_CERT_DAYS=3650
 LEGACY_SERVER_CERT_DAYS=800
@@ -254,12 +255,9 @@ is_expired_mold_keystore() {
 }
 
 issue_server_keystore() {
-    local short_host fqdn_host cn_raw cn
+    local short_host fqdn_host
     short_host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "localhost")
     fqdn_host=$(hostname -f 2>/dev/null || echo "$short_host")
-    cn_raw="${fqdn_host:-$short_host}"
-    cn=$(printf '%s' "${cn_raw:-localhost}" | tr -cd 'A-Za-z0-9._-')
-    cn="${cn:-localhost}"
 
     local san_list=("DNS:localhost" "IP:127.0.0.1")
     add_san() {
@@ -314,7 +312,7 @@ prompt = no
 C = KR
 O = ABLECLOUD
 OU = ABLESTACK
-CN = ${cn}
+CN = ${SERVER_CERT_CN}
 
 [v3_req]
 basicConstraints = critical, CA:false
@@ -363,7 +361,7 @@ EOF
 
     set_cloud_perms "$tmp_ks" 0640
     mv -f "$tmp_ks" "$KEYSTORE_PATH"
-    echo "Issued Mold Root CA-signed HTTPS keystore at '$KEYSTORE_PATH' (CN=${cn}, SAN=${san_ext})."
+    echo "Issued Mold Root CA-signed HTTPS keystore at '$KEYSTORE_PATH' (CN=${SERVER_CERT_CN}, SAN=${san_ext})."
 }
 
 update_keystore_password_in_props() {
