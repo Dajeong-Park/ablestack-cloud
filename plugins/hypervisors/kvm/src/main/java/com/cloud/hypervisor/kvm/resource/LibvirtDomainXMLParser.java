@@ -28,6 +28,7 @@ import javax.xml.parsers.ParserConfigurationException;
 
 import org.apache.cloudstack.utils.security.ParserUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.cloudstack.utils.qemu.QemuObject;
 import org.apache.logging.log4j.Logger;
 import org.apache.logging.log4j.LogManager;
@@ -63,6 +64,7 @@ public class LibvirtDomainXMLParser {
     private String desc;
     private LibvirtVMDef.CpuTuneDef cpuTuneDef;
     private LibvirtVMDef.CpuModeDef cpuModeDef;
+    private int configuredVcpuCount;
     private String name;
     private GuestDef.BootType bootType;
     private GuestDef.BootMode bootMode;
@@ -80,6 +82,7 @@ public class LibvirtDomainXMLParser {
 
             desc = getTagValue("description", rootElement);
             name = getTagValue("name", rootElement);
+            configuredVcpuCount = readConfiguredVcpuCount(rootElement);
 
             Element devices = (Element)rootElement.getElementsByTagName("devices").item(0);
             NodeList disks = devices.getElementsByTagName("disk");
@@ -534,6 +537,21 @@ public class LibvirtDomainXMLParser {
 
     public String getName() {
         return name;
+    }
+
+    public int getConfiguredVcpuCount() {
+        return configuredVcpuCount;
+    }
+
+    private static int readConfiguredVcpuCount(Element domain) {
+        for (Node child = domain.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element && "vcpu".equals(child.getNodeName())) {
+                Element vcpu = (Element) child;
+                String configuredCount = StringUtils.defaultIfBlank(vcpu.getAttribute("current"), vcpu.getTextContent());
+                return NumberUtils.toInt(StringUtils.trim(configuredCount));
+            }
+        }
+        return 0;
     }
 
     public LibvirtVMDef.CpuTuneDef getCpuTuneDef() {
