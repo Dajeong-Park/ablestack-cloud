@@ -275,6 +275,11 @@ public class DeployVMVolumeCmd extends BaseAsyncCreateCustomIdCmd implements Sec
     @Parameter(name = ApiConstants.VOLUME_ID, type = CommandType.UUID, entityType = VolumeResponse.class, description = "destination Pod ID to deploy the VM to - parameter available for root admin only", since = "4.13")
     private Long volumeId;
 
+    @Parameter(name = ApiConstants.OS_ID, type = CommandType.UUID,
+            entityType = org.apache.cloudstack.api.response.GuestOSResponse.class,
+            description = "Optional guest OS type for a VM created from an existing volume.")
+    private Long guestOsId;
+
     /////////////////////////////////////////////////////
     /////////////////// Accessors ///////////////////////
     /////////////////////////////////////////////////////
@@ -303,6 +308,10 @@ public class DeployVMVolumeCmd extends BaseAsyncCreateCustomIdCmd implements Sec
             return CallContext.current().getCallingAccount().getDomainId();
         }
         return domainId;
+    }
+
+    public Long getGuestOsId() {
+        return guestOsId;
     }
 
     public Long getVolumeId() {

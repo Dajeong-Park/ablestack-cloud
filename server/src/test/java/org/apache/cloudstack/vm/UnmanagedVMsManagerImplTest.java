@@ -191,6 +191,9 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 public class UnmanagedVMsManagerImplTest {
 
     @Spy
+    @Mock
+    private com.cloud.storage.dao.GuestOSDao guestOSDao;
+
     @InjectMocks
     private UnmanagedVMsManagerImpl unmanagedVMsManager;
 
@@ -1817,4 +1820,28 @@ public class UnmanagedVMsManagerImplTest {
         details.put("key", "not-a-number");
         unmanagedVMsManager.getDetailAsInteger("key", details);
     }
+
+    @Test
+    public void cloudImportGuestOsUsesExplicitTypeOverSourceAndTemplate() {
+        com.cloud.storage.GuestOSVO selected = mock(com.cloud.storage.GuestOSVO.class);
+        when(guestOSDao.findById(42L)).thenReturn(selected);
+        org.junit.Assert.assertSame(selected, unmanagedVMsManager.resolveImportGuestOs(42L, 100L, null, new UnmanagedInstanceTO()));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesSourceDescription() {
+        UnmanagedInstanceTO source = new UnmanagedInstanceTO();
+        source.setOperatingSystem("Ubuntu 24.04 (64-bit)");
+        com.cloud.storage.GuestOSVO ubuntu = mock(com.cloud.storage.GuestOSVO.class);
+        when(guestOSDao.findOneByDisplayName(source.getOperatingSystem())).thenReturn(ubuntu);
+        org.junit.Assert.assertSame(ubuntu, unmanagedVMsManager.resolveImportGuestOs(null, null, null, source));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesGenericTypeForUnknownSource() {
+        com.cloud.storage.GuestOSVO fallback = mock(com.cloud.storage.GuestOSVO.class);
+        when(guestOSDao.findOneByDisplayName("Other (64-bit)")).thenReturn(fallback);
+        org.junit.Assert.assertSame(fallback, unmanagedVMsManager.resolveImportGuestOs(null, null, null, new UnmanagedInstanceTO()));
+    }
+
 }

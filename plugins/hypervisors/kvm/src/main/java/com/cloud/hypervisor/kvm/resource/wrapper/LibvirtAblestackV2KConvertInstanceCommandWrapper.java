@@ -191,6 +191,9 @@ public class LibvirtAblestackV2KConvertInstanceCommandWrapper extends CommandWra
                     environment.put("V2K_CLOUD_NIC_SELECTION_JSON", cmd.getCloudNicSelectionJson());
                 }
                 // RBD guest preparation also resolves Cloud credentials from the worker environment.
+                if (StringUtils.isNotBlank(cmd.getCloudGuestOsId())) {
+                    environment.put("V2K_CLOUD_GUEST_OS_ID", cmd.getCloudGuestOsId());
+                }
                 environment.put("V2K_CLOUD_ENDPOINT", cmd.getCloudEndpoint());
                 environment.put("V2K_CLOUD_API_KEY", cmd.getCloudApiKey());
                 environment.put("V2K_CLOUD_SECRET_KEY", cmd.getCloudSecretKey());

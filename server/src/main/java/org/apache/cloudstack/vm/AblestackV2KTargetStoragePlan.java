@@ -98,6 +98,13 @@ public class AblestackV2KTargetStoragePlan {
         return mode != null && mode.isJsonPrimitive() && GUEST_REGISTER_ONLY.equals(mode.getAsString()) ? GUEST_REGISTER_ONLY : GUEST_PRESERVE;
     }
 
+    static final String GUEST_OS_ID = "guestOsId";
+
+    static String guestOsId(String contextJson) {
+        JsonElement id = contextField(contextJson, GUEST_OS_ID);
+        return id != null && id.isJsonPrimitive() ? id.getAsString() : null;
+    }
+
     public static boolean keepSourceVmRunning(String contextJson) {
         JsonElement keepPower = contextField(contextJson, KEEP_SOURCE_VM_RUNNING);
         return keepPower != null && keepPower.isJsonPrimitive() && keepPower.getAsBoolean();
