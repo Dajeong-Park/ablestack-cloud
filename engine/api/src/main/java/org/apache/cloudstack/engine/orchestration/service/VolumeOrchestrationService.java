@@ -190,6 +190,10 @@ public interface VolumeOrchestrationService {
                              Long zoneId, HypervisorType hypervisorType, VirtualMachine vm, VirtualMachineTemplate template,
                              Account owner, Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo);
 
+    DiskProfile importUnmanagedKvmVolume(Type type, String name, DiskOffering offering, Long minIops, Long maxIops,
+            VirtualMachine vm, VirtualMachineTemplate template, Account owner, Long deviceId, StoragePool pool,
+            String path, String sourceUuid, org.apache.cloudstack.vm.UnmanagedInstanceTO.Disk disk);
+
     DiskProfile updateImportedVolume(Type type, DiskOffering offering, VirtualMachine vm, VirtualMachineTemplate template,
                                      Long deviceId, Long poolId, Storage.StoragePoolType poolType, String path, String chainInfo, DiskProfile diskProfile);
 

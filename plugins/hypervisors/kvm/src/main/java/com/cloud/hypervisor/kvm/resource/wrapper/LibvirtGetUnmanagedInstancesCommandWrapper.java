@@ -137,7 +137,10 @@ public final class LibvirtGetUnmanagedInstancesCommandWrapper extends CommandWra
                 instance.setCpuCoresPerSocket(parser.getCpuModeDef().getCoresPerSocket());
             }
             instance.setHypervisorType(Hypervisor.HypervisorType.KVM.name());
-            instance.setPowerState(getPowerState(libvirtComputingResource.getVmState(conn,domain.getName())));
+            instance.setPowerState(getPowerState(libvirtComputingResource.getVmState(conn, domain.getName())));
+            if (instance.getPowerState() == UnmanagedInstanceTO.PowerState.PowerOff && domain.isPersistent() == 1) {
+                instance.setStoppedKvmDomainUuid(domain.getUUIDString());
+            }
             instance.setMemory((int) LibvirtComputingResource.getDomainMemory(domain) / 1024);
             instance.setNics(getUnmanagedInstanceNics(libvirtComputingResource, parser.getInterfaces()));
             instance.setDisks(getUnmanagedInstanceDisks(parser.getDisks(), libvirtComputingResource, domain));
@@ -210,6 +213,9 @@ public final class LibvirtGetUnmanagedInstancesCommandWrapper extends CommandWra
             disk.setCapacity(domain.blockInfo(diskDef.getDiskLabel()).getCapacity());
             disk.setDiskId(String.valueOf(counter++));
             disk.setLabel(diskDef.getDiskLabel());
+            if (diskDef.getDiskFormatType() != null) {
+                disk.setImageFormat(diskDef.getDiskFormatType().toString());
+            }
             disk.setController(diskDef.getBusType().toString());
 
             if (isRbdBlockDisk(diskDef)) {

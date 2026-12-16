@@ -990,7 +990,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     private Pair<DiskProfile, StoragePool> importDisk(UnmanagedInstanceTO.Disk disk, VirtualMachine vm, Cluster cluster, DiskOffering diskOffering,
                                                       Volume.Type type, String name, Long diskSize, Long minIops, Long maxIops, VirtualMachineTemplate template,
-                                                      Account owner, Long deviceId) {
+                                                      Account owner, Long deviceId, String stoppedKvmSourceUuid) {
         final DataCenter zone = dataCenterDao.findById(vm.getDataCenterId());
         final String path = getImportedDiskPath(disk);
         String chainInfo = disk.getChainInfo();
@@ -1001,8 +1001,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             chainInfo = gson.toJson(diskInfo);
         }
         StoragePool storagePool = getStoragePool(disk, zone, cluster, diskOffering);
-        DiskProfile profile = volumeManager.importVolume(type, name, diskOffering, diskSize,
-                minIops, maxIops, vm.getDataCenterId(), vm.getHypervisorType(), vm, template, owner, deviceId, storagePool.getId(), storagePool.getPoolType(), path, chainInfo);
+        DiskProfile profile = stoppedKvmSourceUuid == null
+                ? volumeManager.importVolume(type, name, diskOffering, diskSize, minIops, maxIops, vm.getDataCenterId(),
+                        vm.getHypervisorType(), vm, template, owner, deviceId, storagePool.getId(), storagePool.getPoolType(), path, chainInfo)
+                : volumeManager.importUnmanagedKvmVolume(type, name, diskOffering, minIops, maxIops, vm, template, owner,
+                        deviceId, storagePool, path, stoppedKvmSourceUuid, disk);
 
         return new Pair<DiskProfile, StoragePool>(profile, storagePool);
     }
@@ -1212,6 +1215,22 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
     }
 
+    private String getPreviouslyManagedStoppedKvmUuid(UnmanagedInstanceTO instance, Cluster cluster, Account owner,
+            boolean sameHypervisor) {
+        String uuid = instance.getStoppedKvmDomainUuid();
+        if (!sameHypervisor || cluster.getHypervisorType() != Hypervisor.HypervisorType.KVM
+                || instance.getPowerState() != UnmanagedInstanceTO.PowerState.PowerOff || StringUtils.isBlank(uuid)) {
+            return null;
+        }
+        VMInstanceVO source = vmDao.findByUuidIncludingRemoved(uuid);
+        if (source == null || source.getRemoved() == null || source.getHypervisorType() != Hypervisor.HypervisorType.KVM
+                || source.getAccountId() != owner.getId() || source.getDataCenterId() != cluster.getDataCenterId()
+                || !source.getInstanceName().equals(instance.getName())) {
+            return null;
+        }
+        return uuid;
+    }
+
     private UserVm importVirtualMachineInternal(final UnmanagedInstanceTO unmanagedInstance, final String instanceNameInternal, final DataCenter zone, final Cluster cluster, final HostVO host,
                                                 final VirtualMachineTemplate template, final String displayName, final String hostName, final Account caller, final Account owner, final Long userId,
                                                 final ServiceOfferingVO serviceOffering, final Map<String, Long> dataDiskOfferingMap,
@@ -1234,6 +1253,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             internalCSName = instanceNameInternal;
         }
         Map<String, String> allDetails = new HashMap<>(details);
+        allDetails.remove(VmDetailConstants.KVM_UNMANAGED_SOURCE);
+        String stoppedKvmSourceUuid = getPreviouslyManagedStoppedKvmUuid(unmanagedInstance, cluster, owner,
+                isImportUnmanagedFromSameHypervisor);
+        if (stoppedKvmSourceUuid != null && migrateAllowed) {
+            throw new InvalidParameterValueException("Start the re-registered KVM instance on its original host before migrating it");
+        }
         if (validatedServiceOffering.isDynamic()) {
             allDetails.put(VmDetailConstants.CPU_NUMBER, String.valueOf(validatedServiceOffering.getCpu()));
             allDetails.put(VmDetailConstants.MEMORY, String.valueOf(validatedServiceOffering.getRamSize()));
@@ -1327,7 +1352,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
             DiskOfferingVO diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
             diskProfileStoragePoolList.add(importDisk(rootDisk, userVm, cluster, diskOffering, Volume.Type.ROOT, String.format("ROOT-%d", userVm.getId()),
-                    rootDisk.getCapacity(), minIops, maxIops, template, owner, null));
+                    rootDisk.getCapacity(), minIops, maxIops, template, owner, null, stoppedKvmSourceUuid));
             long deviceId = 1L;
             for (UnmanagedInstanceTO.Disk disk : dataDisks) {
                 if (disk.getCapacity() == null || disk.getCapacity() == 0) {
@@ -1336,7 +1361,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 DiskOffering offering = diskOfferingDao.findById(dataDiskOfferingMap.get(disk.getDiskId()));
                 diskProfileStoragePoolList.add(importDisk(disk, userVm, cluster, offering, Volume.Type.DATADISK, String.format("DATA-%d-%s", userVm.getId(), disk.getDiskId()),
                         disk.getCapacity(), offering.getMinIops(), offering.getMaxIops(),
-                        template, owner, deviceId));
+                        template, owner, deviceId, stoppedKvmSourceUuid));
                 deviceId++;
             }
         } catch (Exception e) {
@@ -1351,6 +1376,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 Network.IpAddresses ipAddresses = nicIpAddressMap.get(nic.getNicId());
                 importNic(nic, userVm, network, ipAddresses, nicIndex, nicIndex == 0, forced);
                 nicIndex++;
+            }
+            if (stoppedKvmSourceUuid != null) {
+                vmInstanceDetailsDao.addDetail(userVm.getId(), VmDetailConstants.KVM_UNMANAGED_SOURCE,
+                        stoppedKvmSourceUuid + ":" + host.getId(), false);
             }
         } catch (Exception e) {
             logger.error(String.format("Failed to import NICs while importing vm: %s", displayName), e);
