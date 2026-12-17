@@ -21,6 +21,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import java.security.NoSuchAlgorithmException;
 import java.sql.PreparedStatement;
@@ -105,6 +106,7 @@ import com.cloud.utils.component.ComponentLifecycle;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.crypt.DBEncryptionUtil;
 import com.cloud.utils.db.DB;
+import com.cloud.utils.db.DbProperties;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallbackNoReturn;
 import com.cloud.utils.db.TransactionCallbackWithExceptionNoReturn;
@@ -113,6 +115,7 @@ import com.cloud.utils.db.TransactionStatus;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.net.NetUtils;
 import com.cloud.utils.script.Script;
+import com.google.common.net.InetAddresses;
 
 public class ConfigurationServerImpl extends ManagerBase implements ConfigurationServer {
 
@@ -174,10 +177,11 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
         // Create system user and admin user
         saveUser();
 
-        // Get init
         String init = _configDao.getValue("init");
+        boolean firstInitialization = init == null || init.equals("false");
+        String hostIpAdr = null;
 
-        if (init == null || init.equals("false")) {
+        if (firstInitialization) {
             logger.debug("ConfigurationServer is saving default values to the database.");
 
             // Save default Configuration Table values
@@ -249,7 +253,7 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
                 logger.debug("ConfigurationServer could not detect mount.parent.");
             }
 
-            String hostIpAdr = NetUtils.getDefaultHostIp();
+            hostIpAdr = NetUtils.getDefaultHostIp();
             boolean needUpdateHostIp = true;
             if (hostIpAdr != null) {
                 Boolean devel = Boolean.valueOf(_configDao.getValue("developer"));
@@ -265,7 +269,6 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
                     logger.debug("ConfigurationServer saved \"" + hostIpAdr + "\" as host.");
                 }
             }
-
             // generate a single sign-on key
             updateSSOKey();
 
@@ -324,6 +327,9 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
         updateCloudIdentifier();
 
         _configDepotAdmin.populateConfigurations();
+        if (firstInitialization) {
+            initializeApiEndpoint(DbProperties.getDbProperties().getProperty("cluster.node.IP"), hostIpAdr);
+        }
         // setup XenServer default PV driver version
         initiateXenServerPVDriverVersion();
 
@@ -332,6 +338,54 @@ public class ConfigurationServerImpl extends ManagerBase implements Configuratio
 
         // invalidate cache in DAO as we have changed DB status
         _configDao.invalidateCache();
+    }
+
+    private void initializeApiEndpoint(String configuredIp, String detectedIp) {
+        InetAddress managementAddress = getApiEndpointAddress(configuredIp);
+        if (managementAddress == null) {
+            managementAddress = getApiEndpointAddress(detectedIp);
+        }
+        if (managementAddress == null) {
+            return;
+        }
+
+        ConfigKey<String> endpointKey = ApiServiceConfiguration.ApiServletPath;
+        String managementHost = InetAddresses.toUriString(managementAddress);
+
+        Transaction.execute(new TransactionCallbackNoReturn() {
+            @Override
+            public void doInTransactionWithoutResult(TransactionStatus status) {
+                ConfigurationVO initialization = _configDao.lockRow("init", true);
+                if (initialization != null && Boolean.parseBoolean(initialization.getValue())) {
+                    return;
+                }
+                ConfigurationVO endpoint = _configDao.lockRow(endpointKey.key(), true);
+                String currentUrl = endpoint == null ? null : endpoint.getValue();
+                if (currentUrl == null) {
+                    return;
+                }
+                String endpointUrl = currentUrl.replaceFirst("(?i)^(https?://)localhost(?=[:/?#]|$)", "$1" + managementHost);
+                if (currentUrl.equals(endpointUrl)) {
+                    return;
+                }
+                if (!_configDao.update(endpointKey.key(), endpointKey.category(), endpointUrl)) {
+                    throw new CloudRuntimeException("Unable to initialize configuration variable: " + endpointKey.key());
+                }
+                logger.info("Initialized {} to {}", endpointKey.key(), endpointUrl);
+            }
+        });
+    }
+
+    private InetAddress getApiEndpointAddress(String candidate) {
+        String ip = StringUtils.trimToEmpty(candidate);
+        if (!InetAddresses.isInetAddress(ip)) {
+            return null;
+        }
+        InetAddress address = InetAddresses.forString(ip);
+        if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress() || address.isMulticastAddress()) {
+            return null;
+        }
+        return address;
     }
 
     private void templateDetailsInitIfNotExist(long id, String name, String value) {
