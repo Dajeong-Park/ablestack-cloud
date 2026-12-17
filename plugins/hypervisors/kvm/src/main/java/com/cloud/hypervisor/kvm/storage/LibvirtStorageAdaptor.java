@@ -20,6 +20,7 @@ import static com.cloud.utils.NumbersUtil.toHumanReadableSize;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
@@ -38,6 +39,7 @@ import com.cloud.agent.properties.AgentPropertiesFileHandler;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.utils.cryptsetup.KeyFile;
 import org.apache.cloudstack.utils.qemu.QemuImageOptions;
+import org.apache.cloudstack.storage.formatinspector.Qcow2Inspector;
 import org.apache.cloudstack.utils.qemu.QemuImg;
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
 import org.apache.cloudstack.utils.qemu.QemuImgException;
@@ -217,14 +219,44 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
                 Script.runSimpleBashScript("mv " + templateFilePath + " " + destinationFile);
             }
         } else if (destPool.getType() == StoragePoolType.RBD) {
-            String temporaryExtractFilePath = sourceFile.getParent() + File.separator + templateUuid;
-            extractDownloadedTemplate(templateFilePath, destPool, temporaryExtractFilePath);
-            createTemplateOnRBDFromDirectDownloadFile(temporaryExtractFilePath, templateUuid, destPool, timeout);
+            File extracted = null;
+            try {
+                File input = sourceFile;
+                if (TemplateDownloaderUtil.isTemplateExtractable(templateFilePath)) {
+                    extracted = File.createTempFile("rbd-", ".qcow2", sourceFile.getParentFile());
+                    String command = TemplateDownloaderUtil.getExtractCommandForDownloadedFile(templateFilePath, extracted.getPath());
+                    if (Script.runSimpleBashScriptForExitValue("set -o pipefail; " + command) != 0) {
+                        throw new CloudRuntimeException("Failed to extract downloaded template " + templateFilePath);
+                    }
+                    input = extracted;
+                }
+                try {
+                    Qcow2Inspector.validateQcow2File(input.getPath());
+                } catch (RuntimeException e) {
+                    throw new CloudRuntimeException("Downloaded RBD template is not a valid QCOW2 image", e);
+                }
+                createTemplateOnRBDFromDirectDownloadFile(input.getPath(), templateUuid, destPool, timeout);
+            } catch (IOException e) {
+                throw new CloudRuntimeException("Unable to prepare temporary RBD template", e);
+            } finally {
+                deleteTemporaryDownload(extracted);
+                deleteTemporaryDownload(sourceFile);
+            }
         }
         return destPool.getPhysicalDisk(templateUuid);
     }
 
-    private void createTemplateOnRBDFromDirectDownloadFile(String srcTemplateFilePath, String templateUuid, KVMStoragePool destPool, int timeout) {
+    private void deleteTemporaryDownload(File file) {
+        if (file != null) {
+            try {
+                Files.deleteIfExists(file.toPath());
+            } catch (IOException e) {
+                logger.warn("Unable to remove temporary template {}", file, e);
+            }
+        }
+    }
+
+    void createTemplateOnRBDFromDirectDownloadFile(String srcTemplateFilePath, String templateUuid, KVMStoragePool destPool, int timeout) {
         try {
             QemuImg.PhysicalDiskFormat srcFileFormat = QemuImg.PhysicalDiskFormat.QCOW2;
             QemuImgFile srcFile = new QemuImgFile(srcTemplateFilePath, srcFileFormat);
