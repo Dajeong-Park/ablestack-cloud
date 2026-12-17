@@ -44,6 +44,7 @@ import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.GetVmIpAddressCommand;
 import com.cloud.event.ActionEventUtils;
+import com.cloud.utils.db.SearchCriteria;
 import com.cloud.vm.dao.NicDao;
 
 public class UserVmStaticSharedFsIpFetchTest {
@@ -73,6 +74,9 @@ public class UserVmStaticSharedFsIpFetchTest {
         nic.setMacAddress("02:0d:00:cc:00:57");
         nic.setIPv4Address("10.10.13.233");
         when(nics.findById(161L)).thenReturn(nic);
+        SearchCriteria<NicVO> active = mock(SearchCriteria.class);
+        when(nics.createSearchCriteria()).thenReturn(active);
+        when(nics.update(nic, active)).thenReturn(1);
         sharedFS = mock(SharedFSVO.class);
         when(sharedFS.getVmId()).thenReturn(132L);
         when(sharedFS.getNetworkMode()).thenReturn(SharedFS.NetworkMode.STATIC);
@@ -165,6 +169,32 @@ public class UserVmStaticSharedFsIpFetchTest {
         assertFalse(manager.isStaticSharedFsPrimaryNic(nic));
     }
 
+    @Test public void deletedNicIsRetiredBeforeScheduling() {
+        when(nics.findById(161L)).thenReturn(null);
+        manager.scheduleIpFetch(161L, pending.get(161L));
+        assertFalse(pending.containsKey(161L));
+        verifyNoInteractions(agent);
+    }
+
+    @Test public void deletionDuringAgentCallDiscardsResult() throws Exception {
+        when(nics.findById(161L)).thenReturn(nic, (NicVO) null);
+        when(agent.send(eq(1L), any(GetVmIpAddressCommand.class)))
+                .thenAnswer(i -> new Answer(i.getArgument(1), true, "10.10.13.235"));
+        runWorker();
+        assertFalse(pending.containsKey(161L));
+        verify(nics, never()).update(any(NicVO.class), any(SearchCriteria.class));
+    }
+
+    @Test public void replacedRequestKeepsItsRetryBudget() throws Exception {
+        when(agent.send(eq(1L), any(GetVmIpAddressCommand.class))).thenAnswer(i -> {
+            pending.put(161L, manager.new VmAndCountDetails(132L, 10));
+            return new Answer(i.getArgument(1), true, null);
+        });
+        runWorker();
+        assertEquals(10, pending.get(161L).getRetrievalCount());
+        verify(nics, never()).update(any(NicVO.class), any(SearchCriteria.class));
+    }
+
     private void persistOrdinaryResult(String address) throws Exception {
         when(agent.send(eq(1L), any(GetVmIpAddressCommand.class)))
                 .thenAnswer(i -> new Answer(i.getArgument(1), true, address));
@@ -172,7 +202,7 @@ public class UserVmStaticSharedFsIpFetchTest {
             runWorker();
         }
         verify(agent).send(eq(1L), any(GetVmIpAddressCommand.class));
-        verify(nics).update(161L, nic);
+        verify(nics).update(eq(nic), any(SearchCriteria.class));
         assertEquals(address, nic.getIPv4Address());
     }
 }
