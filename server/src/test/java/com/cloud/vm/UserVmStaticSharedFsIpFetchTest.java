@@ -20,7 +20,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -100,7 +99,7 @@ public class UserVmStaticSharedFsIpFetchTest {
     private void assertPreserved() {
         assertEquals("10.10.13.233", nic.getIPv4Address());
         assertEquals("02:0d:00:cc:00:57", nic.getMacAddress());
-        verify(nics, never()).update(anyLong(), any(NicVO.class));
+        verify(nics, never()).update(any(NicVO.class), any(SearchCriteria.class));
         assertFalse(pending.containsKey(161L));
     }
 
@@ -116,7 +115,7 @@ public class UserVmStaticSharedFsIpFetchTest {
         when(sharedFilesystems.findByVm(132L)).thenReturn(sharedFS);
         runWorker();
         verifyNoInteractions(agent);
-        verify(nics, never()).update(anyLong(), any(NicVO.class));
+        verify(nics, never()).update(any(NicVO.class), any(SearchCriteria.class));
         assertNull(nic.getIPv4Address());
         assertFalse(pending.containsKey(161L));
     }
@@ -193,6 +192,15 @@ public class UserVmStaticSharedFsIpFetchTest {
         runWorker();
         assertEquals(10, pending.get(161L).getRetrievalCount());
         verify(nics, never()).update(any(NicVO.class), any(SearchCriteria.class));
+    }
+
+    @Test public void exhaustedRequestIsRemovedWithoutSendingAgain() {
+        pending.get(161L).setRetrievalCount(0);
+        try (MockedStatic<ActionEventUtils> ignored = mockStatic(ActionEventUtils.class)) {
+            manager.scheduleIpFetch(161L, pending.get(161L));
+        }
+        assertFalse(pending.containsKey(161L));
+        verifyNoInteractions(agent);
     }
 
     private void persistOrdinaryResult(String address) throws Exception {
