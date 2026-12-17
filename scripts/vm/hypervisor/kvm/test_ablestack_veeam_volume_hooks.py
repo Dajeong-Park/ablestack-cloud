@@ -151,7 +151,7 @@ cat "$TEST_ROOT/config-updates"
 
     def test_fixed_transfer_job_hooks_do_not_create_or_finalize_vm_backups(self):
         result = self.run_hook(r'''
-mold_backup_load_config() { :; }
+mold_backup_load_config() { echo UNEXPECTED_CONFIG >&2; return 1; }
 mold_backup_notify_log() { echo UNEXPECTED; }
 mold_backup_cmk_run() { echo UNEXPECTED; }
 for VEEAM_JOB_NAME in \
@@ -164,6 +164,7 @@ done
 ''')
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertNotIn("UNEXPECTED", result.stdout)
+        self.assertNotIn("UNEXPECTED_CONFIG", result.stderr)
 
     def test_failed_provider_lookup_never_replaces_existing_plugin_list(self):
         result = self.run_hook(r'''

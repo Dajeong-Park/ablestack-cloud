@@ -48,7 +48,7 @@ def response(mode, candidates):
 
 
 class ExternalBackupSelectionTest(unittest.TestCase):
-    def test_veeam_filter_wildcards_are_signed_using_the_mold_server_encoding(self):
+    def test_veeam_filter_wildcards_and_map_parameters_are_signed_using_the_mold_server_encoding(self):
         script = r'''
 set -euo pipefail
 source "$TEST_LIBRARY"
@@ -57,20 +57,25 @@ MOLD_API_KEY=synthetic-key MOLD_API_SECRET=synthetic-secret
 mold_backup_log() { :; }
 mold_backup_api_extract_error() { :; }
 curl() {
+  printf '%s\n' "$@" > "$TEST_ARGS"
   printf '%s' "${@: -1}" > "$TEST_CAPTURE"
   while [[ $# -gt 0 ]]; do
     if [[ "$1" == -o ]]; then printf '{}' > "$2"; shift 2; else shift; fi
   done
   printf 200
 }
-mold_backup_cloudstack_api_call listExternalBackupCandidates 'vminclude=*' 'vmexclude=i-2-?-VM~'
+mold_backup_cloudstack_api_call listExternalBackupCandidates 'vminclude=*' 'vmexclude=i-2-?-VM~' 'details[0].cpuNumber=1'
 '''
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / "url"
-            env = dict(os.environ, TEST_LIBRARY=str(ROOT / "veeam/mold-backup.lib.sh"), TEST_CAPTURE=str(capture))
+            args = Path(directory) / "args"
+            env = dict(os.environ, TEST_LIBRARY=str(ROOT / "veeam/mold-backup.lib.sh"),
+                       TEST_CAPTURE=str(capture), TEST_ARGS=str(args))
             result = subprocess.run(["bash", "-c", script], text=True, capture_output=True, env=env, timeout=10)
             self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("--globoff", args.read_text().splitlines())
             parameters = dict(parse_qsl(urlsplit(capture.read_text()).query))
+            self.assertEqual("1", parameters["details[0].cpuNumber"])
             signature = parameters.pop("signature")
             def encode(value):
                 return quote_plus(value, safe="*").replace("~", "%7E").replace("+", "%20")

@@ -257,6 +257,17 @@ public class AblestackVeeamBackupModeTest {
         assertEquals(Long.valueOf(5L), registered.getValue().getBackupScheduleId());
     }
 
+    @Test public void scheduledRetryPersistsAttemptOnNewBackup() {
+        when(schedules.findById(5L)).thenReturn(veeamSchedule());
+
+        assertTrue(provider.takeBackup(vm, false, 5L, "source-job", 1).first());
+
+        ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
+        verify(backups).persist(registered.capture());
+        assertEquals("1", registered.getValue().getDetail(BackupManager.VEEAM_RETRY_ATTEMPT_DETAIL));
+        assertEquals(Long.valueOf(5L), registered.getValue().getBackupScheduleId());
+    }
+
     @Test public void scheduledChainRetentionCapturesKeepCountAndChainSizeWithoutDayInputs() {
         when(depot.getConfigStringValue("kvm.incremental.backup", ConfigKey.Scope.Cluster, 40L)).thenReturn("true");
         when(depot.getConfigStringValue("kvm.backup.chain.size", ConfigKey.Scope.Global, null)).thenReturn("7");
@@ -285,7 +296,26 @@ public class AblestackVeeamBackupModeTest {
         assertNull(registered.getValue().getDetail("veeam.mold.retention.days"));
     }
 
-    @Test public void scheduleWithZeroKeepDoesNotPromiseMoldExpiration() {
+    @Test public void zeroKeepScheduleContinuesAVerifiedFullAsIncremental() {
+        enabled();
+        BackupVO parent = parent();
+        when(backups.listByVmIdAndOffering(1L, 10L, 2L)).thenReturn(List.of(parent));
+        when(backups.listBySchedule(5L)).thenReturn(List.of(parent));
+        BackupScheduleVO schedule = veeamSchedule();
+        schedule.setMaxBackups(0);
+        when(schedules.findById(5L)).thenReturn(schedule);
+
+        assertTrue(provider.takeBackup(vm, false, 5L, "source-job").first());
+
+        ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
+        verify(backups).persist(registered.capture());
+        assertEquals("INCREMENTAL", registered.getValue().getType());
+        assertEquals("true", registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertNull(registered.getValue().getDetail("veeam.mold.retention.keep.chains"));
+    }
+
+    @Test public void scheduleWithZeroKeepUsesVerifiedVeeamRetentionForIncrementalBaseline() {
+        enabled();
         BackupScheduleVO schedule = veeamSchedule();
         schedule.setMaxBackups(0);
         when(schedules.findById(5L)).thenReturn(schedule);
@@ -293,15 +323,20 @@ public class AblestackVeeamBackupModeTest {
         assertTrue(provider.takeBackup(vm, false, 5L, "source-job").first());
         ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
         verify(backups).persist(registered.capture());
-        assertNull(registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertEquals("true", registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertEquals("8", registered.getValue().getDetail("veeam.mold.retention.chain.size"));
+        assertNull(registered.getValue().getDetail("veeam.mold.retention.keep.chains"));
         assertNull(registered.getValue().getDetail("veeam.mold.retention.days"));
     }
 
-    @Test public void unscheduledBackupDoesNotPromiseMoldExpiration() {
+    @Test public void hostWideBackupUsesVerifiedVeeamRetentionForIncrementalBaseline() {
+        enabled();
         assertTrue(provider.takeBackup(vm, false, null, "source-job").first());
         ArgumentCaptor<BackupVO> registered = ArgumentCaptor.forClass(BackupVO.class);
         verify(backups).persist(registered.capture());
-        assertNull(registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertEquals("true", registered.getValue().getDetail("veeam.mold.retention.intent"));
+        assertEquals("8", registered.getValue().getDetail("veeam.mold.retention.chain.size"));
+        assertNull(registered.getValue().getDetail("veeam.mold.retention.keep.chains"));
         assertNull(registered.getValue().getDetail("veeam.mold.retention.days"));
     }
 

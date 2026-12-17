@@ -63,7 +63,10 @@ public class VeeamHostJobTransferTest {
             JSONObject template = new JSONObject().put("Name", TEMPLATE).put("Id", "11111111-1111-4111-8111-111111111111")
                     .put("Description", "original schedule").put("RetentionType", "RestoreDays").put("RetentionPolicy", 7)
                     .put("EnableDeletedComputerRetention", true).put("EnableSchedule", true)
+                    .put("ApplicationProcessingEnabled", true)
                     .put("ScheduleEnabled", true).put("UseSnapshotlessFileLevelBackup", true).put("BackupType", "SelectedFiles")
+                    .put("BackupRepository", new JSONObject().put("Name", "original-repository")
+                            .put("Id", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"))
                     .put("BackupObject", new JSONArray().put(new JSONObject().put("Name", "192.0.2.1")
                             .put("Id", "55555555-5555-4555-8555-555555555555")))
                     .put("ScriptOptions", "original-hooks").put("SelectedFiles", "bootstrap")
@@ -77,6 +80,20 @@ public class VeeamHostJobTransferTest {
         JSONObject state() throws Exception { return new JSONObject(Files.readString(statePath)); }
         void writeState(JSONObject value) throws Exception { Files.writeString(statePath, value.toString()); }
         void flag(String name, boolean value) throws Exception { writeState(state().put(name, value)); }
+        void useProtectionGroup() throws Exception {
+            JSONObject value = state();
+            value.getJSONArray("jobs").getJSONObject(0).put("BackupObject", new JSONArray().put(new JSONObject()
+                    .put("Name", "ablecube22-1").put("Id", "88888888-8888-4888-8888-888888888888")
+                    .put("Type", "VBRProtectionGroup")));
+            writeState(value);
+        }
+        void useDiscoveredComputer() throws Exception {
+            JSONObject value = state();
+            value.getJSONArray("jobs").getJSONObject(0).getJSONArray("BackupObject").getJSONObject(0)
+                    .put("Type", "VBRDiscoveredComputer")
+                    .put("ObjectId", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+            writeState(value);
+        }
         void usePacificTimeZone() { pacificTimeZone = true; }
 
         @Override protected Pair<Boolean, String> executePowerShellCommands(List<String> commands) {
@@ -85,25 +102,34 @@ public class VeeamHostJobTransferTest {
                         + "$statePath='" + statePath.toString().replace("'", "''") + "'\n"
                         + "$state=Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json -AsHashtable\n"
                         + "function Save-State { $state | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $statePath }\n"
-                        + "class VBRIndividualComputer { [string]$Name; [string]$Id; VBRIndividualComputer([string]$name,[string]$id) { $this.Name=$name; $this.Id=$id } }\n"
+                        + "class VBRIndividualComputer { [string]$Name; [string]$Id; [string]$Type='VBRIndividualComputer'; VBRIndividualComputer([string]$name,[string]$id) { $this.Name=$name; $this.Id=$id } }\n"
+                        + "class VBRProtectionGroup { [string]$Name; [string]$Id; [string]$Type='VBRProtectionGroup'; VBRProtectionGroup([string]$name,[string]$id) { $this.Name=$name; $this.Id=$id } }\n"
+                        + "class VBRDiscoveredComputer { [string]$Name; [string]$Id; [string]$ObjectId; [string]$Type='VBRDiscoveredComputer'; VBRDiscoveredComputer([string]$name,[string]$id,[string]$objectId) { $this.Name=$name; $this.Id=$id; $this.ObjectId=$objectId } }\n"
                         + "function Get-VBRComputerBackupJob { [CmdletBinding()] param() "
                         + "foreach($j in @($state.jobs)){ $current=if($state.snapshotJobs){$j | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable}else{$j}; "
-                        + "$current.BackupObject=@($current.BackupObject | ForEach-Object { [VBRIndividualComputer]::new([string]$_.Name,[string]$_.Id) }); $current } }\n"
+                        + "$current.BackupObject=@($current.BackupObject | ForEach-Object { "
+                        + "if($_.Type -eq 'VBRProtectionGroup'){[VBRProtectionGroup]::new([string]$_.Name,[string]$_.Id)}"
+                        + "elseif($_.Type -eq 'VBRDiscoveredComputer'){[VBRDiscoveredComputer]::new([string]$_.Name,[string]$_.Id,[string]$_.ObjectId)}"
+                        + "else{[VBRIndividualComputer]::new([string]$_.Name,[string]$_.Id)} }); $current } }\n"
                         + "function Get-VBRComputerBackupJobSession { [CmdletBinding()] param()\n"
                         + "  foreach($s in $state.sessions) { if($s.CreationTime -isnot [DateTime]){$s.CreationTime=[DateTime]::Parse([string]$s.CreationTime)}; $s } }\n"
                         + "function Get-VBRBackup { [CmdletBinding()] param() if($state.failQuery){throw 'catalog unavailable'}; $state.backups }\n"
                         + "function Get-VBRRestorePoint { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)]$Backup)\n"
                         + "  process { if($Backup) { @{Id=$Backup.pointId;CreationTime=[DateTime]::Parse($Backup.time)} } } }\n"
-                        + "function Get-VBRDiscoveredComputer { [CmdletBinding()] param()\n"
-                        + "  @{ObjectID='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';Name='192.0.2.1';IPAddress='192.0.2.1'} }\n"
+                        + "function Get-VBRDiscoveredComputer { [CmdletBinding()] param($ProtectionGroup)\n"
+                        + "  $source=@{Id='55555555-5555-4555-8555-555555555555';ObjectID='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';Name='192.0.2.1';IPAddress=@('192.0.2.1')}\n"
+                        + "  if($ProtectionGroup -and $state.groupWrongMember){@{ObjectID='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';Name='other';IPAddress=@('192.0.2.2')};return}\n"
+                        + "  $source\n"
+                        + "  if($ProtectionGroup -and $state.groupExtraMember){@{ObjectID='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';Name='other';IPAddress=@('192.0.2.2')}} }\n"
                         + "function New-VBRSelectedFilesBackupOptions { [CmdletBinding()] param($OSPlatform,[switch]$BackupSelectedFiles,$SelectedFiles,$IncludeMask)\n"
                         + "  @{BackupSelectedFiles=[bool]$BackupSelectedFiles;BackupOS=$false;BackupPersonalFiles=$false;SelectedFiles=@($SelectedFiles);IncludeMask=@($IncludeMask | Where-Object {$null -ne $_});ExcludeMask=@()} }\n"
                         + "function New-VBRJobScriptOptions { @{} }\n"
                         + "function Copy-VBRComputerBackupJob { [CmdletBinding()] param($Job,$Name,$Description)\n"
                         + "  $copy=@{};foreach($key in $Job.Keys){$copy[$key]=$Job[$key]};$copy.Name=$Name;$copy.Description=$Description\n"
                         + "  if($state.wrongCloneTarget){$copy.BackupObject=@([VBRIndividualComputer]::new('other-host','66666666-6666-4666-8666-666666666666'))}\n"
+                        + "  if($state.wrongDiscoveredCloneIdentity){$copy.BackupObject=@([VBRDiscoveredComputer]::new('192.0.2.1','55555555-5555-4555-8555-555555555555','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'))}\n"
                         + "  $copy.Id='" + HOST_JOB_ID + "';$state.jobs+=@($copy);$state.copies++;Save-State }\n"
-                        + "function Set-VBRComputerBackupJob { [CmdletBinding()] param($Job,$Name,$BackupObject,$BackupType,$SelectedFilesOptions,$ScriptOptions,$RetentionPolicy,[switch]$EnableDeletedComputerRetention,[switch]$EnableSchedule,[switch]$UseSnapshotlessFileLevelBackup)\n"
+                        + "function Set-VBRComputerBackupJob { [CmdletBinding()] param($Job,$Name,$BackupObject,$BackupType,$SelectedFilesOptions,$ScriptOptions,$RetentionPolicy,$BackupRepository,[switch]$EnableDeletedComputerRetention,[switch]$EnableApplicationProcessing,[switch]$EnableSchedule,[switch]$UseSnapshotlessFileLevelBackup)\n"
                         + "  if($PSBoundParameters.ContainsKey('BackupObject')){throw 'Computers from Manually Added Protection Group are not supported'}\n"
                         + "  if($state.snapshotJobs){$Job=$Job | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable}\n"
                         + "  if($PSBoundParameters.ContainsKey('Name')){if($Name -like 'ABLESTACK-H-*' -and $state.failReset){throw 'name reset rejected'};$Job.Name=$Name}\n"
@@ -111,7 +137,9 @@ public class VeeamHostJobTransferTest {
                         + "  if($PSBoundParameters.ContainsKey('ScriptOptions')){$Job.ScriptOptions=$ScriptOptions}\n"
                         + "  if($PSBoundParameters.ContainsKey('BackupType')){$Job.BackupType=$BackupType}\n"
                         + "  if($PSBoundParameters.ContainsKey('RetentionPolicy')){if([int]$RetentionPolicy -gt 730){throw 'RetentionPolicy exceeds Veeam limit'};$Job.RetentionPolicy=$RetentionPolicy}\n"
+                        + "  if($PSBoundParameters.ContainsKey('BackupRepository')){$Job.BackupRepository=$BackupRepository}\n"
                         + "  if($PSBoundParameters.ContainsKey('EnableDeletedComputerRetention')){$Job.EnableDeletedComputerRetention=[bool]$EnableDeletedComputerRetention}\n"
+                        + "  if($PSBoundParameters.ContainsKey('EnableApplicationProcessing')){$Job.ApplicationProcessingEnabled=[bool]$EnableApplicationProcessing}\n"
                         + "  if($PSBoundParameters.ContainsKey('UseSnapshotlessFileLevelBackup')){$Job.UseSnapshotlessFileLevelBackup=[bool]$UseSnapshotlessFileLevelBackup}\n"
                         + "  if($SelectedFilesOptions -and !$state.noopScope){$Job.SelectedFiles=$SelectedFilesOptions;$Job.SelectedFilesOptions=$SelectedFilesOptions}\n"
                         + "  if($SelectedFilesOptions -and $state.extraScope){$Job.SelectedFilesOptions.SelectedFiles+=@('/unexpected/bootstrap')}\n"
@@ -123,7 +151,7 @@ public class VeeamHostJobTransferTest {
                         + "  if($Name -like 'ABLESTACK-H-*' -and $state.loseResetReply){throw 'lost name reset reply'} }\n"
                         + "function Start-VBRComputerBackupJob { [CmdletBinding()] param($Job,[switch]$FullBackup,[switch]$RunAsync)\n"
                         + "  if($state.rejectStart){throw 'Start acceptance is unconfirmed'}\n"
-                        + "  if(!$FullBackup -or !$RunAsync -or $Job.EnableSchedule -or $Job.ScriptOptions.Count){throw 'unsafe transfer configuration'}\n"
+                        + "  if(!$FullBackup -or !$RunAsync -or $Job.EnableSchedule -or $Job.ScriptOptions.Count -or $Job.ApplicationProcessingEnabled){throw 'unsafe transfer configuration'}\n"
                         + "  $s=@{Id=[guid]::NewGuid().ToString();JobId=$Job.Id;State='Stopped';Result='Success';CreationTime=[DateTime]::UtcNow}\n"
                         + "  if($state.failBackup){$s.Result='Failed'}\n"
                         + "  $state.sessions+=@($s);$state.starts++\n"
@@ -265,10 +293,82 @@ public class VeeamHostJobTransferTest {
             client.flag(flag, true);
             CloudRuntimeException failure = assertThrows(CloudRuntimeException.class,
                     () -> submit(client, artifact(client, "root.raw"), false));
-            assertTrue(failure.getMessage(), failure.getMessage().contains("exact single computer"));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("exact single source object"));
             assertEquals(flag, 0, client.state().getInt("starts"));
             assertEquals(flag, 0, client.state().getJSONArray("backups").length());
             assertEquals(flag, 1, client.state().getInt("copies"));
+        }
+    }
+
+    @Test public void singleHostProtectionGroupCanSubmitAnArtifact() throws Exception {
+        Client client = new Client();
+        client.useProtectionGroup();
+        ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, "root.raw"), false);
+        assertEquals(1, client.state().getInt("starts"));
+        assertEquals(1, client.state().getInt("copies"));
+        assertEquals("VBRProtectionGroup", client.state().getJSONArray("jobs").getJSONObject(1)
+                .getJSONArray("BackupObject").getJSONObject(0).getString("Type"));
+        assertTrue(client.volumeArtifactExists(result));
+    }
+
+    @Test public void discoveredComputerCanSubmitAnArtifact() throws Exception {
+        Client client = new Client();
+        client.useDiscoveredComputer();
+        ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, "root.raw"), false);
+        assertEquals(1, client.state().getInt("starts"));
+        assertEquals(1, client.state().getInt("copies"));
+        assertEquals("VBRDiscoveredComputer", client.state().getJSONArray("jobs").getJSONObject(1)
+                .getJSONArray("BackupObject").getJSONObject(0).getString("Type"));
+        assertTrue(client.volumeArtifactExists(result));
+    }
+
+    @Test public void artifactJobDisablesInheritedAgentProcessingWithoutChangingParent() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact result = submit(client, artifact(client, "root.raw"), false);
+        JSONObject state = client.state();
+        assertTrue(state.getJSONArray("jobs").getJSONObject(0).getBoolean("ApplicationProcessingEnabled"));
+        assertFalse(state.getJSONArray("jobs").getJSONObject(1).getBoolean("ApplicationProcessingEnabled"));
+        assertEquals(1, state.getInt("starts"));
+        assertTrue(client.volumeArtifactExists(result));
+    }
+
+    @Test public void discoveredComputerWithWrongIdentityNeverStartsAnArtifact() throws Exception {
+        for (String field : List.of("Id", "ObjectId")) {
+            Client client = new Client();
+            client.useDiscoveredComputer();
+            JSONObject state = client.state();
+            state.getJSONArray("jobs").getJSONObject(0).getJSONArray("BackupObject").getJSONObject(0)
+                    .put(field, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb");
+            client.writeState(state);
+            CloudRuntimeException failure = assertThrows(CloudRuntimeException.class,
+                    () -> submit(client, artifact(client, "root.raw"), false));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("Scheduling Job must select only"));
+            assertEquals(field, 0, client.state().getInt("starts"));
+            assertEquals(field, 0, client.state().getInt("copies"));
+        }
+    }
+
+    @Test public void discoveredComputerCloneWithWrongObjectIdNeverStartsAnArtifact() throws Exception {
+        Client client = new Client();
+        client.useDiscoveredComputer();
+        client.flag("wrongDiscoveredCloneIdentity", true);
+        CloudRuntimeException failure = assertThrows(CloudRuntimeException.class,
+                () -> submit(client, artifact(client, "root.raw"), false));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("exact single source object"));
+        assertEquals(0, client.state().getInt("starts"));
+        assertEquals(1, client.state().getInt("copies"));
+    }
+
+    @Test public void protectionGroupWithWrongOrExtraHostNeverStartsAnArtifact() throws Exception {
+        for (String flag : List.of("groupWrongMember", "groupExtraMember")) {
+            Client client = new Client();
+            client.useProtectionGroup();
+            client.flag(flag, true);
+            CloudRuntimeException failure = assertThrows(CloudRuntimeException.class,
+                    () -> submit(client, artifact(client, "root.raw"), false));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("Protection Group must contain only"));
+            assertEquals(flag, 0, client.state().getInt("starts"));
+            assertEquals(flag, 0, client.state().getInt("copies"));
         }
     }
 
@@ -486,6 +586,41 @@ public class VeeamHostJobTransferTest {
         client.writeState(state);
         assertTrue(submit(client, next, false).completed);
         assertEquals(2, client.state().getInt("starts"));
+    }
+
+    @Test public void schedulingParentSessionStillActiveDefersBeforeCreatingReceipt() throws Exception {
+        Client client = new Client();
+        JSONObject state = client.state();
+        state.getJSONArray("sessions").put(new JSONObject().put("Id", "99999999-9999-4999-8999-999999999999")
+                .put("JobId", "11111111-1111-4111-8111-111111111111").put("State", "Working")
+                .put("Result", "None").put("CreationTime", "2026-12-14T19:00:00Z"));
+        client.writeState(state);
+
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        assertThrows(ThirdPartyBackupTransferBusyException.class, () -> submit(client, planned, false));
+        assertEquals(0, client.state().getInt("copies"));
+        assertEquals(0, client.state().getInt("starts"));
+
+        state = client.state();
+        state.getJSONArray("sessions").getJSONObject(0).put("State", "Stopped");
+        client.writeState(state);
+        assertTrue(submit(client, planned, false).completed);
+        assertEquals(1, client.state().getInt("starts"));
+    }
+
+    @Test public void nextArtifactUsesTheSchedulingJobsUpdatedRepository() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact first = submit(client, artifact(client, "a.raw"), false);
+        client.retireVolumeArtifactJob(first, false);
+
+        JSONObject state = client.state();
+        state.getJSONArray("jobs").getJSONObject(0).put("BackupRepository", new JSONObject()
+                .put("Name", "new-repository").put("Id", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+        client.writeState(state);
+
+        assertTrue(submit(client, artifact(client, "b.raw"), false).completed);
+        assertEquals("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", client.state().getJSONArray("jobs")
+                .getJSONObject(1).getJSONObject("BackupRepository").getString("Id"));
     }
 
     @Test public void lostStartReplyRecoversTheExactSessionWithoutStartingAgain() throws Exception {
