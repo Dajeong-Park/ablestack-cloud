@@ -21,19 +21,26 @@ set -euo pipefail
 SERVER_PROPERTIES="${SERVER_PROPERTIES:-/etc/cloudstack/management/server.properties}"
 CA_TRUST_ANCHOR="${CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-root-ca.crt}"
 LEGACY_CA_TRUST_ANCHOR="${LEGACY_CA_TRUST_ANCHOR:-/etc/pki/ca-trust/source/anchors/mold-selfsigned.crt}"
+# Keep the keystore alias stable so existing managed certificates can be renewed.
 KEYSTORE_ALIAS="ABLECLOUD MOLD"
-ROOT_CA_CN="ABLECLOUD Root CA"
-SERVER_CERT_CN="CCVM"
+CERT_ORGANIZATION="ABLESTACK"
+CERT_ORGANIZATIONAL_UNIT="ABLESTACK"
+ROOT_CA_CN="ABLESTACK Root CA"
+SERVER_CERT_CN="ABLESTACK Cloud Center VM"
 ROOT_CA_DAYS=18250
 SERVER_CERT_DAYS=3650
 LEGACY_SERVER_CERT_DAYS=800
 SYNC_GRAFANA_ONLY="false"
-if [ "${1:-}" = "--sync-grafana-tls" ]; then
-    SYNC_GRAFANA_ONLY="true"
-fi
+ROTATE_LEGACY_CA="false"
+case "${1:-}" in
+    --sync-grafana-tls) SYNC_GRAFANA_ONLY="true" ;;
+    --rotate-legacy-root-ca) ROTATE_LEGACY_CA="true" ;;
+    "") ;;
+    *) echo "Unknown option: $1" >&2; exit 1 ;;
+esac
 
 if [ ! -f "$SERVER_PROPERTIES" ]; then
-    if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
+    if [ "$SYNC_GRAFANA_ONLY" = "true" ] || [ "$ROTATE_LEGACY_CA" = "true" ]; then
         echo "Missing Mold server properties at '$SERVER_PROPERTIES'." >&2
         exit 1
     fi
@@ -54,8 +61,8 @@ read_prop() {
 
 HTTPS_ENABLE=$(read_prop "https.enable" "false" | tr '[:upper:]' '[:lower:]')
 if [ "$HTTPS_ENABLE" != "true" ]; then
-    if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
-        echo "Enable Mold HTTPS before syncing Grafana TLS." >&2
+    if [ "$SYNC_GRAFANA_ONLY" = "true" ] || [ "$ROTATE_LEGACY_CA" = "true" ]; then
+        echo "Mold HTTPS must be enabled for $1." >&2
         exit 1
     fi
     exit 0
@@ -75,7 +82,7 @@ set_cloud_perms() {
     local file_path="$1"
     local mode="$2"
     if [ "$(id -u)" -eq 0 ] && id cloud >/dev/null 2>&1; then
-        chown root:cloud "$file_path"
+        chown root:cloud "$file_path" || return 1
     fi
     chmod "$mode" "$file_path"
 }
@@ -111,8 +118,8 @@ if command -v openssl >/dev/null 2>&1; then
     OPENSSL_BIN=$(command -v openssl)
 fi
 if [ -z "$OPENSSL_BIN" ]; then
-    if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
-        echo "ERROR: openssl not found; cannot sync Grafana TLS." >&2
+    if [ "$SYNC_GRAFANA_ONLY" = "true" ] || [ "$ROTATE_LEGACY_CA" = "true" ]; then
+        echo "ERROR: openssl not found; cannot run $1." >&2
         exit 1
     fi
     if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
@@ -149,15 +156,12 @@ generate_random_password() {
     printf '%s\n' "$pass"
 }
 
-ensure_root_ca() {
-    if [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
-        return 0
-    fi
+generate_root_ca() {
     local tmp_ca_key="${TMP_DIR}/mold-root-ca.key"
     local tmp_ca_crt="${TMP_DIR}/mold-root-ca.crt"
     local ca_conf="${TMP_DIR}/mold-root-ca.cnf"
 
-    cat > "$ca_conf" <<EOF
+    cat > "$ca_conf" <<EOF || return 1
 [req]
 distinguished_name = dn
 x509_extensions = v3_ca
@@ -165,8 +169,8 @@ prompt = no
 
 [dn]
 C = KR
-O = ABLECLOUD
-OU = ABLESTACK
+O = ${CERT_ORGANIZATION}
+OU = ${CERT_ORGANIZATIONAL_UNIT}
 CN = ${ROOT_CA_CN}
 
 [v3_ca]
@@ -176,14 +180,21 @@ subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always,issuer
 EOF
 
-    "$OPENSSL_BIN" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$tmp_ca_key" >/dev/null 2>&1
+    "$OPENSSL_BIN" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$tmp_ca_key" >/dev/null 2>&1 || return 1
     "$OPENSSL_BIN" req -new -x509 -sha256 -days "$ROOT_CA_DAYS" \
-        -key "$tmp_ca_key" -config "$ca_conf" -extensions v3_ca -out "$tmp_ca_crt" >/dev/null 2>&1
+        -key "$tmp_ca_key" -config "$ca_conf" -extensions v3_ca -out "$tmp_ca_crt" >/dev/null 2>&1 || return 1
 
-    set_cloud_perms "$tmp_ca_key" 0640
+    set_cloud_perms "$tmp_ca_key" 0640 || return 1
     set_cloud_perms "$tmp_ca_crt" 0644
-    mv -f "$tmp_ca_key" "$ROOT_CA_KEY"
-    mv -f "$tmp_ca_crt" "$ROOT_CA_CRT"
+}
+
+ensure_root_ca() {
+    if [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
+        return 0
+    fi
+    generate_root_ca
+    mv -f "${TMP_DIR}/mold-root-ca.key" "$ROOT_CA_KEY"
+    mv -f "${TMP_DIR}/mold-root-ca.crt" "$ROOT_CA_CRT"
     echo "Generated Mold Root CA at '$ROOT_CA_CRT'."
 }
 
@@ -216,7 +227,7 @@ is_legacy_selfsigned_keystore() {
             ;;
     esac
     case "$owner" in
-        *"CN=${ROOT_CA_CN}"*)
+        *"CN=${ROOT_CA_CN}"*|*"CN=ABLECLOUD Root CA"*|*"CN=ABLECLOUD MOLD Root CA"*)
             return 1
             ;;
     esac
@@ -227,7 +238,7 @@ certificate_date_epoch() {
     LC_ALL=C date -u -d "$1" +%s 2>/dev/null || LC_ALL=C date -j -u -f '%b %e %T %Y %Z' "$1" +%s
 }
 
-is_expired_mold_keystore() {
+is_managed_mold_keystore() {
     if [ -L "$KEYSTORE_PATH" ] || [ -z "$KEYSTORE_PASS" ] || [[ "$KEYSTORE_PASS" == ENC\(* ]] || [ -z "$KEYTOOL_BIN" ]; then
         return 1
     fi
@@ -244,10 +255,16 @@ is_expired_mold_keystore() {
 
     dates=$("$OPENSSL_BIN" x509 -noout -dates <<< "$cert") || return 1
     end=$(certificate_date_epoch "$(sed -n 's/^notAfter=//p' <<< "$dates")") || return 1
-    (( end <= $(date +%s) )) || return 1
+    if [ "${1:-}" = "expired" ]; then
+        (( end <= $(date +%s) )) || return 1
+    fi
     "$OPENSSL_BIN" verify -no_check_time -purpose sslserver -trusted "$ROOT_CA_CRT" >/dev/null 2>&1 <<< "$cert" || return 1
     subject=$("$OPENSSL_BIN" x509 -noout -subject -nameopt RFC2253 <<< "$cert") || return 1
-    [[ "$subject" =~ ^subject=[[:space:]]*CN=[A-Za-z0-9._-]+,OU=ABLESTACK,O=ABLECLOUD,C=KR$ ]] || return 1
+    local portal_subject="^subject=[[:space:]]*CN=${SERVER_CERT_CN},OU=${CERT_ORGANIZATIONAL_UNIT},O=${CERT_ORGANIZATION},C=KR$"
+    local legacy_subject='^subject=[[:space:]]*CN=[A-Za-z0-9._-]+,OU=ABLESTACK,O=ABLECLOUD,C=KR$'
+    if [[ ! "$subject" =~ $portal_subject && ! "$subject" =~ $legacy_subject ]]; then
+        return 1
+    fi
     san=$("$OPENSSL_BIN" x509 -noout -ext subjectAltName <<< "$cert") || return 1
     grep -Eq '(^|[[:space:]])DNS:localhost, IP Address:127\.0\.0\.1(,|$)' <<< "$san" || return 1
     start=$(certificate_date_epoch "$(sed -n 's/^notBefore=//p' <<< "$dates")") || return 1
@@ -255,6 +272,7 @@ is_expired_mold_keystore() {
 }
 
 issue_server_keystore() {
+    local ca_crt="${1:-$ROOT_CA_CRT}" ca_key="${2:-$ROOT_CA_KEY}" destination="${3:-$KEYSTORE_PATH}"
     local short_host fqdn_host
     short_host=$(hostname -s 2>/dev/null || hostname 2>/dev/null || echo "localhost")
     fqdn_host=$(hostname -f 2>/dev/null || echo "$short_host")
@@ -302,7 +320,7 @@ issue_server_keystore() {
     local srv_crt="${TMP_DIR}/mold-server.crt"
     local tmp_ks="${TMP_DIR}/cloud.jks"
 
-    cat > "$srv_conf" <<EOF
+    cat > "$srv_conf" <<EOF || return 1
 [req]
 distinguished_name = dn
 req_extensions = v3_req
@@ -310,8 +328,8 @@ prompt = no
 
 [dn]
 C = KR
-O = ABLECLOUD
-OU = ABLESTACK
+O = ${CERT_ORGANIZATION}
+OU = ${CERT_ORGANIZATIONAL_UNIT}
 CN = ${SERVER_CERT_CN}
 
 [v3_req]
@@ -330,38 +348,40 @@ authorityKeyIdentifier = keyid,issuer
 subjectAltName = ${san_ext}
 EOF
 
-    "$OPENSSL_BIN" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$srv_key" >/dev/null 2>&1
-    "$OPENSSL_BIN" req -new -key "$srv_key" -config "$srv_conf" -out "$srv_csr" >/dev/null 2>&1
+    "$OPENSSL_BIN" genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$srv_key" >/dev/null 2>&1 || return 1
+    "$OPENSSL_BIN" req -new -key "$srv_key" -config "$srv_conf" -out "$srv_csr" >/dev/null 2>&1 || return 1
     "$OPENSSL_BIN" x509 -req -sha256 -days "$SERVER_CERT_DAYS" \
         -in "$srv_csr" \
-        -CA "$ROOT_CA_CRT" -CAkey "$ROOT_CA_KEY" -CAserial "${TMP_DIR}/ca.srl" -CAcreateserial \
+        -CA "$ca_crt" -CAkey "$ca_key" -CAserial "${TMP_DIR}/ca.srl" -CAcreateserial \
         -extfile "$srv_conf" -extensions v3_server \
-        -out "$srv_crt" >/dev/null 2>&1
-    "$OPENSSL_BIN" verify -purpose sslserver -trusted "$ROOT_CA_CRT" "$srv_crt" >/dev/null
+        -out "$srv_crt" >/dev/null 2>&1 || return 1
+    "$OPENSSL_BIN" verify -purpose sslserver -trusted "$ca_crt" "$srv_crt" >/dev/null || return 1
 
     KS_PASS="$KEYSTORE_PASS" "$OPENSSL_BIN" pkcs12 -export \
         -inkey "$srv_key" \
         -in "$srv_crt" \
-        -certfile "$ROOT_CA_CRT" \
+        -certfile "$ca_crt" \
         -name "$KEYSTORE_ALIAS" \
         -out "$tmp_ks" \
-        -passout env:KS_PASS >/dev/null 2>&1
+        -passout env:KS_PASS >/dev/null 2>&1 || return 1
 
     if [ -n "$KEYTOOL_BIN" ] && ! "$KEYTOOL_BIN" -list -keystore "$tmp_ks" -storepass "$KEYSTORE_PASS" >/dev/null 2>&1; then
         KS_PASS="$KEYSTORE_PASS" "$OPENSSL_BIN" pkcs12 -export \
             -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 \
             -inkey "$srv_key" \
             -in "$srv_crt" \
-            -certfile "$ROOT_CA_CRT" \
+            -certfile "$ca_crt" \
             -name "$KEYSTORE_ALIAS" \
             -out "$tmp_ks" \
-            -passout env:KS_PASS >/dev/null 2>&1
-        "$KEYTOOL_BIN" -list -keystore "$tmp_ks" -storepass "$KEYSTORE_PASS" >/dev/null 2>&1
+            -passout env:KS_PASS >/dev/null 2>&1 || return 1
+        "$KEYTOOL_BIN" -list -keystore "$tmp_ks" -storepass "$KEYSTORE_PASS" >/dev/null 2>&1 || return 1
     fi
 
-    set_cloud_perms "$tmp_ks" 0640
-    mv -f "$tmp_ks" "$KEYSTORE_PATH"
-    echo "Issued Mold Root CA-signed HTTPS keystore at '$KEYSTORE_PATH' (CN=${SERVER_CERT_CN}, SAN=${san_ext})."
+    set_cloud_perms "$tmp_ks" 0640 || return 1
+    mv -f "$tmp_ks" "$destination" || return 1
+    if [ "$destination" = "$KEYSTORE_PATH" ]; then
+        echo "Issued Mold Root CA-signed HTTPS keystore at '$KEYSTORE_PATH' (CN=${SERVER_CERT_CN}, SAN=${san_ext})."
+    fi
 }
 
 update_keystore_password_in_props() {
@@ -515,6 +535,95 @@ sync_grafana_after_issuance() {
     fi
 }
 
+rotate_legacy_root_ca() (
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "ERROR: Root CA rotation must be run as root." >&2
+        return 1
+    fi
+    if [ ! -s "$ROOT_CA_CRT" ] || [ ! -s "$ROOT_CA_KEY" ] || [ -L "$ROOT_CA_CRT" ] || [ -L "$ROOT_CA_KEY" ]; then
+        echo "ERROR: A local Root CA certificate and key are required." >&2
+        return 1
+    fi
+    local subject ca_pub key_pub state
+    subject=$("$OPENSSL_BIN" x509 -in "$ROOT_CA_CRT" -noout -subject -nameopt RFC2253) || return 1
+    [[ "$subject" =~ ^subject=[[:space:]]*(.*)$ ]] || return 1
+    case "${BASH_REMATCH[1]}" in
+        "CN=${ROOT_CA_CN},OU=${CERT_ORGANIZATIONAL_UNIT},O=${CERT_ORGANIZATION},C=KR")
+            echo "The Root CA already uses '${ROOT_CA_CN}'; nothing to rotate."
+            return 0
+            ;;
+        "CN=ABLECLOUD MOLD Root CA,OU=ABLESTACK,O=ABLECLOUD,C=KR"|"CN=ABLECLOUD Root CA,OU=ABLESTACK,O=ABLECLOUD,C=KR")
+            ;;
+        *)
+            echo "ERROR: This is not a legacy Mold Root CA; no files changed." >&2
+            return 1
+            ;;
+    esac
+    if ! is_managed_mold_keystore; then
+        echo "ERROR: The portal keystore is not managed by this Root CA; no files changed." >&2
+        return 1
+    fi
+    ca_pub=$("$OPENSSL_BIN" x509 -in "$ROOT_CA_CRT" -noout -pubkey) || return 1
+    key_pub=$("$OPENSSL_BIN" pkey -in "$ROOT_CA_KEY" -passin pass: -pubout) || return 1
+    if [ "$ca_pub" != "$key_pub" ] ||
+            ! "$OPENSSL_BIN" verify -no_check_time -check_ss_sig -trusted "$ROOT_CA_CRT" "$ROOT_CA_CRT" >/dev/null; then
+        echo "ERROR: The legacy Root CA is not self-signed or its key does not match." >&2
+        return 1
+    fi
+    state=$(systemctl show --property=ActiveState --value mold.service) || return 1
+    if [ "$state" != "inactive" ] && [ "$state" != "failed" ]; then
+        echo "ERROR: Stop mold.service before rotating the Root CA." >&2
+        return 1
+    fi
+
+    local sync_wall="false"
+    if has_local_grafana && [ -s "${GRAFANA_TLS_DIR}/wall.crt" ] &&
+            "$OPENSSL_BIN" verify -no_check_time -purpose sslserver -trusted "$ROOT_CA_CRT" "${GRAFANA_TLS_DIR}/wall.crt" >/dev/null 2>&1; then
+        sync_wall="true"
+    fi
+
+    umask 077
+    TMP_DIR=$(mktemp -d "${KS_DIR}/.mold-https-tmp.XXXXXX") || return 1
+    trap 'rm -rf "$TMP_DIR"' EXIT
+    local new_key="${TMP_DIR}/mold-root-ca.key"
+    local new_crt="${TMP_DIR}/mold-root-ca.crt"
+    local new_keystore="${TMP_DIR}/rotated.jks"
+    if ! generate_root_ca || ! issue_server_keystore "$new_crt" "$new_key" "$new_keystore"; then
+        echo "ERROR: Could not generate the replacement Root CA and keystore; no files changed." >&2
+        return 1
+    fi
+
+    local backup
+    backup=$(mktemp -d "${KS_DIR}/.mold-ca-backup.XXXXXX") || return 1
+    if ! cp -a -- "$ROOT_CA_KEY" "$ROOT_CA_CRT" "$KEYSTORE_PATH" "$backup/"; then
+        rm -rf -- "$backup"
+        echo "ERROR: Could not back up the existing Root CA and keystore; no files changed." >&2
+        return 1
+    fi
+    echo "Backed up the previous Root CA and keystore to '$backup'."
+
+    if ! mv -f -- "$new_key" "$ROOT_CA_KEY" ||
+            ! mv -f -- "$new_crt" "$ROOT_CA_CRT" ||
+            ! mv -f -- "$new_keystore" "$KEYSTORE_PATH"; then
+        local restore_failed="false"
+        cp -a -- "${backup}/mold-root-ca.key" "$ROOT_CA_KEY" || restore_failed="true"
+        cp -a -- "${backup}/mold-root-ca.crt" "$ROOT_CA_CRT" || restore_failed="true"
+        cp -a -- "${backup}/${KEYSTORE_PATH##*/}" "$KEYSTORE_PATH" || restore_failed="true"
+        if [ "$restore_failed" = "true" ]; then
+            echo "ERROR: Rotation failed; restore the original files from '$backup' before starting Mold." >&2
+        else
+            echo "ERROR: Rotation failed; restored the original Root CA and keystore." >&2
+        fi
+        return 1
+    fi
+
+    sync_ca_trust_anchor
+    if [ "$sync_wall" = "true" ]; then
+        sync_grafana_after_issuance
+    fi
+    echo "Rotated the Root CA to '${ROOT_CA_CN}' and issued the '${SERVER_CERT_CN}' portal certificate."
+)
+
 if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
     if ! sync_grafana_tls; then
         echo "ERROR: Could not sync Grafana TLS from '$KEYSTORE_PATH'." >&2
@@ -523,9 +632,14 @@ if [ "$SYNC_GRAFANA_ONLY" = "true" ]; then
     exit 0
 fi
 
+if [ "$ROTATE_LEGACY_CA" = "true" ]; then
+    rotate_legacy_root_ca
+    exit 0
+fi
+
 RENEW_MOLD="false"
 if [ -s "$KEYSTORE_PATH" ] && [ -s "$ROOT_CA_KEY" ] && [ -s "$ROOT_CA_CRT" ]; then
-    if ! is_expired_mold_keystore; then
+    if ! is_managed_mold_keystore expired; then
         sync_ca_trust_anchor
         exit 0
     fi
