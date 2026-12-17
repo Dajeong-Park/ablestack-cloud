@@ -34,6 +34,9 @@ import java.util.TimeZone;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.Iterator;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
@@ -336,6 +339,15 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
 
     private AsyncJobDispatcher asyncJobDispatcher;
     private Timer backupTimer;
+    private Timer veeamScheduleTimer;
+    private ExecutorService veeamParentDispatchExecutor;
+    private final Map<String, Long> veeamParentScheduleCheckedAt = new ConcurrentHashMap<>();
+    private final Set<String> veeamParentDispatchInFlight = ConcurrentHashMap.newKeySet();
+    private Long veeamScheduleFullScanAt;
+    private Long veeamRetryScanAt;
+    private static final long VEEAM_SCHEDULE_DISPATCH_INTERVAL_MS = 30000L;
+    private static final long VEEAM_PARENT_SCHEDULE_RECHECK_MS = 300000L;
+    private static final long VEEAM_FAILED_BACKUP_SCAN_MS = 60000L;
     private Date currentTimestamp;
     private static final int POST_RESTORE_MAINTENANCE_MAX_RETRIES = 5;
     private static final long POST_RESTORE_MAINTENANCE_RETRY_INTERVAL_MS = 60_000L;
@@ -1163,25 +1175,13 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 final Long hostId = externalBackupHostId(vm, offering.getProvider(), offering.getExternalId(), null);
                 final HostVO host = hostId == null ? null : hostDao.findById(hostId);
                 if (host == null) {
-                    throw new CloudRuntimeException("Cannot enable the Veeam parent Job schedule without a resolved backup host");
+                    throw new CloudRuntimeException("Cannot configure the Veeam parent Job without a resolved backup host");
                 }
                 final BackupProvider provider = getBackupProvider(offering.getProvider());
                 if (provider == null) {
                     throw new CloudRuntimeException("Veeam backup provider is unavailable");
                 }
-                int latestMinute = veeamScheduleMinute(scheduleString);
-                for (final BackupScheduleVO existing : externalBackupSchedules(hostId, offering.getProvider(), offering.getExternalId(), host)) {
-                    final VMInstanceVO scheduledVm = vmInstanceDao.findById(existing.getVmId());
-                    final BackupOffering scheduledOffering = scheduledVm == null ? null : backupOfferingDao.findById(scheduledVm.getBackupOfferingId());
-                    if (scheduledOffering == null || !StringUtils.equalsIgnoreCase(scheduledOffering.getExternalId(), offering.getExternalId())) {
-                        continue;
-                    }
-                    if (Objects.equals(existing.getVmId(), vmId) && existing.getScheduleType() == intervalType) {
-                        continue;
-                    }
-                    latestMinute = Math.max(latestMinute, veeamScheduleMinute(existing.getSchedule()));
-                }
-                provider.ensureVmScheduleParentJob(host, offering, Math.max(1, (latestMinute + 1) % 60));
+                provider.ensureVmScheduleParentJob(host, offering);
             }
 
             final BackupScheduleVO schedule = backupScheduleDao.findByVMAndIntervalType(vmId, intervalType);
@@ -1220,9 +1220,10 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         if (maxBackups == null) {
             return 0;
         }
-        if (BackupProviderNameUtils.isExternalRetentionManaged(offering.getProvider())) {
+        if (BackupProviderNameUtils.isNetBackupFamily(offering.getProvider())
+                || BackupProviderNameUtils.isCommvaultFamily(offering.getProvider())) {
             if (maxBackups != 0) {
-                throw new InvalidParameterValueException("Count-based retention is not supported for NetBackup, Veeam or Commvault. " +
+                throw new InvalidParameterValueException("Count-based retention is not supported for NetBackup or Commvault. " +
                         "Configure retention on the external backup solution and omit maxbackups or set it to 0.");
             }
             return 0;
@@ -1369,21 +1370,6 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             logger.warn("Unable to sort backup schedule [{}] with value [{}]", backupSchedule.getId(), backupSchedule.getSchedule());
             return new int[0];
         }
-    }
-
-    private int veeamScheduleMinute(String schedule) {
-        final String[] parts = StringUtils.split(schedule, ':');
-        if (parts == null || parts.length == 0) {
-            throw new InvalidParameterValueException("Invalid backup schedule");
-        }
-        try {
-            final int minute = Integer.parseInt(parts[0]);
-            if (minute >= 0 && minute <= 59) {
-                return minute;
-            }
-        } catch (NumberFormatException ignored) {
-        }
-        throw new InvalidParameterValueException("Invalid backup schedule minute");
     }
 
     @Override
@@ -1596,10 +1582,14 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                     backupSize += volumeSize;
                 }
             }
+            final int retryAttempt = schedule == null ? 0 : veeamRetryAttemptForSchedule(schedule);
             final Backup accepted = createCheckedBackupVeeam(vm, vmId, backupProvider, schedule != null ? schedule.getQuiesceVM() : cmd.getQuiesceVM(), backupSize, owner, scheduleId,
-                    cmd.getName(), cmd.getIntervalType(), cmd.getVeeamJobName());
-            if (accepted != null) { cmd.setCreatedBackupId(accepted.getUuid()); }
-            finishExternalBackupSchedule(schedule);
+                    cmd.getName(), cmd.getIntervalType(), cmd.getVeeamJobName(), retryAttempt);
+            if (accepted == null) {
+                throw new CloudRuntimeException("Veeam backup was not accepted with a durable backup record");
+            }
+            cmd.setCreatedBackupId(accepted.getUuid());
+            finishExternalBackupSchedule(schedule, accepted);
             return true;
         }
     }
@@ -1685,7 +1675,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
 
     private Backup createCheckedBackupVeeam(final VMInstanceVO vm, final Long vmId, final BackupProvider backupProvider,
             final Boolean quiesceVM, final Long backupSize, final Account owner, final Long backupScheduleId,
-            final String backupName, final String intervalType, final String veeamJobName)
+            final String backupName, final String intervalType, final String veeamJobName, final int retryAttempt)
             throws ResourceAllocationException {
         checkAblestackBackupRecoveryBeforeStart(vm, backupProvider);
         try (CheckedReservation backupReservation = new CheckedReservation(owner, Resource.ResourceType.backup,
@@ -1697,7 +1687,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                     EventTypes.EVENT_VM_BACKUP_CREATE, "creating Ablestack Veeam backup for VM ID:" + vm.getUuid(),
                     vmId, ApiCommandResourceType.VirtualMachine.toString(), true, 0);
 
-            final Pair<Boolean, Backup> result = backupProvider.takeBackup(vm, quiesceVM, backupScheduleId, veeamJobName);
+            final Pair<Boolean, Backup> result = backupProvider.takeBackup(vm, quiesceVM, backupScheduleId, veeamJobName, retryAttempt);
             if (!result.first()) {
                 throw new CloudRuntimeException("Failed to create Ablestack Veeam VM backup");
             }
@@ -2529,6 +2519,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 final VMInstanceVO vm = vmInstanceDao.findById(schedule.getVmId());
                 if (schedule.getScheduledTimestamp() == null || schedule.getScheduledTimestamp().after(now)
                         || !isExternalBackupCandidate(vm, host.getId(), cmd.getProvider(), cmd.getPolicyId())
+                        || (BackupProviderNameUtils.isVeeamFamily(cmd.getProvider()) && !veeamScheduleCleanupReady(schedule))
                         || !selected.add(vm.getId())) {
                     continue;
                 }
@@ -2691,7 +2682,44 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         if (schedule == null || schedule.getScheduledTimestamp() == null || schedule.getScheduledTimestamp().after(new Date())) {
             throw new CloudRuntimeException("Mold backup schedule was removed, changed or is no longer due");
         }
+        if (BackupProviderNameUtils.isVeeamFamily(provider) && !veeamScheduleCleanupReady(schedule)) {
+            throw new CloudRuntimeException("Previous Veeam volume backup cleanup is not complete");
+        }
         return schedule;
+    }
+
+    private BackupVO latestVeeamScheduleBackup(final BackupScheduleVO schedule) {
+        final List<Backup> backups = backupDao.listByVmId(null, schedule.getVmId());
+        if (backups == null) {
+            return null;
+        }
+        return backups.stream().filter(backup -> backup instanceof BackupVO
+                        && Objects.equals(schedule.getId(), backup.getBackupScheduleId()))
+                .map(backup -> (BackupVO) backup).max(Comparator.comparingLong(BackupVO::getId)).orElse(null);
+    }
+
+    private boolean veeamScheduleCleanupReady(final BackupScheduleVO schedule) {
+        final BackupVO latest = latestVeeamScheduleBackup(schedule);
+        if (latest == null || !java.util.Set.of(Backup.Status.Failed, Backup.Status.Error, Backup.Status.Canceled).contains(latest.getStatus())) {
+            return true;
+        }
+        backupDao.loadDetails(latest);
+        return !ThirdPartyBackupManifest.VOLUME_MODE.equals(latest.getDetail(ThirdPartyBackupManifest.MODE_KEY))
+                || !ThirdPartyBackupVolumeService.needsBackupCleanup(latest);
+    }
+
+    private int veeamRetryAttemptForSchedule(final BackupScheduleVO schedule) {
+        final BackupVO previous = latestVeeamScheduleBackup(schedule);
+        if (previous == null || !java.util.Set.of(Backup.Status.Failed, Backup.Status.Error).contains(previous.getStatus())) {
+            return 0;
+        }
+        backupDao.loadDetails(previous);
+        final String retryAt = previous.getDetail(VEEAM_RETRY_SCHEDULED_AT_DETAIL);
+        if (!StringUtils.isNumeric(retryAt) || schedule.getScheduledTimestamp() == null
+                || schedule.getScheduledTimestamp().getTime() != NumberUtils.toLong(retryAt)) {
+            return 0;
+        }
+        return Math.max(0, NumberUtils.toInt(previous.getDetail(VEEAM_RETRY_ATTEMPT_DETAIL))) + 1;
     }
 
     private BackupOffering resolveExternalBackupOffering(final VMInstanceVO vm, final String provider, final boolean autoAssign) {
@@ -2718,9 +2746,13 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     }
 
     private void finishExternalBackupSchedule(final BackupScheduleVO schedule) {
+        finishExternalBackupSchedule(schedule, null);
+    }
+
+    private void finishExternalBackupSchedule(final BackupScheduleVO schedule, final Backup acceptedBackup) {
         if (schedule != null) {
             // Advance only after the provider accepted the backup, under the VM backup guards.
-            scheduleNextBackupJob(schedule, new Date());
+            scheduleNextBackupJob(schedule, new Date(), acceptedBackup == null ? null : acceptedBackup.getId());
             try {
                 deleteOldestBackupFromScheduleIfRequired(schedule.getVmId(), schedule.getId());
             } catch (Exception e) {
@@ -5030,6 +5062,8 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 NetBackupVmScheduleEnabled,
                 NetBackupHookTimeout,
                 AblestackVeeamVmScheduleEnabled,
+                AblestackVeeamScheduleRetryMax,
+                AblestackVeeamScheduleRetryDelay,
                 BackupActiveJobSyncPollingInterval,
                 BackupDataOperationTimeout,
                 BackupQosBandwidthLimitMbps,
@@ -5103,6 +5137,201 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         }
     }
 
+    private void scheduleFailedVeeamBackupsForRetry(final Date now, final List<BackupScheduleVO> schedules) {
+        for (final BackupScheduleVO schedule : schedules) {
+            try {
+                if (schedule.getScheduledTimestamp() == null || !schedule.getScheduledTimestamp().after(now)) {
+                    continue;
+                }
+                final VMInstanceVO vm = vmInstanceDao.findById(schedule.getVmId());
+                final BackupOffering offering = vm == null || vm.getBackupOfferingId() == null ? null
+                        : backupOfferingDao.findById(vm.getBackupOfferingId());
+                if (vm == null || vm.getRemoved() != null || offering == null
+                        || !BackupProviderNameUtils.isVeeamFamily(offering.getProvider()) || isDisabled(vm.getDataCenterId())) {
+                    continue;
+                }
+                final BackupVO failed = latestVeeamScheduleBackup(schedule);
+                if (failed == null || !java.util.Set.of(Backup.Status.Failed, Backup.Status.Error).contains(failed.getStatus())
+                        || failed.getBackupOfferingId() != offering.getId()) {
+                    continue;
+                }
+                backupDao.loadDetails(failed);
+                if (!ThirdPartyBackupManifest.VOLUME_MODE.equals(failed.getDetail(ThirdPartyBackupManifest.MODE_KEY))
+                        || ThirdPartyBackupVolumeService.needsBackupCleanup(failed)
+                        || StringUtils.isNotBlank(failed.getDetail(VEEAM_RETRY_STATE_DETAIL))
+                        || !StringUtils.equals(String.valueOf(schedule.getScheduledTimestamp().getTime()),
+                                failed.getDetail(VEEAM_RETRY_EXPECTED_NEXT_DETAIL))) {
+                    continue;
+                }
+                final int maxRetries = Math.max(0, Math.min(10, AblestackVeeamScheduleRetryMax.value()));
+                final int attempt = Math.max(0, NumberUtils.toInt(failed.getDetail(VEEAM_RETRY_ATTEMPT_DETAIL)));
+                if (attempt >= maxRetries) {
+                    backupDetailsDao.addDetail(failed.getId(), VEEAM_RETRY_STATE_DETAIL, "EXHAUSTED", false);
+                    continue;
+                }
+                final int delay = Math.max(60, Math.min(3600, AblestackVeeamScheduleRetryDelay.value()));
+                final Date retryAt = new Date(now.getTime() + TimeUnit.SECONDS.toMillis(delay));
+                if (!retryAt.before(schedule.getScheduledTimestamp())) {
+                    backupDetailsDao.addDetail(failed.getId(), VEEAM_RETRY_STATE_DETAIL, "NEXT_SCHEDULE_DUE", false);
+                    continue;
+                }
+                final boolean scheduled = Transaction.execute((TransactionCallback<Boolean>) status -> {
+                    final BackupScheduleVO current = backupScheduleDao.lockRow(schedule.getId(), true);
+                    if (current == null || !Objects.equals(current.getVmId(), schedule.getVmId())
+                            || current.getScheduledTimestamp() == null
+                            || current.getScheduledTimestamp().getTime() != schedule.getScheduledTimestamp().getTime()) {
+                        return false;
+                    }
+                    final BackupVO latest = latestVeeamScheduleBackup(current);
+                    if (latest == null || latest.getId() != failed.getId()) {
+                        return false;
+                    }
+                    final BackupVO locked = backupDao.lockRow(failed.getId(), true);
+                    if (locked == null || !java.util.Set.of(Backup.Status.Failed, Backup.Status.Error).contains(locked.getStatus())) {
+                        return false;
+                    }
+                    backupDao.loadDetails(locked);
+                    if (ThirdPartyBackupVolumeService.needsBackupCleanup(locked)
+                            || StringUtils.isNotBlank(locked.getDetail(VEEAM_RETRY_STATE_DETAIL))) {
+                        return false;
+                    }
+                    backupDetailsDao.addDetail(locked.getId(), VEEAM_RETRY_SCHEDULED_AT_DETAIL,
+                            String.valueOf(retryAt.getTime()), false);
+                    backupDetailsDao.addDetail(locked.getId(), VEEAM_RETRY_STATE_DETAIL, "SCHEDULED", false);
+                    current.setScheduledTimestamp(retryAt);
+                    current.setAsyncJobId(null);
+                    backupScheduleDao.update(current.getId(), current);
+                    return true;
+                });
+                if (scheduled) {
+                    logger.info("Scheduled Veeam VM backup retry [{} of {}] for VM [{}] at [{}] after failed backup [{}]",
+                            attempt + 1, maxRetries, vm.getUuid(), retryAt, failed.getUuid());
+                }
+            } catch (final Exception e) {
+                logger.warn("Cannot schedule Veeam failed backup retry for schedule [{}]", schedule.getUuid(), e);
+            }
+        }
+    }
+
+    void dispatchDueVeeamParentJobs(final Date now) {
+        if (!AblestackVeeamVmScheduleEnabled.value()) {
+            veeamParentScheduleCheckedAt.clear();
+            veeamScheduleFullScanAt = null;
+            veeamRetryScanAt = null;
+            return;
+        }
+        final boolean fullScan = veeamScheduleFullScanAt == null
+                || now.getTime() - veeamScheduleFullScanAt >= VEEAM_PARENT_SCHEDULE_RECHECK_MS;
+        final boolean retryScan = veeamRetryScanAt == null
+                || now.getTime() - veeamRetryScanAt >= VEEAM_FAILED_BACKUP_SCAN_MS;
+        final List<BackupScheduleVO> allSchedules = fullScan || retryScan ? backupScheduleDao.listAll() : null;
+        if (retryScan) {
+            scheduleFailedVeeamBackupsForRetry(now, allSchedules);
+            veeamRetryScanAt = now.getTime();
+        }
+        final List<BackupScheduleVO> schedules = fullScan ? allSchedules : backupScheduleDao.getSchedulesToExecute(now);
+        if (fullScan) {
+            veeamScheduleFullScanAt = now.getTime();
+        }
+        final Map<String, Pair<HostVO, BackupOffering>> parents = new LinkedHashMap<>();
+        final Set<String> due = new HashSet<>();
+        for (final BackupScheduleVO schedule : schedules) {
+            try {
+                final VMInstanceVO vm = vmInstanceDao.findById(schedule.getVmId());
+                if (vm == null || vm.getRemoved() != null || vm.getBackupOfferingId() == null
+                        || !VirtualMachine.Type.User.equals(vm.getType())) {
+                    continue;
+                }
+                final BackupOffering offering = backupOfferingDao.findById(vm.getBackupOfferingId());
+                if (offering == null || !BackupProviderNameUtils.isVeeamFamily(offering.getProvider())
+                        || isDisabled(vm.getDataCenterId())) {
+                    continue;
+                }
+                final Long hostId = externalBackupHostId(vm, offering.getProvider(), offering.getExternalId(), null);
+                final HostVO host = hostId == null ? null : hostDao.findById(hostId);
+                if (host == null) {
+                    continue;
+                }
+                final String key = hostId + ":" + StringUtils.lowerCase(StringUtils.trimToEmpty(offering.getExternalId()));
+                parents.putIfAbsent(key, new Pair<>(host, offering));
+                if (schedule.getScheduledTimestamp() != null && !schedule.getScheduledTimestamp().after(now)
+                        && isExternalBackupCandidate(vm, hostId, offering.getProvider(), offering.getExternalId())
+                        && veeamScheduleCleanupReady(schedule)) {
+                    due.add(key);
+                }
+            } catch (final Exception e) {
+                logger.warn("Cannot resolve Veeam VM schedule [{}] for parent Job dispatch", schedule.getUuid(), e);
+            }
+        }
+        for (final Map.Entry<String, Pair<HostVO, BackupOffering>> entry : parents.entrySet()) {
+            final String key = entry.getKey();
+            if (!due.contains(key) && veeamParentScheduleCheckedAt.containsKey(key)
+                    && now.getTime() - veeamParentScheduleCheckedAt.get(key)
+                    < VEEAM_PARENT_SCHEDULE_RECHECK_MS) {
+                continue;
+            }
+            if (!veeamParentDispatchInFlight.add(key)) {
+                continue;
+            }
+            final Runnable work = new ManagedContextRunnable() {
+                @Override
+                protected void runInContext() {
+                    try {
+                        dispatchVeeamParentJob(key, entry.getValue(), due.contains(key), now);
+                    } finally {
+                        veeamParentDispatchInFlight.remove(key);
+                    }
+                }
+            };
+            try {
+                if (veeamParentDispatchExecutor == null) {
+                    work.run();
+                } else {
+                    veeamParentDispatchExecutor.execute(work);
+                }
+            } catch (final RuntimeException e) {
+                veeamParentDispatchInFlight.remove(key);
+                logger.warn("Cannot queue Veeam parent Job dispatch for [{}]", key, e);
+            }
+        }
+    }
+
+    private void dispatchVeeamParentJob(final String key, final Pair<HostVO, BackupOffering> parent,
+            final boolean due, final Date now) {
+        final String lockName = "backup.veeam.parent." + parent.first().getId();
+        final GlobalLock lock = GlobalLock.getInternLock(lockName);
+        try {
+            if (!lock.lock(5)) {
+                return;
+            }
+            try {
+                if (!AblestackVeeamVmScheduleEnabled.value()) {
+                    return;
+                }
+                final BackupProvider provider = getBackupProvider(parent.second().getProvider());
+                if (provider == null) {
+                    throw new CloudRuntimeException("Veeam backup provider is unavailable");
+                }
+                if (!veeamParentScheduleCheckedAt.containsKey(key)
+                        || now.getTime() - veeamParentScheduleCheckedAt.get(key) >= VEEAM_PARENT_SCHEDULE_RECHECK_MS) {
+                    provider.ensureVmScheduleParentJob(parent.first(), parent.second());
+                    veeamParentScheduleCheckedAt.put(key, now.getTime());
+                }
+                if (due && provider.startVmScheduleParentJob(parent.first(), parent.second())) {
+                    logger.info("Started Veeam parent Job for due Mold VM schedules [hostId: {}, offeringId: {}]",
+                            parent.first().getId(), parent.second().getId());
+                }
+            } finally {
+                lock.unlock();
+            }
+        } catch (final Exception e) {
+            veeamParentScheduleCheckedAt.remove(key);
+            logger.warn("Veeam parent Job dispatch failed for [{}]; due VM schedules remain pending", key, e);
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
     @DB
     private Date scheduleNextBackupJob(final BackupScheduleVO backupSchedule) {
         return scheduleNextBackupJob(backupSchedule, currentTimestamp != null ? currentTimestamp : new Date());
@@ -5110,6 +5339,11 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
 
     @DB
     private Date scheduleNextBackupJob(final BackupScheduleVO backupSchedule, final Date referenceTimestamp) {
+        return scheduleNextBackupJob(backupSchedule, referenceTimestamp, null);
+    }
+
+    private Date scheduleNextBackupJob(final BackupScheduleVO backupSchedule, final Date referenceTimestamp,
+            final Long acceptedVeeamBackupId) {
         final Date nextTimestamp = DateUtil.getNextRunTime(backupSchedule.getScheduleType(), backupSchedule.getSchedule(),
                 backupSchedule.getTimezone(), referenceTimestamp);
         return Transaction.execute(new TransactionCallback<Date>() {
@@ -5118,6 +5352,10 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 backupSchedule.setScheduledTimestamp(nextTimestamp);
                 backupSchedule.setAsyncJobId(null);
                 backupScheduleDao.update(backupSchedule.getId(), backupSchedule);
+                if (acceptedVeeamBackupId != null) {
+                    backupDetailsDao.addDetail(acceptedVeeamBackupId, VEEAM_RETRY_EXPECTED_NEXT_DETAIL,
+                            String.valueOf(nextTimestamp.getTime()), false);
+                }
                 return nextTimestamp;
             }
         });
@@ -5178,7 +5416,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 continue;
             }
             if (isExternalPolicyScheduledProvider(offering.getProvider())) {
-                logger.debug("Skipping Mold-driven backup schedule [id: {}, uuid: {}, vmId: {}, provider: {}] because schedules for this provider are executed by provider-side hooks.",
+                logger.debug("Skipping generic backup submission [id: {}, uuid: {}, vmId: {}, provider: {}] because external schedule admission is handled by the provider hook.",
                         backupSchedule.getId(), backupSchedule.getUuid(), vmId, offering.getProvider());
                 continue;
             }
@@ -5281,6 +5519,22 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
 
         backupTimer = new Timer("BackupPollTask");
         backupTimer.schedule(backupPollTask, BackupSyncPollingInterval.value() * 1000L, BackupSyncPollingInterval.value() * 1000L);
+        veeamParentDispatchExecutor = Executors.newFixedThreadPool(4, runnable -> {
+            final Thread thread = new Thread(runnable, "VeeamParentJobDispatch");
+            thread.setDaemon(true);
+            return thread;
+        });
+        veeamScheduleTimer = new Timer("VeeamVmScheduleDispatch", true);
+        veeamScheduleTimer.schedule(new ManagedContextTimerTask() {
+            @Override
+            protected void runInContext() {
+                try {
+                    dispatchDueVeeamParentJobs(new Date());
+                } catch (final Throwable t) {
+                    logger.warn("Veeam VM schedule dispatch failed", t);
+                }
+            }
+        }, 0L, VEEAM_SCHEDULE_DISPATCH_INTERVAL_MS);
         return true;
     }
 

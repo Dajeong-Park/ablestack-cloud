@@ -26,6 +26,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -52,6 +53,7 @@ import org.apache.cloudstack.api.command.user.backup.CreateBackupScheduleCmd;
 import org.apache.cloudstack.api.response.ExternalBackupCandidatesResponse;
 import org.apache.cloudstack.api.response.CreateNetBackupResponse;
 import org.apache.cloudstack.backup.dao.BackupDao;
+import org.apache.cloudstack.backup.dao.BackupDetailsDao;
 import org.apache.cloudstack.backup.dao.BackupOfferingDao;
 import org.apache.cloudstack.backup.dao.BackupScheduleDao;
 import org.apache.cloudstack.context.CallContext;
@@ -68,11 +70,13 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import com.cloud.event.UsageEventUtils;
 import com.cloud.event.ActionEventUtils;
+import com.cloud.exception.InvalidParameterValueException;
 import com.cloud.api.response.ApiResponseSerializer;
 import com.cloud.host.HostVO;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.resourcelimit.CheckedReservation;
 import com.cloud.utils.DateUtil;
+import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.db.Transaction;
 import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.db.TransactionLegacy;
@@ -100,6 +104,7 @@ public class ExternalBackupScheduleTest {
     private BackupOfferingDao offerings;
     private VMInstanceDao vms;
     private BackupDao backups;
+    private BackupDetailsDao backupDetails;
     private ThirdPartyBackupVolumeService placement;
     private BackupOfferingVO offering;
     private VMInstanceVO vm;
@@ -122,6 +127,8 @@ public class ExternalBackupScheduleTest {
         when(depot.getConfigStringValue(eq(BackupManager.NetBackupVmScheduleEnabled.key()), eq(ConfigKey.Scope.Global), isNull())).thenReturn("true");
         when(depot.getConfigStringValue(eq(BackupManager.NetBackupHookTimeout.key()), eq(ConfigKey.Scope.Global), isNull())).thenReturn("86400");
         when(depot.getConfigStringValue(eq(BackupManager.AblestackVeeamVmScheduleEnabled.key()), eq(ConfigKey.Scope.Global), isNull())).thenReturn("true");
+        when(depot.getConfigStringValue(eq(BackupManager.AblestackVeeamScheduleRetryMax.key()), eq(ConfigKey.Scope.Global), isNull())).thenReturn("2");
+        when(depot.getConfigStringValue(eq(BackupManager.AblestackVeeamScheduleRetryDelay.key()), eq(ConfigKey.Scope.Global), isNull())).thenReturn("300");
         manager = spy(new BackupManagerImpl());
         ReflectionTestUtils.setField(manager, "netBackupScheduleModeGuard", mock(NetBackupScheduleModeGuard.class));
         schedules = mock(BackupScheduleDao.class);
@@ -132,6 +139,8 @@ public class ExternalBackupScheduleTest {
         ReflectionTestUtils.setField(manager, "backupOfferingDao", offerings);
         ReflectionTestUtils.setField(manager, "vmInstanceDao", vms);
         ReflectionTestUtils.setField(manager, "backupDao", backups);
+        backupDetails = mock(BackupDetailsDao.class);
+        ReflectionTestUtils.setField(manager, "backupDetailsDao", backupDetails);
         placement = mock(ThirdPartyBackupVolumeService.class);
         ReflectionTestUtils.setField(manager, "thirdPartyBackupVolumeService", placement);
         doNothing().when(manager).validateBackupForZone(anyLong());
@@ -178,6 +187,16 @@ public class ExternalBackupScheduleTest {
     @After
     public void restoreConfigDepot() {
         ConfigKey.init(previousDepot);
+    }
+
+    @Test
+    public void otherExternalProvidersKeepTheirCountRetentionRestriction() {
+        for (final String externalProvider : List.of("ablestack-netbackup", "ablestack-commvault")) {
+            when(offering.getProvider()).thenReturn(externalProvider);
+            assertEquals(0, manager.validateAndGetDefaultBackupRetentionIfRequired(0, offering, vm));
+            assertThrows(InvalidParameterValueException.class,
+                    () -> manager.validateAndGetDefaultBackupRetentionIfRequired(2, offering, vm));
+        }
     }
 
     private String scheduleKey() {
@@ -745,7 +764,7 @@ public class ExternalBackupScheduleTest {
                 assertEquals(null, saved.getVeeamIncrementalRetentionDays());
             }
             if (provider.endsWith("veeam")) {
-                verify(scheduledProvider, times(2)).ensureVmScheduleParentJob(host, offering, 1);
+                verify(scheduledProvider, times(2)).ensureVmScheduleParentJob(host, offering);
             }
         } finally {
             CallContext.unregister();
@@ -764,7 +783,7 @@ public class ExternalBackupScheduleTest {
         final BackupProvider scheduledProvider = mock(BackupProvider.class);
         doReturn(scheduledProvider).when(manager).getBackupProvider(provider);
         doThrow(new CloudRuntimeException("Veeam Job unavailable"))
-                .when(scheduledProvider).ensureVmScheduleParentJob(host, offering, 19);
+                .when(scheduledProvider).ensureVmScheduleParentJob(host, offering);
         final CreateBackupScheduleCmd request = mock(CreateBackupScheduleCmd.class);
         when(request.getVmId()).thenReturn(1L);
         when(request.getIntervalType()).thenReturn(DateUtil.IntervalType.HOURLY);
@@ -785,7 +804,7 @@ public class ExternalBackupScheduleTest {
     }
 
     @Test
-    public void veeamParentMinuteIgnoresAnotherOfferingOnTheSameHost() {
+    public void veeamScheduleRegistrationDoesNotChangeAnotherOfferingOnTheSameHost() {
         if (!provider.endsWith("veeam")) {
             return;
         }
@@ -824,9 +843,80 @@ public class ExternalBackupScheduleTest {
         CallContext.register(mock(User.class), mock(Account.class));
         try {
             assertNotNull(manager.configureBackupSchedule(request));
-            verify(scheduledProvider).ensureVmScheduleParentJob(host, offering, 19);
+            verify(scheduledProvider).ensureVmScheduleParentJob(host, offering);
         } finally {
             CallContext.unregister();
+        }
+    }
+
+    @Test
+    public void dueVeeamVmSchedulesStartTheParentOnlyOncePerHostAndOffering() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        schedule(5L, 1L);
+        schedule(6L, 1L);
+        final BackupProvider scheduledProvider = mock(BackupProvider.class);
+        doReturn(scheduledProvider).when(manager).getBackupProvider(provider);
+        doReturn(false).when(manager).isDisabled(1L);
+        final GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(5)).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = mockStatic(GlobalLock.class)) {
+            locks.when(() -> GlobalLock.getInternLock("backup.veeam.parent.14")).thenReturn(lock);
+
+            manager.dispatchDueVeeamParentJobs(new Date(1000L));
+
+            verify(scheduledProvider).ensureVmScheduleParentJob(host, offering);
+            verify(scheduledProvider).startVmScheduleParentJob(host, offering);
+            verify(lock).unlock();
+            verify(lock).releaseRef();
+        }
+        assertEquals(1L, scheduleRows.get(0).getScheduledTimestamp().getTime());
+    }
+
+    @Test
+    public void futureVeeamScheduleDisablesAutomaticParentTimerWithoutStartingIt() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        schedule(5L, 60000L);
+        final BackupProvider scheduledProvider = mock(BackupProvider.class);
+        doReturn(scheduledProvider).when(manager).getBackupProvider(provider);
+        doReturn(false).when(manager).isDisabled(1L);
+        final GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(5)).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = mockStatic(GlobalLock.class)) {
+            locks.when(() -> GlobalLock.getInternLock("backup.veeam.parent.14")).thenReturn(lock);
+
+            manager.dispatchDueVeeamParentJobs(new Date(1000L));
+
+            verify(scheduledProvider).ensureVmScheduleParentJob(host, offering);
+            verify(scheduledProvider, never()).startVmScheduleParentJob(any(), any());
+        }
+    }
+
+    @Test
+    public void veeamDispatchUsesDueQueryBetweenPeriodicFullScans() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 60000L);
+        final BackupProvider scheduledProvider = mock(BackupProvider.class);
+        doReturn(scheduledProvider).when(manager).getBackupProvider(provider);
+        doReturn(false).when(manager).isDisabled(1L);
+        final GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(5)).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = mockStatic(GlobalLock.class)) {
+            locks.when(() -> GlobalLock.getInternLock("backup.veeam.parent.14")).thenReturn(lock);
+
+            manager.dispatchDueVeeamParentJobs(new Date(1000L));
+            schedule.setScheduledTimestamp(new Date(2000L));
+            when(schedules.getSchedulesToExecute(any(Date.class))).thenReturn(List.of(schedule));
+            manager.dispatchDueVeeamParentJobs(new Date(3000L));
+
+            verify(schedules).getSchedulesToExecute(new Date(3000L));
+            verify(scheduledProvider).startVmScheduleParentJob(host, offering);
+            verify(scheduledProvider).ensureVmScheduleParentJob(host, offering);
         }
     }
 
@@ -861,7 +951,8 @@ public class ExternalBackupScheduleTest {
         acceptedBackup.getDetails().put(ThirdPartyBackupManifest.MODE_KEY, ThirdPartyBackupManifest.VOLUME_MODE);
         when(backups.findById(40L)).thenReturn(acceptedBackup);
         when(backupProvider.takeNetBackup(eq(vm), eq("parent-policy"), eq(5L), any(), anyLong())).thenReturn(new Pair<>(accepted, acceptedBackup));
-        when(backupProvider.takeBackup(eq(vm), any(), eq(5L), eq("parent-policy"))).thenReturn(new Pair<>(accepted, null));
+        when(backupProvider.takeBackup(eq(vm), any(), eq(5L), eq("parent-policy"), eq(0)))
+                .thenReturn(new Pair<>(accepted, acceptedBackup));
         final Map<String, BackupProvider> providers = new HashMap<>();
         providers.put(provider, backupProvider);
         ReflectionTestUtils.setField(manager, "backupProvidersMap", providers);
@@ -917,7 +1008,7 @@ public class ExternalBackupScheduleTest {
         if (provider.endsWith("netbackup")) {
             verify(backupProvider).takeNetBackup(eq(vm), eq("parent-policy"), eq(5L), eq(true), anyLong());
         } else {
-            verify(backupProvider).takeBackup(vm, true, 5L, "parent-policy");
+            verify(backupProvider).takeBackup(vm, true, 5L, "parent-policy", 0);
         }
     }
 
@@ -927,7 +1018,7 @@ public class ExternalBackupScheduleTest {
         if (provider.endsWith("netbackup")) {
             verify(backupProvider).takeNetBackup(eq(vm), eq("parent-policy"), eq(5L), eq(false), anyLong());
         } else {
-            verify(backupProvider).takeBackup(vm, false, 5L, "parent-policy");
+            verify(backupProvider).takeBackup(vm, false, 5L, "parent-policy", 0);
         }
     }
 
@@ -936,6 +1027,145 @@ public class ExternalBackupScheduleTest {
         executeScheduledBackup(true);
         verify(schedules).update(eq(5L), any(BackupScheduleVO.class));
         assertEquals(true, scheduleRows.get(0).getScheduledTimestamp().after(new Date()));
+        if (provider.endsWith("veeam")) {
+            verify(backupDetails).addDetail(eq(40L), eq(BackupManager.VEEAM_RETRY_EXPECTED_NEXT_DETAIL), any(), eq(false));
+        }
+    }
+
+    private BackupVO failedVeeamScheduleBackup(final BackupScheduleVO schedule, final Backup.Status state,
+            final boolean cleanupComplete) {
+        final BackupVO failed = new BackupVO();
+        ReflectionTestUtils.setField(failed, "id", 40L);
+        failed.setVmId(1L);
+        failed.setBackupScheduleId(schedule.getId());
+        failed.setBackupOfferingId(2L);
+        failed.setStatus(state);
+        failed.setDetails(new HashMap<>());
+        failed.getDetails().put(ThirdPartyBackupManifest.MODE_KEY, ThirdPartyBackupManifest.VOLUME_MODE);
+        failed.getDetails().put(BackupManager.VEEAM_RETRY_EXPECTED_NEXT_DETAIL,
+                String.valueOf(schedule.getScheduledTimestamp().getTime()));
+        failed.getDetails().put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, cleanupComplete ? "COMPLETED" : "RUNNING");
+        failed.getDetails().put(ThirdPartyBackupManifest.JOB_CLEANUP_STATE_KEY, cleanupComplete ? "COMPLETED" : "RUNNING");
+        when(backups.listByVmId(null, 1L)).thenReturn(List.of(failed));
+        when(backups.lockRow(40L, true)).thenReturn(failed);
+        when(schedules.lockRow(schedule.getId(), true)).thenReturn(schedule);
+        doAnswer(invocation -> {
+            failed.getDetails().put(invocation.getArgument(1), invocation.getArgument(2));
+            return null;
+        }).when(backupDetails).addDetail(eq(40L), any(), any(), eq(false));
+        doReturn(false).when(manager).isDisabled(1L);
+        return failed;
+    }
+
+    private void scanFailedVeeamBackups(final Date now) {
+        try (MockedStatic<Transaction> transactions = mockStatic(Transaction.class)) {
+            transactions.when(() -> Transaction.execute(any(TransactionCallback.class)))
+                    .thenAnswer(invocation -> ((TransactionCallback<?>) invocation.getArgument(0)).doInTransaction(null));
+            ReflectionTestUtils.invokeMethod(manager, "scheduleFailedVeeamBackupsForRetry", now, scheduleRows);
+        }
+    }
+
+    @Test
+    public void failedVeeamBackupSchedulesOneNewAttemptAfterCleanup() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 3600000L);
+        final BackupVO failed = failedVeeamScheduleBackup(schedule, Backup.Status.Failed, true);
+
+        scanFailedVeeamBackups(new Date(1000L));
+
+        assertEquals(new Date(301000L), schedule.getScheduledTimestamp());
+        assertEquals("SCHEDULED", failed.getDetail(BackupManager.VEEAM_RETRY_STATE_DETAIL));
+        assertEquals(1, ReflectionTestUtils.<Integer>invokeMethod(manager, "veeamRetryAttemptForSchedule", schedule).intValue());
+        scanFailedVeeamBackups(new Date(2000L));
+        verify(schedules, times(1)).update(eq(5L), eq(schedule));
+    }
+
+    @Test
+    public void failedVeeamBackupWaitsForCleanupBeforeRetry() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 3600000L);
+        failedVeeamScheduleBackup(schedule, Backup.Status.Failed, false);
+
+        scanFailedVeeamBackups(new Date(1000L));
+
+        assertEquals(new Date(3600000L), schedule.getScheduledTimestamp());
+        verify(schedules, never()).update(anyLong(), any());
+    }
+
+    @Test
+    public void canceledVeeamBackupIsNotRetried() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 3600000L);
+        failedVeeamScheduleBackup(schedule, Backup.Status.Canceled, true);
+
+        scanFailedVeeamBackups(new Date(1000L));
+
+        assertEquals(new Date(3600000L), schedule.getScheduledTimestamp());
+        verify(schedules, never()).update(anyLong(), any());
+    }
+
+    @Test
+    public void canceledVeeamBackupMustFinishCleanupBeforeTheNextRegularRun() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 3600000L);
+        failedVeeamScheduleBackup(schedule, Backup.Status.Canceled, false);
+
+        assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(manager, "veeamScheduleCleanupReady", schedule));
+    }
+
+    @Test
+    public void veeamRetryLimitLeavesNextRegularScheduleIntact() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 3600000L);
+        final BackupVO failed = failedVeeamScheduleBackup(schedule, Backup.Status.Error, true);
+        failed.getDetails().put(BackupManager.VEEAM_RETRY_ATTEMPT_DETAIL, "2");
+
+        scanFailedVeeamBackups(new Date(1000L));
+
+        assertEquals(new Date(3600000L), schedule.getScheduledTimestamp());
+        assertEquals("EXHAUSTED", failed.getDetail(BackupManager.VEEAM_RETRY_STATE_DETAIL));
+        verify(schedules, never()).update(anyLong(), any());
+    }
+
+    @Test
+    public void veeamRetryDoesNotReplaceAnEditedSchedule() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 3600000L);
+        final BackupVO failed = failedVeeamScheduleBackup(schedule, Backup.Status.Failed, true);
+        schedule.setScheduledTimestamp(new Date(7200000L));
+
+        scanFailedVeeamBackups(new Date(1000L));
+
+        assertEquals(new Date(7200000L), schedule.getScheduledTimestamp());
+        assertEquals(null, failed.getDetail(BackupManager.VEEAM_RETRY_STATE_DETAIL));
+        verify(schedules, never()).update(anyLong(), any());
+    }
+
+    @Test
+    public void veeamRetryDoesNotDelayTheNextRegularBackup() {
+        if (!provider.endsWith("veeam")) {
+            return;
+        }
+        final BackupScheduleVO schedule = schedule(5L, 120000L);
+        final BackupVO failed = failedVeeamScheduleBackup(schedule, Backup.Status.Failed, true);
+
+        scanFailedVeeamBackups(new Date(1000L));
+
+        assertEquals(new Date(120000L), schedule.getScheduledTimestamp());
+        assertEquals("NEXT_SCHEDULE_DUE", failed.getDetail(BackupManager.VEEAM_RETRY_STATE_DETAIL));
+        verify(schedules, never()).update(anyLong(), any());
     }
 
     @Test

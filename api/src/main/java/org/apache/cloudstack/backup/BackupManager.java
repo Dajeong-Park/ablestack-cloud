@@ -123,7 +123,25 @@ public interface BackupManager extends BackupService, Configurable, PluggableSer
             "backup.plugin.ablestack-veeam.vm.schedule.enabled", "false",
             "Use Mold per-VM schedules for all ABLESTACK Veeam host jobs. " +
                     "When false, use each host job's VM include/exclude filters. " +
-                    "When true, an empty due schedule list skips backup without falling back to host filters.",
+                    "When true, Mold starts the parent job for due VM schedules and disables its automatic Veeam schedule; " +
+                    "an empty due schedule list skips backup without falling back to host filters.",
+            true, ConfigKey.Scope.Global, BackupFrameworkEnabled.key());
+
+    String VEEAM_RETRY_ATTEMPT_DETAIL = "ablestack.veeam.schedule.retry.attempt";
+    String VEEAM_RETRY_EXPECTED_NEXT_DETAIL = "ablestack.veeam.schedule.retry.expected.next";
+    String VEEAM_RETRY_SCHEDULED_AT_DETAIL = "ablestack.veeam.schedule.retry.scheduled.at";
+    String VEEAM_RETRY_STATE_DETAIL = "ablestack.veeam.schedule.retry.state";
+
+    ConfigKey<Integer> AblestackVeeamScheduleRetryMax = new ConfigKey<>("Advanced", Integer.class,
+            "backup.plugin.ablestack-veeam.vm.schedule.retry.max", "2",
+            "Maximum new backup attempts after a scheduled Veeam volume backup fails and cleanup completes. " +
+                    "Zero disables automatic retries; canceled backups are never retried.",
+            true, ConfigKey.Scope.Global, BackupFrameworkEnabled.key());
+
+    ConfigKey<Integer> AblestackVeeamScheduleRetryDelay = new ConfigKey<>("Advanced", Integer.class,
+            "backup.plugin.ablestack-veeam.vm.schedule.retry.delay", "300",
+            "Minimum seconds before retrying a failed scheduled Veeam volume backup. " +
+                    "The effective value is limited to 60 through 3600 seconds.",
             true, ConfigKey.Scope.Global, BackupFrameworkEnabled.key());
 
     ConfigKey<Integer> NetBackupHookTimeout = new ConfigKey<>("Advanced", Integer.class,

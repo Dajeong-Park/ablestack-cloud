@@ -71,10 +71,12 @@ function Assert-ConfiguredRetention($job, $expectedDays) {
 }
 function Assert-HostScope($job, $sourceObject) {
     $objects = @($job.BackupObject)
-    if ($objects.Count -ne 1 -or $objects[0].GetType().Name -cne 'VBRIndividualComputer' -or
+    if ($objects.Count -ne 1 -or $objects[0].GetType().Name -cne $sourceObject.GetType().Name -or
         -not $objects[0].Id -or [string]$objects[0].Id -ne [string]$sourceObject.Id -or
-        [string]$objects[0].Name -ne [string]$sourceObject.Name) {
-        throw 'Artifact Job must retain the exact single computer from its scheduling Job'
+        [string]$objects[0].Name -ne [string]$sourceObject.Name -or
+        ($sourceObject.GetType().Name -ceq 'VBRDiscoveredComputer' -and
+            (-not $objects[0].ObjectId -or [string]$objects[0].ObjectId -ne [string]$sourceObject.ObjectId))) {
+        throw 'Artifact Job must retain the exact single source object from its scheduling Job'
     }
 }
 function Assert-ArtifactScope($job) {
@@ -100,6 +102,7 @@ function Assert-ArtifactScope($job) {
         throw 'Artifact Job include mask differs from the exact payload file'
     }
     if (@($options.ExcludeMask).Count -ne 0) { throw 'Artifact Job must not exclude payload or metadata files' }
+    if ($job.ApplicationProcessingEnabled -ne $false) { throw 'Artifact Job must not run inherited Agent processing scripts' }
     if ($job.ScheduleEnabled -ne $false -or $job.UseSnapshotlessFileLevelBackup -ne $true) {
         throw 'Artifact Job must be unscheduled and use snapshot-less file-level backup'
     }
@@ -298,6 +301,10 @@ try {
         if ($job -and @(Read-Sessions $job | Where-Object { [string]$_.State -ne 'Stopped' }).Count -ne 0) {
             Write-Result @{busy=$true;notSubmitted=$true;failure='Waiting for the previous Host Job session to stop'}; return
         }
+        $templates = @(Get-VBRComputerBackupJob -ErrorAction Stop | Where-Object { $_.Name -ceq $moldPlan.template })
+        if ($templates.Count -eq 1 -and @(Read-Sessions $templates[0] | Where-Object { [string]$_.State -ne 'Stopped' }).Count -ne 0) {
+            Write-Result @{busy=$true;notSubmitted=$true;failure='Waiting for the scheduling parent Job session to stop'}; return
+        }
         $receipt = @{protocol=$moldPlan.protocol;binding=$moldPlan.binding;phase='PREPARING';jobId=$null;failure=$null;displayName=$moldPlan.displayName}
         Save-Json $receiptPath $receipt
         Save-Json $ownerPath @{binding=$moldPlan.binding;key=$moldPlan.key}
@@ -316,16 +323,38 @@ try {
             if ([string]$templates[0].RetentionType -ne 'RestoreDays' -or [int]$templates[0].RetentionPolicy -lt 1) {
                 throw 'Scheduling Linux Agent Job requires a valid Days retention policy'
             }
+            if (-not $templates[0].BackupRepository -or -not $templates[0].BackupRepository.Id) {
+                throw 'Scheduling Linux Agent Job requires a backup repository'
+            }
             $configuredRetentionDays = [int]$templates[0].RetentionPolicy
             $computers = @(Get-VBRDiscoveredComputer -ErrorAction Stop |
                 Where-Object { (@($_.IPAddress)+@($_.IpAddresses)) -contains $moldPlan.sourceIp } |
                 Group-Object { [string]$_.ObjectId } | ForEach-Object { $_.Group[0] })
             if ($computers.Count -ne 1 -or -not $computers[0].ObjectId) { throw 'Source Host must resolve to one discovered Linux Agent computer' }
             $sourceObjects = @($templates[0].BackupObject)
-            if ($sourceObjects.Count -ne 1 -or -not $sourceObjects[0].Id -or
-                (@([string]$computers[0].Name) + @($computers[0].IPAddress) + @($computers[0].IpAddresses)) -notcontains [string]$sourceObjects[0].Name) {
+            if ($sourceObjects.Count -ne 1 -or -not $sourceObjects[0].Id) {
                 throw 'Scheduling Job must select only the discovered source Host'
             }
+            if ($sourceObjects[0].GetType().Name -ceq 'VBRProtectionGroup') {
+                $members = @(Get-VBRDiscoveredComputer -ProtectionGroup $sourceObjects[0] -ErrorAction Stop)
+                if ($members.Count -eq 0 -or @($members | Where-Object { -not $_.ObjectId }).Count -ne 0) {
+                    throw 'Scheduling Protection Group must contain only the discovered source Host'
+                }
+                $members = @($members | Group-Object { [string]$_.ObjectId } | ForEach-Object { $_.Group[0] })
+                if ($members.Count -ne 1 -or [string]$members[0].ObjectId -ne [string]$computers[0].ObjectId) {
+                    throw 'Scheduling Protection Group must contain only the discovered source Host'
+                }
+            } elseif ($sourceObjects[0].GetType().Name -ceq 'VBRIndividualComputer') {
+                if ((@([string]$computers[0].Name) + @($computers[0].IPAddress) + @($computers[0].IpAddresses)) -notcontains [string]$sourceObjects[0].Name) {
+                    throw 'Scheduling Job must select only the discovered source Host'
+                }
+            } elseif ($sourceObjects[0].GetType().Name -ceq 'VBRDiscoveredComputer') {
+                if (-not $sourceObjects[0].ObjectId -or [string]$sourceObjects[0].ObjectId -ne [string]$computers[0].ObjectId -or
+                    [string]$sourceObjects[0].Id -ne [string]$computers[0].Id -or
+                    [string]$sourceObjects[0].Name -ne [string]$computers[0].Name) {
+                    throw 'Scheduling Job must select only the discovered source Host'
+                }
+            } else { throw 'Scheduling Job must select one individual computer or one Protection Group' }
             Assert-HostScope $templates[0] $sourceObjects[0]
             if (-not $job) {
                 Copy-VBRComputerBackupJob -Job $templates[0] -Name $moldPlan.jobName -Description ('Mold fixed Host transfer ' + $moldPlan.jobName) | Out-Null
@@ -346,7 +375,8 @@ try {
             }
             $scripts = New-VBRJobScriptOptions
             $settings = @{Job=$job;BackupType='SelectedFiles';SelectedFilesOptions=$files;RetentionPolicy=$configuredRetentionDays;
-                EnableDeletedComputerRetention=$false;
+                BackupRepository=$templates[0].BackupRepository;
+                EnableDeletedComputerRetention=$false;EnableApplicationProcessing=$false;
                 ScriptOptions=$scripts;EnableSchedule=$false;UseSnapshotlessFileLevelBackup=$true}
             if ($receipt.displayName) {
                 if ($receipt.displayName.Length -gt 50 -or $receipt.displayName -cnotmatch '^MOLD-(RESTORE|DATA)-[A-Za-z0-9_-]+-[a-f0-9]{8}$') {
@@ -362,6 +392,9 @@ try {
             Assert-HostScope $job $sourceObjects[0]
             Assert-ArtifactScope $job
             Assert-ConfiguredRetention $job $configuredRetentionDays
+            if (-not $job.BackupRepository -or [string]$job.BackupRepository.Id -ne [string]$templates[0].BackupRepository.Id) {
+                throw 'Artifact Job backup repository differs from its scheduling Job'
+            }
             $receipt.retentionDays = $configuredRetentionDays
             $receipt.baseline = @(Read-Sessions $job | Sort-Object CreationTime -Descending | Select-Object -First 16 | ForEach-Object { [string]$_.Id })
         } catch {
@@ -369,7 +402,7 @@ try {
             # Disable a partially cloned Job before declaring that no work was submitted.
             $job = Read-Job
             if ($job) {
-                Set-VBRComputerBackupJob -Job $job -EnableSchedule:$false -ScriptOptions (New-VBRJobScriptOptions) | Out-Null
+                Set-VBRComputerBackupJob -Job $job -EnableSchedule:$false -EnableApplicationProcessing:$false -ScriptOptions (New-VBRJobScriptOptions) | Out-Null
                 $job = Read-Job
                 if (-not $job -or $job.ScheduleEnabled -ne $false) { throw 'Failed artifact Job schedule disable is unconfirmed' }
                 Assert-Idle $job
