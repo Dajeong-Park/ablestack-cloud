@@ -81,7 +81,8 @@
         <span v-html="formatedPeriod"></span>
       </div>
     </div>
-    <a-alert v-if="statsRefreshFailed" type="warning" show-icon :message="$t('message.list.refresh.stale')" class="stats-refresh-notice" />
+    <a-alert v-if="statsReadDenied" type="error" show-icon :message="$t('message.detail.tab.denied')" class="stats-refresh-notice" />
+    <a-alert v-else-if="statsRefreshFailed" type="warning" show-icon :message="$t('message.list.refresh.stale')" class="stats-refresh-notice" />
     <div v-if="loaded">
       <div v-if="chartLabels.length > 0">
         <a-row class="chart-row" v-if="resourceIsVirtualMachine">
@@ -286,6 +287,7 @@
 </template>
 <script>
 import { getAPI } from '@/api'
+import { detailTabContext, detailTabDenied, detailTabProject } from '@/utils/detailTabData'
 import moment from 'moment'
 import 'chartjs-adapter-moment'
 import DateTimeFilter from './DateTimeFilter'
@@ -318,6 +320,7 @@ export default {
       statsRequestId: 0,
       statsResourceId: null,
       statsRefreshFailed: false,
+      statsReadDenied: false,
       showCpuInfo: false,
       showFilterStatsModal: false,
       endDate: this.getEndDate(),
@@ -380,7 +383,10 @@ export default {
     this.statsRequestId++
   },
   computed: {
-    statsContext () { return JSON.stringify([this.resource?.id, this.resourceType, this.$store?.getters?.userInfo?.id, this.$store?.state?.user?.token, this.$store?.getters?.project?.id]) },
+    statsContext () {
+      if (this.$route?.meta?.name === 'vm') return detailTabContext(this, ['listVirtualMachinesUsageHistory'])
+      return JSON.stringify([this.resource?.id, this.resourceType, this.$store?.getters?.userInfo?.id, this.$store?.state?.user?.token, this.$store?.getters?.project?.id])
+    },
     statsRetentionTime () {
       if (this.resourceType === 'Volume') {
         return this.$store.getters.features.instancesdisksstatsretentiontime
@@ -413,10 +419,12 @@ export default {
   },
   watch: {
     statsContext: function () {
+      this.statsRequestId++
+      this.statsResourceId = null
       if (!this.resource?.id) {
+        this.resetData()
         return
       }
-      this.statsResourceId = null
       this.fetchData()
     },
     refreshTime: function () {
@@ -497,14 +505,23 @@ export default {
     },
     fetchData () {
       const requestId = ++this.statsRequestId
+      const context = this.statsContext
+      const vmRoute = this.$route?.meta?.name === 'vm'
+      if (vmRoute && (!this.resource?.id || !this.$store.getters.apis?.listVirtualMachinesUsageHistory)) {
+        this.resetData()
+        this.statsReadDenied = true
+        this.loaded = true
+        return Promise.resolve()
+      }
       if (this.statsResourceId !== this.resource.id) {
+        this.statsReadDenied = false
         this.loaded = false
         this.resetData()
         this.statsRefreshFailed = false
         this.statsResourceId = this.resource.id
       }
       this.formatPeriod()
-      var params = { id: this.resource.id }
+      var params = { id: this.resource.id, ...(vmRoute ? detailTabProject(this) : {}) }
       if (this.startDate) {
         params.startDate = moment(this.startDate).format()
       }
@@ -512,11 +529,19 @@ export default {
         params.endDate = moment(this.endDate).format()
       }
       return getAPI(this.resourceStatsApi, params, { preserveOnFailure: true }).then(response => {
-        if (requestId !== this.statsRequestId) return
+        if (requestId !== this.statsRequestId || context !== this.statsContext) return
+        this.statsReadDenied = false
         this.handleStatsResponse(response)
         this.statsRefreshFailed = false
       }).catch(error => {
-        if (requestId !== this.statsRequestId) return
+        if (requestId !== this.statsRequestId || context !== this.statsContext) return
+        if (vmRoute && detailTabDenied(error)) {
+          this.resetData()
+          this.statsReadDenied = true
+          this.statsRefreshFailed = false
+          this.loaded = true
+          return
+        }
         this.statsRefreshFailed = true
         if (!this.loaded) this.$notifyError(error)
         this.loaded = true

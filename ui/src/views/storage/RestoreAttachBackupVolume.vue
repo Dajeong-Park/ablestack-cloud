@@ -96,15 +96,16 @@
           </a-select-option>
         </a-select>
       </a-form-item>
-      <div :span="24" class="action-button">
+      <MoldDialogActions :busy="actionLoading">
         <a-button :loading="loading || actionLoading" @click="closeAction">{{ $t('label.cancel') }}</a-button>
         <a-button :loading="loading || actionLoading" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-      </div>
+      </MoldDialogActions>
     </a-form>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import TooltipLabel from '@/components/widgets/TooltipLabel.vue'
@@ -113,7 +114,7 @@ import { isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 
 export default {
   name: 'RestoreAttachBackupVolume',
-  components: { TooltipLabel },
+  components: { MoldDialogActions, TooltipLabel },
   props: {
     loading: {
       type: Boolean,
@@ -265,10 +266,7 @@ export default {
 
 <style scoped lang="less">
 .form-layout {
-  width: 30vw;
-
-  @media (min-width: 500px) {
-    width: 400px;
-  }
+  width: 100%;
+  min-width: 0;
 }
 </style>

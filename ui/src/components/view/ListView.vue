@@ -52,7 +52,7 @@
       >
         <a-menu>
           <a-menu-item
-            v-for="(column, idx) in columnKeys"
+            v-for="(column, idx) in visibleColumnKeys"
             :key="idx"
             @click="updateSelectedColumns(column)"
           >
@@ -65,22 +65,6 @@
         </a-menu>
       </div>
     </template>
-    <template v-if="standardTable || isIsoMainList || isKubernetesIsoMainList || kmsTable || isUsageList" #headerCell="{ column }">
-      <a-popover v-if="isKubernetesIsoMainList && column.key === 'filtercolumn'" :visible="columnPickerVisible" @update:visible="columnPickerVisibility" trigger="click" placement="bottomRight">
-        <template #content>
-          <div ref="columnPickerContent" @vue:mounted="columnPickerContentMounted" class="kubernetes-iso-column-picker" role="group" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker">
-            <a-checkbox v-for="key in columnKeys" :key="getColumnKey(key)" :checked="selectedColumns.includes(getColumnKey(key))" @change="updateSelectedColumns(key)">{{ $t('label.' + String(getColumnTitle(key)).toLowerCase()) }}</a-checkbox>
-          </div>
-        </template>
-        <a-button ref="columnPickerTrigger" type="text" size="small" class="kubernetes-iso-columns-trigger" :aria-expanded="columnPickerVisible" :aria-label="$t('label.select.columns')" @keydown.esc.stop.prevent="closeColumnPicker"><filter-outlined /></a-button>
-      </a-popover>
-      <keyboard-tooltip v-else-if="isKubernetesIsoMainList && typeof column.title === 'string' && column.title" :title="column.title"><span tabindex="0" class="kubernetes-iso-header-text">{{ column.title }}</span></keyboard-tooltip>
-      <TableOverflowText v-else-if="isUsageList || (kmsTable && column.key !== 'filtercolumn')" :text="column.title" />
-      <TableOverflowText v-else-if="isVmMainList && typeof column.title === 'string' && column.title" :text="column.title" />
-      <a-tooltip v-else-if="isIsoMainList && column.sorter" :title="$t('message.iso.search.sort.page')" :trigger="['hover', 'focus']"><span tabindex="0">{{ column.title }}</span></a-tooltip>
-      <TableOverflowText v-else-if="standardTable && typeof column.title === 'string' && column.title" :text="column.title" />
-      <span v-else>{{ column.title }}</span>
-    </template>
     <template #bodyCell="{ column, text, record }">
       <span v-if="isVmMainList && column.key === 'displayname'" class="vm-list-name">
         <span class="vm-list-name-icon">
@@ -91,6 +75,11 @@
           <router-link class="vm-display-name" :to="{ path: '/vm/' + record.id }">{{ vmDisplayName(record) }}</router-link>
         </a-tooltip>
       </span>
+      <KeyboardTooltip v-else-if="isVmMainList && column.key === 'observation'" :title="$t('vm.obs.state.' + observationKey(record))">
+        <router-link :to="{ path: '/vm/' + record.id, query: { tab: 'details' } }" class="vm-observation-link">
+          <a-badge :status="observationTone(observationKey(record)) === 'info' ? 'default' : observationTone(observationKey(record))" :text="$t('vm.obs.short.' + observationKey(record))" />
+        </router-link>
+      </KeyboardTooltip>
       <TableOverflowText
         v-else-if="isVmMainList && vmTextColumns.has(column.key)"
         :text="text ?? ''"
@@ -724,10 +713,12 @@
         <span v-else>-</span>
       </template>
       <template v-if="column.key === 'compressionstatus'">
-        <status :text="text ? text : $t('label.unknown')" displayText />
+        <status v-if="isKbossBackupProvider(record)" :text="text ? text : $t('label.unknown')" displayText />
+        <span v-else>—</span>
       </template>
       <template v-if="column.key === 'validationstatus'">
         <RuntimeCatalogValue v-if="isRuntimeCatalogList" group="validationstatus" :value="text" status />
+        <span v-else-if="$route.meta?.name === 'backup' && !isKbossBackupProvider(record)">—</span>
         <status v-else :text="text ? text : $t('label.unknown')" displayText />
       </template>
       <template v-if="column.key === 'taken' && $route.meta?.name === 'guestvlans'">
@@ -793,7 +784,7 @@
       </template>
       <template v-if="column.key === 'memory' && $route.path.split('/')[1] !== 'kubernetes'">
         <span>{{ record.serviceofferingdetails?.minmemory && record.serviceofferingdetails?.maxmemory ?
-          `${record.serviceofferingdetails.minmemory} - ${record.serviceofferingdetails.maxmemory}` : record.memory
+          `${formatAllocatedMemory(record.serviceofferingdetails.minmemory)} - ${formatAllocatedMemory(record.serviceofferingdetails.maxmemory)}` : formatAllocatedMemory(record.memory)
           }}</span>
       </template>
       <template v-if="column.key === 'quotastate'">
@@ -821,7 +812,7 @@
               <template #title>{{ $t('label.memory') }}</template>
               <font-awesome-icon :icon="['fa-solid', 'fa-memory']" class="resource-icon" />
             </a-tooltip>
-            <span class="resource-value">{{ $route.meta.name === 'vm' ? formatAllocatedMemory(record.memory) : `${record.memory} MB` }}</span>
+            <span class="resource-value">{{ formatAllocatedMemory(record.memory) }}</span>
           </span>
         </div>
       </template>
@@ -1241,7 +1232,7 @@
         <span v-else> {{ text }} </span>
       </template>
       <template v-if="column.key === 'order'">
-        <div class="shift-btns" :class="{ 'fixed-order-actions': fixedOrderControls }">
+        <div class="shift-btns">
           <a-tooltip
             :name="text"
             placement="top"
@@ -1254,7 +1245,9 @@
               @click="moveItemTop(record)"
               class="shift-btn"
             >
-              <DoubleLeftOutlined class="shift-btn shift-btn--rotated" />
+              <template #icon>
+                <DoubleLeftOutlined class="shift-btn--rotated" />
+              </template>
             </a-button>
           </a-tooltip>
           <a-tooltip placement="top">
@@ -1266,7 +1259,9 @@
               @click="moveItemBottom(record)"
               class="shift-btn"
             >
-              <DoubleRightOutlined class="shift-btn shift-btn--rotated" />
+              <template #icon>
+                <DoubleRightOutlined class="shift-btn--rotated" />
+              </template>
             </a-button>
           </a-tooltip>
           <a-tooltip placement="top">
@@ -1278,7 +1273,9 @@
               @click="moveItemUp(record)"
               class="shift-btn"
             >
-              <CaretUpOutlined class="shift-btn" />
+              <template #icon>
+                <CaretUpOutlined />
+              </template>
             </a-button>
           </a-tooltip>
           <a-tooltip placement="top">
@@ -1290,7 +1287,9 @@
               @click="moveItemDown(record)"
               class="shift-btn"
             >
-              <CaretDownOutlined class="shift-btn" />
+              <template #icon>
+                <CaretDownOutlined />
+              </template>
             </a-button>
           </a-tooltip>
         </div>
@@ -1441,6 +1440,8 @@
 </template>
 
 <script>
+import { h } from 'vue'
+import { formatAllocatedMemory } from '@/utils/units'
 import { allocationLabel, diskOfferingStorageLabel } from '@/utils/volumeAllocation'
 import { gpuInventoryMode, profileVram } from '@/utils/gpuPresentation'
 import { runtimeCatalogListQuery } from '@/utils/runtimeCatalog'
@@ -1477,6 +1478,7 @@ import { kmsDetailLocation } from '@/utils/kmsNavigation'
 import { kmsListRoute } from '@/utils/kmsSearch'
 import { kmsCellLabel, kmsTableColumns } from '@/utils/kmsPresentation'
 import TableOverflowText from '@/components/view/TableOverflowText'
+import ListColumnPicker from '@/components/view/ListColumnPicker'
 import { kubernetesIsoDetailQuery } from '@/utils/kubernetesIsoSearch'
 import { isoDetailQuery } from '@/utils/isoSearch'
 import { templateDetailQuery } from '@/utils/templateSearch'
@@ -1525,17 +1527,20 @@ import cronstrue from 'cronstrue/i18n'
 import moment from 'moment-timezone'
 import { timeZoneName } from '@/utils/timezone'
 import { FileTextOutlined } from '@ant-design/icons-vue'
-import { Empty } from 'ant-design-vue'
+import { Empty, Tooltip } from 'ant-design-vue'
 import scrollActivity, { tableScrollSelector } from '@/utils/scrollActivity'
 import SharedFSCapacitySummary from '@/views/storage/SharedFSCapacitySummary.vue'
 import SharedFSBootRecoverySummary from '@/views/storage/SharedFSBootRecoverySummary.vue'
 
+import { observationKey, observationTone } from '@/utils/vmObservation'
 import { vmDisplayName, isVmIdentityRoute } from '@/utils/vmIdentity'
 import VpnUserValue from '@/components/widgets/VpnUserValue'
 import { vpnUserListQuery } from '@/utils/vpnUserSearch'
 import { publicIpDetailLocation } from '@/utils/publicIpSearch'
 import { s2sGatewayDetailLocation, vpnConnectionDetailLocation, vpnConnectionListRoute } from '@/utils/s2sGatewaySearch'
 import { vnfDetailLocation } from '@/utils/vnfSearch'
+import { backupColumnVisible } from '@/utils/backupProviderVisibility'
+import { isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 
 const vmTextColumns = new Set([
   'instancename', 'arch', 'project', 'backupofferingname', 'serviceofferingname', 'cputotal',
@@ -1546,6 +1551,7 @@ const vmColumnWidths = {
   displayname: 252,
   instancename: 112,
   state: 116,
+  observation: 156,
   resources: 176,
   qemuagentversion: 92,
   ipaddress: 182,
@@ -1615,6 +1621,7 @@ export default {
   props: {
     tableScroll: { type: Object, default: null },
     detailTab: Boolean,
+    vmReadFailed: Boolean,
     viewportScroll: { type: Boolean, default: false },
     viewportScope: { type: [String, Number], default: undefined },
     standardList: { type: Boolean, default: undefined },
@@ -1796,7 +1803,53 @@ export default {
         hideSelectAll: this.standardTable && !this.multipleSelection
       }
     },
-    tableColumns () { return this.standardTable && this.tableSelection ? moldListColumnsWithFixedSelection(this.displayColumns) : this.displayColumns },
+    tableColumns () {
+      const columns = this.standardTable && this.tableSelection ? moldListColumnsWithFixedSelection(this.displayColumns) : this.displayColumns
+      if (!(this.standardTable || this.isIsoMainList || this.isKubernetesIsoMainList || this.kmsTable || this.isUsageList)) return columns
+
+      // Ant Design can evaluate headerCell slots outside Vue's render cycle on refresh.
+      return columns.map(column => {
+        if (this.isKubernetesIsoMainList && column.key === 'filtercolumn') {
+          return {
+            ...column,
+            title: () => h(ListColumnPicker, {
+              visible: this.columnPickerVisible,
+              columns: this.columnKeys.map(name => ({
+                key: this.getColumnKey(name),
+                label: this.$t('label.' + String(this.getColumnTitle(name)).toLowerCase())
+              })),
+              selectedColumns: this.selectedColumns,
+              onVisibility: this.columnPickerVisibility,
+              onContentMounted: this.columnPickerContentMounted,
+              onClose: this.closeColumnPicker,
+              onToggle: this.updateSelectedColumns
+            })
+          }
+        }
+        const { title } = column
+        if (typeof title !== 'string' || !title) return column
+        if (this.isKubernetesIsoMainList) {
+          return {
+            ...column,
+            title: () => h(KeyboardTooltip, { title }, {
+              default: () => h('span', { tabindex: 0, class: 'kubernetes-iso-header-text' }, title)
+            })
+          }
+        }
+        if (this.isIsoMainList && column.sorter) {
+          return {
+            ...column,
+            title: () => h(Tooltip, { title: this.$t('message.iso.search.sort.page'), trigger: ['hover', 'focus'] }, {
+              default: () => h('span', { tabindex: 0 }, title)
+            })
+          }
+        }
+        if (this.standardTable || this.isUsageList || (this.kmsTable && column.key !== 'filtercolumn')) {
+          return { ...column, title: () => h(TableOverflowText, { text: title }) }
+        }
+        return column
+      })
+    },
     standardTableScroll () {
       if (this.isVmMainList) return this.vmTableScroll
       return moldListScroll(this.displayColumns, this.tableScroll || this.kmsTableScroll || this.systemOfferingTableScroll ||
@@ -1835,8 +1888,12 @@ export default {
     kubernetesIsoReturnQuery () {
       return kubernetesIsoDetailQuery(this.$route.query, this.$store.getters, this.$store.state?.user?.token)
     },
+    visibleColumnKeys () {
+      return this.columnKeys.filter(column => backupColumnVisible(column, this.$store.getters, this.$route, this.items))
+    },
     displayColumns () {
-      const columns = this.isOrderUpdatable() ? this.columns : this.columns.filter(column => column.dataIndex !== 'order')
+      const available = this.columns.filter(column => backupColumnVisible(column, this.$store.getters, this.$route, this.items))
+      const columns = this.isOrderUpdatable() ? available : available.filter(column => column.dataIndex !== 'order')
       if (this.isVmMainList) return columns.map(column => ({ ...column, width: vmColumnWidths[column.key] || 112 }))
       if (this.kmsTable) return kmsTableColumns(columns)
       if (this.fixedOrderControls) {
@@ -1959,6 +2016,9 @@ export default {
     }
   },
   methods: {
+    isKbossBackupProvider,
+    observationKey (record) { return observationKey(record, this.vmReadFailed) },
+    observationTone,
     storageOperationLabel,
     allocationLabel,
     diskOfferingStorageLabel,
@@ -2008,19 +2068,19 @@ export default {
       const input = vnode.el?.querySelector('input')
       if (this.columnPickerVisible && input) input.focus()
     },
-    columnPickerVisibility (visible) {
+    columnPickerVisibility (visible, getRefs = () => this.$refs) {
       this.columnPickerVisible = visible
       if (visible) {
         this.$nextTick(() => requestAnimationFrame(() => requestAnimationFrame(() => {
-          const input = this.$refs.columnPickerContent?.querySelector('input')
+          const input = getRefs().columnPickerContent?.querySelector('input')
           if (this.columnPickerVisible && input) input.focus()
         })))
       }
     },
-    closeColumnPicker () {
+    closeColumnPicker (getRefs = () => this.$refs) {
       this.columnPickerVisible = false
       this.$nextTick(() => {
-        const trigger = this.$refs.columnPickerTrigger?.$el
+        const trigger = getRefs().columnPickerTrigger?.$el
         if (trigger) trigger.focus()
       })
     },
@@ -2697,12 +2757,7 @@ export default {
     hasValue (value) {
       return value !== undefined && value !== null && value !== ''
     },
-    formatAllocatedMemory (memoryMb) {
-      const memoryGb = Number(memoryMb) / 1024
-      const useTb = memoryGb >= 1024
-      const value = useTb ? memoryGb / 1024 : memoryGb
-      return `${Number(value.toFixed(3))} ${useTb ? 'TB' : 'GB'}`
-    },
+    formatAllocatedMemory,
     getRemainingLeaseText (leaseDuration) {
       if (leaseDuration > 0) {
         return leaseDuration + (leaseDuration === 1 ? ' day' : ' days')
@@ -2779,6 +2834,18 @@ export default {
 </script>
 
 <style>
+.vm-observation-link {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ui-text-primary);
+}
+.vm-observation-link:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.vm-observation-link:hover .ant-badge-status-text { text-decoration: underline; }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-default { background-color: var(--ui-text-secondary); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-success { background-color: var(--ui-success-text); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-warning { background-color: var(--ui-warning-text); }
+.vm-observation-link .ant-badge-status-dot.ant-badge-status-error { background-color: var(--ui-error-text); }
 .vm-display-name { display: inline-block; max-width: min(320px, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 
 :deep(.ant-table-thead) {
@@ -2929,27 +2996,6 @@ export default {
 
   .shift-btns {
     display: flex;
-  }
-  .shift-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    font-size: 12px;
-
-    &:not(:last-child) {
-      margin-right: 5px;
-    }
-
-    &--rotated {
-      font-size: 10px;
-      transform: rotate(90deg);
-    }
-
-  }
-
-  .fixed-order-actions {
     gap: 4px;
 
     > :deep(.ant-tooltip-disabled-compatible-wrapper),
@@ -2961,6 +3007,17 @@ export default {
       margin: 0;
       padding: 0;
     }
+
+    :deep(button.shift-btn) {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+  }
+
+  .shift-btn--rotated {
+    transform: rotate(90deg);
   }
 
   .alert-notification-threshold {
@@ -3055,16 +3112,13 @@ export default {
 <style scoped>
 .kubernetes-iso-list-table { min-width:0; max-width:100%; }
 .kubernetes-iso-list-table:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
-.kubernetes-iso-columns-trigger { width:24px; min-width:24px; padding:0; color:var(--ui-text-secondary); }
 .kubernetes-iso-list-table :deep(th:last-child) { padding-left:4px; padding-right:4px; }
-.kubernetes-iso-column-picker { display:grid; gap:8px; min-width:180px; max-width:calc(100vw - 48px); }
 .kms-table { min-width: 0; max-width: 100%; }
 .kms-table:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 .kms-table :deep(.ant-table-cell) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kms-table :deep(.ant-table-column-title), .usage-records-list-table :deep(.ant-table-column-title) { min-width: 0; }
 .kms-table :deep(a.table-overflow-text) { color: var(--ui-link); }
-.kubernetes-iso-column-picker :deep(.ant-checkbox-wrapper) { margin-left:0; }
-.kubernetes-iso-header-text { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.kubernetes-iso-list-table :deep(.kubernetes-iso-header-text) { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .kubernetes-iso-list-table :deep(th), .kubernetes-iso-list-table :deep(td) { white-space:nowrap; }
 .kubernetes-iso-list-table :deep(.ant-table-column-title) { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .kubernetes-iso-list-table :deep(.ant-table-cell) { overflow:hidden; }

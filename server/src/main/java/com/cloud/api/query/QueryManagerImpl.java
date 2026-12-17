@@ -380,6 +380,7 @@ import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
 import com.cloud.vm.dao.VMInstanceDetailsDao;
+import com.cloud.vm.observation.VmObservationService;
 
 @Component
 public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements QueryService, Configurable, ResourceIdSupport {
@@ -667,6 +668,9 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
 
     @Inject
     VmGuestNetworkApiService vmGuestNetworkApiService;
+
+    @Inject
+    VmObservationService vmObservationService;
 
     private SearchCriteria<ServiceOfferingJoinVO> getMinimumCpuServiceOfferingJoinSearchCriteria(int cpu) {
         SearchCriteria<ServiceOfferingJoinVO> sc = _srvOfferingJoinDao.createSearchCriteria();
@@ -1354,9 +1358,53 @@ public class QueryManagerImpl extends MutualExclusiveIdsManagerBase implements Q
         if (details.contains(VMDetails.guestnetwork) || details.contains(VMDetails.all)) {
             attachGuestNetworkSummaries(result.first(), vmResponses);
         }
+        if (cmd.isObservationRequested()) {
+            attachObservationSummaries(result.first(), vmResponses, cmd.getId(), caller, respView == ResponseView.Full);
+        }
 
         response.setResponses(vmResponses, result.second());
         return response;
+    }
+
+    // The page is already ACL-filtered. The service also compares current owners,
+    // placement and execution identity, so a stale page cannot grant access.
+    void attachObservationSummaries(List<UserVmJoinVO> rows, List<UserVmResponse> responses,
+                                    Long requestedId, Account caller, boolean admin) {
+        if (rows.isEmpty() || vmObservationService == null || !vmObservationService.isEnabled()) {
+            return;
+        }
+        Map<Long, Long> owners = new HashMap<>();
+        Map<String, Long> ids = new HashMap<>();
+        for (UserVmJoinVO row : rows) {
+            if (requestedId == null || requestedId.equals(row.getId())) {
+                owners.put(row.getId(), row.getAccountId());
+                ids.put(row.getUuid(), row.getId());
+            }
+        }
+        if (owners.isEmpty()) {
+            return;
+        }
+        if (requestedId != null) {
+            UserVmVO vm = userVmDao.findById(requestedId);
+            if (vm == null || !owners.get(requestedId).equals(vm.getAccountId()) || !ids.containsKey(vm.getUuid())) {
+                return;
+            }
+            accountMgr.checkAccess(caller, null, true, vm);
+        }
+        Map<Long, Map<String, Object>> summaries;
+        try {
+            summaries = vmObservationService.listSummaries(owners, requestedId != null, admin);
+        } catch (RuntimeException ex) {
+            // An unavailable optional store must not make the VM list inaccessible.
+            logger.warn("VM observation summaries are unavailable for this page ({})", ex.getClass().getSimpleName());
+            summaries = Collections.emptyMap();
+        }
+        for (UserVmResponse response : responses) {
+            Long id = ids.get(response.getId());
+            if (id != null) {
+                response.setObservation(summaries.getOrDefault(id, Collections.singletonMap("availability", "UNAVAILABLE")));
+            }
+        }
     }
 
     private void attachGuestNetworkSummaries(List<UserVmJoinVO> rows, List<UserVmResponse> responses) {

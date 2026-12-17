@@ -17,7 +17,6 @@
 
 import { mount } from '@vue/test-utils'
 import HostBackupIntegrationTab from '@/views/infra/HostBackupIntegrationTab.vue'
-import ko from '../../../../public/locales/ko_KR.json'
 
 const opened = jest.fn()
 const configure = jest.fn()
@@ -28,50 +27,38 @@ const NetBackupStub = {
   methods: { apply () { configure(this.resource.id, this.policy) } },
   template: '<section data-provider="netbackup"><input v-model="policy" /><button @click="apply">Apply NetBackup</button></section>'
 }
-const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 let wrapper
 async function open (resource = {}, apis = { getNetBackupHostConfiguration: {} }) {
   wrapper = mount(HostBackupIntegrationTab, {
     props: { resource: { id: 'host-1', zoneid: 'zone-1', clusterid: 'cluster-1', hypervisor: 'KVM', type: 'Routing', backupintegrationproviders: ['ablestack-netbackup', 'ablestack-veeam'], ...resource } },
     global: {
       stubs: { NetBackupHostConfiguration: NetBackupStub },
-      mocks: { $t: key => ko[key] || key, $store: { getters: { apis } } }
+      mocks: { $store: { getters: { apis } } }
     }
   })
-  await flush()
   return wrapper
 }
-async function select (label) {
-  await wrapper.findAll('[role="tab"]').find(tab => tab.text() === label).trigger('click')
-  await flush()
-}
 beforeEach(() => jest.clearAllMocks())
-afterEach(() => wrapper?.unmount())
+afterEach(() => {
+  if (wrapper) wrapper.unmount()
+})
 
-test('the same Host offers independent NetBackup and Veeam tabs with NetBackup selected initially', async () => {
+test('NetBackup opens directly without provider tabs, a selector or a Veeam notice', async () => {
   const w = await open()
-  expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['NetBackup', 'Veeam'])
-  expect(w.find('[data-provider="netbackup"]').isVisible()).toBe(true)
+  expect(w.findAll('[role="tab"]')).toHaveLength(0)
+  expect(w.find('select').exists()).toBe(false)
+  expect(w.text()).not.toContain('Veeam')
+  expect(w.find('[data-provider="netbackup"]').exists()).toBe(true)
   expect(opened).toHaveBeenCalledWith('host-1')
   expect(configure).not.toHaveBeenCalled()
 })
 
-test('selecting Veeam shows its support status without invoking NetBackup configuration', async () => {
-  const w = await open()
-  await select('Veeam')
-  expect(w.text()).toContain(ko['message.backup.integration.veeam.unavailable'])
-  expect(w.find('[data-provider="netbackup"]').isVisible()).toBe(false)
-  expect(opened).toHaveBeenCalledTimes(1)
-  expect(configure).not.toHaveBeenCalled()
-})
-
-test('returning from Veeam preserves unsaved NetBackup input for the same Host', async () => {
+test('refreshing the same Host preserves unsaved NetBackup input', async () => {
   const w = await open()
   await w.find('input').setValue('host-one-policy')
-  await select('Veeam')
-  await select('NetBackup')
+  await w.setProps({ resource: { ...w.props('resource'), name: 'Updated host' } })
   expect(w.find('input').element.value).toBe('host-one-policy')
-  await w.find('[data-provider="netbackup"] button').trigger('click')
+  await w.find('button').trigger('click')
   expect(configure).toHaveBeenCalledWith('host-1', 'host-one-policy')
   expect(opened).toHaveBeenCalledTimes(1)
 })
@@ -80,35 +67,37 @@ test('changing Hosts discards the previous Host form and binds actions to the ne
   const w = await open()
   await w.find('input').setValue('host-one-policy')
   await w.setProps({ resource: { ...w.props('resource'), id: 'host-2', zoneid: 'zone-2', clusterid: 'cluster-2' } })
-  await flush()
   expect(w.find('input').element.value).toBe('')
   expect(opened).toHaveBeenLastCalledWith('host-2')
-  await w.find('[data-provider="netbackup"] button').trigger('click')
+  await w.find('button').trigger('click')
   expect(configure).toHaveBeenCalledWith('host-2', '')
 })
 
-test('a Veeam-only Zone opens Veeam directly without loading NetBackup', async () => {
-  const w = await open({ backupintegrationproviders: ['ablestack-veeam'] }, {})
-  expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['Veeam'])
-  expect(w.vm.provider).toBe('veeam')
-  expect(opened).not.toHaveBeenCalled()
-})
-
-test('a NetBackup-only Zone offers no Veeam pane', async () => {
-  const w = await open({ backupintegrationproviders: ['ablestack-netbackup'] })
-  expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['NetBackup'])
-})
-
-test.each([[], undefined, ['veeam'], ['other-ablestack-netbackup']])('disabled, unknown or unrelated provider observations %p never mount integration forms', async providers => {
+test.each([[], undefined, ['ablestack-veeam'], ['bx'], ['ablestack-nas'], ['netbackup'], ['veeam'], ['other-ablestack-netbackup']])('providers %p never mount a host integration form', async providers => {
   const w = await open({ backupintegrationproviders: providers })
-  expect(w.findAll('[role="tab"]')).toHaveLength(0)
+  expect(w.find('[data-provider="netbackup"]').exists()).toBe(false)
+  expect(w.text()).toBe('')
   expect(opened).not.toHaveBeenCalled()
 })
 
-test('removing the active provider selects the remaining provider', async () => {
+test('a NetBackup-only Zone opens its integration form', async () => {
+  const w = await open({ backupintegrationproviders: ['ablestack-netbackup'] })
+  expect(w.find('[data-provider="netbackup"]').exists()).toBe(true)
+})
+
+test('NetBackup read permission is required to mount its form', async () => {
+  const w = await open({}, {})
+  expect(w.find('[data-provider="netbackup"]').exists()).toBe(false)
+  expect(opened).not.toHaveBeenCalled()
+})
+
+test('removing NetBackup hides its form and clears input before it is enabled again', async () => {
   const w = await open()
+  await w.find('input').setValue('old-policy')
   await w.setProps({ resource: { ...w.props('resource'), backupintegrationproviders: ['ablestack-veeam'] } })
-  await flush()
-  expect(w.vm.provider).toBe('veeam')
-  expect(w.findAll('[role="tab"]').map(tab => tab.text())).toEqual(['Veeam'])
+  expect(w.find('[data-provider="netbackup"]').exists()).toBe(false)
+  expect(w.text()).toBe('')
+  await w.setProps({ resource: { ...w.props('resource'), backupintegrationproviders: ['ablestack-netbackup'] } })
+  expect(w.find('input').element.value).toBe('')
+  expect(opened).toHaveBeenCalledTimes(2)
 })

@@ -25,6 +25,7 @@ public class AblestackV2KStatusAnswer extends Answer {
     private String workdir;
     private String targetProvider;
     private String cloudVmId;
+    private boolean cloudCompletionVerified;
     private String displayStep;
     private String syncProgressLabel;
     private Long syncDoneBytes;
@@ -83,6 +84,14 @@ public class AblestackV2KStatusAnswer extends Answer {
 
     public String getCloudVmId() {
         return cloudVmId;
+    }
+
+    public boolean isCloudCompletionVerified() {
+        return cloudCompletionVerified;
+    }
+
+    public void setCloudCompletionVerified(boolean cloudCompletionVerified) {
+        this.cloudCompletionVerified = cloudCompletionVerified;
     }
 
     private boolean registrationOnlyComplete;

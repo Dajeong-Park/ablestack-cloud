@@ -87,3 +87,18 @@ test('failed or incomplete lookup cannot authorize a retained pin; retry can ver
   expect(c.selectionReady).toBe(false); expect(c.lookup.podid).toBe('error'); expect(c.form.podid).toBe(id)
   await c.load('podid'); expect(c.selectionReady).toBe(true); await c.handleSubmit(); expect(postAPI).toHaveBeenCalledWith('startVirtualMachine', expect.objectContaining({ podid: id }))
 })
+
+test.each([true, false])('real VM start reloads permission and rejects newly blocked fast clone (%s)', async blocked => {
+  c.$route.meta.name = 'vm'
+  c.$store.getters.apis.listVirtualMachines = {}
+  c.action.currentAction = { vmPowerTargets: [c.resource], vmStartCurrent: () => true }
+  getAPI.mockResolvedValueOnce({ listapisresponse: { api: [{ name: 'startVirtualMachine' }] } })
+    .mockResolvedValueOnce({ listvirtualmachinesresponse: { virtualmachine: [{ ...c.resource, ...(blocked ? { clonefastphase: 'flattening' } : {}) }] } })
+  const first = c.handleSubmit()
+  await c.handleSubmit()
+  await first
+  expect(getAPI.mock.calls.map(([api]) => api)).toEqual(['listApis', 'listVirtualMachines'])
+  expect(postAPI).toHaveBeenCalledTimes(blocked ? 0 : 1)
+  if (blocked) expect(c.error).toBe('vm.obs.power.blocked')
+  else expect(c.$pollJob).toHaveBeenCalledTimes(1)
+})

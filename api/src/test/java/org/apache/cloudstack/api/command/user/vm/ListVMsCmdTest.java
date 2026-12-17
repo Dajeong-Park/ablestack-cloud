@@ -225,6 +225,19 @@ public class ListVMsCmdTest {
     }
 
     @Test
+    public void testObservationRequiresExplicitSelection() {
+        assertFalse(cmd.isObservationRequested());
+        assertFalse(cmd.getDetails().contains(VMDetails.observation));
+        ReflectionTestUtils.setField(cmd, "viewDetails", Collections.singletonList("observation"));
+        assertTrue(cmd.isObservationRequested());
+        assertEquals(Collections.singleton(VMDetails.observation), cmd.getDetails());
+        ReflectionTestUtils.setField(cmd, "viewDetails", Collections.singletonList("all"));
+        assertTrue(cmd.isObservationRequested());
+        ReflectionTestUtils.setField(cmd, "viewDetails", Collections.singletonList("stats"));
+        assertFalse(cmd.isObservationRequested());
+    }
+
+    @Test
     public void testDefaultDetailsDoNotLoadGuestNetworkSnapshot() {
         assertFalse(cmd.getDetails().contains(VMDetails.guestnetwork));
     }

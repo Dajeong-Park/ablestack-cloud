@@ -46,6 +46,8 @@ import com.cloud.utils.crypt.EncryptionSecretKeyChecker;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.ImportVMTaskCredentialVO;
 import com.cloud.vm.ImportVMTaskEventVO;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.VirtualMachine;
@@ -651,7 +653,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         return createImportVMTaskResponse(task, false);
     }
 
-    private ImportVMTaskResponse createImportVMTaskResponse(ImportVMTaskVO task, boolean reconcileN2K) {
+    private ImportVMTaskResponse createImportVMTaskResponse(ImportVMTaskVO task, boolean reconcile) {
         ImportVMTaskResponse response = new ImportVMTaskResponse();
         response.setId(task.getUuid());
         DataCenterVO zone = dataCenterDao.findById(task.getZoneId());
@@ -705,8 +707,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         }
         response.setDescription(task.getDescription());
         response.setState(task.getState().name());
-        setAblestackV2KStatus(response, task);
-        setAblestackN2KStatus(response, task, reconcileN2K);
+        task = setAblestackV2KStatus(response, task, reconcile);
+        setAblestackN2KStatus(response, task, reconcile);
         if (registrationOnly && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null) {
             response.setGuestConfigurationStatus("SKIPPED");
         }
@@ -750,39 +752,136 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         return response;
     }
 
-    private void setAblestackV2KStatus(ImportVMTaskResponse response, ImportVMTaskVO task) {
-        if (task == null || task.getState() != ImportVmTask.TaskState.Running || !isV2KTask(task)) {
-            return;
+    private ImportVMTaskVO setAblestackV2KStatus(ImportVMTaskResponse response, ImportVMTaskVO task, boolean reconcile) {
+        if (!isV2KTask(task) || (task.getState() != ImportVmTask.TaskState.Running
+                && !(reconcile && canRecoverV2KCloudTask(task)))) {
+            return task;
         }
+        AblestackV2KStatusAnswer status = fetchV2KStatus(task);
+        if (status == null) {
+            return task;
+        }
+        ImportVMTaskVO recovered = reconcile ? reconcileV2KCloudTask(task, status) : null;
+        if (recovered != null) {
+            response.setState(recovered.getState().name());
+            response.setV2kStep(recovered.getV2kStep());
+            response.setPhase(recovered.getCurrentPhase());
+            response.setCurrentPhase(recovered.getCurrentPhase());
+            response.setMigrationState(recovered.getMigrationState());
+            response.setMigrationStep(recovered.getMigrationStep());
+            response.setDisplayStep(ImportTaskDisplay.resolveDisplayStep(recovered));
+            response.setStep(response.getDisplayStep());
+            response.setSyncPhysical("100%");
+            response.setDescription(recovered.getDescription());
+            return recovered;
+        }
+        if (task.getState() != ImportVmTask.TaskState.Running
+                || isOlderPhaseFailure(task, status.getPhase(), status.getMigrationState())) {
+            return task;
+        }
+        ImportVmTaskStatus normalizedStatus = normalizeV2KStatus(status);
+        response.setPhase(normalizedStatus.getCurrentPhase());
+        response.setCurrentPhase(normalizedStatus.getCurrentPhase());
+        response.setMigrationState(normalizedStatus.getMigrationState());
+        response.setMigrationStep(normalizedStatus.getMigrationStep());
+        response.setSyncPhysical(normalizedStatus.getSyncPhysical());
+        applySyncProgressFields(response, normalizedStatus);
+        response.setStep(StringUtils.defaultIfBlank(response.getDisplayStep(), response.getStep()));
+        response.setWorkdir(normalizedStatus.getWorkdir());
+        updateTaskDescriptionWithV2KStatus(response, task, status, normalizedStatus);
+        return task;
+    }
+
+    private AblestackV2KStatusAnswer fetchV2KStatus(ImportVMTaskVO task) {
         HostVO host = hostDao.findById(task.getConvertHostId());
         if (host == null || host.getStatus() != Status.Up) {
-            return;
+            return null;
         }
-
-        AblestackV2KStatusCommand statusCommand = new AblestackV2KStatusCommand(task.getSourceVMName(), task.getWorkdir());
-        statusCommand.setWait(30);
+        AblestackV2KStatusCommand command = new AblestackV2KStatusCommand(task.getSourceVMName(), task.getWorkdir());
+        command.setWait(30);
         try {
-            Answer answer = agentManager.send(host.getId(), statusCommand);
-            if (!(answer instanceof AblestackV2KStatusAnswer) || !answer.getResult()) {
-                logger.debug("Unable to retrieve ablestack-v2k status for source VM {} on host {}: {}",
-                        task.getSourceVMName(), host.getName(), answer != null ? answer.getDetails() : "no answer");
-                return;
+            Answer answer = agentManager.send(host.getId(), command);
+            if (answer instanceof AblestackV2KStatusAnswer && answer.getResult()) {
+                return (AblestackV2KStatusAnswer) answer;
             }
-            AblestackV2KStatusAnswer status = (AblestackV2KStatusAnswer) answer;
-            ImportVmTaskStatus normalizedStatus = normalizeV2KStatus(status);
-            response.setPhase(normalizedStatus.getCurrentPhase());
-            response.setCurrentPhase(normalizedStatus.getCurrentPhase());
-            response.setMigrationState(normalizedStatus.getMigrationState());
-            response.setMigrationStep(normalizedStatus.getMigrationStep());
-            response.setSyncPhysical(normalizedStatus.getSyncPhysical());
-            applySyncProgressFields(response, normalizedStatus);
-            response.setStep(StringUtils.defaultIfBlank(response.getDisplayStep(), response.getStep()));
-            response.setWorkdir(normalizedStatus.getWorkdir());
-            updateTaskDescriptionWithV2KStatus(response, task, status, normalizedStatus);
+            logger.debug("Unable to retrieve ablestack-v2k status for source VM {} on host {}: {}",
+                    task.getSourceVMName(), host.getName(), answer != null ? answer.getDetails() : "no answer");
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             logger.debug("Error while retrieving ablestack-v2k status for source VM {} on host {}: {}",
                     task.getSourceVMName(), host.getName(), e.getMessage());
         }
+        return null;
+    }
+
+    @Override
+    public boolean recoverCompletedV2KCloudTask(ImportVmTask importVmTask) {
+        ImportVMTaskVO task = (ImportVMTaskVO) importVmTask;
+        if (!canRecoverV2KCloudTask(task)) {
+            return false;
+        }
+        AblestackV2KStatusAnswer status = fetchV2KStatus(task);
+        return status != null && reconcileV2KCloudTask(task, status) != null;
+    }
+
+    private boolean canRecoverV2KCloudTask(ImportVMTaskVO task) {
+        return isV2KTask(task) && task.getRemoved() == null && task.getVmId() == null
+                && ImportVmTask.TargetProvider.Cloud.getValue().equals(task.getTargetProvider())
+                && StringUtils.isNotBlank(task.getWorkdir())
+                && (task.getState() == ImportVmTask.TaskState.Failed
+                    || (task.getState() == ImportVmTask.TaskState.Running
+                        && ImportVmTask.MigrationPhase.Phase2.getValue().equals(task.getCurrentPhase())));
+    }
+
+    private ImportVMTaskVO reconcileV2KCloudTask(ImportVMTaskVO observed, AblestackV2KStatusAnswer status) {
+        if (!canRecoverV2KCloudTask(observed) || !status.isCloudCompletionVerified()
+                || !StringUtils.equals(observed.getWorkdir(), status.getWorkdir())
+                || !"ablestack-cloud".equals(status.getTargetProvider())
+                || !"phase2".equalsIgnoreCase(status.getPhase())
+                || !StringUtils.equalsAnyIgnoreCase(status.getMigrationState(), "done", "completed", "success")
+                || StringUtils.isBlank(status.getCloudVmId())) {
+            return null;
+        }
+
+        return Transaction.execute((TransactionCallback<ImportVMTaskVO>) transaction -> {
+            ImportVMTaskVO task = importVMTaskDao.lockRow(observed.getId(), true);
+            if (!canRecoverV2KCloudTask(task) || !StringUtils.equals(task.getWorkdir(), observed.getWorkdir())
+                    || task.getConvertHostId() != observed.getConvertHostId()) {
+                return null;
+            }
+            UserVmVO vm = userVmDao.findByUuid(status.getCloudVmId());
+            if (!isV2KRecoveryTarget(task, vm, status)) {
+                return null;
+            }
+
+            Date now = DateUtil.now();
+            task.setVmId(vm.getId());
+            task.setState(ImportVmTask.TaskState.Completed);
+            task.setV2kStep(ImportVmTask.V2KStep.Completed.name());
+            applyV2KStepStatus(task, ImportVmTask.V2KStep.Completed);
+            task.setStatusJson(null);
+            task.setErrorCode(null);
+            task.setDescription("Managed instance import succeeded (vmId=" + status.getCloudVmId() + ")");
+            task.setUpdated(now);
+            if (task.getCreated() != null) {
+                task.setDuration(Duration.between(task.getCreated().toInstant(), now.toInstant()).toMillis());
+            }
+            importVMTaskDao.update(task.getId(), task);
+            appendImportVMTaskEvent(task, EVENT_TYPE_STATUS, null, task.getDescription(), null);
+            return task;
+        });
+    }
+
+    private boolean isV2KRecoveryTarget(ImportVMTaskVO task, UserVmVO vm, AblestackV2KStatusAnswer status) {
+        String expectedName = StringUtils.defaultIfBlank(task.getTargetVMName(), task.getDisplayName());
+        if (vm == null || vm.getRemoved() != null || vm.getAccountId() != task.getAccountId()
+                || vm.getDataCenterId() != task.getZoneId() || StringUtils.isBlank(expectedName)
+                || !StringUtils.equalsAny(expectedName, vm.getName(), vm.getDisplayName())) {
+            return false;
+        }
+        // The worker's checkpoint records a verified stopped registration, even if the operator has since started the VM.
+        return !ImportUnmanagedInstanceForAblestackV2KCmd.GUEST_REGISTER_ONLY.equals(
+                AblestackV2KTargetStoragePlan.guestConfigurationMode(task.getTargetContextJson()))
+                || status.isRegistrationOnlyComplete();
     }
 
     private void setAblestackN2KStatus(ImportVMTaskResponse response, ImportVMTaskVO task, boolean reconcile) {
@@ -813,6 +912,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
                 response.setV2kStep(task.getV2kStep());
                 response.setDescription(task.getDescription());
             } else if (!running) {
+                return;
+            }
+            if (isOlderPhaseFailure(task, status.getPhase(), status.getMigrationState())) {
                 return;
             }
             ImportVmTaskStatus normalizedStatus = normalizeN2KStatusForTask(task, status);
@@ -871,7 +973,17 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
             task.setStatusJson(statusJson);
             changed = true;
         }
-        String statusMessage = buildN2KStatusMessage(normalizedStatus);
+        if (task.getState() == ImportVmTask.TaskState.Running && isFailedV2KMigrationState(normalizedStatus.getMigrationState())) {
+            Date now = DateUtil.now();
+            task.setState(ImportVmTask.TaskState.Failed);
+            task.setUpdated(now);
+            if (task.getCreated() != null) {
+                task.setDuration(Duration.between(task.getCreated().toInstant(), now.toInstant()).toMillis());
+            }
+            response.setState(task.getState().name());
+            changed = true;
+        }
+        String statusMessage = buildN2KStatusMessage(normalizedStatus, status.getDetails());
         if (!StringUtils.equals(task.getDescription(), statusMessage)) {
             task.setDescription(statusMessage);
             response.setDescription(statusMessage);
@@ -942,7 +1054,7 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         }
         importVMTaskDao.update(task.getId(), task);
         if (statusChanged) {
-            appendImportVMTaskEvent(task, EVENT_TYPE_STATUS, normalizedStatus, buildV2KStatusMessage(status), null);
+            appendImportVMTaskEvent(task, EVENT_TYPE_STATUS, normalizedStatus, v2kStatusMessage, null);
         }
     }
 
@@ -980,14 +1092,16 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         if (ImportVmTask.V2KStep.Phase2_In_Progress.name().equals(v2kStep)) {
             return new ImportVmTaskStatus(ImportVmTask.MigrationPhase.Phase2.getValue(),
                     ImportVmTask.MigrationState.Running.getValue(), ImportVmTask.V2KStep.Phase2_In_Progress.name(),
-                    workdir, normalizedStatus.getSyncPhysical(), normalizedStatus.getDisplayStep(), normalizedStatus.getSyncProgressLabel(),
+                    workdir, normalizedStatus.getSyncPhysical(),
+                    ImportTaskDisplay.resolveN2KCutoverDisplayStep(task, normalizedStatus.getDisplayStep()), normalizedStatus.getSyncProgressLabel(),
                     normalizedStatus.getSyncDoneBytes(), normalizedStatus.getSyncTotalBytes(), normalizedStatus.getSyncPercent(),
                     normalizedStatus.getSyncCumulativeDoneBytes(), normalizedStatus.getSyncCumulativeKnownBytes(), normalizedStatus.getSyncCumulativePercent());
         }
         if (ImportVmTask.V2KStep.Phase2_Completed.name().equals(v2kStep)) {
             return new ImportVmTaskStatus(ImportVmTask.MigrationPhase.Phase2.getValue(),
                     ImportVmTask.MigrationState.Completed.getValue(), ImportVmTask.V2KStep.Phase2_Completed.name(),
-                    workdir, StringUtils.defaultIfBlank(normalizedStatus.getSyncPhysical(), "100%"), normalizedStatus.getDisplayStep(),
+                    workdir, StringUtils.defaultIfBlank(normalizedStatus.getSyncPhysical(), "100%"),
+                    ImportTaskDisplay.resolveN2KCutoverDisplayStep(task, normalizedStatus.getDisplayStep()),
                     normalizedStatus.getSyncProgressLabel(), normalizedStatus.getSyncDoneBytes(), normalizedStatus.getSyncTotalBytes(),
                     normalizedStatus.getSyncPercent(), normalizedStatus.getSyncCumulativeDoneBytes(), normalizedStatus.getSyncCumulativeKnownBytes(),
                     normalizedStatus.getSyncCumulativePercent());
@@ -1144,6 +1258,24 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
         return ImportVmTask.TaskState.Running;
     }
 
+    private boolean isOlderPhaseFailure(ImportVMTaskVO task, String phase, String migrationState) {
+        return ImportVmTask.V2KStep.Phase2_In_Progress.name().equals(task.getV2kStep())
+                && "phase1".equalsIgnoreCase(phase) && isFailedV2KMigrationState(migrationState);
+    }
+
+    private String moldTlsFailureDescription(String errorCode) {
+        switch (StringUtils.defaultString(errorCode)) {
+            case "MOLD_TLS_CERTIFICATE_VERIFY_FAILED":
+                return "MOLD_TLS_CERTIFICATE_VERIFY_FAILED: Check the Mold certificate chain, endpoint name and expiry. | ";
+            case "MOLD_TLS_CA_INVALID":
+                return "MOLD_TLS_CA_INVALID: Check the Mold API CA bundle on the conversion worker. | ";
+            case "MOLD_TLS_HANDSHAKE_FAILED":
+                return "MOLD_TLS_HANDSHAKE_FAILED: Check the worker's HTTPS connection to the Mold API. | ";
+            default:
+                return "";
+        }
+    }
+
     private boolean isFailedV2KMigrationState(String migrationState) {
         String state = StringUtils.lowerCase(StringUtils.trimToEmpty(migrationState));
         return state.contains("fail") || state.contains("error") || state.contains("abort") || state.contains("cancel");
@@ -1245,8 +1377,8 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
     }
 
     private String buildV2KStatusMessage(AblestackV2KStatusAnswer status) {
-        return String.format("%sPHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
-                V2K_STATUS_PREFIX,
+        return String.format("%s%sPHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
+                V2K_STATUS_PREFIX, moldTlsFailureDescription(status.getDetails()),
                 StringUtils.defaultString(status.getPhase(), "-"),
                 StringUtils.defaultString(status.getMigrationState(), "-"),
                 StringUtils.defaultString(status.getMigrationStep(), "-"),
@@ -1254,8 +1386,9 @@ public class ImportVmTasksManagerImpl implements ImportVmTasksManager {
                 StringUtils.defaultString(status.getWorkdir(), "-"));
     }
 
-    private String buildN2KStatusMessage(ImportVmTaskStatus status) {
-        return String.format("[N2K] PHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
+    private String buildN2KStatusMessage(ImportVmTaskStatus status, String errorCode) {
+        return String.format("[N2K] %sPHASE: %s | STATE: %s | STEP: %s | SYNC(Physical): %s | WORKDIR: %s",
+                moldTlsFailureDescription(errorCode),
                 StringUtils.defaultString(status.getCurrentPhase(), "-"),
                 StringUtils.defaultString(status.getMigrationState(), "-"),
                 StringUtils.defaultString(status.getMigrationStep(), "-"),

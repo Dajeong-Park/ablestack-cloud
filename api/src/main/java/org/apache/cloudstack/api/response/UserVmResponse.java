@@ -598,6 +598,18 @@ public class UserVmResponse extends BaseResponseWithTagInformation implements Co
     @Param(description = "Latest guest-observed IP summary. Included only when details=guestnetwork or details=all.", since = "4.22.0")
     private GuestNetworkSummaryResponse guestNetwork;
 
+    @SerializedName("observation")
+    @Param(description = "Read-only VM observations requested explicitly via observation or all. Not the VM power state.")
+    private Map<String, Object> observation;
+
+    public Map<String, Object> getObservation() {
+        return observation;
+    }
+
+    public void setObservation(Map<String, Object> observation) {
+        this.observation = observation;
+    }
+
     public UserVmResponse() {
         securityGroupList = new LinkedHashSet<>();
         nics = new TreeSet<>(Comparator.comparingInt(x -> Integer.parseInt(x.getDeviceId())));

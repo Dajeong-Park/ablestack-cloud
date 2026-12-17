@@ -50,6 +50,7 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String targetDestinationPath;
     private String targetProvider;
     private String cloudEndpoint;
+    private String cloudCaCertificate;
     @LogLevel(LogLevel.Log4jLevel.Off)
     private String cloudApiKey;
     @LogLevel(LogLevel.Log4jLevel.Off)
@@ -66,6 +67,7 @@ public class AblestackN2KConvertInstanceCommand extends Command {
     private String cloudName;
     private String cloudDisplayName;
     private String cloudCpuSpeed;
+    private String cloudGuestOsId;
     private Long retentionSeconds;
     private boolean registrationOnly;
     private boolean keepSourceVmRunning;
@@ -189,6 +191,14 @@ public class AblestackN2KConvertInstanceCommand extends Command {
         this.cloudEndpoint = cloudEndpoint;
     }
 
+    public String getCloudCaCertificate() {
+        return cloudCaCertificate;
+    }
+
+    public void setCloudCaCertificate(String cloudCaCertificate) {
+        this.cloudCaCertificate = cloudCaCertificate;
+    }
+
     public String getCloudApiKey() {
         return cloudApiKey;
     }
@@ -291,6 +301,14 @@ public class AblestackN2KConvertInstanceCommand extends Command {
 
     public void setCloudDisplayName(String cloudDisplayName) {
         this.cloudDisplayName = cloudDisplayName;
+    }
+
+    public String getCloudGuestOsId() {
+        return cloudGuestOsId;
+    }
+
+    public void setCloudGuestOsId(String cloudGuestOsId) {
+        this.cloudGuestOsId = cloudGuestOsId;
     }
 
     public String getCloudCpuSpeed() {

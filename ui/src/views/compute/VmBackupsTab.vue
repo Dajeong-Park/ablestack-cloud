@@ -50,7 +50,7 @@
       </template>
     </detail-tab-table>
     <detail-tab-pagination v-model:current="page" v-model:pageSize="pageSize" :total="total" :show-size-changer="true" class="backup-pagination" @change="fetchData" />
-    <a-modal :visible="!!selected" :title="$t(selectedAction.label || '')" :footer="null" :width="modalWidth" :mask-closable="false" @cancel="closeAction">
+    <MoldDialog v-if="selected" :title="$t(selectedAction.label || '')" :size="modalSize" form-actions focus-guard @cancel="closeAction">
       <div v-if="selected" class="backup-dialog">
         <component v-if="selectedAction.component" :is="modalComponent" :resource="selected" @close-action="closeAction" @refresh="refresh" />
         <template v-else>
@@ -68,10 +68,10 @@
             <a-form-item v-else :label="$t('label.forced')" :extra="$t('message.vmbackup.force')"><a-switch v-model:checked="forced" /></a-form-item>
           </a-form>
           <a-alert type="warning" show-icon :message="actionApi === 'cancelBackupStagingJob' ? 'Cancel waiting staging job (' + selected.stagingqueue.operation + ')' : $t(actionApi === 'deleteBackup' ? 'message.vmbackup.delete' : 'message.vmbackup.restore')" />
-          <div class="backup-footer"><a-button :disabled="submitting" @click="closeAction">{{ $t('label.cancel') }}</a-button><a-button type="primary" :danger="['deleteBackup', 'cancelBackupStagingJob'].includes(actionApi)" :loading="submitting" :disabled="actionApi !== 'cancelBackupStagingJob' && (pending || unknown)" @click="submitAction">{{ $t(selectedAction.label) }}</a-button></div>
+          <MoldDialogActions :busy="submitting"><a-button :disabled="submitting" @click="closeAction">{{ $t('label.cancel') }}</a-button><a-button type="primary" :danger="['deleteBackup', 'cancelBackupStagingJob'].includes(actionApi)" :loading="submitting" :disabled="actionApi !== 'cancelBackupStagingJob' && (pending || unknown)" @click="submitAction">{{ $t(selectedAction.label) }}</a-button></MoldDialogActions>
         </template>
       </div>
-    </a-modal>
+    </MoldDialog>
   </div>
 </template>
 
@@ -85,13 +85,16 @@ import storage from '@/config/section/storage'
 import eventBus from '@/config/eventBus'
 import { isAblestackOriginalVmUnavailable, isKbossBackupProvider } from '@/utils/ablestackBackupPolicy'
 import BackupProgress from '@/components/view/BackupProgress'
+import MoldDialog from '@/components/view/MoldDialog'
+import MoldDialogActions from '@/components/view/MoldDialogActions'
+import { backupDialogSize } from '@/utils/backupDialog'
 
 const vmApis = ['createBackup', 'assignVirtualMachineToBackupOffering', 'removeVirtualMachineFromBackupOffering', 'createBackupSchedule', 'finishBackupChain']
 const rowApis = ['restoreVolumeFromBackupAndAttachToVM', 'createVMFromBackup', 'deleteBackup', 'cancelBackupStagingJob', 'getBackupImageInfo', 'getBackupStagingInfo']
 const activeStates = ['Allocated', 'Queued', 'BackingUp', 'ReadyForImageTransfer', 'FinalizingImageTransfer', 'Restoring']
 export default {
   name: 'VmBackupsTab',
-  components: { MoldMenuItem, BackupProgress },
+  components: { MoldMenuItem, BackupProgress, MoldDialog, MoldDialogActions },
   mixins: [listRefreshMixin(['fetchData'], { active: vm => !!vm.resource.id })],
   inject: { parentFetchData: { default: null } },
   props: { resource: { type: Object, required: true } },
@@ -102,7 +105,7 @@ export default {
     supportsQuickRestore () { return isKbossBackupProvider({ provider: this.provider(this.selected) }) },
     selectedAction () { return this.definition(this.actionApi) || {} },
     modalComponent () { return unref(this.selectedAction.component) },
-    modalWidth () { return this.actionApi === 'createVMFromBackup' ? '90%' : ['getBackupImageInfo', 'getBackupStagingInfo'].includes(this.actionApi) ? 1200 : 680 },
+    modalSize () { return backupDialogSize(this.actionApi) || 'md' },
     settings () { return vmApis.filter(api => api !== 'createBackup' && this.visible(api)).map(this.definition) },
     columns () { return ['name', 'status', 'size', 'type', 'created', 'actions'].map(key => ({ key, dataIndex: key, title: this.$t(key === 'size' ? 'label.vmbackup.sizes' : key === 'type' ? 'label.vmbackup.types' : 'label.' + key), ...(key === 'actions' ? { width: 165, fixed: 'right' } : {}) })) }
   },
@@ -246,7 +249,7 @@ export default {
 .backup-description :deep(.ant-descriptions-item-label) { background: var(--ui-bg-page); color: var(--ui-text-primary); }
 .backup-description :deep(.ant-descriptions-item-content) { background: var(--ui-bg-surface); color: var(--ui-text-secondary); }
 .backup-description :deep(.ant-descriptions-view), .backup-description :deep(.ant-descriptions-row), .backup-description :deep(.ant-descriptions-item-label), .backup-description :deep(.ant-descriptions-item-content) { border-color: var(--ui-border); }
-.backup-footer, .backup-dialog :deep(.action-button), .backup-dialog :deep(.card-footer) { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+.backup-dialog :deep(.action-button), .backup-dialog :deep(.card-footer) { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 .backup-dialog :deep(.action-button .ant-btn), .backup-dialog :deep(.card-footer .ant-btn) { margin: 0 !important; }
 .backup-dialog :deep(.form-layout), .backup-dialog :deep(.backup-layout) { width: 100%; max-width: 100%; }
 @media (max-width: 768px) { .backup-toolbar :deep(.ant-input-search) { width: 100%; } }

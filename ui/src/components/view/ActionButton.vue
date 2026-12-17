@@ -533,7 +533,7 @@ export default {
       postAPI('listConfigurations', { keyword: 'monitoring.wall.portal' }).then(json => {
         if (version !== this.wallRequestVersion || scope !== this.wallScope) return
         const items = json?.listconfigurationsresponse?.configuration || []
-        if (this.routeName === 'vnfapp') {
+        if (['vnfapp', 'vm'].includes(this.routeName)) {
           this.wallLinkUrl = vmWallUrl(items, this.$store.getters.features.host, this.resource.id)
           this.wallLinkReady = !!this.wallLinkUrl
           this.wallLinkReason = this.wallLinkReady ? '' : 'message.vnf.action.monitor.unconfigured'
@@ -555,10 +555,7 @@ export default {
         }
 
         let finalUrl = ''
-        if (this.routeName === 'vm') {
-          const path = getValue('monitoring.wall.portal.vm.uri') || ''
-          finalUrl = `${baseUrl}${path}&var-vm_uuid=${this.resource.id}`
-        } else if (this.routeName === 'host') {
+        if (this.routeName === 'host') {
           const path = getValue('monitoring.wall.portal.host.uri') || ''
           finalUrl = `${baseUrl}${path}&var-host=${this.resource.ipaddress}`
         } else if (this.routeName === 'cluster') {

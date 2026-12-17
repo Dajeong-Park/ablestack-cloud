@@ -318,6 +318,8 @@
 
     <bean id="vmGuestNetworkCollector" class="com.cloud.vm.guestnetwork.VmGuestNetworkCollector" />
 
+    <bean id="vmObservationServiceImpl" class="com.cloud.vm.observation.VmObservationServiceImpl" />
+
     <bean id="storagePoolAutomationImpl" class="com.cloud.storage.StoragePoolAutomationImpl" />
 
     <bean id="domainManagerImpl" class="com.cloud.user.DomainManagerImpl" />
@@ -450,12 +452,14 @@
 
     <bean id="vnfTemplateManager" class="org.apache.cloudstack.storage.template.VnfTemplateManagerImpl" />
 
+    <bean id="sharedVolumeReferenceManager" class="org.apache.cloudstack.storage.volume.SharedVolumeReferenceManager" />
     <bean id="volumeImportUnmanageManager" class="org.apache.cloudstack.storage.volume.VolumeImportUnmanageManagerImpl" />
 
     <bean id="BGPServiceImpl" class="com.cloud.bgp.BGPServiceImpl" />
 
     <bean id="sharedFSCapacityService" class="org.apache.cloudstack.storage.sharedfs.SharedFSCapacityService" />
 
+    <bean id="sharedFSAllocationValidator" class="org.apache.cloudstack.storage.sharedfs.SharedFSAllocationValidator" />
     <bean id="sharedFSComputeCoordinator" class="org.apache.cloudstack.storage.sharedfs.SharedFSComputeCoordinator" />
     <bean id="sharedFSServiceImpl" class="org.apache.cloudstack.storage.sharedfs.SharedFSServiceImpl">
         <property name="sharedFSProviders" value="#{sharedFSProvidersRegistry.registered}" />

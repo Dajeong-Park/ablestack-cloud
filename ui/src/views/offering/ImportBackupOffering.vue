@@ -84,7 +84,7 @@
       </a-form-item>
       <a-form-item name="externalid" ref="externalid">
         <template #label>
-          <tooltip-label :title="$t('label.externalid')" :tooltip="apiParams.externalid.description"/>
+          <tooltip-label :title="$t(externalIdLabelKey)" :tooltip="apiParams.externalid.description"/>
         </template>
         <a-select
           allowClear
@@ -107,29 +107,6 @@
           <tooltip-label :title="$t('label.allowuserdrivenbackups')" :tooltip="apiParams.allowuserdrivenbackups.description"/>
         </template>
         <a-switch v-model:checked="form.allowuserdrivenbackups"/>
-      </a-form-item>
-      <a-form-item name="retentionperiod" ref="retentionperiod" v-if="isCommvaultProvider">
-        <template #label>
-          <tooltip-label :title="$t('label.retentionperiod')" :tooltip="apiParams.retentionperiod.description"/>
-        </template>
-        <a-input-group compact>
-          <a-input
-            ref="retentionInput"
-            v-if="form.retentionPeriodUnit !== 'Infinite'"
-            v-model:value="form.retentionPeriodValue"
-            style="width: 50%"
-            type="number"
-            min="1"/>
-          <a-select
-            v-model:value="form.retentionPeriodUnit"
-            :style="form.retentionPeriodUnit === 'Infinite' ? 'width: 100%' : 'width: 50%'">
-            <a-select-option value="Day">{{ $t('label.day') }}</a-select-option>
-            <a-select-option value="Week">{{ $t('label.week') }}</a-select-option>
-            <a-select-option value="Month">{{ $t('label.month') }}</a-select-option>
-            <a-select-option value="Years">{{ $t('label.years') }}</a-select-option>
-            <a-select-option value="Infinite">{{ $t('label.infinite') }}</a-select-option>
-          </a-select>
-        </a-input-group>
       </a-form-item>
       <a-form-item name="ispublic" ref="ispublic" :label="$t('label.ispublic')" v-if="isAdmin()">
           <a-switch v-model:checked="form.ispublic" />
@@ -158,15 +135,16 @@
             </a-select-option>
           </a-select>
         </a-form-item>
-      <div :span="24" class="action-button">
+      <MoldDialogActions :busy="loading">
         <a-button :loading="loading" @click="closeAction">{{ this.$t('label.cancel') }}</a-button>
         <a-button :loading="loading" :disabled="providers.loading || externals.loading || !externalOptionsLoaded || !externals.opts.length" ref="submit" type="primary" @click="handleSubmit">{{ this.$t('label.ok') }}</a-button>
-      </div>
+      </MoldDialogActions>
     </a-form>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
@@ -177,6 +155,7 @@ import { loadBackupOfferingOptions } from '@/utils/backupOfferingOptions'
 export default {
   name: 'ImportBackupOffering',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     ResourceIcon
   },
@@ -217,6 +196,15 @@ export default {
     this.fetchData()
   },
   computed: {
+    externalIdLabelKey () {
+      const labels = {
+        'ablestack-nas': 'label.backup.repository',
+        'ablestack-commvault': 'label.backup.external.policy',
+        'ablestack-netbackup': 'label.backup.plugin',
+        'ablestack-veeam': 'label.backup.plugin'
+      }
+      return labels[(this.selectedProviderName || '').toLowerCase()] || 'label.externalid'
+    },
     isCommvaultProvider () {
       return this.selectedProviderName && this.selectedProviderName.toLowerCase() === 'ablestack-commvault'
     },
@@ -241,23 +229,6 @@ export default {
       if (this.externalLoadFailed) return this.$t('error.fetching.data')
       if (this.hasExistingSingleProviderOffering) return this.existingOfferingMessage
       return this.$t(this.hasProviderOfferings ? 'message.backup.offering.externalid.all.registered' : 'message.backup.offering.externalid.none')
-    },
-    retentionPeriodInDays () {
-      const value = parseInt(this.form.retentionPeriodValue)
-      switch (this.form.retentionPeriodUnit) {
-        case 'Day':
-          return value
-        case 'Week':
-          return value * 7
-        case 'Month':
-          return value * 30
-        case 'Years':
-          return value * 365
-        case 'Infinite':
-          return -1
-        default:
-          return value
-      }
     }
   },
   methods: {
@@ -265,8 +236,6 @@ export default {
       this.formRef = ref()
       this.form = reactive({
         allowuserdrivenbackups: true,
-        retentionPeriodValue: '',
-        retentionPeriodUnit: 'Day',
         ispublic: true
       })
       this.rules = reactive({
@@ -275,20 +244,6 @@ export default {
         zoneid: [{ required: true, message: this.$t('message.error.select') }],
         providername: [{ required: true, message: this.$t('message.error.select') }],
         externalid: [{ required: true, message: this.$t('message.error.select') }],
-        retentionperiod: [{
-          validator: (rule, value) => {
-            if (!this.isCommvaultProvider) {
-              return Promise.resolve()
-            }
-            if (this.form.retentionPeriodUnit === 'Infinite') {
-              return Promise.resolve()
-            }
-            if (!this.form.retentionPeriodValue || this.form.retentionPeriodValue === '') {
-              return Promise.reject(this.$t('message.error.required.input'))
-            }
-            return Promise.resolve()
-          }
-        }],
         domainid: [{ type: 'array', message: this.$t('message.error.select') }]
       })
     },
@@ -319,7 +274,7 @@ export default {
       this.providers.loading = true
       return getAPI('listBackupProvidersForZone', { zoneid: zoneId }).then(json => {
         if (!isCurrent()) return
-        this.providers.opts = json.listbackupprovidersforzoneresponse.providers || []
+        this.providers.opts = (json.listbackupprovidersforzoneresponse.providers || []).filter(provider => provider.name?.toLowerCase() !== 'kboss')
       }).catch(error => {
         if (isCurrent()) this.$notifyError(error)
       }).finally(() => {
@@ -372,12 +327,6 @@ export default {
         if (isCurrent()) this.externals.loading = false
       }
     },
-    forceUpdateRetentionValue () {
-      if (this.$refs.retentionInput) {
-        const inputValue = this.$refs.retentionInput.$el.querySelector('input').value
-        this.form.retentionPeriodValue = inputValue
-      }
-    },
     async handleSubmit (e) {
       if (e?.preventDefault) e.preventDefault()
       if (this.loading || this.providers.loading || this.externals.loading || !this.externalOptionsLoaded) return
@@ -411,7 +360,6 @@ export default {
         params.provider = providerName
         params.externalid = values.externalid
         if (this.isCommvaultProvider) {
-          params.retentionperiod = this.retentionPeriodInDays
           params.allowuserdrivenbackups = true
         } else if (this.isNetBackupProvider || this.isVeeamProvider) {
           params.allowuserdrivenbackups = false
@@ -477,10 +425,7 @@ export default {
 
 <style scoped lang="less">
 .form-layout {
-  width: 30vw;
-
-  @media (min-width: 500px) {
-    width: 450px;
-  }
+  width: 100%;
+  min-width: 0;
 }
 </style>

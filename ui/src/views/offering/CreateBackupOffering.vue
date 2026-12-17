@@ -46,12 +46,13 @@
           allowClear
           v-model:value="form.zoneid"
           :loading="zones.loading"
+          :disabled="zones.loading"
           showSearch
           optionFilterProp="label"
           :filterOption="(input, option) => {
             return option.label.toLowerCase().indexOf(input.toLowerCase()) >= 0
           }" >
-          <a-select-option v-for="zone in zones.opts" :key="zone.name" :label="zone.name">
+          <a-select-option v-for="zone in zones.opts" :key="zone.id" :value="zone.id" :label="zone.name">
             <span>
               <resource-icon v-if="zone.icon" :image="zone.icon.base64image" size="1x" style="margin-right: 5px"/>
               <global-outlined v-else style="margin-right: 5px"/>
@@ -139,15 +140,16 @@
         <a-input
           v-model:value="form.backupchainsize"/>
       </a-form-item>
-      <div :span="24" class="action-button">
+      <MoldDialogActions :busy="loading">
         <a-button :loading="loading" @click="closeAction">{{ this.$t('label.cancel') }}</a-button>
-        <a-button :loading="loading" ref="submit" type="primary" @click="handleSubmit">{{ this.$t('label.ok') }}</a-button>
-      </div>
+        <a-button :loading="loading" :disabled="zones.loading || !zones.opts.some(zone => zone.id === form.zoneid)" ref="submit" type="primary" @click="handleSubmit">{{ this.$t('label.ok') }}</a-button>
+      </MoldDialogActions>
     </a-form>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import { isAdmin } from '@/role'
@@ -157,6 +159,7 @@ import TooltipLabel from '@/components/widgets/TooltipLabel'
 export default {
   name: 'CreateBackupOffering',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     ResourceIcon
   },
@@ -216,8 +219,20 @@ export default {
     },
     fetchZone () {
       this.zones.loading = true
-      getAPI('listZones', { available: true, showicon: true }).then(json => {
-        this.zones.opts = json.listzonesresponse.zone || []
+      this.zones.opts = []
+      return getAPI('listZones', { available: true, showicon: true, pagesize: -1 }).then(async json => {
+        const zones = json.listzonesresponse.zone || []
+        const supported = await Promise.all(zones.map(async zone => {
+          try {
+            const response = await getAPI('listBackupProvidersForZone', { zoneid: zone.id }, { optionalDiscovery: true })
+            const body = response.listbackupprovidersforzoneresponse
+            return !body?.errorcode && body?.providers?.some(provider => String(provider.name || '').trim().toLowerCase() === 'kboss') ? zone : null
+          } catch (_) {
+            return null
+          }
+        }))
+        this.zones.opts = supported.filter(Boolean)
+        if (!this.zones.opts.some(zone => zone.id === this.form.zoneid)) this.form.zoneid = undefined
       }).catch(error => {
         this.$notifyError(error)
       }).finally(f => {
@@ -238,16 +253,14 @@ export default {
       })
     },
     handleSubmit (e) {
-      e.preventDefault()
-      if (this.loading) return
-      this.formRef.value.validate().then(() => {
+      if (e) e.preventDefault()
+      if (this.loading || this.zones.loading || !this.zones.opts.some(zone => zone.id === this.form.zoneid)) return
+      return this.formRef.value.validate().then(() => {
         const values = toRaw(this.form)
         const params = {}
         for (const key in values) {
           const input = values[key]
-          if (key === 'zoneid') {
-            params[key] = this.zones.opts.filter(zone => zone.name === input)[0].id || null
-          } else if (input !== null && key !== 'validationsteps') {
+          if (input !== null && key !== 'validationsteps') {
             params[key] = input
           }
         }
@@ -269,7 +282,7 @@ export default {
           params.validationsteps = values.validationsteps.join(',')
         }
         this.loading = true
-        postAPI('createBackupOffering', params).then(json => {
+        return postAPI('createBackupOffering', params).then(json => {
           this.closeAction()
           this.loading = false
         }).catch(error => {
@@ -288,10 +301,7 @@ export default {
 
 <style scoped lang="less">
 .form-layout {
-  width: 30vw;
-
-  @media (min-width: 500px) {
-    width: 450px;
-  }
+  width: 100%;
+  min-width: 0;
 }
 </style>

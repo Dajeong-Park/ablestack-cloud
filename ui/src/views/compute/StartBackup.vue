@@ -54,14 +54,15 @@
           </template>
         </a-form-item>
       </a-form>
-      <div :span="24" class="action-button">
+      <MoldDialogActions :busy="loading">
         <a-button @click="closeModal">{{ $t('label.cancel') }}</a-button>
         <a-button :loading="loading" type="primary" @click="handleSubmit" ref="submit" :disabled="!!resource.backupblockedreason">{{ $t('label.ok') }}</a-button>
-      </div>
+      </MoldDialogActions>
     </a-spin>
   </div>
 </template>
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
@@ -72,6 +73,7 @@ export default {
   name: 'StartBackup',
   mixins: [mixinForm],
   components: {
+    MoldDialogActions,
     TooltipLabel
   },
   props: {
@@ -157,11 +159,8 @@ export default {
 </script>
 <style lang="scss" scoped>
 .form-layout {
-  width: 80vw;
-
-  @media (min-width: 500px) {
-    width: 400px;
-  }
+  width: 100%;
+  min-width: 0;
 }
 .actions {
   display: flex;

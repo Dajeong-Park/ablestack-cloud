@@ -33,6 +33,8 @@ public class UnmanagedInstanceTO {
 
     private String internalCSName;
 
+    private String stoppedKvmDomainUuid;
+
     private String path;
 
     private PowerState powerState;
@@ -81,6 +83,14 @@ public class UnmanagedInstanceTO {
 
     public void setInternalCSName(String internalCSName) {
         this.internalCSName = internalCSName;
+    }
+
+    public String getStoppedKvmDomainUuid() {
+        return stoppedKvmDomainUuid;
+    }
+
+    public void setStoppedKvmDomainUuid(String stoppedKvmDomainUuid) {
+        this.stoppedKvmDomainUuid = stoppedKvmDomainUuid;
     }
 
     public String getPath() {
@@ -245,6 +255,8 @@ public class UnmanagedInstanceTO {
 
         private String imagePath;
 
+        private String imageFormat;
+
         private String controller;
 
         private Integer controllerUnit;
@@ -301,6 +313,14 @@ public class UnmanagedInstanceTO {
 
         public void setImagePath(String imagePath) {
             this.imagePath = imagePath;
+        }
+
+        public String getImageFormat() {
+            return imageFormat;
+        }
+
+        public void setImageFormat(String imageFormat) {
+            this.imageFormat = imageFormat;
         }
 
         public String getController() {

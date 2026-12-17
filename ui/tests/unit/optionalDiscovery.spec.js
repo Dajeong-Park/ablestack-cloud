@@ -16,6 +16,7 @@
 // under the License.
 
 import { getAPI, login, oauthlogin } from '@/api'
+import { reactive } from 'vue'
 import { createWallBannerDismissal } from '@/utils/wallAvailability'
 import { discoverOptional, hasDiscoveryApi } from '@/utils/optionalDiscovery'
 import user from '@/store/modules/user'
@@ -251,4 +252,53 @@ test('a delayed optional Zone read cannot populate the next login generation', a
   ctx.state.discoveryGeneration++; ctx.state.zones = [{ id: 'current-zone' }]
   deliver({ listzonesresponse: { zone: [{ id: 'old-zone' }] } }); await flush()
   expect(ctx.state.zones).toEqual([{ id: 'current-zone' }])
+})
+
+test('backup provider discovery uses configured providers per Zone without delaying login', async () => {
+  const apis = [...baseApis, 'listBackupProvidersForZone']
+  let deliver
+  getAPI.mockImplementation((name, params) => {
+    if (name === 'listZones') return Promise.resolve({ listzonesresponse: { zone: [{ id: 'zone' }] } })
+    if (name === 'listBackupProvidersForZone') return new Promise(resolve => { deliver = resolve })
+    return reply(apis)(name)
+  })
+  const ctx = context()
+  ctx.state = reactive(ctx.state)
+  ctx.commit = (name, payload) => user.mutations[name](ctx.state, payload)
+  await expect(user.actions.GetInfo(ctx)).resolves.toHaveProperty('listBackupProvidersForZone')
+  await flush()
+  expect(ctx.state.features.backupProvidersByZone).toBeUndefined()
+  deliver({ listbackupprovidersforzoneresponse: { providers: [{ name: 'kboss' }, { name: 'ablestack-nas' }] } })
+  await flush()
+  expect(ctx.state.features.backupProvidersByZone).toEqual({ zone: ['kboss', 'ablestack-nas'] })
+})
+
+test('backup provider discovery cannot restore settings from a previous login', async () => {
+  const apis = [...baseApis, 'listBackupProvidersForZone']
+  let deliver
+  getAPI.mockImplementation(name => {
+    if (name === 'listZones') return Promise.resolve({ listzonesresponse: { zone: [{ id: 'old-zone' }] } })
+    if (name === 'listBackupProvidersForZone') return new Promise(resolve => { deliver = resolve })
+    return reply(apis)(name)
+  })
+  const ctx = context()
+  await user.actions.GetInfo(ctx)
+  await flush()
+  ctx.commit('RESET_DISCOVERY')
+  deliver({ listbackupprovidersforzoneresponse: { providers: [{ name: 'kboss' }] } })
+  await flush()
+  expect(ctx.state.features).toEqual({})
+})
+
+test('backup provider discovery refreshes Zone overrides when settings change', async () => {
+  const ctx = context()
+  ctx.state.apis = Object.fromEntries([...baseApis, 'listBackupProvidersForZone'].map(name => [name, {}]))
+  ctx.state.features = { backupProvidersByZone: { zone: ['kboss'] } }
+  getAPI.mockImplementation(name => {
+    if (name === 'listZones') return Promise.resolve({ listzonesresponse: { zone: [{ id: 'zone' }] } })
+    if (name === 'listBackupProvidersForZone') return Promise.resolve({ listbackupprovidersforzoneresponse: { providers: [{ name: 'ablestack-nas' }] } })
+    return reply(Object.keys(ctx.state.apis))(name)
+  })
+  await user.actions.RefreshFeatures(ctx)
+  expect(ctx.state.features.backupProvidersByZone).toEqual({ zone: ['ablestack-nas'] })
 })

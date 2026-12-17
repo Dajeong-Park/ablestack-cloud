@@ -24,7 +24,7 @@ jest.mock('@/api', () => ({ postAPI: jest.fn(), getAPI: jest.fn() }))
 test.each(['scale', 'migrate'])('%s keeps the submitted display label after the resource pointer changes', async kind => {
   let finish
   postAPI.mockReset(); postAPI.mockReturnValue(new Promise(resolve => { finish = resolve }))
-  const c = { resource: { id: 'a', name: 'guest-host', displayname: '보낸 대상' }, loading: false, form: {}, formRef: { value: { validate: () => Promise.resolve() } }, $t: k => k, $pollJob: jest.fn(), closeAction: jest.fn(), closeModal: jest.fn(), $emit: jest.fn(), parentFetchData: jest.fn(), $notifyError: jest.fn(), selectedOffering: {}, params: { id: 'a' }, isUserVm: true, selectedHost: { id: 'host' }, requiresStorageMigration: () => false }
+  const c = { resource: { id: 'a', name: 'guest-host', displayname: '보낸 대상' }, loading: false, form: {}, formRef: { value: { validate: () => Promise.resolve() } }, $t: k => k, $pollJob: jest.fn(), closeAction: jest.fn(), closeModal: jest.fn(), $emit: jest.fn(), parentFetchData: jest.fn(), $notifyError: jest.fn(), selectedOffering: {}, params: { id: 'a' }, isUserVm: true, formSubmitAllowed: true, selectedHost: { id: 'host' }, requiresStorageMigration: () => false }
   if (kind === 'scale') Scale.methods.handleSubmit.call(c)
   if (kind === 'migrate') Migrate.methods.submitForm.call(c)
   await flushPromises(); expect(postAPI).toHaveBeenCalledTimes(1)

@@ -132,16 +132,17 @@
             </a-select-option>
           </a-select>
         </a-form-item>
-        <div :span="24" class="action-button">
+        <MoldDialogActions :busy="loading">
           <a-button :loading="loading" @click="closeAction">{{ $t('label.cancel') }}</a-button>
           <a-button :loading="loading" :disabled="providers.loading || externals.loading || !externalOptionsLoaded || !externals.opts.length" ref="submit" type="primary" @click="handleSubmit">{{ $t('label.ok') }}</a-button>
-        </div>
+        </MoldDialogActions>
       </a-form>
     </a-spin>
   </div>
 </template>
 
 <script>
+import MoldDialogActions from '@/components/view/MoldDialogActions'
 import { ref, reactive, toRaw } from 'vue'
 import { getAPI, postAPI } from '@/api'
 import ResourceIcon from '@/components/view/ResourceIcon'
@@ -153,6 +154,7 @@ import { fixedBackupOfferingExternalId, loadBackupOfferingOptions } from '@/util
 export default {
   name: 'CloneBackupOffering',
   components: {
+    MoldDialogActions,
     TooltipLabel,
     ResourceIcon,
     GlobalOutlined
@@ -519,10 +521,7 @@ export default {
 
 <style scoped lang="less">
 .form-layout {
-  width: 30vw;
-
-  @media (min-width: 500px) {
-    width: 450px;
-  }
+  width: 100%;
+  min-width: 0;
 }
 </style>

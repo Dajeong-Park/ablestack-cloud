@@ -56,6 +56,14 @@ public class BackupScheduleResponse extends BaseResponse {
     @Param(description = "maximum number of backups retained")
     private Integer maxBackups;
 
+    @SerializedName("retentionmanagedexternally")
+    @Param(description = "Whether retention is managed by the external backup solution instead of the schedule count")
+    private boolean retentionManagedExternally;
+
+    public void setRetentionManagedExternally(boolean value) {
+        retentionManagedExternally = value;
+    }
+
     @SerializedName("veeamfullretentiondays")
     @Param(description = "Mold-managed Full Veeam backup retention in days")
     private Integer veeamFullRetentionDays;

@@ -69,3 +69,59 @@ The recommended execution path for Rocky 9.7 is the serverless GitHub Actions wo
 * `.github/workflows/rocky97-rpm.yml`
 
 The workflow downloads the official Rocky 9.7 container archive, runs the package build inside that container, and uploads the generated RPMs as artifacts.
+
+## Share the Mold portal certificate with local Grafana
+
+When the bundled Grafana service is installed on the CCVM, Mold uses its existing
+TLS paths when it issues a managed portal certificate:
+
+* `/usr/share/ablestack/ablestack-wall/grafana/tls/wall.crt` (server certificate and chain)
+* `/usr/share/ablestack/ablestack-wall/grafana/tls/wall.key` (server private key, mode `0600`)
+
+No Mold setting or Grafana configuration changes are required when Grafana already
+uses these paths. Before replacing the pair, Mold backs up the existing TLS
+directory contents to a timestamped, root-only directory under
+`/usr/share/ablestack/ablestack-wall/grafana/tls/.mold-tls-backups/`, excluding
+previous backups, temporary files, and the lock. If the backup fails, Mold leaves
+the previous Grafana TLS files in place. The Root CA
+private key is not copied. Once the new pair is in place, Mold requests a restart
+of `grafana-server` only if it is running. A normal Mold restart with no certificate
+issuance leaves the files, backups, and Grafana untouched.
+
+If Mold already has a valid managed keystore, initialize the Grafana files once as root
+without renewing that certificate:
+
+```sh
+/usr/share/cloudstack-common/scripts/installer/ensure-https-keystore.sh --sync-grafana-tls
+```
+
+The command is also safe to rerun: if the files already match, it does not restart
+Grafana. If publishing fails, the previous pair is restored and the same command
+can be used to retry.
+
+## Rotate a legacy Mold Root CA
+
+On a new HTTPS installation, Mold generates `ABLESTACK Root CA` and issues the
+`ABLESTACK Cloud Center VM` portal certificate. Both use `ABLESTACK` for the
+organization and organizational unit.
+
+An RPM upgrade does not rotate an existing Root CA. Changing a trusted CA can
+interrupt connections from browsers, API clients, and Kubernetes components
+that trust the previous CA. Schedule a maintenance window and plan to update
+those trust stores (including the `mold-api-root-ca` ConfigMap where used).
+After stopping Mold, run as root:
+
+```sh
+systemctl stop mold
+/usr/share/cloudstack-common/scripts/installer/ensure-https-keystore.sh --rotate-legacy-root-ca
+```
+
+The command accepts only a Mold-managed portal keystore signed by a recognized
+legacy Root CA. It backs up the CA and keystore to a private
+`.mold-ca-backup.*` directory next to the keystore, then replaces them together.
+It also updates Wall if its certificate was issued by that legacy CA; independent
+Wall certificates are not changed. Once the command succeeds, start Mold, deploy
+the new **public** Root CA certificate to the affected clients, and coordinate
+certificate reprovisioning for CPVM and SSVM. The command does not restart system
+VMs. If rotation reports a restore failure, restore the backed-up files before
+starting Mold.

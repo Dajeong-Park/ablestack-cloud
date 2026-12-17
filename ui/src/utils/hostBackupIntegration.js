@@ -18,8 +18,7 @@
 export function hostBackupIntegrationProviders (host, apis = {}) {
   if (host?.hypervisor !== 'KVM' || (host.type && host.type !== 'Routing') || !Array.isArray(host.backupintegrationproviders)) return []
   const configured = new Set(host.backupintegrationproviders.filter(value => typeof value === 'string').map(value => value.trim().toLowerCase()))
-  return ['ablestack-netbackup', 'ablestack-veeam'].filter(provider => configured.has(provider) &&
-    (provider !== 'ablestack-netbackup' || !!apis.getNetBackupHostConfiguration))
+  return configured.has('ablestack-netbackup') && apis.getNetBackupHostConfiguration ? ['ablestack-netbackup'] : []
 }
 
 export async function loadHostBackupIntegrationProviders (getAPI, zoneId) {
@@ -39,5 +38,5 @@ export async function loadHostBackupIntegrationProviders (getAPI, zoneId) {
   const enabled = value => String(value).trim().toLowerCase() === 'true'
   if (!enabled(global.get('backup.framework.enabled')) || !enabled(effective('backup.framework.enabled'))) return []
   const configured = new Set(String(effective('backup.framework.provider.plugin') ?? '').split(',').map(value => value.trim().toLowerCase()))
-  return ['ablestack-netbackup', 'ablestack-veeam'].filter(provider => configured.has(provider))
+  return configured.has('ablestack-netbackup') ? ['ablestack-netbackup'] : []
 }

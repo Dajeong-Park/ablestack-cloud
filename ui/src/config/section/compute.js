@@ -17,6 +17,7 @@
 
 import { drVmOperationReason } from '@/utils/dr/vmOperationPolicy'
 import { shallowRef, defineAsyncComponent } from 'vue'
+import { supportsVmObservation, vmObservationDetails } from '@/utils/vmObservation'
 import { hasVnfReinstallJob } from '@/utils/vnfReinstall'
 import store from '@/store'
 import { getAblestackBackupOfferingRemovalMessage, isAblestackBackupProvider } from '@/utils/ablestackBackupPolicy'
@@ -139,6 +140,7 @@ export default {
         if (store.getters.metrics && store.getters.apis?.listVirtualMachinesMetrics) {
           params = { details: 'all,stats' }
         }
+        params.details = vmObservationDetails(params.details, store.getters)
         return params
       },
       filters: () => {
@@ -153,6 +155,7 @@ export default {
       },
       columns: () => {
         const fields = [{ field: 'displayname', customTitle: 'vm.displayname' }, 'state', { field: 'resources', customTitle: 'compute.resources' }, 'qemuagentversion', 'ipaddress', 'templatetype', 'backupofferingname']
+        if (supportsVmObservation(store.getters)) fields.splice(2, 0, 'observation')
         const metricsFields = ['cpunumber', 'cputotal', 'cpuused', 'memorytotal',
           {
             memoryused: (record) => {
@@ -199,7 +202,7 @@ export default {
           'templatetype', 'serviceofferingname', 'gpucount', 'isdynamicallyscalable', 'haenable', 'hypervisor', 'arch', 'boottype', 'bootmode', 'account',
           'domain', 'zonename', 'userdataid', 'userdataname', 'userdataparams', 'userdatadetails', 'userdatapolicy',
           'hostcontrolstate', 'vbmcport', 'deleteprotection', { field: 'clonefaststatus', customTitle: 'sharedmountpoint.clone.flatten.status' }]
-        const listZoneHaveSGEnabled = store.getters.zones.filter(zone => zone.securitygroupsenabled === true)
+        const listZoneHaveSGEnabled = Array.isArray(store.getters.zones) ? store.getters.zones.filter(zone => zone.securitygroupsenabled === true) : []
         if (!listZoneHaveSGEnabled || listZoneHaveSGEnabled.length === 0) {
           return fields
         }
@@ -823,7 +826,7 @@ export default {
         const filters = ['cloud.managed', 'external.managed']
         return filters
       },
-      details: ['name', 'description', 'zonename', 'kubernetesversionname', 'autoscalingenabled', 'csienabled', { field: 'minsize', customTitle: 'cks.cluster.minsize' }, { field: 'maxsize', customTitle: 'cks.cluster.maxsize' }, { field: 'size', customTitle: 'cks.cluster.size' }, 'controlnodes', 'controlaffinitygroupnames', 'etcdnodes', 'etcdaffinitygroupnames', 'workeraffinitygroupnames', { field: 'cpunumber', customTitle: 'cks.cluster.total.allocated.cpu' }, { field: 'memory', customTitle: 'cks.cluster.total.allocated.memory' }, 'keypair', 'cniconfigname', 'associatednetworkname', 'account', 'domain', 'clustertype', 'created'],
+      details: ['name', 'description', 'zonename', 'kubernetesversionname', 'autoscalingenabled', 'csienabled', { field: 'nvidiaaddonmode', customTitle: 'label.kubernetes.nvidia.addon' }, { field: 'nvidiaaddonstatus', customTitle: 'label.kubernetes.nvidia.status' }, { field: 'nvidiaaddonreason', customTitle: 'label.kubernetes.nvidia.reason' }, { field: 'minsize', customTitle: 'cks.cluster.minsize' }, { field: 'maxsize', customTitle: 'cks.cluster.maxsize' }, { field: 'size', customTitle: 'cks.cluster.size' }, 'controlnodes', 'controlaffinitygroupnames', 'etcdnodes', 'etcdaffinitygroupnames', 'workeraffinitygroupnames', { field: 'cpunumber', customTitle: 'cks.cluster.total.allocated.cpu' }, { field: 'memory', customTitle: 'cks.cluster.total.allocated.memory' }, 'keypair', 'cniconfigname', 'associatednetworkname', 'account', 'domain', 'clustertype', 'created'],
       tabs: [
         {
           name: 'k8s',

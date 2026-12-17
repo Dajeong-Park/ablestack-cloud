@@ -6173,6 +6173,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
     }
 
     protected Long getGuestOsIdIfNeeded(VirtualMachineTemplate template) {
+        Object volumeGuestOsId = CallContext.current().getContextParameter(DeployVMVolumeCmd.class);
+        if (volumeGuestOsId instanceof Long) {
+            return (Long) volumeGuestOsId;
+        }
         if (!_itMgr.isBlankInstanceDefaultTemplate(template)) {
             return null;
         }
@@ -12832,8 +12836,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             }
             try {
                 for (VbmcVO endpoint : vbmcDao.listByVmId(vm.getId())) {
-                    boolean ready = vm.getState() == State.Running && java.util.Objects.equals(vm.getHostId(), endpoint.getHostId())
-                            && sendVbmc(endpoint, "check", null);
+                    boolean onAssignedHost = vm.getState() == State.Running && Objects.equals(vm.getHostId(), endpoint.getHostId());
+                    boolean stoppedOnAssignedHost = vm.getState() == State.Stopped && Objects.equals(vm.getLastHostId(), endpoint.getHostId());
+                    boolean ready = (onAssignedHost || stoppedOnAssignedHost) && sendVbmc(endpoint, "check", null);
                     saveVbmc(endpoint, ready ? "Ready" : "CleanupRequired",
                             ready ? null : "Endpoint health could not be confirmed; remove and reallocate");
                 }
@@ -12903,6 +12908,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         boolean dynamicScalingEnabled = cmd.isDynamicScalingEnabled();
 
+        Long guestOsId = cmd.getGuestOsId();
+        if (guestOsId != null && _guestOSDao.findById(guestOsId) == null) {
+            throw new InvalidParameterValueException("The requested guest OS type is no longer available");
+        }
         VMTemplateVO template = createDefaultDummyVmImportTemplates();
 
 
@@ -12976,29 +12985,38 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         volVO.setTemplateId(template.getId());
         _volsDao.update(volVO.getId(), volVO);
 
-        if (zone.getNetworkType() == NetworkType.Basic) {
-            if (networkIds != null) {
-                throw new InvalidParameterValueException("Can't specify network Ids in Basic zone");
-            } else {
-                vm = createBasicSecurityGroupVirtualMachine(zone, serviceOffering, template, getSecurityGroupIdList(cmd, zone, template, owner), owner, name, displayName, diskOfferingId,
-                        size, null, group, cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard, cmd.getAffinityGroupIdList(),
-                        cmd.getDetails(), cmd.getCustomId(), cmd.getDhcpOptionsMap(),
-                        dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, overrideDiskOfferingId, null, null);
-            }
-        } else {
-            if (zone.isSecurityGroupEnabled()) {
-                vm = createAdvancedSecurityGroupVirtualMachine(zone, serviceOffering, template, networkIds, getSecurityGroupIdList(cmd, zone, template, owner), owner, name,
-                        displayName, diskOfferingId, size, null, group, cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard,
-                        cmd.getAffinityGroupIdList(), cmd.getDetails(), cmd.getCustomId(), cmd.getDhcpOptionsMap(),
-                        dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, overrideDiskOfferingId, null, null, null);
-
-            } else {
-                if (cmd.getSecurityGroupIdList() != null && !cmd.getSecurityGroupIdList().isEmpty()) {
-                    throw new InvalidParameterValueException("Can't create vm with security groups; security group feature is not enabled per zone");
+        if (guestOsId != null) {
+            CallContext.current().putContextParameter(DeployVMVolumeCmd.class, guestOsId);
+        }
+        try {
+            if (zone.getNetworkType() == NetworkType.Basic) {
+                if (networkIds != null) {
+                    throw new InvalidParameterValueException("Can't specify network Ids in Basic zone");
+                } else {
+                    vm = createBasicSecurityGroupVirtualMachine(zone, serviceOffering, template, getSecurityGroupIdList(cmd, zone, template, owner), owner, name, displayName, diskOfferingId,
+                            size, null, group, cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard, cmd.getAffinityGroupIdList(),
+                            cmd.getDetails(), cmd.getCustomId(), cmd.getDhcpOptionsMap(),
+                            dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, overrideDiskOfferingId, null, null);
                 }
-                vm = createAdvancedVirtualMachine(zone, serviceOffering, template, networkIds, owner, name, displayName, diskOfferingId, size, null, group,
-                        cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard, cmd.getAffinityGroupIdList(), customParameters,
-                        cmd.getCustomId(), cmd.getDhcpOptionsMap(), dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, null, overrideDiskOfferingId, null, null);
+            } else {
+                if (zone.isSecurityGroupEnabled()) {
+                    vm = createAdvancedSecurityGroupVirtualMachine(zone, serviceOffering, template, networkIds, getSecurityGroupIdList(cmd, zone, template, owner), owner, name,
+                            displayName, diskOfferingId, size, null, group, cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard,
+                            cmd.getAffinityGroupIdList(), cmd.getDetails(), cmd.getCustomId(), cmd.getDhcpOptionsMap(),
+                            dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, overrideDiskOfferingId, null, null, null);
+
+                } else {
+                    if (cmd.getSecurityGroupIdList() != null && !cmd.getSecurityGroupIdList().isEmpty()) {
+                        throw new InvalidParameterValueException("Can't create vm with security groups; security group feature is not enabled per zone");
+                    }
+                    vm = createAdvancedVirtualMachine(zone, serviceOffering, template, networkIds, owner, name, displayName, diskOfferingId, size, null, group,
+                            cmd.getHypervisor(), cmd.getHttpMethod(), userData, userDataId, userDataDetails, sshKeyPairNames, cmd.getIpToNetworkMap(), addrs, displayVm, keyboard, cmd.getAffinityGroupIdList(), customParameters,
+                            cmd.getCustomId(), cmd.getDhcpOptionsMap(), dataDiskTemplateToDiskOfferingMap, userVmOVFProperties, dynamicScalingEnabled, null, overrideDiskOfferingId, null, null);
+                }
+            }
+        } finally {
+            if (guestOsId != null) {
+                CallContext.current().removeContextParameter(DeployVMVolumeCmd.class);
             }
         }
 

@@ -48,6 +48,8 @@ public interface ImportVmTasksManager {
 
     void updateImportVMTaskV2KStep(ImportVmTask importVMTaskVO, ImportVmTask.V2KStep step);
 
+    boolean recoverCompletedV2KCloudTask(ImportVmTask importVMTask);
+
     void updateImportVMTaskRuntimeStatus(ImportVmTask importVMTaskVO, ImportVmTaskStatus status,
                                          String rawStatusJson, String description);
 

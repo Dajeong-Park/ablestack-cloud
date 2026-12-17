@@ -106,7 +106,8 @@ public class ListVMsCmd extends BaseListRetrieveOnlyResourceCountCmd implements 
                type = CommandType.LIST,
                collectionType = CommandType.STRING,
                description = "Comma separated list of Instance details requested, "
-                   + "value can be a list of [all, group, nics, stats, secgrp, tmpl, servoff, diskoff, backoff, iso, volume, min, affgrp]."
+                   + "value can be a list of [all, group, nics, stats, secgrp, tmpl, servoff, diskoff, backoff, iso, volume, min, affgrp, vnfnics, guestnetwork, observation]."
+                   + " Observation is opt-in via explicit observation or all, independent of the default stats setting."
                    + " When no parameters are passed, all the details are returned if list.vm.default.details.stats is true (default),"
                    + " otherwise when list.vm.default.details.stats is false the API response will exclude the stats details.")
     private List<String> viewDetails;
@@ -277,6 +278,11 @@ public class ListVMsCmd extends BaseListRetrieveOnlyResourceCountCmd implements 
         return CollectionUtils.isEmpty(viewDetails);
     }
 
+    // The implicit all returned by the metrics API must not enable extra reads.
+    public boolean isObservationRequested() {
+        return !isViewDetailsEmpty() && (viewDetails.contains(VMDetails.observation.name()) || viewDetails.contains(VMDetails.all.name()));
+    }
+
     public Long getUserdataId() {
         return userdataId;
     }
@@ -291,6 +297,7 @@ public class ListVMsCmd extends BaseListRetrieveOnlyResourceCountCmd implements 
             allDetails.remove(VMDetails.stats);
             allDetails.remove(VMDetails.all);
             allDetails.remove(VMDetails.guestnetwork);
+            allDetails.remove(VMDetails.observation);
             return EnumSet.copyOf(allDetails);
         }
 
