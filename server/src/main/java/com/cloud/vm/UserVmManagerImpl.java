@@ -1059,7 +1059,31 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 && sharedFS.getNetworkMode() == SharedFS.NetworkMode.STATIC;
     }
 
+    private NicVO pendingNic(long nicId, VmAndCountDetails request) {
+        if (request == null || vmIdCountMap.get(nicId) != request) {
+            return null;
+        }
+        NicVO nic = _nicDao.findById(nicId);
+        if (nic == null || nic.getRemoved() != null || !Objects.equals(nic.getInstanceId(), request.getVmId())) {
+            if (vmIdCountMap.remove(nicId, request)) {
+                logger.debug("Removed stale NIC [{}] from IP discovery for VM [{}]", nicId, request.getVmId());
+            }
+            return null;
+        }
+        return nic;
+    }
+
+    // Cover deletion between the post-agent lookup and the database write.
+    private boolean updateActiveNic(NicVO nic) {
+        SearchCriteria<NicVO> active = _nicDao.createSearchCriteria();
+        active.addAnd("id", SearchCriteria.Op.EQ, nic.getId());
+        active.addAnd("instanceId", SearchCriteria.Op.EQ, nic.getInstanceId());
+        active.addAnd("removed", SearchCriteria.Op.NULL);
+        return _nicDao.update(nic, active) == 1;
+    }
+
     private class VmIpAddrFetchThread extends ManagedContextRunnable {
+        private final VmAndCountDetails request;
         long nicId;
         long vmId;
         String vmName;
@@ -1070,6 +1094,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         String macAddress;
 
         public VmIpAddrFetchThread(long vmId, String vmUuid, long nicId, String instanceName, boolean windows, Long hostId, String networkCidr, String macAddress) {
+            this.request = vmIdCountMap.get(nicId);
             this.vmId = vmId;
             this.vmUuid = vmUuid;
             this.nicId = nicId;
@@ -1085,11 +1110,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             GetVmIpAddressCommand cmd = new GetVmIpAddressCommand(vmName, networkCidr, isWindows, macAddress);
             boolean decrementCount = true;
 
-            NicVO nic = _nicDao.findById(nicId);
+            NicVO nic = pendingNic(nicId, request);
+            if (nic == null) {
+                return;
+            }
             try {
                 if (isStaticSharedFsPrimaryNic(nic)) {
                     decrementCount = false;
-                    vmIdCountMap.remove(nicId);
+                    vmIdCountMap.remove(nicId, request);
                     logger.debug("Preserving STATIC SharedFS primary IPv4 for VM [{}] NIC [{}]; skipping generic IP discovery", vmId, nicId);
                     return;
                 }
@@ -1097,9 +1125,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 Answer answer = _agentMgr.send(hostId, cmd);
                 // Recheck ownership after the agent call: the policy may have
                 // become STATIC while the discovery response was in flight.
-                if (isStaticSharedFsPrimaryNic(_nicDao.findById(nicId))) {
+                nic = pendingNic(nicId, request);
+                if (nic == null) {
                     decrementCount = false;
-                    vmIdCountMap.remove(nicId);
+                    return;
+                }
+                if (isStaticSharedFsPrimaryNic(nic)) {
+                    decrementCount = false;
+                    vmIdCountMap.remove(nicId, request);
                     logger.debug("Preserving STATIC SharedFS primary IPv4 for VM [{}] NIC [{}]; discarding delayed IP discovery", vmId, nicId);
                     return;
                 }
@@ -1109,15 +1142,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                         // we got a valid response and the NIC does not have an IP assigned, as such we will update the database with null
                         if (nic.getIPv4Address() != null) {
                             nic.setIPv4Address(null);
-                            _nicDao.update(nicId, nic);
+                            updateActiveNic(nic);
                         }
                     } else if (NetUtils.isValidIp4(vmIp)) {
                         // set this vm ip addr in vm nic.
-                        if (nic != null) {
-                            nic.setIPv4Address(vmIp);
-                            _nicDao.update(nicId, nic);
+                        nic.setIPv4Address(vmIp);
+                        if (updateActiveNic(nic)) {
                             logger.debug("Instance [ID: {}, UUID: {}, name: {}] - IP {} retrieved successfully", vmId, vmUuid, vmName, vmIp);
-                            vmIdCountMap.remove(nicId);
+                            vmIdCountMap.remove(nicId, request);
                             decrementCount = false;
                             ActionEventUtils.onActionEvent(User.UID_SYSTEM, Account.ACCOUNT_ID_SYSTEM,
                                     Domain.ROOT_DOMAIN, EventTypes.EVENT_NETWORK_EXTERNAL_DHCP_VM_IPFETCH,
@@ -1139,11 +1171,12 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 logger.warn("Agent Unavailable ", e);
             } finally {
                 if (decrementCount) {
-                    VmAndCountDetails vmAndCount = vmIdCountMap.get(nicId);
-                    vmAndCount.decrementCount();
-                    logger.debug("IP is not retrieved for Instance [ID: {}, UUID: {}, name: {}] NIC {} ... decremented count to {}",
-                            vmId, vmUuid, vmName, nic, vmAndCount.getRetrievalCount());
-                    vmIdCountMap.put(nicId, vmAndCount);
+                    vmIdCountMap.computeIfPresent(nicId, (id, current) -> {
+                        if (current == request) {
+                            current.decrementCount();
+                        }
+                        return current;
+                    });
                 }
             }
         }
@@ -3388,6 +3421,30 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
     }
 
+    void scheduleIpFetch(long nicId, VmAndCountDetails vmIdAndCount) {
+        NicVO nicVo = pendingNic(nicId, vmIdAndCount);
+        if (nicVo == null) {
+            return;
+        }
+        long vmId = vmIdAndCount.getVmId();
+        if (vmIdAndCount.getRetrievalCount() <= 0) {
+            vmIdCountMap.remove(nicId, vmIdAndCount);
+            logger.debug("Instance {} NIC {} count is zero .. removing Instance NIC from map ", vmId, nicId);
+            ActionEventUtils.onActionEvent(User.UID_SYSTEM, Account.ACCOUNT_ID_SYSTEM,
+                    Domain.ROOT_DOMAIN, EventTypes.EVENT_NETWORK_EXTERNAL_DHCP_VM_IPFETCH,
+                    "Instance " + vmId + " NIC id "+ nicId + " IP addr fetch failed ", vmId, ApiCommandResourceType.VirtualMachine.toString());
+            return;
+        }
+        UserVm userVm = _vmDao.findById(vmId);
+        VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
+        NetworkVO network = _networkDao.findById(nicVo.getNetworkId());
+        VirtualMachineProfile vmProfile = new VirtualMachineProfileImpl(userVm);
+        VirtualMachine vm = vmProfile.getVirtualMachine();
+        boolean isWindows = _guestOSCategoryDao.findById(_guestOSDao.findById(vm.getGuestOSId()).getCategoryId()).getName().equalsIgnoreCase("Windows");
+        _vmIpFetchThreadExecutor.execute(new VmIpAddrFetchThread(vmId, vmInstance.getUuid(), nicId, vmInstance.getInstanceName(),
+                isWindows, vm.getHostId(), network.getCidr(), nicVo.getMacAddress()));
+    }
+
     private class VmIpFetchTask extends ManagedContextRunnable {
 
         @Override
@@ -3396,39 +3453,13 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             try {
                 if (scanLock.lock(ACQUIRE_GLOBAL_LOCK_TIMEOUT_FOR_COOPERATION)) {
                     try {
-
-                        for (Entry<Long, VmAndCountDetails> entry:   vmIdCountMap.entrySet()) {
-                            long nicId = entry.getKey();
-                            VmAndCountDetails vmIdAndCount = entry.getValue();
-                            long vmId = vmIdAndCount.getVmId();
-
-                            if (vmIdAndCount.getRetrievalCount() <= 0) {
-                                vmIdCountMap.remove(nicId);
-                                logger.debug("Instance {} NIC {} count is zero .. removing Instance NIC from map ", vmId, nicId);
-
-                                ActionEventUtils.onActionEvent(User.UID_SYSTEM, Account.ACCOUNT_ID_SYSTEM,
-                                        Domain.ROOT_DOMAIN, EventTypes.EVENT_NETWORK_EXTERNAL_DHCP_VM_IPFETCH,
-                                        "Instance " + vmId + " NIC id "+ nicId + " IP addr fetch failed ", vmId, ApiCommandResourceType.VirtualMachine.toString());
-
-                                continue;
+                        for (Entry<Long, VmAndCountDetails> entry : vmIdCountMap.entrySet()) {
+                            try {
+                                scheduleIpFetch(entry.getKey(), entry.getValue());
+                            } catch (RuntimeException e) {
+                                logger.error("Failed to schedule IP discovery for NIC [{}]", entry.getKey(), e);
                             }
-
-
-                            UserVm userVm = _vmDao.findById(vmId);
-                            VMInstanceVO vmInstance = _vmInstanceDao.findById(vmId);
-                            NicVO nicVo = _nicDao.findById(nicId);
-                            NetworkVO network = _networkDao.findById(nicVo.getNetworkId());
-
-                            VirtualMachineProfile vmProfile = new VirtualMachineProfileImpl(userVm);
-                            VirtualMachine vm = vmProfile.getVirtualMachine();
-                            boolean isWindows = _guestOSCategoryDao.findById(_guestOSDao.findById(vm.getGuestOSId()).getCategoryId()).getName().equalsIgnoreCase("Windows");
-
-                            _vmIpFetchThreadExecutor.execute(new VmIpAddrFetchThread(vmId, vmInstance.getUuid(), nicId, vmInstance.getInstanceName(),
-                                    isWindows, vm.getHostId(), network.getCidr(), nicVo.getMacAddress()));
-
                         }
-                    } catch (Exception e) {
-                        logger.error("Caught the Exception in VmIpFetchTask", e);
                     } finally {
                         scanLock.unlock();
                     }
