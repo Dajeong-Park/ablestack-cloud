@@ -17,7 +17,6 @@
 package org.apache.cloudstack.backup;
 
 import static org.junit.Assert.assertThrows;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -47,9 +46,9 @@ public class AblestackVeeamParentScheduleTest {
         BackupOffering offering = mock(BackupOffering.class);
         when(offering.getExternalId()).thenReturn("veeam");
 
-        provider.ensureVmScheduleParentJob(host, offering, 19);
+        provider.ensureVmScheduleParentJob(host, offering);
 
-        verify(client).ensureHourlyParentJobSchedule("veeam-ablecube1", 19);
+        verify(client).ensureParentJobScheduleDisabled("veeam-ablecube1");
     }
 
     @Test
@@ -64,8 +63,8 @@ public class AblestackVeeamParentScheduleTest {
         BackupOffering offering = mock(BackupOffering.class);
         when(offering.getExternalId()).thenReturn("veeam");
 
-        assertThrows(CloudRuntimeException.class, () -> provider.ensureVmScheduleParentJob(host, offering, 19));
-        verify(client, never()).ensureHourlyParentJobSchedule(anyString(), anyInt());
+        assertThrows(CloudRuntimeException.class, () -> provider.ensureVmScheduleParentJob(host, offering));
+        verify(client, never()).ensureParentJobScheduleDisabled(anyString());
     }
 
     @Test
@@ -78,9 +77,25 @@ public class AblestackVeeamParentScheduleTest {
         BackupOffering offering = mock(BackupOffering.class);
         when(offering.getExternalId()).thenReturn("custom-veeam-job");
 
-        provider.ensureVmScheduleParentJob(host, offering, 19);
+        provider.ensureVmScheduleParentJob(host, offering);
 
-        verify(client).ensureHourlyParentJobSchedule("custom-veeam-job", 19);
+        verify(client).ensureParentJobScheduleDisabled("custom-veeam-job");
         verify(client, never()).listBackupJobNames();
+    }
+
+    @Test
+    public void startsOnlyTheExactParentJob() {
+        AblestackVeeamBackupProvider provider = spy(new AblestackVeeamBackupProvider());
+        AblestackVeeamSshClient client = mock(AblestackVeeamSshClient.class);
+        doReturn(client).when(provider).getSshClient(1L);
+        Host host = mock(Host.class);
+        when(host.getDataCenterId()).thenReturn(1L);
+        BackupOffering offering = mock(BackupOffering.class);
+        when(offering.getExternalId()).thenReturn("custom-veeam-job");
+        when(client.startParentJobIfIdle("custom-veeam-job")).thenReturn(true);
+
+        org.junit.Assert.assertTrue(provider.startVmScheduleParentJob(host, offering));
+
+        verify(client).startParentJobIfIdle("custom-veeam-job");
     }
 }

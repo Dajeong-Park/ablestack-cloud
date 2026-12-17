@@ -33,7 +33,6 @@ import re
 import shlex
 import shutil
 import socket
-import ssl
 import stat
 import subprocess
 import sys
@@ -234,16 +233,7 @@ class MoldApi:
         request = Request(self.url, data=urlencode(data, safe="*").encode(), headers={"Accept": "application/json"})
         request_options = {"timeout": 120}
         try:
-            if urlsplit(self.url).scheme == "https":
-                ca_file = self.ca_file
-                if ca_file or os.environ.get("MOLD_API_SKIP_TLS_VERIFY", "true").lower() != "true":
-                    context = ssl.create_default_context()
-                    if ca_file:
-                        context.load_verify_locations(cafile=ca_file)
-                else:
-                    context = ssl._create_unverified_context()
-                request_options["context"] = context
-            with urlopen(request, **request_options) as response:
+            with urlopen(request, timeout=300) as response:
                 result = json.load(response)
         except HTTPError as exc:
             detail = ""
@@ -796,11 +786,12 @@ def main(argv=None):
             phase = "configure Veeam Linux Agent"
             agent_changed = set_agent_timeout(files, locations["ini"], args.script_timeout, locations["etc"] / ".agent-restart-required")
             deployed = []
+            agent_hooks_configured = False
             if args.veeam_script_dir:
                 phase = "deploy Veeam Pre/Post scripts"
                 deployed = deploy_hooks(args, locations["etc"], host)
-                phase = "configure Veeam Agent Pre/Post scripts"
-                agent_hooks_configured = configure_agent_hooks(args, host, deployed)
+                phase = "configure Veeam Agent Pre/Post scripts and SelectedFiles scope"
+                agent_hooks_configured = configure_agent_hooks(args, host, deployed, payload)
             phase = "activate restore watcher"
             activate(files, locations, agent_changed)
             info("DONE: Veeam host configuration completed. Matching settings and files were reused.")
@@ -810,13 +801,17 @@ def main(argv=None):
                     action = "copied and verified" if result["changed"] else "unchanged and verified"
                     info(f"Veeam {hook}: {result['path']} ({action}).")
                 if agent_hooks_configured:
-                    info("Veeam Agent Pre/Post job scripts enabled and verified under Guest Processing > Scripts.")
+                    info("Veeam Agent Pre/Post scripts and SelectedFiles scope enabled and verified.")
                 else:
                     info("Select both scripts under Guest Processing > Scripts on the Linux Veeam server.")
                 info("Keep this directory and use the same --veeam-script-dir on reruns.")
             else:
                 info(f"Veeam UI: copy {locations['etc']}/{safe_name(args.job_name)}-pre-notify.sh and -post-notify.sh to VBR and select them under Guest Processing > Scripts; --veeam-script-dir enables automatic copy.")
-            info(f"Parent Job SelectedFiles: {payload}. Configure the Job and its host schedule in Veeam UI.")
+            scope = f"Parent Job SelectedFiles: {payload}" + (" (verified)." if agent_hooks_configured else ".")
+            if args.vm_schedule_backup:
+                info(f"{scope} Leave the Veeam automatic schedule disabled; Mold starts this Job for due VM schedules.")
+            else:
+                info(f"{scope} Configure the host schedule in Veeam UI.")
             return 0
     except (ConfigurationError, SecretKeyError, ScriptDeploymentError, OSError, ValueError, configparser.Error) as exc:
         info(f"FAILED at {phase}: {exc}")
