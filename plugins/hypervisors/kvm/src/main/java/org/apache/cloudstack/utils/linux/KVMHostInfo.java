@@ -145,19 +145,22 @@ public class KVMHostInfo {
                 command = "lscpu | grep 'CPU dynamic MHz' | cut -d ':' -f 2 | tr -d ' ' | awk '{printf \"%.1f\\n\", $1 / 1000}'";
             }
             String result = Script.runSimpleBashScript(command);
-            speed = (long) (Float.parseFloat(result) * 1000);
-            LOGGER.info(String.format("Command [%s] resulted in the value [%s] for CPU speed.", command, speed));
-            return speed;
-        } catch (NullPointerException | NumberFormatException e) {
+            if (StringUtils.isNotBlank(result)) {
+                speed = (long) (Float.parseFloat(result) * 1000);
+                LOGGER.info(String.format("Command [%s] resulted in the value [%s] for CPU speed.", command, speed));
+                return speed;
+            }
+        } catch (NumberFormatException e) {
             LOGGER.error(String.format("Unable to retrieve the CPU speed from lscpu."), e);
         }
         try {
             String command = "lscpu | grep -i 'CPU max MHz' | head -n 1 | sed 's/^.*: //' | xargs";
             String result = Script.runSimpleBashScript(command);
-            speed = (long) (Float.parseFloat(result));
-            LOGGER.info(String.format("Command [%s] resulted in the value [%s] for CPU speed.", command, speed));
-            return speed;
-        } catch (NullPointerException | NumberFormatException e) {
+            if (StringUtils.isNotBlank(result)) {
+                speed = (long) (Float.parseFloat(result));
+                LOGGER.info(String.format("Command [%s] resulted in the value [%s] for CPU speed.", command, speed));
+            }
+        } catch (NumberFormatException e) {
             LOGGER.error(String.format("Unable to retrieve the CPU speed from lscpu."), e);
         }
         return speed;
