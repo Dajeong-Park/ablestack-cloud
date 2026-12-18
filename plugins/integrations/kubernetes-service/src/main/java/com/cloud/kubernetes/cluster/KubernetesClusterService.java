@@ -26,6 +26,8 @@ import org.apache.cloudstack.api.command.user.kubernetes.cluster.AddVirtualMachi
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.CreateKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.DeleteKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.GetKubernetesClusterConfigCmd;
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.ReconcileKubernetesClusterApiTrustCmd;
+import org.apache.cloudstack.api.response.KubernetesClusterApiTrustResponse;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.ListKubernetesClustersCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveNodesFromKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveVirtualMachinesFromKubernetesClusterCmd;
@@ -163,6 +165,8 @@ public interface KubernetesClusterService extends PluggableService, Configurable
     boolean isCommandSupported(KubernetesCluster cluster, String cmdName);
 
     ListResponse<KubernetesClusterResponse> listKubernetesClusters(ListKubernetesClustersCmd cmd);
+
+    KubernetesClusterApiTrustResponse reconcileKubernetesClusterApiTrust(ReconcileKubernetesClusterApiTrustCmd cmd);
 
     KubernetesClusterConfigResponse getKubernetesClusterConfig(GetKubernetesClusterConfigCmd cmd);
 

@@ -98,6 +98,8 @@ import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.TemplateDataStoreVO;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.DeleteKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.GetKubernetesClusterConfigCmd;
+import org.apache.cloudstack.api.command.user.kubernetes.cluster.ReconcileKubernetesClusterApiTrustCmd;
+import org.apache.cloudstack.api.response.KubernetesClusterApiTrustResponse;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.ListKubernetesClustersCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveNodesFromKubernetesClusterCmd;
 import org.apache.cloudstack.api.command.user.kubernetes.cluster.RemoveVirtualMachinesFromKubernetesClusterCmd;
@@ -186,6 +188,7 @@ import com.cloud.kubernetes.cluster.KubernetesServiceHelper.KubernetesClusterNod
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterActionWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterAddWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterConfigWorker;
+import com.cloud.kubernetes.cluster.actionworkers.KubernetesMoldApiTrustWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterDestroyWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterRemoveWorker;
 import com.cloud.kubernetes.cluster.actionworkers.KubernetesClusterScaleWorker;
@@ -2816,6 +2819,35 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         return response;
     }
 
+    @Override
+    public KubernetesClusterApiTrustResponse reconcileKubernetesClusterApiTrust(ReconcileKubernetesClusterApiTrustCmd cmd) {
+        if (!KubernetesServiceEnabled.value()) {
+            throw new CloudRuntimeException("Kubernetes Service plugin is disabled");
+        }
+        Account caller = CallContext.current().getCallingAccount();
+        if (!accountService.isRootAdmin(caller.getId())) {
+            throw new com.cloud.exception.PermissionDeniedException("Only a root administrator can change Mold API trust");
+        }
+        if (kubernetesClusterDao.findById(cmd.getId()) == null) {
+            throw new InvalidParameterValueException("Invalid Kubernetes cluster ID specified");
+        }
+        GlobalLock lock = GlobalLock.getInternLock("KubernetesCluster.ApiTrust." + cmd.getId());
+        try {
+            if (!lock.lock(5)) {
+                throw new CloudRuntimeException("Another Mold API trust reconciliation is in progress");
+            }
+            try {
+                KubernetesCluster cluster = kubernetesClusterDao.findById(cmd.getId());
+                KubernetesMoldApiTrustWorker worker = ComponentContext.inject(new KubernetesMoldApiTrustWorker(cluster, this));
+                return worker.reconcile(cmd);
+            } finally {
+                lock.unlock();
+            }
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
     public KubernetesClusterConfigResponse getKubernetesClusterConfig(GetKubernetesClusterConfigCmd cmd) {
         if (!KubernetesServiceEnabled.value()) {
             logAndThrow(Level.ERROR, "Kubernetes Service plugin is disabled");
@@ -3384,6 +3416,7 @@ public class KubernetesClusterManagerImpl extends ManagerBase implements Kuberne
         cmdList.add(DeleteKubernetesClusterCmd.class);
         cmdList.add(ListKubernetesClustersCmd.class);
         cmdList.add(GetKubernetesClusterConfigCmd.class);
+        cmdList.add(ReconcileKubernetesClusterApiTrustCmd.class);
         cmdList.add(ScaleKubernetesClusterCmd.class);
         cmdList.add(UpgradeKubernetesClusterCmd.class);
         cmdList.add(AddVirtualMachinesToKubernetesClusterCmd.class);
