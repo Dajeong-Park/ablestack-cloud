@@ -18,7 +18,7 @@
 import { shallowMount, flushPromises } from '@vue/test-utils'
 import DiskSizeSelection from '@/views/compute/wizard/DiskSizeSelection.vue'
 import VolumeDiskOfferingSelectView from '@/views/compute/wizard/VolumeDiskOfferingSelectView.vue'
-import { getAPI } from '@/api'
+import { getAPI, postAPI } from '@/api'
 
 jest.mock('@/api', () => ({ getAPI: jest.fn(), postAPI: jest.fn() }))
 jest.mock('@/components/view/InfoCard', () => ({}))
@@ -34,6 +34,66 @@ for (const name of ['OwnershipSelection', 'ComputeOfferingSelection', 'ComputeSe
 }
 const DeployVMFromBackup = require('@/components/view/DeployVMFromBackup.vue').default
 const CreateVMFromBackup = require('@/views/storage/CreateVMFromBackup.vue').default
+
+function submissionContext () {
+  postAPI.mockClear()
+  return {
+    loading: { deploy: false },
+    form: { templateid: 'template', computeofferingid: 'compute' },
+    dataPreFill: { backupid: 'backup' },
+    formRef: { value: { validate: jest.fn().mockResolvedValue(), scrollToField: jest.fn() } },
+    hasRestoreDiskSizeMismatch: false,
+    $notification: { error: jest.fn() },
+    $t: key => key,
+    $emit: jest.fn()
+  }
+}
+
+test.each(['compute', 'capacity'])('invalid %s selection leaves the restore form editable and open', async invalid => {
+  const context = submissionContext()
+  if (invalid === 'compute') delete context.form.computeofferingid
+  else context.hasRestoreDiskSizeMismatch = true
+
+  await DeployVMFromBackup.methods.handleSubmit.call(context, { preventDefault: jest.fn() })
+
+  expect(context.loading.deploy).toBe(false)
+  expect(context.$notification.error).toHaveBeenCalledTimes(1)
+  expect(postAPI).not.toHaveBeenCalled()
+  expect(context.$emit).not.toHaveBeenCalled()
+})
+
+test('a request preparation exception releases busy state without creating or closing a VM', async () => {
+  const context = submissionContext()
+  Object.defineProperty(context.form, 'zoneid', { get: () => { throw new Error('Zone selection was refreshed') } })
+
+  await DeployVMFromBackup.methods.handleSubmit.call(context, { preventDefault: jest.fn() })
+
+  expect(context.loading.deploy).toBe(false)
+  expect(context.$notification.error).toHaveBeenCalledTimes(1)
+  expect(context.formRef.value.scrollToField).not.toHaveBeenCalled()
+  expect(postAPI).not.toHaveBeenCalled()
+  expect(context.$emit).not.toHaveBeenCalled()
+})
+
+test('repeated confirmation during validation runs once and releases busy state after rejection', async () => {
+  const context = submissionContext()
+  let rejectValidation
+  context.formRef.value.validate.mockImplementation(() => new Promise((resolve, reject) => { rejectValidation = reject }))
+  const event = { preventDefault: jest.fn() }
+  const pending = DeployVMFromBackup.methods.handleSubmit.call(context, event)
+  DeployVMFromBackup.methods.handleSubmit.call(context, event)
+  await flushPromises()
+  expect(context.formRef.value.validate).toHaveBeenCalledTimes(1)
+  expect(context.loading.deploy).toBe(true)
+
+  rejectValidation({ errorFields: [{ name: ['rootdisksize'] }] })
+  await pending
+
+  expect(context.formRef.value.scrollToField).toHaveBeenCalledWith(['rootdisksize'])
+  expect(context.loading.deploy).toBe(false)
+  expect(postAPI).not.toHaveBeenCalled()
+  expect(context.$emit).not.toHaveBeenCalled()
+})
 
 function restoreContext (provider = 'ablestack-nas') {
   const context = {

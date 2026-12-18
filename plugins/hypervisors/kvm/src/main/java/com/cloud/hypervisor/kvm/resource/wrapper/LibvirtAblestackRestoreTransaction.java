@@ -122,6 +122,18 @@ final class LibvirtAblestackRestoreTransaction {
     }
 
     /** Streaming restores check provisioned sizes before downloading any image. */
+    static void restore(final Logger logger, final String trace, final String vmName,
+            final KVMStoragePoolManager manager, final List<PrimaryDataStoreTO> pools,
+            final List<String> targets, final List<List<String>> chains, final int timeout, final Restorer restorer,
+            final Runnable beforeSwitch) {
+        if (targets.isEmpty() || pools.size() != targets.size() || chains.size() != targets.size()) {
+            throw new CloudRuntimeException("Invalid VM restore volume plan");
+        }
+        restorePrepared(logger, trace, vmName, manager, pools, targets, timeout,
+                () -> validateCapacity(logger, trace, manager, pools, targets, chains, timeout), restorer, null, beforeSwitch);
+    }
+
+    /** Streaming restores check provisioned sizes before downloading any image. */
     static void restorePrepared(final Logger logger, final String trace, final String vmName,
             final KVMStoragePoolManager manager, final List<PrimaryDataStoreTO> pools,
             final List<String> targets, final int timeout, final Runnable capacityCheck, final Restorer restorer) {
@@ -132,6 +144,13 @@ final class LibvirtAblestackRestoreTransaction {
             final KVMStoragePoolManager manager, final List<PrimaryDataStoreTO> pools,
             final List<String> targets, final int timeout, final Runnable capacityCheck, final Restorer restorer,
             final org.apache.cloudstack.backup.ThirdPartyBackupRestore.Plan plan) {
+        restorePrepared(logger, trace, vmName, manager, pools, targets, timeout, capacityCheck, restorer, plan, () -> { });
+    }
+
+    static void restorePrepared(final Logger logger, final String trace, final String vmName,
+            final KVMStoragePoolManager manager, final List<PrimaryDataStoreTO> pools,
+            final List<String> targets, final int timeout, final Runnable capacityCheck, final Restorer restorer,
+            final org.apache.cloudstack.backup.ThirdPartyBackupRestore.Plan plan, final Runnable beforeSwitch) {
         if (targets.isEmpty() || pools.size() != targets.size()) {
             throw new CloudRuntimeException("Invalid VM restore volume plan");
         }
@@ -218,6 +237,8 @@ final class LibvirtAblestackRestoreTransaction {
                     }
                     // Recheck the entire plan before the first rename. Preparation must not change live destinations.
                     validatePreparedVolumes(state, backends);
+                    LibvirtAblestackRestoreSnapshotGuard.recheck();
+                    beforeSwitch.run();
                     logger.info("{} phase=[VM_VOLUMES_PREPARED], vm=[{}], volumeCount=[{}]", trace, vmName, targets.size());
                     state.setProperty("phase", "PREPARED");
                     stamp(state, "audit.preparedAt");

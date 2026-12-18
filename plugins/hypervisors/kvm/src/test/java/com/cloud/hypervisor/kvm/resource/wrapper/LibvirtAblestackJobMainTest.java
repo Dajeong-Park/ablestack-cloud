@@ -22,12 +22,22 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import com.cloud.agent.api.Answer;
+import com.cloud.agent.api.Command;
+import com.cloud.serializer.GsonHelper;
+import com.google.gson.Gson;
+import org.apache.cloudstack.backup.AblestackCommvaultRestoreBackupCommand;
+import org.apache.cloudstack.backup.AblestackCommvaultTakeBackupCommand;
+import org.apache.cloudstack.backup.AblestackNetBackupRestoreBackupCommand;
+import org.apache.cloudstack.backup.AblestackNetBackupTakeBackupCommand;
+import org.apache.cloudstack.backup.AblestackVeeamRestoreBackupCommand;
+import org.apache.cloudstack.backup.AblestackVeeamTakeBackupCommand;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -35,6 +45,50 @@ import static org.junit.Assert.assertTrue;
 public class LibvirtAblestackJobMainTest {
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+    @Test
+    public void allThreeExternalProviderRestoresKeepLegacyAndAgentSerializedPlans() {
+        String plan = "{\"vmName\":\"target-vm\",\"backupPath\":\"/staging/restore\","
+                + "\"restoreJobId\":\"restore-job\",\"vmState\":\"Running\",\"vmExists\":true,"
+                + "\"restoreVolumeUUID\":\"data-id\",\"diskType\":\"DATADISK\",\"cacheMode\":\"none\","
+                + "\"restoreVolumePools\":[{\"uuid\":\"pool-id\",\"poolType\":\"RBD\",\"path\":\"rbd\"}],"
+                + "\"restoreVolumePaths\":[\"restored-data\"],\"backupVolumesUUIDs\":[\"source-data\"],"
+                + "\"backupFiles\":[\"full.img\"],\"backupFileChains\":[\"full.img,inc.diff\"],"
+                + "\"primaryStorageCapacityBufferPercent\":10,\"restoreVolumeProvisioningTypes\":{\"restored-data\":\"THIN\"},"
+                + "\"restoreVolumeAllocation\":{\"restored-data\":{\"volumeUuid\":\"data-id\","
+                + "\"intent\":{\"policy\":\"off\",\"format\":\"raw\"}}},\"timeout\":3600,\"waitForCompletion\":false}";
+        for (Class<? extends Command> type : List.of(AblestackCommvaultRestoreBackupCommand.class,
+                AblestackNetBackupRestoreBackupCommand.class, AblestackVeeamRestoreBackupCommand.class)) {
+            assertDetachedSerializationPreservesPlan(type, plan);
+        }
+    }
+
+    @Test
+    public void allThreeExternalProviderBackupsKeepLegacyAndAgentSerializedPlans() {
+        String plan = "{\"vmName\":\"source-vm\",\"backupPath\":\"/staging/backup\","
+                + "\"backupJobId\":\"backup-job\",\"backupType\":\"INCREMENTAL\",\"quiesce\":true,"
+                + "\"volumePools\":[{\"uuid\":\"pool-id\",\"poolType\":\"RBD\",\"path\":\"rbd\"}],"
+                + "\"volumePaths\":[\"root-id\",\"data-id\"],\"backupFiles\":[\"root.diff\",\"data.diff\"],"
+                + "\"parentCheckpointXmlChain\":{\"full\":\"<checkpoint/>\"},\"parentBackupPath\":\"/staging/full\","
+                + "\"volumeStagingManifest\":\"staging-manifest\",\"volumeBackupStartPlan\":\"start-plan\","
+                + "\"stagingBufferPercent\":10,\"stagingQueueTimeout\":30,\"timeout\":3600,\"waitForCompletion\":false}";
+        for (Class<? extends Command> type : List.of(AblestackCommvaultTakeBackupCommand.class,
+                AblestackNetBackupTakeBackupCommand.class, AblestackVeeamTakeBackupCommand.class)) {
+            assertDetachedSerializationPreservesPlan(type, plan);
+        }
+    }
+
+    private void assertDetachedSerializationPreservesPlan(Class<? extends Command> type, String fixture) {
+        Gson legacy = new Gson();
+        Gson agent = GsonHelper.getGson();
+        Command original = legacy.fromJson(fixture, type);
+        for (Gson encoder : List.of(legacy, agent)) {
+            Command worker = agent.fromJson(encoder.toJson(original), type);
+            assertEquals(type.getSimpleName(), legacy.toJsonTree(original), legacy.toJsonTree(worker));
+            Command restartedWorker = agent.fromJson(agent.toJson(worker), type);
+            assertEquals(type.getSimpleName(), legacy.toJsonTree(original), legacy.toJsonTree(restartedWorker));
+        }
+    }
 
     @Test
     public void failedAnswerPreservesItsReasonInWorkerOutput() {

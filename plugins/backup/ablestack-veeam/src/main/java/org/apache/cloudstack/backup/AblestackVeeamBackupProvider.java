@@ -115,6 +115,8 @@ import static org.apache.cloudstack.backup.BackupManager.KvmIncrementalBackup;
 
 public class AblestackVeeamBackupProvider extends AdapterBase implements BackupProvider, Configurable {
     @Inject private BackupVolumeAllocationService backupVolumeAllocationService;
+    @Inject private com.cloud.hypervisor.dao.HypervisorCapabilitiesDao hypervisorCapabilitiesDao;
+    @Inject private com.cloud.vm.dao.VMInstanceDetailsDao vmInstanceDetailsDao;
 
     @Override
     public void ensureVmScheduleParentJob(final Host host, final BackupOffering offering) {
@@ -1794,15 +1796,11 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
         restored.setState(Volume.State.Copying);
         restored.setSize(source.getSize());
         restored.setDiskOfferingId(offering.getId());
+        restored.setDeviceId(AblestackBackupRestoreDeviceIds.nextAvailable(volumeDao.findByInstance(targetVm.getId()),
+                hypervisorCapabilitiesDao.getMaxDataVolumesLimit(targetVm.getHypervisorType(), "default")));
         restored.setFormat(pool.getPoolType() == Storage.StoragePoolType.RBD ? Storage.ImageFormat.RAW : Storage.ImageFormat.QCOW2);
-        String cacheMode = null;
-        List<VolumeVO> roots = volumeDao.findByInstanceAndType(targetVm.getId(), Volume.Type.ROOT);
-        if (!roots.isEmpty()) {
-            DiskOffering rootOffering = diskOfferingDao.findById(roots.get(0).getDiskOfferingId());
-            if (rootOffering != null && rootOffering.getCacheMode() != null) { cacheMode = rootOffering.getCacheMode().toString(); }
-        }
         Pair<Boolean, String> result = restoreStagedVolumes(targetVm, backup, hostIdentifier, Collections.singletonList(restored),
-                Collections.singletonList(source.getUuid()), true, cacheMode);
+                Collections.singletonList(source.getUuid()), true, offering);
         if (Boolean.TRUE.equals(result.first())) {
             volumeDao.persist(restored);
             return new Pair<>(true, restored.getUuid());
@@ -1827,7 +1825,7 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
     }
 
     private Pair<Boolean, String> restoreStagedVolumes(VirtualMachine vm, Backup backup, String hostIdentifier, List<VolumeVO> targets,
-            List<String> sourceUuids, boolean singleVolume, String cacheMode) {
+            List<String> sourceUuids, boolean singleVolume, DiskOffering dataOffering) {
         Pair<List<PrimaryDataStoreTO>, List<String>> destinations = getVolumePoolsAndPaths(targets);
         final Host host;
         final ThirdPartyBackupRestore.Plan plan;
@@ -1850,6 +1848,7 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
         command.setVmName(vm.getInstanceName());
         command.setRestoreVolumePools(destinations.first());
         command.setRestoreVolumePaths(destinations.second());
+        command.setOwnedRbdSnapshots(AblestackRestoreSnapshotOwnership.collect(vm, targets, destinations.second(), backupDao, backupOfferingDao));
         command.setRestoreVolumeProvisioningTypes(targets, destinations.second());
         command.setRestoreVolumeAllocation(backupVolumeAllocationService.configureRestore(backup, host,
                 command.getRestoreJobId(), targets, destinations.second()));
@@ -1858,7 +1857,10 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
         command.setVmState(vm.getState());
         command.setRestoreVolumeUUID(singleVolume ? sourceUuids.get(0) : null);
         command.setRestorePlan(createRestorePlan(singleVolume && AblestackBackupFrameworkUtils.requiresRunningVmAttach(vm.getState())));
-        command.setCacheMode(cacheMode);
+        command.setCacheMode(dataOffering == null || dataOffering.getCacheMode() == null ? null : dataOffering.getCacheMode().toString());
+        if (singleVolume) {
+            AblestackRestoreVolumeAttachment.configure(command, vm, targets.get(0), destinations.first().get(0), dataOffering, vmInstanceDetailsDao);
+        }
         command.setTimeout(BackupDataOperationTimeout.value());
         command.setWaitForCompletion(false);
         trackRestoreJob(backup, plan.jobId, host);

@@ -72,6 +72,7 @@ public class AblestackNasRetainedVolumeRestoreTest {
     @Mock private HostDao hostDao;
     @Mock private AgentManager agentManager;
     @Mock private DataStoreManager dataStoreMgr;
+    @Mock private com.cloud.hypervisor.dao.HypervisorCapabilitiesDao hypervisorCapabilitiesDao;
 
     @Test
     public void incrementalVolumeRestoreDoesNotNeedTheOriginalVmOrVolume() throws Exception {
@@ -90,6 +91,8 @@ public class AblestackNasRetainedVolumeRestoreTest {
         when(diskOfferingDao.findByUuid("disk-offering")).thenReturn(offering);
         VMInstanceVO target = Mockito.mock(VMInstanceVO.class);
         when(target.getId()).thenReturn(9L);
+        when(target.getHypervisorType()).thenReturn(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM);
+        when(hypervisorCapabilitiesDao.getMaxDataVolumesLimit(com.cloud.hypervisor.Hypervisor.HypervisorType.KVM, "default")).thenReturn(6);
         when(vmInstanceDao.findVMByInstanceName("target-vm")).thenReturn(target);
         StoragePoolVO pool = Mockito.mock(StoragePoolVO.class);
         when(pool.getId()).thenReturn(8L);
@@ -115,6 +118,8 @@ public class AblestackNasRetainedVolumeRestoreTest {
         verify(agentManager).send(eq(7L), command.capture());
         assertEquals("target-vm", command.getValue().getVmName());
         assertEquals("datadisk", command.getValue().getDiskType());
+        assertEquals(Long.valueOf(1), command.getValue().getAttachDeviceId());
+        org.junit.Assert.assertNull(command.getValue().getAttachVolumeCommand());
         assertEquals(Storage.ProvisioningType.SPARSE, command.getValue().getRestoreVolumeProvisioningTypes()
                 .get(command.getValue().getRestoreVolumePaths().get(0)));
         assertEquals(List.of("/source-vm/full/datadisk.source-volume.qcow2", "/source-vm/inc/datadisk.source-volume.qcow2"),

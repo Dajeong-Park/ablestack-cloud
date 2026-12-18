@@ -176,6 +176,81 @@ public class AblestackRestoreInstanceCleanupTest {
         locks.close();
     }
 
+    private void nextRestoreTarget() {
+        UserVmVO next = mock(UserVmVO.class);
+        when(next.getId()).thenReturn(6L);
+        when(next.getUuid()).thenReturn("next-target-vm");
+        when(next.getAccountId()).thenReturn(5L);
+        when(vms.findById(6L)).thenReturn(next);
+        when(volumes.findIncludingRemovedByInstanceAndType(6L, null)).thenReturn(List.of());
+    }
+
+    private void previousTargetAlreadyExpunged() {
+        when(vm.getRemoved()).thenReturn(new Date());
+        when(vms.findById(2L)).thenReturn(null);
+        for (VolumeVO volume : List.of(root, data)) {
+            when(volume.getRemoved()).thenReturn(new Date());
+            when(volume.getState()).thenReturn(Volume.State.Expunged);
+        }
+    }
+
+    @Test
+    public void removedPreviousTargetIsReconciledBeforeAnotherRestoreIsPrepared() throws Exception {
+        assertRemovedPreviousTargetIsReconciled();
+    }
+
+    @Test
+    public void removedCommvaultTargetIsReconciledBeforeRetry() throws Exception {
+        when(offering.getProvider()).thenReturn("ablestack-commvault");
+        assertRemovedPreviousTargetIsReconciled();
+    }
+
+    @Test
+    public void removedNetBackupTargetIsReconciledBeforeRetry() throws Exception {
+        when(offering.getProvider()).thenReturn("ablestack-netbackup");
+        assertRemovedPreviousTargetIsReconciled();
+    }
+
+    @Test
+    public void removedVeeamTargetIsReconciledBeforeRetry() throws Exception {
+        when(offering.getProvider()).thenReturn("ablestack-veeam");
+        assertRemovedPreviousTargetIsReconciled();
+    }
+
+    private void assertRemovedPreviousTargetIsReconciled() throws Exception {
+        cleanup.prepare(3L, 2L);
+        previousTargetAlreadyExpunged();
+        nextRestoreTarget();
+        cleanup.prepare(3L, 6L);
+        assertTrue(details.get(AblestackRestoreInstanceCleanup.CONTEXT_KEY).contains("next-target-vm"));
+        assertFalse(details.get(AblestackRestoreInstanceCleanup.CONTEXT_KEY).contains("target-data"));
+        assertFalse(cleanup.isPending(3L));
+        verify(vmManager, never()).destroy(anyString(), eq(true));
+        verify(volumeApi, never()).deleteVolume(Mockito.anyLong(), any());
+    }
+
+    @Test
+    public void retainedPreviousTargetStillBlocksAnotherRestore() throws Exception {
+        cleanup.prepare(3L, 2L);
+        nextRestoreTarget();
+        assertTrue(assertThrows(CloudRuntimeException.class, () -> cleanup.prepare(3L, 6L)).getMessage()
+                .contains("Another instance creation"));
+        assertTrue(details.get(AblestackRestoreInstanceCleanup.CONTEXT_KEY).contains("target-data"));
+        verify(vmManager, never()).destroy(anyString(), eq(true));
+    }
+
+    @Test
+    public void changedVolumeOwnershipPreservesPreviousRecordAndBlocksNewRestore() throws Exception {
+        cleanup.prepare(3L, 2L);
+        previousTargetAlreadyExpunged();
+        when(data.getUuid()).thenReturn("different-volume");
+        nextRestoreTarget();
+        assertThrows(CloudRuntimeException.class, () -> cleanup.prepare(3L, 6L));
+        assertTrue(cleanup.isPending(3L));
+        assertTrue(details.get(AblestackRestoreInstanceCleanup.CONTEXT_KEY).contains("target-data"));
+        verify(volumeApi, never()).deleteVolume(Mockito.anyLong(), any());
+    }
+
     @Test
     public void removesDetachedDataVolumeAfterVmIsExpunged() throws Exception {
         cleanup.prepare(3L, 2L);

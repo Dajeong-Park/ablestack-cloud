@@ -22,11 +22,15 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import org.apache.cloudstack.storage.formatinspector.Qcow2Inspector;
 import org.junit.After;
+import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -387,4 +391,43 @@ public class LibvirtStorageAdaptorTest {
         assert !secureZeroEnabled;
     }
 
+
+    @Test
+    public void directRbdDownloadsCleanUpPlainAndCompressedInputs() throws Exception {
+        Path dir = Files.createTempDirectory("rbd-test");
+        Mockito.when(mockPool.getType()).thenReturn(Storage.StoragePoolType.RBD);
+        try (MockedStatic<Qcow2Inspector> inspector = Mockito.mockStatic(Qcow2Inspector.class)) {
+            for (String suffix : new String[]{".qcow2", ".gz"}) {
+                Path source = Files.createFile(dir.resolve("template" + suffix));
+                mockScript.when(() -> Script.runSimpleBashScript(Mockito.anyString())).thenReturn(suffix.equals(".gz") ? "gzip" : "QEMU");
+                LibvirtStorageAdaptor adaptor = Mockito.spy(new LibvirtStorageAdaptor(null));
+                Mockito.doAnswer(invocation -> {
+                    String input = invocation.getArgument(0);
+                    Assert.assertEquals(suffix.equals(".qcow2"), input.equals(source.toString()));
+                    Assert.assertTrue(Files.exists(Path.of(input)));
+                    inspector.verify(() -> Qcow2Inspector.validateQcow2File(input));
+                    return null;
+                }).when(adaptor).createTemplateOnRBDFromDirectDownloadFile(anyString(), anyString(), Mockito.eq(mockPool), Mockito.eq(60));
+                adaptor.createTemplateFromDirectDownloadFile(source.toString(), null, mockPool, Storage.ImageFormat.QCOW2, 60);
+                Assert.assertEquals(0, dir.toFile().list().length);
+            }
+        } finally {
+            Files.delete(dir);
+        }
+    }
+
+    @Test
+    public void invalidRbdDownloadsLeaveNoTemporaryFiles() throws Exception {
+        Path dir = Files.createTempDirectory("rbd-invalid");
+        Mockito.when(mockPool.getType()).thenReturn(Storage.StoragePoolType.RBD);
+        for (String kind : new String[]{"data", "gzip"}) {
+            Path source = Files.createFile(dir.resolve("template.gz"));
+            mockScript.when(() -> Script.runSimpleBashScript(Mockito.anyString())).thenReturn(kind);
+            mockScript.when(() -> Script.runSimpleBashScriptForExitValue(Mockito.anyString())).thenReturn(1);
+            Assert.assertThrows(CloudRuntimeException.class, () -> libvirtStorageAdaptor.createTemplateFromDirectDownloadFile(
+                    source.toString(), null, mockPool, Storage.ImageFormat.QCOW2, 60));
+            Assert.assertEquals(0, dir.toFile().list().length);
+        }
+        Files.delete(dir);
+    }
 }
