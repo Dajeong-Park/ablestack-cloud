@@ -13,7 +13,7 @@ See NOTICE. Apache License, Version 2.0. http://www.apache.org/licenses/LICENSE-
         <a-descriptions-item :label="$t('label.storage.nfs.identity.domain')">{{ report?.observeddomain || '-' }}</a-descriptions-item>
         <a-descriptions-item label="Security">AUTH_SYS (sec=sys)</a-descriptions-item>
       </a-descriptions>
-      <a-table v-if="report?.endpoints?.length" size="small" :columns="columns" :data-source="report.endpoints" row-key="endpoint"  :scroll="{ x: 620 }" />
+      <a-table v-if="report?.endpoints?.length" size="small" :columns="columns" :data-source="report.endpoints" row-key="endpoint" :pagination="{ hideOnSinglePage: true }" :scroll="{ x: 620 }" />
     </a-spin>
     <a-alert class="nfs-identity-help" type="info" show-icon :message="$t('message.storage.nfs.identity.' + (mode === 'NUMERIC' ? 'numeric' : 'name'))">
       <template #description>

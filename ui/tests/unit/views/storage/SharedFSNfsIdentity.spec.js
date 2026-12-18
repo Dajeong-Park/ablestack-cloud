@@ -84,7 +84,7 @@ describe('NFS identity actual serializer and mounted request contract', () => {
     expect(wrapper.vm.nfsIdentity.report).toBe(null)
     expect(wrapper.vm.nfsIdentity.loading).toBe(false)
   })
-  test('service observation panel is owned by the NFS pane', async () => {
+  test('NFS keeps identity details out of the overview and scopes probes to the selected export', async () => {
     wrapper.unmount()
     wrapper = shallowMount(SharedFSTab, {
       props: { resource: { id: 'sharedfs' } },
@@ -108,7 +108,15 @@ describe('NFS identity actual serializer and mounted request contract', () => {
     await flushPromises()
     const nfs = wrapper.find('[data-pane="NFS"]')
     const details = wrapper.find('[data-pane="label.details"]')
-    expect(nfs.findComponent(StorageNfsIdentityPanel).exists()).toBe(true)
+    expect(nfs.findComponent(StorageNfsIdentityPanel).exists()).toBe(false)
+    expect(nfs.find('.storage-panel--connection').exists()).toBe(true)
+    expect(nfs.find('.storage-panel--status').exists()).toBe(true)
+    expect(wrapper.vm.selectedNfsProbe).toBeFalsy()
+    wrapper.vm.storageService.nfsExports = [{ id: 'one' }, { id: 'two' }]
+    wrapper.vm.nfsProbeKey = 'two'
+    expect(wrapper.vm.selectedNfsProbe.raw.id).toBe('two')
+    wrapper.vm.storageService.nfsExports = []
+    expect(wrapper.vm.selectedNfsProbe).toBeFalsy()
     expect(details.findComponent(StorageNfsIdentityPanel).exists()).toBe(false)
   })
   test('panel exposes configured vs applied policy and scoped client requirements', () => {

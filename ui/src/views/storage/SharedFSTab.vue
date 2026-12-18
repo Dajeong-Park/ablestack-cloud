@@ -84,8 +84,19 @@
             </a-space>
           </div>
           <template v-if="storageService.instance">
-            <NfsLocalProbeNotice :shares="storageService.nfsExports" :unavailable="!!storageReadErrors.inventory || !!storageReadErrors.nfsExports" />
-            <StorageNfsIdentityPanel :report="nfsIdentity.report" :loading="nfsIdentity.loading" :error="nfsIdentity.error" :mode="nfsIdentity.report?.mode || 'NAME_DOMAIN'" />
+            <a-alert
+              v-if="nfsIdentity.error || (nfsIdentity.report && nfsIdentity.report.observationstatus !== 'APPLIED')"
+              class="storage-service__alert"
+              type="warning"
+              show-icon
+              :message="nfsIdentity.error ? $t('message.storage.nfs.identity.unavailable') : $t('label.storage.nfs.identity.effective') + ' · ' + (nfsIdentity.report.observationstatus || $t('label.unknown'))" />
+            <a-alert
+              v-if="storageReadErrors.inventory || storageReadErrors.nfsExports"
+              class="storage-service__alert"
+              type="warning"
+              show-icon
+              :message="$t('label.storage.nfs.probe.unknown')"
+              :description="$t('message.storage.nfs.probe.unknown')" />
             <a-alert
               v-if="storageIdentityDrift"
               class="storage-service__alert"
@@ -163,11 +174,19 @@
                 rowKey="key"
                 :columns="nfsExportColumns"
                 :dataSource="nfsExportRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1580 }"
                 :locale="storageTableLocale('message.storage.service.no.nfs.exports')">
                 <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'state'">
+                  <template v-if="column.key === 'name' && record.raw.localprobe?.ports?.length">
+                    <ellipsis-text :value="record.name" :code="true" />
+                    <a-button type="link" size="small" @click="nfsProbeKey = record.key">
+                      {{ $t('label.storage.nfs.probe.details') }}
+                      <a-tag v-if="record.raw.localprobe.ports.some(port => port.status === 'FAILED')" color="error">{{ $t('label.storage.nfs.probe.failed') }}</a-tag>
+                    </a-button>
+                  </template>
+                  <template v-else-if="column.key === 'state'">
                     <a-tag :color="runtimeColor(record)">{{ storageCellValue(record, column) }}</a-tag>
                   </template>
                   <template v-else-if="column.key === 'actions'">
@@ -201,6 +220,17 @@
                   </template>
                 </template>
               </a-table>
+              <MoldDialog
+                v-if="selectedNfsProbe"
+                :visible="true"
+                :title="$t('label.storage.nfs.probe.details')"
+                size="xl"
+                @cancel="nfsProbeKey = null">
+                <NfsLocalProbeNotice
+                  :shares="[selectedNfsProbe.raw]"
+                  :unavailable="!!storageReadErrors.inventory || !!storageReadErrors.nfsExports" />
+                <template #footer><a-button @click="nfsProbeKey = null">{{ $t('label.close') }}</a-button></template>
+              </MoldDialog>
             </section>
 
             <section class="storage-table-section">
@@ -222,6 +252,7 @@
                 rowKey="key"
                 :columns="nfsAclColumns"
                 :dataSource="nfsAclRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1360 }"
                 :locale="storageTableLocale('message.storage.service.no.access.rules')">
@@ -264,6 +295,7 @@
                 rowKey="key"
                 :columns="nfsVolumeColumns"
                 :dataSource="nfsVolumeRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1490 }"
                 :locale="storageTableLocale('message.storage.service.no.backing.volumes')">
@@ -305,6 +337,7 @@
                 rowKey="key"
                 :columns="nfsSessionColumns"
                 :dataSource="nfsSessionRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1160 }"
                 :locale="storageTableLocale('message.storage.service.no.sessions')">
@@ -2750,6 +2783,7 @@ export default {
   data () {
     return {
       nfsObservationNow: Date.now(),
+      nfsProbeKey: null,
       nfsIdentity: { report: null, loading: false, error: false, read: 0 },
       vm: {},
       volume: {},
@@ -4079,6 +4113,9 @@ export default {
         { title: this.$t('label.actions'), dataIndex: 'actions', key: 'actions', fixed: 'right', width: 170, align: 'right', className: 'storage-table-actions-column' }
       ]
     },
+    selectedNfsProbe () {
+      return this.nfsProbeKey && this.nfsExportRows.find(row => row.key === this.nfsProbeKey)
+    },
     nfsExportRows () {
       return this.storageService.nfsExports.map((share, index) => {
         const name = this.clientVisibleName(share.name || share.exportname, `nfs${index + 1}`)
@@ -4970,7 +5007,7 @@ export default {
     window.removeEventListener('popstate', this.storagePopstate)
   },
   watch: {
-    currentTab (tab) { this.syncNfsObservationClock(tab) },
+    currentTab (tab) { this.nfsProbeKey = null; this.syncNfsObservationClock(tab) },
 
     'resource.id' () { this.smbCreationRow = null; this.smbClientAccessRow = null },
     forms: {
@@ -5004,6 +5041,7 @@ export default {
       flush: 'post',
       handler () {
         if (this._storageDataScope === this.storageReadScope) return
+        this.nfsProbeKey = null
         this.resetConfigurationProtection()
         this.fetchStorageServiceData()
       }

@@ -41,6 +41,7 @@ export function sharedfsTablePagination (pagination, translate) {
     ...options,
     defaultPageSize: pageSize || 10,
     ...sharedfsPaginationProps(translate),
+    hideOnSinglePage: options.hideOnSinglePage === true,
     // Keep explicitly controlled/server pagination possible; callers with an
     // external server pager pass false and are never paged a second time.
     ...(options.current !== undefined && pageSize ? { pageSize } : {})

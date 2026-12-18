@@ -34,6 +34,7 @@ test('VM pager text, size, options and jumper are shared without forcing a contr
   expect(pagination.showTotal(23, [11, 20])).toBe('23 / 11 / 20')
   expect(pagination.buildOptionText({ value: 20 })).toBe('20 / label.page')
   expect(sharedfsTablePagination(false, translate)).toBe(false)
+  expect(sharedfsTablePagination({ hideOnSinglePage: true }, translate).hideOnSinglePage).toBe(true)
 })
 
 test('actual AntD table preserves custom links/action handlers, fallback cells, stable rows, paging and fixed edge classes', async () => {
