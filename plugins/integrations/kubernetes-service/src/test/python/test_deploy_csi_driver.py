@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import base64
 import hashlib
 import json
 import os
@@ -31,10 +32,14 @@ class InstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.temp.name)
-        self.image = "ghcr.io/example/ablestack-kubernetes-csi@sha256:" + "a" * 64
+        self.image = "ghcr.io/ablecloud-team/ablestack-kubernetes-csi@sha256:" + "a" * 64
+        ca_script = (SCRIPT.parent / "mold-api-trust.py").read_bytes()
+        self.script = self.root / SCRIPT.name
+        self.script.write_text(SCRIPT.read_text().replace("@@MOLD_API_TRUST@@", base64.b64encode(ca_script).decode()))
+        self.configuration = b"[Global]\napi-url = http://fixture.invalid/api\napi-key = key\nsecret-key = secret\n"
         manifest = ""
         for kind, name in [("Deployment", "cloudstack-csi-controller"), ("DaemonSet", "cloudstack-csi-node")]:
-            manifest += "---\nkind: " + kind + "\nmetadata:\n  name: " + name + "\n  namespace: kube-system\nspec:\n  template:\n    spec:\n      containers:\n      - name: " + name + "\n        image: " + self.image + "\n"
+            manifest += "---\nkind: " + kind + "\nmetadata:\n  name: " + name + "\n  namespace: kube-system\nspec:\n  template:\n    spec:\n      containers:\n      - name: " + name + "\n        image: " + self.image + "\n      volumes:\n      - name: config\n        secret:\n          secretName: cloudstack-secret\n"
         (self.root / "manifest.yaml").write_text(manifest)
         (self.root / "snapshot-crds.yaml").write_text("kind: CustomResourceDefinition\n")
         self.profile()
@@ -54,7 +59,11 @@ with open(os.environ["CALLS"], "a") as output:
 if os.environ.get("FAIL_STAGE", "NEVER_MATCH") in args:
     raise SystemExit(17)
 if "get secret cloudstack-secret" in args:
-    print(json.dumps({"data": {"cloud-config": "Zml4dHVyZQ=="}}))
+    print(json.dumps({"data": {"cloud-config": os.environ["FIXTURE_CONFIG"]}}))
+elif args.endswith("apply -f -"):
+    pathlib.Path(os.environ["RENDERED"]).write_text(sys.stdin.read())
+    if os.environ.get("FAIL_STAGE") == "rendered-manifest":
+        raise SystemExit(17)
 elif "get deployment cloudstack-csi-controller" in args:
     print(json.dumps({"spec": {"replicas": 1}}))
 elif "get daemonset cloudstack-csi-node" in args:
@@ -65,7 +74,8 @@ elif " exec " in args and os.environ.get("FAIL_EXEC") == "1":
     raise SystemExit(17)
 """)
         self.mock.chmod(0o700)
-        self.env = {**os.environ, "MOLD_CSI_DIR": str(self.root), "MOLD_KUBECTL": str(self.mock), "CALLS": str(self.root / "calls"), "PODS": str(self.root / "pods.json"), "MOLD_CSI_READY_TIMEOUT_SECONDS": "1"}
+        self.env = {**os.environ, "MOLD_CSI_DIR": str(self.root), "MOLD_KUBECTL": str(self.mock), "CALLS": str(self.root / "calls"), "PODS": str(self.root / "pods.json"), "MOLD_CSI_READY_TIMEOUT_SECONDS": "1", "RENDERED": str(self.root / "rendered.yaml"),
+                    "FIXTURE_CONFIG": base64.b64encode(self.configuration).decode()}
 
     def tearDown(self):
         self.temp.cleanup()
@@ -78,14 +88,14 @@ elif " exec " in args and os.environ.get("FAIL_EXEC") == "1":
         env = dict(self.env)
         if stage:
             env["FAIL_STAGE"] = stage
-        return subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
+        return subprocess.run(["bash", str(self.script)], env=env, capture_output=True, text=True)
 
     def test_cached_bundle_applies_both_files_and_waits_for_real_workloads(self):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = (self.root / "calls").read_text()
         self.assertIn("snapshot-crds.yaml", calls)
-        self.assertIn("manifest.yaml", calls)
+        self.assertIn("apply -f -", calls)
         self.assertEqual(calls.count("--for=condition=Established"), 3)
         self.assertIn("rollout status deployment/cloudstack-csi-controller", calls)
         self.assertIn("rollout status daemonset/cloudstack-csi-node", calls)
@@ -93,13 +103,13 @@ elif " exec " in args and os.environ.get("FAIL_EXEC") == "1":
 
     def test_initial_and_repeated_deployments_seed_identical_configuration_digest(self):
         self.assertEqual(self.run_installer().returncode, 0)
-        first = [line for line in (self.root / "calls").read_text().splitlines() if " patch " in line]
-        self.assertEqual(len(first), 2)
-        digest = hashlib.sha256(b"fixture").hexdigest()
-        self.assertTrue(all(digest in line and "cloud-config-sha256" in line for line in first))
+        first = (self.root / "rendered.yaml").read_text()
+        digest = hashlib.sha256(self.configuration).hexdigest()
+        self.assertEqual(first.count(digest), 2)
+        self.assertNotIn("mold-api-root-ca", first)
+        self.assertNotIn("SSL_CERT_DIR", first)
         self.assertEqual(self.run_installer().returncode, 0)
-        all_patches = [line for line in (self.root / "calls").read_text().splitlines() if " patch " in line]
-        self.assertEqual(all_patches[2:], first)
+        self.assertEqual((self.root / "rendered.yaml").read_text(), first)
 
     def test_stale_rollout_summary_does_not_hide_unready_current_pods(self):
         pods = json.loads((self.root / "pods.json").read_text())
@@ -152,7 +162,7 @@ elif " exec " in args and os.environ.get("FAIL_EXEC") == "1":
         self.assertFalse((self.root / "calls").exists())
 
     def test_api_apply_crd_and_rollout_failures_never_report_success(self):
-        for stage in ["snapshot-crds.yaml", "--for=condition=Established", "manifest.yaml", "rollout status deployment", "rollout status daemonset"]:
+        for stage in ["snapshot-crds.yaml", "--for=condition=Established", "rendered-manifest", "rollout status deployment", "rollout status daemonset"]:
             with self.subTest(stage=stage):
                 result = self.run_installer(stage)
                 self.assertNotEqual(result.returncode, 0)
