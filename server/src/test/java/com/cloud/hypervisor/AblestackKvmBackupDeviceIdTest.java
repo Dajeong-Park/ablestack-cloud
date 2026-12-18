@@ -37,6 +37,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -165,5 +166,18 @@ public class AblestackKvmBackupDeviceIdTest {
         when(volumes.findByInstance(318L)).thenReturn(List.of(root));
         finishRestore();
         assertEquals(Long.valueOf(1L), device.get());
+    }
+
+    @Test public void detachedDataUsesItsPlannedSlotForEveryAblestackProvider() {
+        when(vm.getName()).thenReturn("i-2-318-VM");
+        when(volumes.findByUuid("restored-data")).thenReturn(data);
+        when(data.getInstanceId()).thenReturn(null);
+        when(volumes.findByInstance(318L)).thenReturn(List.of(root));
+        for (String name : List.of("ablestack-nas", "ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            when(provider.getName()).thenReturn(name);
+            device.set(4L);
+            assertTrue(guru.attachRestoredVolumeToVirtualMachine(1L, "restored-data", null, vm, 1L, backup, provider));
+            assertEquals(name, Long.valueOf(4L), device.get());
+        }
     }
 }

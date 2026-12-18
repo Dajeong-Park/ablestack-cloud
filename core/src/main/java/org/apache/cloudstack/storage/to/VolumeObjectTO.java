@@ -173,6 +173,10 @@ public class VolumeObjectTO extends DownloadableObjectTO implements DataTO, Seri
         return volumeType;
     }
 
+    public void setVolumeType(Volume.Type volumeType) {
+        this.volumeType = volumeType;
+    }
+
     @Override
     public DataStoreTO getDataStore() {
         return dataStore;

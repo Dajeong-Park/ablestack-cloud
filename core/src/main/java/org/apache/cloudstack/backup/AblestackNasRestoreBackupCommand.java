@@ -44,7 +44,6 @@ public class AblestackNasRestoreBackupCommand extends AblestackRestoreBackupComm
     private Integer mountTimeout;
     private String cacheMode;
     private String restoreJobId;
-
     protected AblestackNasRestoreBackupCommand() {
         super();
     }

@@ -1777,11 +1777,13 @@ public class KVMStorageProcessor implements StorageProcessor {
                             if (device != null) {
                                 if(!kvdoEnable){
                                     logger.debug("RBD device on host is: " + device);
-                                    diskdef.defBlockBasedDisk(krbdpath + "/" + attachingDisk.getPath(), devId);
+                                    diskdef.defBlockBasedDisk(krbdpath + "/" + attachingDisk.getPath(), devId, busT);
                                 }else{
                                     logger.debug("RBD device on host is: " + device);
-                                    diskdef.defBlockBasedDisk(device, devId);
+                                    diskdef.defBlockBasedDisk(device, devId, busT);
                                 }
+                                // Preserve the ABLESTACK default; an explicit offering cache mode is applied below.
+                                diskdef.setCacheMode(DiskDef.DiskCacheMode.WRITEBACK);
                             } else {
                                 throw new InternalErrorException("Error while mapping RBD device on host");
                             }

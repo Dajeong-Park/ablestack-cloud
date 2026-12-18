@@ -83,11 +83,11 @@ ablestack_freeze_guest() {
   sync "$ABLESTACK_BACKUP_JOB_DIR" || return 1
   BACKUP_GUEST_FREEZE_PENDING=1
   local response
-  if ! response=$(virsh -c qemu:///system qemu-agent-command "$VM" '{"execute":"guest-fsfreeze-freeze"}') ||
+  if ! response=$(virsh -c qemu:///system qemu-agent-command "$VM" --timeout "$LIBVIRT_CONTROL_TIMEOUT_SECONDS" '{"execute":"guest-fsfreeze-freeze"}' 2>&1) ||
       ! python3 -c 'import json,sys; value=json.load(sys.stdin); count=value.get("return") if isinstance(value, dict) else None; sys.exit(0 if type(count) is int and count > 0 else 1)' <<< "$response" ||
       ! ablestack_guest_has_freeze_state frozen; then
     # A timeout can occur after the guest accepted the freeze request.
-    log -ne "FAILED GUEST_FREEZE_UNCONFIRMED vm=[$VM]; attempting owned thaw"
+    log -ne "FAILED GUEST_FREEZE_UNCONFIRMED vm=[$VM] response=[$response]; attempting owned thaw"
     ablestack_thaw_guest || return 1
     return 1
   fi
@@ -156,12 +156,13 @@ ablestack_prepare_rbd_snapshots() {
 
 ablestack_thaw_guest() {
   [[ "$BACKUP_GUEST_FREEZE_PENDING" -ne 1 ]] && return 0
-  local attempt confirmed=false
+  local attempt response confirmed=false
   for attempt in 1 2 3; do
     if ablestack_guest_is_thawed; then confirmed=true; break; fi
     # Even a failed status request must be followed by an owned thaw attempt.
-    virsh -c qemu:///system qemu-agent-command "$VM" '{"execute":"guest-fsfreeze-thaw"}' ||
-      log -ne "WARNING guest filesystem thaw command failed vm=[$VM] attempt=[$attempt]"
+    if ! response=$(virsh -c qemu:///system qemu-agent-command "$VM" --timeout "$LIBVIRT_CONTROL_TIMEOUT_SECONDS" '{"execute":"guest-fsfreeze-thaw"}' 2>&1); then
+      log -ne "WARNING guest filesystem thaw command failed vm=[$VM] attempt=[$attempt] response=[$response]"
+    fi
   done
   if [[ "$confirmed" == "true" ]] || ablestack_guest_is_thawed || ablestack_guest_is_off_or_absent; then
     if [[ -n "${ABLESTACK_BACKUP_JOB_DIR:-}" ]]; then

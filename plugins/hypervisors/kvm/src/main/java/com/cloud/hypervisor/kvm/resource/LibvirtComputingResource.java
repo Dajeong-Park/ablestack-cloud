@@ -851,6 +851,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             // Load real versions before applying incremental-backup capability checks.
             hypervisorLibvirtVersion = connection.getLibVirVersion();
             hypervisorQemuVersion = connection.getVersion();
+            // Detached restores attach disks without building a VM definition first.
+            LibvirtVMDef.setGlobalLibvirtVersion(hypervisorLibvirtVersion);
+            LibvirtVMDef.setGlobalQemuVersion(hypervisorQemuVersion);
         } catch (LibvirtException e) {
             final ConfigurationException configurationException =
                     new ConfigurationException("Unable to resolve the KVM emulator or hypervisor versions for detached backup job");

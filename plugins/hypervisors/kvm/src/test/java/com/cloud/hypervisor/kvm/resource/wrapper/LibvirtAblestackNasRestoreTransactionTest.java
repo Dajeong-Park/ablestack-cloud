@@ -149,6 +149,54 @@ public class LibvirtAblestackNasRestoreTransactionTest {
         files.close();
     }
 
+    @Test
+    public void nativeSnapshotAppearingDuringPreparationKeepsEveryOriginalVolume() throws Exception {
+        CloudRuntimeException error = assertThrows(CloudRuntimeException.class, () ->
+                LibvirtAblestackRestoreTransaction.restorePrepared(LogManager.getLogger(getClass()), "test", VM, null,
+                        List.of(pool, pool), List.of(root.toString(), data.toString()), 60, () -> { },
+                        (index, prepared) -> {
+                            try { Files.writeString(Path.of(prepared), "candidate"); return true; }
+                            catch (java.io.IOException errorWritingCandidate) { throw new java.io.UncheckedIOException(errorWritingCandidate); }
+                        }, null,
+                        () -> { throw new CloudRuntimeException("BACKUP_VOLUME_SNAPSHOT_EXISTS: native snapshot appeared"); }));
+        assertTrue(error.getMessage().contains("BACKUP_VOLUME_SNAPSHOT_EXISTS"));
+        originalsRemain();
+        try (var paths = Files.list(primary)) { assertEquals(2, paths.count()); }
+    }
+
+    @Test
+    public void sharedSnapshotGuardRechecksBeforeAnyOriginalIsRenamed() throws Exception {
+        var command = new com.google.gson.Gson().fromJson("{vmExists:true}", org.apache.cloudstack.backup.AblestackCommvaultRestoreBackupCommand.class);
+        PrimaryDataStoreTO rbd = Mockito.mock(PrimaryDataStoreTO.class);
+        Mockito.when(rbd.getPoolType()).thenReturn(Storage.StoragePoolType.RBD);
+        Mockito.when(rbd.getUuid()).thenReturn("rbd-pool");
+        KVMStoragePoolManager manager = Mockito.mock(KVMStoragePoolManager.class);
+        KVMStoragePool backend = Mockito.mock(KVMStoragePool.class);
+        Mockito.when(manager.getStoragePool(Storage.StoragePoolType.RBD, "rbd-pool")).thenReturn(backend);
+        Mockito.when(backend.getSourceDir()).thenReturn("rbd");
+        command.setRestoreVolumePools(List.of(rbd)); command.setRestoreVolumePaths(List.of("rbd/original")); command.setTimeout(60);
+        command.setWaitForCompletion(true);
+        java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        try (var snapshots = Mockito.mockStatic(LibvirtAblestackRbdRestoreHelper.class)) {
+            snapshots.when(() -> LibvirtAblestackRbdRestoreHelper.checkSnapshotOwnership(backend, "original", List.of(), 60)).thenAnswer(call -> {
+                if (checks.incrementAndGet() == 2) throw new CloudRuntimeException("BACKUP_VOLUME_SNAPSHOT_EXISTS");
+                return null;
+            });
+            try (var guard = LibvirtAblestackRestoreSnapshotGuard.begin(command, manager)) {
+                assertThrows(CloudRuntimeException.class, () ->
+                        LibvirtAblestackRestoreTransaction.restorePrepared(LogManager.getLogger(getClass()), "test", VM, null,
+                                List.of(pool, pool), List.of(root.toString(), data.toString()), 60, () -> { },
+                                (index, prepared) -> {
+                                    try { Files.writeString(Path.of(prepared), "candidate"); return true; }
+                                    catch (IOException error) { throw new java.io.UncheckedIOException(error); }
+                                }));
+            }
+            assertEquals(2, checks.get());
+            originalsRemain();
+            try (var paths = Files.list(primary)) { assertEquals(2, paths.count()); }
+        }
+    }
+
     private void restore(boolean incremental) {
         String point = incremental ? "inc" : "full";
         List<String> chains = new ArrayList<>();

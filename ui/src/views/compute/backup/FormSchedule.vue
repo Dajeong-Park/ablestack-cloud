@@ -329,6 +329,7 @@ export default {
       return this.$t('message.backup.chain.retention.info')
         .replace('%x', chainSize)
         .replace('%y', maxBackups)
+        .replace('%z', chainSize * maxBackups)
     }
   },
   methods: {

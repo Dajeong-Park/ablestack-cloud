@@ -12493,7 +12493,24 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         PciTopologyDetails.inheritBackupProfile(vm, cmd.getBackupId(), backupDao, vmInstanceDetailsDao);
+        if (vm != null && vm.getHypervisorType() == HypervisorType.KVM) {
+            vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.BACKUP_RESTORE_MACHINE_TYPE_CHECK, "true", false);
+        }
         return vm;
+    }
+
+    protected void validateRestoreStartMachineType(long vmId, Long requestedHostId) {
+        if (requestedHostId == null) { return; }
+        UserVmVO vm = _vmDao.findById(vmId);
+        if (vm == null || vm.getHypervisorType() != HypervisorType.KVM) { return; }
+        _vmDao.loadDetails(vm);
+        String machine = vm.getDetail(VmDetailConstants.KVM_GUEST_OS_MACHINE_TYPE);
+        if (StringUtils.isBlank(machine)) { return; }
+        Answer answer = _agentMgr.easySend(requestedHostId, new com.cloud.agent.api.CheckVmMachineTypeCommand(machine, null));
+        if (answer == null || !answer.getResult()) {
+            throw new CloudRuntimeException("KVM_MACHINE_TYPE_UNSUPPORTED: Requested start host cannot provide inherited machine type "
+                    + machine + ": " + (answer == null ? "capability verification unavailable" : answer.getDetails()));
+        }
     }
 
     @Override
@@ -12511,6 +12528,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         try {
             ablestackRestoreInstanceCleanup.prepare(cmd.getBackupId(), vmId);
+            // The requested host is used at final startup; reject an incompatible choice before preparing or copying volumes.
+            if (cmd.getStartVm()) { validateRestoreStartMachineType(vmId, cmd.getHostId()); }
             Pair<UserVmVO, Map<VirtualMachineProfile.Param, Object>> vmParamPair = null;
             // Preserve provider-specific restore host selection; placement choices apply at final startup.
             vmParamPair = startVirtualMachine(vmId, null, null, null, additonalParams, null);
@@ -16381,6 +16400,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         }
 
         PciTopologyDetails.inheritBackupProfile(vm, backupId, backupDao, vmInstanceDetailsDao);
+        if (vm != null && vm.getHypervisorType() == HypervisorType.KVM) {
+            vmInstanceDetailsDao.addDetail(vm.getId(), VmDetailConstants.BACKUP_RESTORE_MACHINE_TYPE_CHECK, "true", false);
+        }
         return vm;
     }
 

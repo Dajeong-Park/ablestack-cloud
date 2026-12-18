@@ -158,7 +158,7 @@ final class LibvirtAblestackAsyncBackupRunner {
             final Path jobDirectory = getJobDirectory(jobId);
             Files.createDirectories(jobDirectory);
             final Path commandPath = jobDirectory.resolve(commandFile);
-            Files.writeString(commandPath, new Gson().toJson(command), StandardCharsets.UTF_8,
+            Files.writeString(commandPath, com.cloud.serializer.GsonHelper.getGson().toJson(command), StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
             Files.setPosixFilePermissions(commandPath, PosixFilePermissions.fromString("rw-------"));
             final String runnerCommand = ". /etc/default/cloudstack-agent; exec /usr/bin/java $JAVA_OPTS -cp \"$CLASSPATH\" "

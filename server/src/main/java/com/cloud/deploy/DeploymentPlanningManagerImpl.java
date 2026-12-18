@@ -662,6 +662,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             logger.debug("Cannot deploy VM [{}] to host [{}] because this host is in the avoid set.", vm, host);
             return null;
         }
+        if (!supportsRequestedMachineType(vmProfile.getVirtualMachine(), host)) return null;
 
         if (Boolean.TRUE.equals(vmProfile.getParameter(VirtualMachineProfile.Param.MeasuredComputeAdmission)) &&
                 !measuredCandidateFits(vmProfile, host)) {
@@ -841,7 +842,34 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         return null;
     }
 
+    protected boolean supportsRequestedMachineType(final VirtualMachine vm, final Host host) {
+        if (vm == null || vm.getHypervisorType() != HypervisorType.KVM || vm.getType() != VirtualMachine.Type.User) return true;
+        Map<String, String> details = vm.getDetails();
+        if (details == null && _vmDao != null) {
+            UserVmVO persisted = _vmDao.findById(vm.getId());
+            if (persisted != null) {
+                _vmDao.loadDetails(persisted);
+                details = persisted.getDetails();
+            }
+        }
+        // A NAS restore fix must not require a new capability RPC for ordinary VM placement.
+        if (details == null || !Boolean.parseBoolean(details.get(com.cloud.vm.VmDetailConstants.BACKUP_RESTORE_MACHINE_TYPE_CHECK))) return true;
+        String machine = details.get(com.cloud.vm.VmDetailConstants.KVM_GUEST_OS_MACHINE_TYPE);
+        if (StringUtils.isBlank(machine)) return true;
+        String reason = "KVM_MACHINE_TYPE_UNSUPPORTED: Host " + host.getId() + " cannot provide machine type " + machine;
+        try {
+            com.cloud.agent.api.Answer answer = _agentMgr.send(host.getId(), new com.cloud.agent.api.CheckVmMachineTypeCommand(machine, null));
+            if (answer != null && answer.getResult()) return true;
+            logger.debug("Skipping host [{}] for VM [{}]: {}", host.getId(), vm.getUuid(), answer == null ? "no machine capability answer" : answer.getDetails());
+        } catch (Exception error) {
+            logger.warn("Cannot verify machine type [{}] on host [{}]: {}", machine, host.getId(), error.getMessage());
+        }
+        logger.debug(reason);
+        return false;
+    }
+
     protected boolean checkVmProfileAndHost(final VirtualMachineProfile vmProfile, final HostVO host) {
+        if (!supportsRequestedMachineType(vmProfile.getVirtualMachine(), host)) return false;
         ServiceOffering offering = vmProfile.getServiceOffering();
         VirtualMachineTemplate template = vmProfile.getTemplate();
         if (offering.getHostTag() != null || template.getTemplateTag() != null) {
@@ -1582,6 +1610,10 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         boolean multipleVolume = volumesOrderBySizeDesc.size() > 1;
         boolean deployAsIs = isDeployAsIs(vm);
         for (Host potentialHost : suitableHosts) {
+            if (!supportsRequestedMachineType(vm, potentialHost)) {
+                avoid.addHost(potentialHost.getId());
+                continue;
+            }
             Map<StoragePool, List<Volume>> volumeAllocationMap = new HashMap<>();
             if (deployAsIs) {
                 storage = new HashMap<>();

@@ -64,14 +64,18 @@ virsh() {
     *domstate*) if [[ "$TEST_SCENARIO" == stopped ]]; then echo 'shut off'; else echo running; fi ;;
     *guest-fsfreeze-status*)
       [[ "$TEST_SCENARIO" != no-agent ]] || return 124
+      if [[ "$TEST_SCENARIO" == freeze-unknown && -f "$TEST_DIRECTORY/frozen" ]]; then echo '{"return":"unknown"}'; return; fi
       if [[ -f "$TEST_DIRECTORY/frozen" ]]; then echo '{"return":"frozen"}'; else echo '{"return":"thawed"}'; fi ;;
     *guest-fsfreeze-freeze*)
+      [[ "$TEST_SCENARIO" != slow-agent || "$*" == *"--timeout 30"* ]] || return 124
       [[ -f "$ABLESTACK_BACKUP_JOB_DIR/guest-freeze.pending" ]] || return 9
       echo freeze >> "$TEST_DIRECTORY/events"
       touch "$TEST_DIRECTORY/frozen"
       [[ "$TEST_SCENARIO" != freeze-timeout ]] || return 124
+      if [[ "$TEST_SCENARIO" == freeze-zero ]]; then echo '{"return":0}'; return; fi
       if [[ "$TEST_SCENARIO" == freeze-json-error ]]; then echo '{"error":{"class":"GenericError"}}'; else echo '{"return":2}'; fi ;;
     *guest-fsfreeze-thaw*)
+      [[ "$TEST_SCENARIO" != slow-agent || "$*" == *"--timeout 30"* ]] || return 124
       echo thaw >> "$TEST_DIRECTORY/events"
       [[ "$TEST_SCENARIO" != thaw-stuck ]] || { echo '{"return":2}'; return 0; }
       rm -f "$TEST_DIRECTORY/frozen"
@@ -130,6 +134,12 @@ echo "done:$BACKUP_GUEST_QUIESCE_STATE" >> "$TEST_DIRECTORY/events"
                 self.assertEqual("done:VERIFIED", events[-1])
                 self.assertFalse(pending)
 
+    def test_slow_guest_rpc_uses_the_configured_budget_for_freeze_and_owned_thaw(self):
+        result, events, pending = self.exercise(SCRIPTS[0], "slow-agent")
+        self.assertEqual(0, result.returncode, result.stderr + str(events))
+        self.assertEqual("done:VERIFIED", events[-1])
+        self.assertFalse(pending)
+
     def test_disabled_option_and_stopped_vm_skip_freeze(self):
         for name in SCRIPTS:
             for scenario, enabled, expected in (("no-agent", False, "NOT_REQUESTED"), ("stopped", True, "NOT_APPLICABLE")):
@@ -143,7 +153,7 @@ echo "done:$BACKUP_GUEST_QUIESCE_STATE" >> "$TEST_DIRECTORY/events"
 
     def test_requested_freeze_failure_stops_before_snapshot(self):
         for name in SCRIPTS:
-            for scenario in ("no-agent", "freeze-timeout", "freeze-json-error"):
+            for scenario in ("no-agent", "freeze-timeout", "freeze-json-error", "freeze-zero", "freeze-unknown"):
                 with self.subTest(provider=name, scenario=scenario):
                     result, events, pending = self.exercise(name, scenario)
                     self.assertNotEqual(0, result.returncode)

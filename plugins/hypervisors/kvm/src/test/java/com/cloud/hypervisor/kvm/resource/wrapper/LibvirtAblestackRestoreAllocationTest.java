@@ -206,6 +206,26 @@ public class LibvirtAblestackRestoreAllocationTest {
         }
     }
 
+    @Test public void newRestoreAttemptKeepsPreviousReceiptImmutable() throws Exception {
+        Path receipts = folder.newFolder().toPath();
+        Properties state = new Properties();
+        state.setProperty("allocation.job", "attempt-one"); state.setProperty("phase", "COMMITTED"); state.setProperty("count", "1");
+        state.setProperty("0.allocation.path", "root"); state.setProperty("0.switched", "true");
+        state.setProperty("0.allocation.request", new com.google.gson.Gson().toJson(policy("RBD", "off")));
+        state.setProperty("0.allocation.evidence", "{\"observedat\":\"first\"}");
+        try (var allocations = mockStatic(LibvirtAblestackRestoreAllocation.class, CALLS_REAL_METHODS)) {
+            allocations.when(LibvirtAblestackRestoreAllocation::resultDirectory).thenReturn(receipts);
+            LibvirtAblestackRestoreAllocation.publish(state);
+            state.setProperty("allocation.job", "attempt-two");
+            state.setProperty("0.allocation.evidence", "{\"observedat\":\"second\"}");
+            LibvirtAblestackRestoreAllocation.publish(state);
+            assertEquals("first", LibvirtAblestackRestoreAllocation.read("attempt-one").evidence.get("root").get("observedat"));
+            assertEquals("second", LibvirtAblestackRestoreAllocation.read("attempt-two").evidence.get("root").get("observedat"));
+            state.setProperty("0.allocation.evidence", "{\"observedat\":\"changed-within-same-attempt\"}");
+            assertThrows(IOException.class, () -> LibvirtAblestackRestoreAllocation.publish(state));
+        }
+    }
+
     @Test public void uncommittedOrUnverifiedTransactionsCannotPublishEvidence() throws Exception {
         Properties state = new Properties(); state.setProperty("allocation.job", "job"); state.setProperty("phase", "PREPARING");
         Path receipts = folder.newFolder().toPath();

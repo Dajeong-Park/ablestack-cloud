@@ -32,7 +32,6 @@ import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
-import com.cloud.storage.Volume.Type;
 import com.cloud.storage.VolumeApiServiceImpl;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.dao.DiskOfferingDao;
@@ -96,6 +95,8 @@ import static org.apache.cloudstack.backup.BackupManager.NasBackupRepositoryCapa
 
 public class AblestackNasBackupProvider extends AdapterBase implements BackupProvider, Configurable {
     @Inject private BackupVolumeAllocationService backupVolumeAllocationService;
+    @Inject private com.cloud.hypervisor.dao.HypervisorCapabilitiesDao hypervisorCapabilitiesDao;
+    @Inject private com.cloud.vm.dao.VMInstanceDetailsDao vmInstanceDetailsDao;
     private static final Logger LOG = LogManager.getLogger(AblestackNasBackupProvider.class);
     private static final String PROVIDER_NAME = "ablestack-nas";
     private final ThreadLocal<Boolean> detachedRestoreStart = ThreadLocal.withInitial(() -> false);
@@ -893,7 +894,9 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
         BackupRepository backupRepository = getBackupRepository(backup);
 
         final Host host = getVMHypervisorHost(vm);
-        final String restoreJobId = AblestackBackupFrameworkUtils.createRestoreJobId(getName(), backup.getUuid(), vm.getInstanceName(), null);
+        // Each admitted restore owns its immutable receipt, including repeated restores of the same point.
+        final String restoreJobId = AblestackBackupFrameworkUtils.createRestoreAttemptJobId(getName(), backup.getUuid(),
+                vm.getInstanceName(), null);
         AblestackNasRestoreBackupCommand restoreCommand = new AblestackNasRestoreBackupCommand();
         restoreCommand.setPrimaryStorageCapacityBufferPercent(BackupManager.RestorePrimaryStorageCapacityBufferPercent.value());
         restoreCommand.setRestoreJobId(restoreJobId);
@@ -906,6 +909,7 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
         Pair<List<PrimaryDataStoreTO>, List<String>> volumePoolsAndPaths = getVolumePoolsAndPaths(restoreVolumes);
         restoreCommand.setRestoreVolumePools(volumePoolsAndPaths.first());
         restoreCommand.setRestoreVolumePaths(volumePoolsAndPaths.second());
+        restoreCommand.setOwnedRbdSnapshots(getOwnedRbdSnapshots(vm, restoreVolumes, volumePoolsAndPaths.second()));
         restoreCommand.setRestoreVolumeProvisioningTypes(restoreVolumes, volumePoolsAndPaths.second());
         restoreCommand.setRestoreVolumeAllocation(backupVolumeAllocationService.configureRestore(backup, host,
                 restoreCommand.getRestoreJobId(), restoreVolumes, volumePoolsAndPaths.second()));
@@ -1227,18 +1231,9 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
             throw new CloudRuntimeException(String.format("Unable to find disk offering [%s] for backed up volume [%s]",
                     backupVolumeInfo.getDiskOfferingId(), backupVolumeInfo.getUuid()));
         }
-        String cacheMode = null;
         final VMInstanceVO vm = vmInstanceDao.findVMByInstanceName(vmNameAndState.first());
         if (vm == null) {
             throw new CloudRuntimeException(String.format("Unable to find VM [%s] for NAS volume restore", vmNameAndState.first()));
-        }
-        List<VolumeVO> listVolumes = volumeDao.findByInstanceAndType(vm.getId(), Type.ROOT);
-        if(CollectionUtils.isNotEmpty(listVolumes)) {
-            VolumeVO rootDisk = listVolumes.get(0);
-            DiskOffering baseDiskOffering = diskOfferingDao.findById(rootDisk.getDiskOfferingId());
-            if (baseDiskOffering != null && baseDiskOffering.getCacheMode() != null) {
-                cacheMode = baseDiskOffering.getCacheMode().toString();
-            }
         }
         StoragePoolVO pool = primaryDataStoreDao.findByUuid(dataStoreUuid);
         if (pool == null) {
@@ -1283,13 +1278,15 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
         restoredVolume.setState(Volume.State.Copying);
         restoredVolume.setSize(backupVolumeInfo.getSize());
         restoredVolume.setDiskOfferingId(diskOffering.getId());
+        restoredVolume.setDeviceId(AblestackBackupRestoreDeviceIds.nextAvailable(volumeDao.findByInstance(vm.getId()),
+                hypervisorCapabilitiesDao.getMaxDataVolumesLimit(vm.getHypervisorType(), "default")));
         if (pool.getPoolType() != Storage.StoragePoolType.RBD) {
             restoredVolume.setFormat(Storage.ImageFormat.QCOW2);
         } else {
             restoredVolume.setFormat(Storage.ImageFormat.RAW);
         }
 
-        final String restoreJobId = AblestackBackupFrameworkUtils.createRestoreJobId(getName(), backup.getUuid(),
+        final String restoreJobId = AblestackBackupFrameworkUtils.createRestoreAttemptJobId(getName(), backup.getUuid(),
                 vmNameAndState.first(), volumeUUID);
         AblestackNasRestoreBackupCommand restoreCommand = new AblestackNasRestoreBackupCommand();
         restoreCommand.setPrimaryStorageCapacityBufferPercent(BackupManager.RestorePrimaryStorageCapacityBufferPercent.value());
@@ -1298,6 +1295,7 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
         restoreCommand.setBackupRepoType(backupRepository.getType());
         restoreCommand.setBackupRepoAddress(backupRepository.getAddress());
         restoreCommand.setVmName(vmNameAndState.first());
+        restoreCommand.setAttachDeviceId(restoredVolume.getDeviceId());
         restoreCommand.setRestoreVolumePaths(Collections.singletonList(String.format("%s/%s", getVolumePathPrefix(pool), volumeUUID)));
         restoreCommand.setRestoreVolumeProvisioningTypes(Collections.singletonList(restoredVolume), restoreCommand.getRestoreVolumePaths());
         restoreCommand.setRestoreVolumeAllocation(backupVolumeAllocationService.configureRestore(backup, vmHost,
@@ -1314,13 +1312,16 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
         restoreCommand.setVmState(vmNameAndState.second());
         restoreCommand.setMountTimeout(NASBackupRestoreMountTimeout.value());
         restoreCommand.setTimeout(BackupDataOperationTimeout.value());
-        restoreCommand.setCacheMode(cacheMode);
         restoreCommand.setVolumePaths(Collections.singletonList(String.format("%s/%s", pool.getPath(), volumeUUID)));
         restoreCommand.setBackupFiles(getBackupFiles(Collections.singletonList(matchingVolume), backup));
         restoreCommand.setBackupFileChains(Collections.singletonList(AblestackBackupFrameworkUtils.buildRestoreBackupFileChain(matchingVolume,
                 backedVolume -> getBackupFileChain(backedVolume.getUuid(), backup))));
         restoreCommand.setVolumeChainStates(getVolumeChainStates(Collections.singletonList(matchingVolume), backup));
         restoreCommand.setRestorePlan(createRestorePlan(AblestackBackupFrameworkUtils.requiresRunningVmAttach(vmNameAndState.second())));
+        if (AblestackBackupFrameworkUtils.requiresRunningVmAttach(vmNameAndState.second())) {
+            restoreCommand.setAttachVolumeCommand(createRestoreVolumeAttachment(vm, restoredVolume,
+                    (PrimaryDataStoreTO) dataStore.getTO(), diskOffering, restoreCommand.getRestoreVolumeAllocation()));
+        }
         restoreCommand.setWaitForCompletion(false);
         trackRestoreJob(backup, restoreJobId, vmHost);
 
@@ -1366,6 +1367,18 @@ public class AblestackNasBackupProvider extends AdapterBase implements BackupPro
         } finally {
             detachedRestoreStart.remove();
         }
+    }
+
+    protected org.apache.cloudstack.storage.command.AttachCommand createRestoreVolumeAttachment(VMInstanceVO vm,
+            VolumeVO volume, PrimaryDataStoreTO store, DiskOffering offering, Map<String, BackupVolumeAllocation> allocations) {
+        Map<String, String> controllers = vmInstanceDetailsDao == null ? vm.getDetails()
+                : vmInstanceDetailsDao.listDetailsKeyPairs(vm.getId(), List.of(com.cloud.vm.VmDetailConstants.ROOT_DISK_CONTROLLER,
+                        com.cloud.vm.VmDetailConstants.DATA_DISK_CONTROLLER));
+        return AblestackRestoreVolumeAttachment.create(vm, volume, store, offering, allocations, controllers);
+    }
+
+    private Map<String, List<String>> getOwnedRbdSnapshots(VirtualMachine vm, List<VolumeVO> volumes, List<String> paths) {
+        return AblestackRestoreSnapshotOwnership.collect(vm, volumes, paths, backupDao, backupOfferingDao);
     }
 
     private BackupRepository getBackupRepository(Backup backup) {
