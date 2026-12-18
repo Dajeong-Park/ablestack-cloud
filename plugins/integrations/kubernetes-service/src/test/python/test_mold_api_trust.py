@@ -64,6 +64,8 @@ class MoldApiTrustTests(unittest.TestCase):
                                             "env": [{"name": TRUST.CA_ENV, "value": "/existing/roots"}]}],
                         }}}}
                 TRUST.configure(item, b"old-and-new", b"config")
+                volume = next(v for v in item["spec"]["template"]["spec"]["volumes"] if v["name"] == TRUST.CA_MAP)
+                volume["configMap"]["defaultMode"] = 0o644
                 first = json.dumps(item, sort_keys=True)
                 TRUST.configure(item, b"old-and-new", b"config")
                 self.assertEqual(json.dumps(item, sort_keys=True), first)

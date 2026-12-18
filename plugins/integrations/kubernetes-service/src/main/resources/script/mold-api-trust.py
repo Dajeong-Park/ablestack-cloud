@@ -182,7 +182,11 @@ def configure(item, bundle, raw):
     ):
         entry = next((v for v in records if v.get(key) == expected[key]), None)
         if entry and entry != expected:
-            raise TrustError("Mold CA mount conflicts with a managed add-on")
+            # Kubernetes supplies the default file mode when it stores a ConfigMap volume.
+            normalized = {**entry, "configMap": {k: v for k, v in entry["configMap"].items()
+                                                  if k != "defaultMode" or v != 0o644}} if "configMap" in entry else entry
+            if normalized != expected:
+                raise TrustError("Mold CA mount conflicts with a managed add-on")
         if bundle and not entry:
             records.append(expected)
         if not bundle and entry:
