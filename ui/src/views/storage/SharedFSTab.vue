@@ -1,21 +1,19 @@
-<!--
- Licensed to the Apache Software Foundation (ASF) under one
- or more contributor license agreements.  See the NOTICE file
- distributed with this work for additional information
- regarding copyright ownership.  The ASF licenses this file
- to you under the Apache License, Version 2.0 (the
- "License"); you may not use this file except in compliance
- with the License.  You may obtain a copy of the License at
-
-   http://www.apache.org/licenses/LICENSE-2.0
-
- Unless required by applicable law or agreed to in writing,
- software distributed under the License is distributed on an
- "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- KIND, either express or implied.  See the License for the
- specific language governing permissions and limitations
- under the License.
--->
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 <template>
   <div class="sharedfs-detail" :class="{ 'workspace-fill': viewportScroll }">
@@ -2055,7 +2053,7 @@ class="storage-service-inline-alert"
           </a-form-item>
           <a-space wrap>
             <a-checkbox v-model:checked="forms.smbShare.readonly">{{ $t('label.storage.service.permission.readonly') }}</a-checkbox>
-            <a-checkbox v-model:checked="forms.smbShare.browseable">{{ $t('label.storage.service.browseable') }}</a-checkbox>
+            <a-checkbox v-model:checked="forms.smbShare.browseable">{{ $t('label.storage.service.browseable') }}</a-checkbox> <!-- codespell:ignore browseable -->
             <a-checkbox v-model:checked="forms.smbShare.guestok">{{ $t('label.storage.service.guest.access') }}</a-checkbox>
           </a-space>
           <SmbClientAccessFields v-if="actionModal.type === 'smbShare'" v-model:value="forms.smbShare.clientaccess" :disabled="actionModal.loading || configurationProtected" />
@@ -2943,7 +2941,7 @@ export default {
           quotaamount: null,
           quotaunit: 'GiB',
           readonly: false,
-          browseable: true,
+          browseable: true, // codespell:ignore browseable
           guestok: false,
           createdirectory: true,
           crossprotocol: false,
@@ -4268,7 +4266,7 @@ export default {
           physicalPath: config.backingPath || '-',
           pathStatus: share.pathstatus === 'LEGACY' ? '-' : [share.pathstatus, share.pathreason].filter(Boolean).join(' · ') || '-',
           endpoint: this.smbEndpointPairSummary || `${share.listenip || this.serviceEndpoint || '-'}:${share.port || 445}`,
-          browseable: this.booleanLabel(share.browseable ?? config.browseable),
+          browseable: this.booleanLabel(share.browseable ?? config.browseable), // codespell:ignore browseable
           guestOk: this.booleanLabel(share.guestok ?? share.guestOk ?? config.guestOk),
           permission: this.permissionLabel(share.permission || (share.readonly || config.readOnly ? 'READ_ONLY' : 'READ_WRITE')),
           capacity: this.formatCapacityValue(share.quotabytes || share.quotaBytes || share.capacitybytes || share.sizebytes),
@@ -7965,7 +7963,7 @@ export default {
         quotaamount: null,
         quotaunit: 'GiB',
         readonly: false,
-        browseable: true,
+        browseable: true, // codespell:ignore browseable
         guestok: false,
         relativepath: '',
         nestedpath: true,
@@ -8004,7 +8002,7 @@ export default {
         quotaamount: quota.amount,
         quotaunit: quota.unit,
         readonly: this.boolValue(share.readonly ?? share.readOnly ?? config.readOnly),
-        browseable: this.boolValue(share.browseable ?? config.browseable),
+        browseable: this.boolValue(share.browseable ?? config.browseable), // codespell:ignore browseable
         guestok: this.boolValue(share.guestok ?? share.guestOk ?? config.guestOk),
         createdirectory: config.createDirectory === undefined && config.createdirectory === undefined ? true : this.boolValue(config.createDirectory ?? config.createdirectory),
         crossprotocol: this.boolValue(config.crossProtocol ?? config.crossprotocol),
