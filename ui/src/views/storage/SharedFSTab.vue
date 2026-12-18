@@ -178,11 +178,13 @@
                 :locale="storageTableLocale('message.storage.service.no.nfs.exports')">
                 <template #bodyCell="{ column, record }">
                   <template v-if="column.key === 'name' && record.raw.localprobe?.ports?.length">
-                    <ellipsis-text :value="record.name" :code="true" />
-                    <a-button type="link" size="small" @click="nfsProbeKey = record.key">
-                      {{ $t('label.storage.nfs.probe.details') }}
+                    <span class="nfs-export-probe">
+                      <ellipsis-text :value="record.name" :code="true" />
+                      <a-button type="link" size="small" @click="nfsProbeKey = record.key">
+                        {{ $t('label.storage.nfs.probe.details') }}
+                      </a-button>
                       <a-tag v-if="record.raw.localprobe.ports.some(port => port.status === 'FAILED')" color="error">{{ $t('label.storage.nfs.probe.failed') }}</a-tag>
-                    </a-button>
+                    </span>
                   </template>
                   <template v-else-if="column.key === 'state'">
                     <a-tag :color="runtimeColor(record)">{{ storageCellValue(record, column) }}</a-tag>
@@ -225,7 +227,7 @@
                 size="xl"
                 @cancel="nfsProbeKey = null">
                 <NfsLocalProbeNotice
-                  :shares="[selectedNfsProbe.raw]"
+                  :shares="selectedNfsProbeShares"
                   :unavailable="!!storageReadErrors.inventory || !!storageReadErrors.nfsExports" />
                 <template #footer><a-button @click="nfsProbeKey = null">{{ $t('label.close') }}</a-button></template>
               </MoldDialog>
@@ -4110,6 +4112,9 @@ export default {
         { title: this.$t('label.storage.service.tree.session.id'), dataIndex: 'sessionId', key: 'sessionId', width: 190, code: true },
         { title: this.$t('label.actions'), dataIndex: 'actions', key: 'actions', fixed: 'right', width: 170, align: 'right', className: 'storage-table-actions-column' }
       ]
+    },
+    selectedNfsProbeShares () {
+      return this.selectedNfsProbe ? [this.selectedNfsProbe.raw] : []
     },
     selectedNfsProbe () {
       return this.nfsProbeKey && this.nfsExportRows.find(row => row.key === this.nfsProbeKey)
@@ -9368,6 +9373,21 @@ export default {
   .storage-service__inner-tabs {
     margin-top: 16px;
   }
+  .nfs-export-probe {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 2px;
+
+    .ant-btn {
+      max-width: 100%;
+      height: auto;
+      padding: 0;
+      white-space: normal;
+      text-align: left;
+    }
+  }
+
   .storage-protocol-topbar {
     display: flex;
     align-items: flex-start;
