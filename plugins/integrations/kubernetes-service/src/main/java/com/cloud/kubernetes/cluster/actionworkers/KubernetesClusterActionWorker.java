@@ -24,7 +24,6 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -78,13 +77,11 @@ import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.command.user.firewall.CreateFirewallRuleCmd;
 import org.apache.cloudstack.ca.CAManager;
-import org.apache.cloudstack.config.ApiServiceConfiguration;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
 import org.apache.cloudstack.gpu.GpuDevice;
 import org.apache.cloudstack.userdata.UserDataManager;
-import org.apache.cloudstack.utils.security.MoldRootCaCertIssuer;
 import org.apache.commons.codec.binary.Base64;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.io.IOUtils;
@@ -103,6 +100,7 @@ import com.cloud.hypervisor.Hypervisor;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterDetailsVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterManagerImpl;
+import com.cloud.kubernetes.cluster.KubernetesMoldApiTrust;
 import com.cloud.kubernetes.cluster.KubernetesClusterVO;
 import com.cloud.kubernetes.cluster.KubernetesClusterVmMapVO;
 import com.cloud.kubernetes.cluster.KubernetesNvidiaAddon;
@@ -917,14 +915,12 @@ public class KubernetesClusterActionWorker {
                 return false;
             }
             copyScriptFile(publicIpAddress, sshPort, currentScript, deploySecretsScriptFilename);
-            String apiUrl = StringUtils.trimToEmpty(ApiServiceConfiguration.getApiServletPathValue());
+            KubernetesMoldApiTrust trust = KubernetesMoldApiTrust.effective(
+                    kubernetesClusterDetailsDao.findDetail(kubernetesCluster.getId(), KubernetesMoldApiTrust.OVERRIDE));
             String command = String.format("sudo %s/%s -u '%s' -k '%s' -s '%s'",
-                scriptPath, deploySecretsScriptFilename, apiUrl, keys[0], keys[1]);
-            if ("https".equalsIgnoreCase(URI.create(apiUrl).getScheme())) {
-                Path caCertificate = MoldRootCaCertIssuer.getRootCaCertificatePath();
-                if (Files.exists(caCertificate)) {
-                    command += " --mold-ca-base64 '" + Base64.encodeBase64String(Files.readAllBytes(caCertificate)) + "'";
-                }
+                    scriptPath, deploySecretsScriptFilename, trust.endpoint(), keys[0], keys[1]);
+            if (!trust.bundle().isEmpty()) {
+                command += " --mold-ca-base64 '" + trust.bundle() + "'";
             }
             command += " -c '" + kubernetesCluster.getUuid() + "'";
             Account account = accountDao.findById(kubernetesCluster.getAccountId());
@@ -951,6 +947,11 @@ public class KubernetesClusterActionWorker {
         File file = null;
         try {
             String data = prepareManagedAddonPlacement(readResourceFile("/script/" + filename));
+            final String trustMarker = "@@MOLD_API_TRUST@@";
+            if (data.contains(trustMarker)) {
+                String trustScript = readResourceFile("/script/mold-api-trust.py");
+                data = data.replace(trustMarker, Base64.encodeBase64String(trustScript.getBytes(StandardCharsets.UTF_8)));
+            }
             file = File.createTempFile(filename, ".sh");
             BufferedWriter writer = new BufferedWriter(new FileWriter(file));
             writer.write(data);
