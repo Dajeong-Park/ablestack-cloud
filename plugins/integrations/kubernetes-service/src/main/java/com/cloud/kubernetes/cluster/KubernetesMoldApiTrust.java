@@ -30,6 +30,8 @@ import org.apache.cloudstack.utils.security.MoldRootCaCertIssuer;
 import org.apache.commons.lang3.StringUtils;
 
 public final class KubernetesMoldApiTrust {
+    public static final int MAX_ENDPOINT_LENGTH = 1024;
+    public static final int MAX_ENCODED_BUNDLE_LENGTH = 8704;
     public static final String OVERRIDE = "mold.api.trust.override";
     public static final String RESULT = "mold.api.trust.result";
     private static final Gson GSON = new Gson();
@@ -41,7 +43,7 @@ public final class KubernetesMoldApiTrust {
         this.endpoint = validateEndpoint(endpoint);
         this.bundle = StringUtils.defaultString(bundle);
         try {
-            if (this.bundle.length() > 8704 || Base64.getDecoder().decode(this.bundle).length > 6528) {
+            if (this.bundle.length() > MAX_ENCODED_BUNDLE_LENGTH || Base64.getDecoder().decode(this.bundle).length > 6528) {
                 throw new IllegalArgumentException();
             }
         } catch (IllegalArgumentException error) {
@@ -72,7 +74,7 @@ public final class KubernetesMoldApiTrust {
         try {
             String url = StringUtils.trimToEmpty(value);
             URI uri = URI.create(url);
-            if (url.length() > 1024 || !url.equals(uri.toASCIIString()) || uri.getHost() == null
+            if (url.length() > MAX_ENDPOINT_LENGTH || !url.equals(uri.toASCIIString()) || uri.getHost() == null
                     || uri.getUserInfo() != null || uri.getRawFragment() != null || uri.getRawQuery() != null
                     || !("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
                     || uri.getRawPath() == null || !uri.getRawPath().matches("/[a-zA-Z0-9_/-]*api")

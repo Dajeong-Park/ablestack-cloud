@@ -21,6 +21,7 @@ import javax.inject.Inject;
 import com.cloud.kubernetes.cluster.KubernetesCluster;
 import com.cloud.kubernetes.cluster.KubernetesClusterEventTypes;
 import com.cloud.kubernetes.cluster.KubernetesClusterService;
+import com.cloud.kubernetes.cluster.KubernetesMoldApiTrust;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.apache.cloudstack.acl.RoleType;
 import org.apache.cloudstack.api.APICommand;
@@ -47,10 +48,11 @@ public class ReconcileKubernetesClusterApiTrustCmd extends BaseAsyncCmd {
             required = true, description = "ID of a Running Mold-managed Kubernetes cluster")
     private Long id;
 
-    @Parameter(name = "apiurl", type = CommandType.STRING, description = "Override the Mold API URL for this cluster")
+    @Parameter(name = "apiurl", type = CommandType.STRING, length = KubernetesMoldApiTrust.MAX_ENDPOINT_LENGTH,
+            description = "Override the Mold API URL for this cluster")
     private String apiUrl;
 
-    @Parameter(name = "cabundle", type = CommandType.STRING,
+    @Parameter(name = "cabundle", type = CommandType.STRING, length = KubernetesMoldApiTrust.MAX_ENCODED_BUNDLE_LENGTH,
             description = "Base64-encoded PEM bundle of additional public Mold API CA certificates")
     private String caBundle;
 
