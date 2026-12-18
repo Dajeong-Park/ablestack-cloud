@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -322,6 +323,125 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
     @Override
     public DeployDestination planDeployment(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids, DeploymentPlanner planner)
             throws InsufficientServerCapacityException, AffinityConflictException {
+        List<StoragePoolVO> requiredPools = requiredStoragePools(vmProfile, plan);
+        DeploymentPlan storagePlan = constrainDeploymentToSelectedStorage(vmProfile, plan, avoids, requiredPools);
+        DeployDestination destination = planDeploymentWithPlacement(vmProfile, storagePlan, avoids, planner);
+        if (destination == null && !requiredPools.isEmpty()) {
+            throw selectedStoragePlacementFailure(vmProfile, plan,
+                    "No deployment destination satisfies selected primary storages " + describeSelectedStorage(requiredPools)
+                            + " and VM placement requirements. Check host capacity, allocation state, disk and host tags, and affinity rules.");
+        }
+        return destination;
+    }
+
+    private List<StoragePoolVO> requiredStoragePools(VirtualMachineProfile vmProfile, DeploymentPlan plan) {
+        VirtualMachine vm = vmProfile.getVirtualMachine();
+        if (vm.getLastHostId() != null || plan.isMigrationPlan()) {
+            return List.of();
+        }
+        Map<Long, StoragePoolVO> pools = new LinkedHashMap<>();
+        List<VolumeVO> volumes = _volsDao.findUsableVolumesForInstance(vm.getId());
+        if (volumes != null) {
+            for (VolumeVO volume : volumes) {
+                Long poolId = storageSelectionService.requiredPool(volume, vm);
+                if (poolId != null) {
+                    StoragePoolVO pool = _storagePoolDao.findById(poolId);
+                    if (pool == null) {
+                        throw new com.cloud.exception.InvalidParameterValueException("Selected primary storage is unavailable: " + poolId);
+                    }
+                    pools.put(poolId, pool);
+                }
+            }
+        }
+        return new ArrayList<>(pools.values());
+    }
+
+    protected DeploymentPlan constrainDeploymentToSelectedStorage(VirtualMachineProfile vmProfile, DeploymentPlan plan,
+            ExcludeList avoids, List<StoragePoolVO> pools) throws InsufficientServerCapacityException {
+        if (pools.isEmpty()) {
+            return plan;
+        }
+        List<HostVO> hosts = _hostDao.listAllRoutingHostsByZoneAndHypervisorType(plan.getDataCenterId(), vmProfile.getHypervisorType());
+        Set<Long> eligibleHosts = new HashSet<>();
+        Set<Long> eligibleClusters = new HashSet<>();
+        Set<Long> eligiblePods = new HashSet<>();
+        if (hosts == null) {
+            hosts = List.of();
+        }
+        for (HostVO host : hosts) {
+            if (host.getStatus() != Status.Up || host.getResourceState() != ResourceState.Enabled
+                    || host.getClusterId() == null || host.getPodId() == null
+                    || host.getType() != Host.Type.Routing || avoids.shouldAvoid(host)
+                    || (plan.getPodId() != null && !plan.getPodId().equals(host.getPodId()))
+                    || (plan.getClusterId() != null && !plan.getClusterId().equals(host.getClusterId()))
+                    || (plan.getHostId() != null && !plan.getHostId().equals(host.getId()))
+                    || (plan.getHostPriorities() != null
+                        && DeploymentPlan.PROHIBITED_HOST_PRIORITY.equals(plan.getHostPriorities().get(host.getId())))) {
+                continue;
+            }
+            boolean accessible = true;
+            for (StoragePoolVO pool : pools) {
+                if (pool.getDataCenterId() != host.getDataCenterId()
+                        || (pool.getScope() == ScopeType.CLUSTER && !Objects.equals(pool.getClusterId(), host.getClusterId()))
+                        || (pool.getScope() == ScopeType.HOST && pool.getClusterId() != null
+                            && !pool.getClusterId().equals(host.getClusterId()))
+                        || (pool.getScope() == ScopeType.HOST && _poolHostDao.findByPoolHost(pool.getId(), host.getId()) == null)
+                        || !hostCanAccessSPool(host, pool)) {
+                    accessible = false;
+                    break;
+                }
+            }
+            if (accessible) {
+                eligibleHosts.add(host.getId());
+                eligibleClusters.add(host.getClusterId());
+                eligiblePods.add(host.getPodId());
+            }
+        }
+        if (eligibleHosts.isEmpty()) {
+            throw selectedStoragePlacementFailure(vmProfile, plan,
+                    "No Up, Enabled routing host in requested placement [pod=" + plan.getPodId()
+                            + ", cluster=" + plan.getClusterId() + ", host=" + plan.getHostId()
+                            + "] can access all selected primary storages " + describeSelectedStorage(pools));
+        }
+        for (HostVO host : hosts) {
+            if (!eligibleHosts.contains(host.getId())) {
+                avoids.addHost(host.getId());
+            }
+            if (host.getClusterId() != null && !eligibleClusters.contains(host.getClusterId())) {
+                avoids.addCluster(host.getClusterId());
+            }
+        }
+        // The pool ID in a deployment plan means that the ROOT is already Ready. Keep it
+        // unchanged for Allocated volumes and carry only their storage access constraints.
+        DataCenterDeployment storagePlan = new DataCenterDeployment(plan.getDataCenterId(),
+                plan.getPodId() == null && eligiblePods.size() == 1 ? eligiblePods.iterator().next() : plan.getPodId(),
+                plan.getClusterId() == null && eligibleClusters.size() == 1 ? eligibleClusters.iterator().next() : plan.getClusterId(),
+                plan.getHostId(), plan.getPoolId(), plan.getPhysicalNetworkId(), plan.getReservationContext());
+        storagePlan.setAvoids(plan.getAvoids());
+        if (plan.getPreferredHosts() != null) {
+            storagePlan.setPreferredHosts(plan.getPreferredHosts());
+        }
+        if (plan.getHostPriorities() != null) {
+            storagePlan.setHostPriorities(new HashMap<>(plan.getHostPriorities()));
+        }
+        storagePlan.setMigrationPlan(plan.isMigrationPlan());
+        logger.debug("Selected primary storages {} constrain VM [{}] to hosts {}, clusters {} and plan [{}].",
+                describeSelectedStorage(pools), vmProfile, eligibleHosts, eligibleClusters, storagePlan);
+        return storagePlan;
+    }
+
+    private String describeSelectedStorage(List<StoragePoolVO> pools) {
+        return pools.stream().map(pool -> pool.getName() + " (" + pool.getUuid() + ")")
+                .collect(Collectors.joining(", ", "[", "]"));
+    }
+
+    private InsufficientServerCapacityException selectedStoragePlacementFailure(VirtualMachineProfile vmProfile, DeploymentPlan plan, String message) {
+        return new InsufficientServerCapacityException(message, DataCenter.class, plan.getDataCenterId(),
+                _affinityGroupVMMapDao.countAffinityGroupsForVm(vmProfile.getId()) > 0);
+    }
+
+    private DeployDestination planDeploymentWithPlacement(VirtualMachineProfile vmProfile, DeploymentPlan plan, ExcludeList avoids,
+            DeploymentPlanner planner) throws InsufficientServerCapacityException, AffinityConflictException {
         avoidHaSourceHost(vmProfile, avoids);
         logger.debug(logDeploymentWithoutException(vmProfile.getVirtualMachine(), plan, avoids, planner));
 

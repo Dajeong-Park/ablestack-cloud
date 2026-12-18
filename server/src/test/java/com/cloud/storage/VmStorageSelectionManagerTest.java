@@ -99,6 +99,7 @@ public class VmStorageSelectionManagerTest {
         ReflectionTestUtils.setField(selection, "configurationManager", mock(ConfigurationManager.class));
         ReflectionTestUtils.setField(selection, "capacityManager", capacity);
         ReflectionTestUtils.setField(selection, "storageManager", storage);
+        ReflectionTestUtils.setField(selection, "storageCapacityAdmission", mock(com.cloud.capacity.StorageCapacityAdmission.class));
         ReflectionTestUtils.setField(selection, "responseGenerator", mock(ResponseGenerator.class));
         when(cmd.getZoneId()).thenReturn(1L);
         when(cmd.getServiceOfferingId()).thenReturn(2L);
