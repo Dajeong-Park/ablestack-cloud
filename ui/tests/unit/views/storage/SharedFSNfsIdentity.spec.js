@@ -119,6 +119,19 @@ describe('NFS identity actual serializer and mounted request contract', () => {
     expect(wrapper.vm.selectedNfsProbe).toBeFalsy()
     expect(details.findComponent(StorageNfsIdentityPanel).exists()).toBe(false)
   })
+  test('NFS sessions keep their peer and disconnect target separate from other protocols', () => {
+    const session = { protocol: 'NFS', peer: '192.0.2.10', local: '192.0.2.20', sessionId: 'client-1', exportName: 'data' }
+    wrapper.vm.storageService.sessions = [{ resultjson: JSON.stringify({ sessions: [session, { protocol: 'SMB' }] }) }]
+    expect(wrapper.vm.nfsSessionRows).toHaveLength(1)
+    const row = wrapper.vm.nfsSessionRows[0]
+    expect(row).toMatchObject({ sessionId: 'client-1', protocol: 'NFS', resourceName: 'data' })
+    wrapper.vm.openActionModal('disconnectSession', row)
+    const submit = jest.spyOn(wrapper.vm, 'runStorageAction').mockImplementation(() => {})
+    wrapper.vm.disconnectSession()
+    expect(submit).toHaveBeenCalledWith('disconnectSession', 'disconnectStorageServiceSession', {
+      instanceid: 'instance', protocol: 'NFS', peer: row.peer, local: row.local, sessionid: 'client-1', force: true
+    }, 'label.storage.service.disconnect.session')
+  })
   test('panel exposes configured vs applied policy and scoped client requirements', () => {
     const panel = mount(StorageNfsIdentityPanel, { props: { report: wire.getstoragenfsidentitymappingresponse.nfsidentitymapping, mode: 'NUMERIC' }, global: { mocks: { $t: k => k } } })
     expect(panel.text()).toContain('NUMERIC')
