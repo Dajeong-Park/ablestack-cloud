@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
 # CKS의 Mold API 인증서 신뢰 관리
 
 Mold에서 새로 생성하는 HTTPS CKS는 관리 서버가 사용하는 공개 Root CA를 받습니다. ISO의 CSI 이미지와 매니페스트를 검증한 뒤, CCM과 CSI의 controller·node 컨테이너에 이 CA를 읽기 전용으로 마운트합니다. HTTPS 연결에는 기존 시스템 CA와 호스트 이름 검증을 함께 사용합니다.
@@ -18,7 +37,7 @@ Mold의 루트 관리자는 실행 중인 Mold 관리형 클러스터에 `reconc
 
 ## 만료 전 교체
 
-1. 최근 적용 결과의 `caNotAfter`와 `serverNotAfter`를 확인합니다. API 호출이 검증한 인증서에 대해 30일 이내 만료를 제어 노드에서 경고하며, 상태 응답에는 실제 만료 시각이 포함됩니다.
+1. 최근 적용 결과의 `caNotAfter`와 `serverNotAfter`를 확인합니다. 적용 상태 응답은 검증한 서버 인증서와 번들에 포함된 CA의 만료 시각을 제공합니다.
 2. 기존 CA가 유효한 동안 새 CA와 기존 CA를 하나의 PEM 번들로 만들어 대상 CKS마다 적용합니다. 각 비동기 작업이 `Applied` 상태인지와 CSI 노드 등록 수를 확인합니다.
 3. Mold 서버 인증서를 새 CA가 발급한 인증서로 전환합니다. 같은 번들로 CA 적용 API를 다시 호출해 HTTPS와 인증 읽기 요청을 재검증하고, 기존 마운트의 데이터와 새 PVC 동작을 확인합니다.
 4. 기존 CA를 번들에서 제거해 다시 적용합니다. 관리 서버의 기본 설정이 새 CA를 제공하면 `usedefaults=true`로 복귀할 수 있습니다.
