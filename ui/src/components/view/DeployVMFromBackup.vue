@@ -1897,7 +1897,8 @@ export default {
       console.log('submit')
       e.preventDefault()
       if (this.loading.deploy) return
-      this.formRef.value.validate().then(async () => {
+      this.loading.deploy = true
+      return Promise.resolve().then(() => this.formRef.value.validate()).then(async () => {
         const values = toRaw(this.form)
         if (!values.templateid && !values.isoid) {
           this.$notification.error({
@@ -1933,8 +1934,6 @@ export default {
           })
           return
         }
-
-        this.loading.deploy = true
 
         let networkIds = []
 
@@ -2138,7 +2137,7 @@ export default {
         deployVmData = Object.fromEntries(
           Object.entries(deployVmData).filter(([key, value]) => value !== undefined))
 
-        postAPI('createVMFromBackup', deployVmData, 'GET', {}).then(response => {
+        return postAPI('createVMFromBackup', deployVmData, 'GET', {}).then(response => {
           const jobId = response.deployvirtualmachineresponse.jobid
           if (jobId) {
             this.$emit('restore-started')
@@ -2192,9 +2191,9 @@ export default {
           this.form.stayonpage = false
           this.loading.deploy = false
         })
-        this.$emit('close-action')
       }).catch(err => {
-        this.formRef.value.scrollToField(err.errorFields[0].name)
+        const field = err?.errorFields?.[0]?.name
+        if (field) this.formRef.value.scrollToField(field)
         if (err) {
           if (err.licensesaccepted) {
             this.$notification.error({
@@ -2210,6 +2209,9 @@ export default {
             description: this.$t('error.form.message')
           })
         }
+      }).finally(() => {
+        this.form.stayonpage = false
+        this.loading.deploy = false
       })
     },
     fetchOwnerOptions (OwnerOptions) {

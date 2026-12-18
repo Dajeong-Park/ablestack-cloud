@@ -31,5 +31,7 @@ public class BackupRestoreAllocationCommand extends Command {
     public String getAction() { return action; }
     public String getJobId() { return jobId; }
     public Map<String, BackupVolumeAllocation> getPolicies() { return policies; }
-    @Override public boolean executeInSequence() { return true; }
+    // CHECK and RESULT only inspect capabilities or an atomically published receipt.
+    // Do not queue them behind a long CopyCommand and exhaust their short reply timeout.
+    @Override public boolean executeInSequence() { return false; }
 }

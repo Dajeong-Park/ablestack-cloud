@@ -988,15 +988,20 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     public boolean removeVMFromBackupOffering(final Long vmId, final boolean forced) {
         final VMInstanceVO currentVm = vmInstanceDao.findByIdIncludingRemoved(vmId);
         final BackupOfferingVO currentOffering = currentVm != null ? backupOfferingDao.findById(currentVm.getBackupOfferingId()) : null;
-        if (currentOffering != null && isExternalPolicyScheduledProvider(currentOffering.getProvider())) {
+        if (currentOffering != null && (isExternalPolicyScheduledProvider(currentOffering.getProvider())
+                || BackupProviderNameUtils.isNasFamily(currentOffering.getProvider()))) {
             try (BackupVolumeGuard.Lease volumeGuard = backupVolumeGuard.acquire(vmId);
                     BackupSnapshotGuard.Lease guard = backupSnapshotGuard.acquire(vmId)) {
                 final VMInstanceVO vm = findVmById(vmId);
                 accountManager.checkAccess(CallContext.current().getCallingAccount(), null, true, vm);
-                if (hasActiveBackingUpBackup(vm)) {
+                final BackupOfferingVO offering = backupOfferingDao.findById(vm.getBackupOfferingId());
+                if (isAblestackHostSideRestoreProvider(offering)) {
+                    ablestackBackupVmRemovalGuard.checkOfferingRemoval(vmId);
+                }
+                if (offering != null && isExternalPolicyScheduledProvider(offering.getProvider()) && hasActiveBackingUpBackup(vm)) {
                     throw new CloudRuntimeException("Cannot remove the backup offering while an external backup is active");
                 }
-                return removeVMFromBackupOfferingInternal(vmId, forced, vm, backupOfferingDao.findById(vm.getBackupOfferingId()));
+                return removeVMFromBackupOfferingInternal(vmId, forced, vm, offering);
             }
         }
         return removeVMFromBackupOfferingInternal(vmId, forced, currentVm, currentOffering);
@@ -3444,6 +3449,9 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             }
             if (isAblestackHostSideRestoreProvider(offering)) {
                 ablestackBackupOperationGuard.checkRestore(vm.getId(), offering.getProvider(), false, backup.getId());
+                if (vm.getHypervisorType() == Hypervisor.HypervisorType.KVM) {
+                    vmInstanceDetailsDao.addDetail(vm.getId(), com.cloud.vm.VmDetailConstants.BACKUP_RESTORE_MACHINE_TYPE_CHECK, "true", false);
+                }
             }
             updateVmState(vm, VirtualMachine.Event.RestoringRequested, VirtualMachine.State.Restoring);
             updateVolumeState(vm, Volume.Event.RestoreRequested, Volume.State.Restoring);
@@ -4243,6 +4251,8 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 if (startOptions != null) {
                     persistBackupDetail(backup.getId(), AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL,
                             new Gson().toJson(startOptions));
+                } else {
+                    backupDetailsDao.removeDetail(backup.getId(), AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL);
                 }
                 if (eventId != null) {
                     persistBackupDetail(backup.getId(), AblestackBackupFrameworkUtils.RESTORE_EVENT_ID_DETAIL,
@@ -7551,6 +7561,10 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         if (StringUtils.isBlank(state)) {
             return false;
         }
+        if ("COMPLETED".equalsIgnoreCase(state)) {
+            response.setState(state);
+            if (applyRestoreSuccessFinalization(backup, vm, response)) { return true; }
+        }
         if (isRestoreFailureState(state)) {
             response.setState(state);
             response.setStep(StringUtils.defaultIfBlank(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STEP_DETAIL), state));
@@ -7558,6 +7572,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             response.setProgress(NumberUtils.isDigits(progress) ? Integer.parseInt(progress) : 0);
             response.setOperation(AblestackBackupFrameworkUtils.OPERATION_RESTORE);
             response.setDetails(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_FAILURE_REASON_DETAIL));
+            applyNasRestoreFailureFinalization(backup, vm, response);
             return true;
         }
         if ("STARTING".equalsIgnoreCase(state) || "RUNNING".equalsIgnoreCase(state)) {
@@ -7593,6 +7608,40 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         response.setStep("STARTING");
         response.setProgress(null);
         response.setOperation(AblestackBackupFrameworkUtils.OPERATION_RESTORE);
+        return true;
+    }
+
+    protected boolean applyNasRestoreFailureFinalization(final BackupVO backup, final VMInstanceVO vm,
+            final BackupJobStatusResponse response) {
+        if (!isRestoreFailureState(response.getState()) || !AblestackBackupFrameworkUtils.RESTORE_OPERATION_VM.equals(
+                backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_OPERATION_TYPE_DETAIL))) { return false; }
+        BackupOffering offering = backupOfferingDao.findByIdIncludingRemoved(backup.getBackupOfferingId());
+        if (offering == null || !BackupProviderNameUtils.isNasFamily(offering.getProvider()) || !isVmRestoreStatePending(vm)) { return false; }
+        // Host failure precedes management state reconciliation. Keep polling until the original VM is usable again.
+        response.setState("RUNNING");
+        response.setStep("FINALIZING_FAILURE");
+        response.setProgress(null);
+        response.setCapabilities("");
+        return true;
+    }
+
+    protected boolean applyRestoreSuccessFinalization(final BackupVO backup, final VMInstanceVO vm,
+            final BackupJobStatusResponse response) {
+        String operation = backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_OPERATION_TYPE_DETAIL);
+        if (!"COMPLETED".equalsIgnoreCase(response.getState())
+                || !(AblestackBackupFrameworkUtils.RESTORE_OPERATION_VM.equals(operation)
+                        || AblestackBackupFrameworkUtils.RESTORE_OPERATION_VOLUME_ATTACH.equals(operation))) { return false; }
+        BackupOffering offering = backupOfferingDao.findByIdIncludingRemoved(backup.getBackupOfferingId());
+        if (!isAblestackHostSideRestoreProvider(offering)) { return false; }
+        // Host completion precedes volume recovery, VM import and management cleanup.
+        // The tracked job is released only after those steps have finished.
+        if (StringUtils.isBlank(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL))
+                && !isVmRestoreStatePending(vm)) { return false; }
+        response.setState("RUNNING");
+        response.setStep("FINALIZING");
+        response.setProgress(95);
+        response.setOperation(AblestackBackupFrameworkUtils.OPERATION_RESTORE);
+        response.setCapabilities("");
         return true;
     }
 
@@ -7751,6 +7800,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 response.setStep("COMPLETED");
                 response.setProgress(100);
             }
+            applyRestoreSuccessFinalization(backup, findRestoreTargetVm(backup), response);
             return response;
         }
 
@@ -7793,6 +7843,8 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                 applyPendingRestoreJobStatus(vm, response);
             }
             applyCreateInstanceRestoreStatus(backup, response);
+            applyNasRestoreFailureFinalization(backup, findRestoreTargetVm(backup), response);
+            applyRestoreSuccessFinalization(backup, findRestoreTargetVm(backup), response);
             return response;
         } catch (final Exception e) {
             if (applyStoredRestoreJobStatus(backup, vm, response)) {
@@ -8303,8 +8355,16 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             response.setRestoreJobState(creation.state);
             response.setRestoreJobStep(creation.step);
         } else if (StringUtils.isNotBlank(restoreJobState)) {
-            response.setRestoreJobState(restoreJobState);
-            response.setRestoreJobStep(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STEP_DETAIL));
+            BackupJobStatusResponse finalization = new BackupJobStatusResponse();
+            finalization.setState(restoreJobState);
+            if (backup instanceof BackupVO && "COMPLETED".equalsIgnoreCase(restoreJobState)
+                    && applyRestoreSuccessFinalization((BackupVO) backup, findRestoreTargetVm((BackupVO) backup), finalization)) {
+                response.setRestoreJobState(finalization.getState());
+                response.setRestoreJobStep(finalization.getStep());
+            } else {
+                response.setRestoreJobState(restoreJobState);
+                response.setRestoreJobStep(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STEP_DETAIL));
+            }
         }
         response.setRestoreJobDetails(restoreFailureReason);
     }

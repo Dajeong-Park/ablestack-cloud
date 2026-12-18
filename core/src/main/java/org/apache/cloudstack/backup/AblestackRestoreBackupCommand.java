@@ -18,6 +18,9 @@ package org.apache.cloudstack.backup;
 
 import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
+import com.cloud.vm.VirtualMachine;
+import org.apache.cloudstack.storage.command.AttachCommand;
+import org.apache.cloudstack.storage.to.PrimaryDataStoreTO;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +28,25 @@ import java.util.Map;
 
 /** Persist destination allocation and primary capacity policies with each detached restore command. */
 public abstract class AblestackRestoreBackupCommand extends AblestackDataOperationCommand {
+    private Map<String, List<String>> ownedRbdSnapshots;
+    public Map<String, List<String>> getOwnedRbdSnapshots() { return ownedRbdSnapshots; }
+    public void setOwnedRbdSnapshots(Map<String, List<String>> value) { ownedRbdSnapshots = value; }
+
+    private Long attachDeviceId;
+    private AttachCommand attachVolumeCommand;
+
+    public Long getAttachDeviceId() { return attachDeviceId; }
+    public void setAttachDeviceId(Long value) { attachDeviceId = value; }
+    public AttachCommand getAttachVolumeCommand() { return attachVolumeCommand; }
+    public void setAttachVolumeCommand(AttachCommand value) { attachVolumeCommand = value; }
+
+    public abstract String getVmName();
+    public abstract VirtualMachine.State getVmState();
+    public abstract Boolean isVmExists();
+    public abstract BackupRestorePlan getRestorePlan();
+    public abstract List<PrimaryDataStoreTO> getRestoreVolumePools();
+    public abstract List<String> getRestoreVolumePaths();
+
     private Integer primaryStorageCapacityBufferPercent;
     private Map<String, BackupVolumeAllocation> restoreVolumeAllocation;
     public Map<String, BackupVolumeAllocation> getRestoreVolumeAllocation() { return restoreVolumeAllocation; }

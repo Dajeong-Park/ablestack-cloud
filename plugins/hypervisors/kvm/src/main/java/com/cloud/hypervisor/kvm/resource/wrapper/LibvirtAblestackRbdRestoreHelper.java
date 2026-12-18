@@ -490,6 +490,31 @@ final class LibvirtAblestackRbdRestoreHelper {
         return executeBashCommandWithResult(buildRbdCommand(storagePool, "rename", sourceImage, targetImage), timeoutSeconds, "Rename RBD image").exitCode == 0;
     }
 
+    static void checkSnapshotOwnership(final KVMStoragePool pool, final String path, final List<String> owned, final int timeout) {
+        CommandExecutionResult result = executeBashCommandWithResult(
+                buildRbdCommand(pool, "snap", "ls", path, "--format", "json"), timeout, "Inspect native RBD snapshots before restore");
+        if (result.exitCode != 0) {
+            String error = StringUtils.defaultString(result.output).toLowerCase(Locale.ROOT);
+            if (result.exitCode == 2 && error.contains("error opening image") && error.contains("no such file or directory")) return;
+            throw new CloudRuntimeException("BACKUP_SNAPSHOT_UNKNOWN: Cannot inspect native RBD snapshots before restore");
+        }
+        try {
+            for (var item : com.google.gson.JsonParser.parseString(result.output).getAsJsonArray()) {
+                if (!item.isJsonObject() || !item.getAsJsonObject().has("name")
+                        || !item.getAsJsonObject().get("name").isJsonPrimitive()) {
+                    throw new CloudRuntimeException("BACKUP_SNAPSHOT_UNKNOWN: Invalid native RBD snapshot inventory");
+                }
+                String name = item.getAsJsonObject().get("name").getAsString();
+                boolean protectedSnapshot = item.getAsJsonObject().has("protected") && item.getAsJsonObject().get("protected").getAsBoolean();
+                if (protectedSnapshot || owned == null || !owned.contains(name)) {
+                    throw new CloudRuntimeException("BACKUP_VOLUME_SNAPSHOT_EXISTS: Remove native RBD snapshots before replacing this volume");
+                }
+            }
+        } catch (IllegalStateException | com.google.gson.JsonParseException e) {
+            throw new CloudRuntimeException("BACKUP_SNAPSHOT_UNKNOWN: Invalid native RBD snapshot inventory", e);
+        }
+    }
+
     static boolean rbdImageExists(final KVMStoragePool storagePool, final String volumePath, final int timeoutSeconds) {
         return Script.runSimpleBashScriptForExitValue(buildRbdCommand(storagePool, "info", volumePath), timeoutSeconds * 1000, false) == 0;
     }

@@ -52,7 +52,7 @@ public class LibvirtAblestackThirdPartyStagingCommandWrapper
                 StringUtils.defaultString(command.getNfsSource()), StringUtils.defaultString(command.getMountOptions()),
                 command.getPath(), String.valueOf(command.getTimeoutSeconds()), String.valueOf(command.getRequiredBytes()));
         if ("DIRECTORY".equals(command.getLocalMode())) { script.add("DIRECTORY"); }
-        OutputInterpreter.AllLinesParser output = new OutputInterpreter.AllLinesParser();
+        OutputInterpreter.AllLinesParser output = stagingOutputParser();
         // Capture normal validation failures as well as successful output before checking the exit code.
         String error = script.executeIgnoreExitValue(output, 1);
         String details = StringUtils.trimToEmpty(output.getLines());
@@ -64,5 +64,16 @@ public class LibvirtAblestackThirdPartyStagingCommandWrapper
         String[] lines = details.split("\\R");
         String capacity = lines[lines.length - 1];
         return new Answer(command, capacity.matches("[0-9]+"), capacity.matches("[0-9]+") ? capacity : "Invalid staging capacity response: " + details);
+    }
+
+    static OutputInterpreter.AllLinesParser stagingOutputParser() {
+        return new OutputInterpreter.AllLinesParser() {
+            @Override
+            public boolean drain() {
+                // This bounded probe returns only capacity or a short validation error.
+                // A draining Task closes the stream before Script.processError can read it.
+                return false;
+            }
+        };
     }
 }

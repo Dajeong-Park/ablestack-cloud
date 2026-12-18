@@ -1742,6 +1742,138 @@ public class BackupManagerTest {
         verify(backupProvider, never()).takeBackup(any(), any(), ArgumentMatchers.anyBoolean(), any());
     }
 
+    private VMInstanceVO nasOfferingRemovalVm(final BackupVO backup) {
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vm.getId()).thenReturn(1L);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        when(vm.getBackupOfferingId()).thenReturn(3L);
+        when(vmInstanceDao.findByIdIncludingRemoved(1L)).thenReturn(vm);
+        when(vmInstanceDao.findById(1L)).thenReturn(vm);
+        BackupOfferingVO offering = mock(BackupOfferingVO.class);
+        when(offering.getProvider()).thenReturn("ablestack-nas");
+        when(backupOfferingDao.findById(3L)).thenReturn(offering);
+        when(backupDao.listByVmId(null, 1L)).thenReturn(List.of(backup));
+        backup.setDetails(new HashMap<>());
+        doReturn(backupProvider).when(backupManager).getBackupProvider("ablestack-nas");
+        doNothing().when(backupManager).validateBackupForZone(any());
+
+        AblestackBackupVmRemovalGuard removalGuard = new AblestackBackupVmRemovalGuard();
+        ReflectionTestUtils.setField(removalGuard, "vmDao", vmInstanceDao);
+        ReflectionTestUtils.setField(removalGuard, "backupDao", backupDao);
+        ReflectionTestUtils.setField(backupManager, "ablestackBackupVmRemovalGuard", removalGuard);
+        return vm;
+    }
+
+    @Test
+    public void testNasOfferingRemovalRejectsActiveBackupsEvenWhenForced() {
+        BackupVO backup = new BackupVO();
+        VMInstanceVO vm = nasOfferingRemovalVm(backup);
+        for (Backup.Status status : new Backup.Status[]{Backup.Status.Allocated, Backup.Status.Queued, Backup.Status.BackingUp,
+                Backup.Status.ReadyForImageTransfer, Backup.Status.FinalizingImageTransfer}) {
+            backup.setStatus(status);
+            for (boolean forced : new boolean[]{false, true}) {
+                CloudRuntimeException error = Assert.assertThrows(CloudRuntimeException.class,
+                        () -> backupManager.removeVMFromBackupOffering(1L, forced));
+                assertTrue(error.getMessage().contains("VOLUME_BACKUP_BUSY"));
+            }
+        }
+        verify(backupProvider, never()).removeVMFromBackupOffering(vm);
+        verify(vm, never()).setBackupOfferingId(null);
+        verify(vmInstanceDao, never()).update(anyLong(), any());
+        verify(backupScheduleDao, never()).remove(anyLong());
+        verify(backupDao, never()).remove(anyLong());
+    }
+
+    @Test
+    public void testNasOfferingRemovalChecksBackupStateAfterAcquiringGuard() {
+        BackupVO backup = new BackupVO();
+        backup.setStatus(Backup.Status.BackedUp);
+        VMInstanceVO vm = nasOfferingRemovalVm(backup);
+        when(backupVolumeGuard.acquire(1L)).thenAnswer(invocation -> {
+            backup.setStatus(Backup.Status.BackingUp);
+            return null;
+        });
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.removeVMFromBackupOffering(1L, true));
+
+        verify(backupProvider, never()).removeVMFromBackupOffering(vm);
+        verify(vmInstanceDao, never()).update(anyLong(), any());
+        verify(backupScheduleDao, never()).remove(anyLong());
+    }
+
+    @Test
+    public void testNasOfferingRemovalWaitsForCancellationCleanup() {
+        BackupVO backup = new BackupVO();
+        backup.setStatus(Backup.Status.Canceled);
+        VMInstanceVO vm = nasOfferingRemovalVm(backup);
+        backup.getDetails().put(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL, "true");
+        backup.getDetails().put(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL, "WAITING");
+        when(backupProvider.removeVMFromBackupOffering(vm)).thenReturn(true);
+        when(vmInstanceDao.update(1L, vm)).thenReturn(true);
+
+        Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.removeVMFromBackupOffering(1L, false));
+        Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.removeVMFromBackupOffering(1L, true));
+        verify(backupProvider, never()).removeVMFromBackupOffering(vm);
+        verify(vmInstanceDao, never()).update(anyLong(), any());
+        verify(backupScheduleDao, never()).remove(anyLong());
+
+        backup.getDetails().put(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL, "COMPLETED");
+        try (MockedStatic<UsageEventUtils> usage = Mockito.mockStatic(UsageEventUtils.class)) {
+            assertTrue(backupManager.removeVMFromBackupOffering(1L, false));
+        }
+        verify(vm).setBackupOfferingId(null);
+        verify(vmInstanceDao).update(1L, vm);
+    }
+
+    @Test
+    public void testExternalOfferingRemovalWaitsForOperationsAndCancellationCleanup() {
+        BackupVO backup = new BackupVO();
+        VMInstanceVO vm = nasOfferingRemovalVm(backup);
+        BackupOfferingVO offering = backupOfferingDao.findById(3L);
+        for (String provider : List.of("ablestack-netbackup", "ablestack-veeam")) {
+            when(offering.getProvider()).thenReturn(provider);
+            doReturn(backupProvider).when(backupManager).getBackupProvider(provider);
+            for (Backup.Status status : new Backup.Status[]{Backup.Status.Allocated, Backup.Status.Queued, Backup.Status.BackingUp,
+                    Backup.Status.ReadyForImageTransfer, Backup.Status.FinalizingImageTransfer}) {
+                backup.setStatus(status);
+                for (boolean forced : new boolean[]{false, true}) {
+                    Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.removeVMFromBackupOffering(1L, forced));
+                }
+            }
+            backup.setStatus(Backup.Status.Canceled);
+            backup.getDetails().put(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL, "true");
+            backup.getDetails().put(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL, "WAITING");
+            Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.removeVMFromBackupOffering(1L, false));
+            Assert.assertThrows(CloudRuntimeException.class, () -> backupManager.removeVMFromBackupOffering(1L, true));
+            backup.getDetails().clear();
+        }
+        verify(backupProvider, never()).removeVMFromBackupOffering(vm);
+        verify(vmInstanceDao, never()).update(anyLong(), any());
+        verify(backupScheduleDao, never()).remove(anyLong());
+    }
+
+    @Test
+    public void testNasOfferingRemovalPreservesCompletedBackupsAndRemovesSchedules() {
+        BackupVO backup = new BackupVO();
+        VMInstanceVO vm = nasOfferingRemovalVm(backup);
+        when(backupProvider.removeVMFromBackupOffering(vm)).thenReturn(true);
+        when(vmInstanceDao.update(1L, vm)).thenReturn(true);
+        BackupScheduleVO schedule = mock(BackupScheduleVO.class);
+        when(schedule.getId()).thenReturn(61L);
+        when(backupScheduleDao.listByVM(1L)).thenReturn(List.of(schedule));
+
+        try (MockedStatic<UsageEventUtils> usage = Mockito.mockStatic(UsageEventUtils.class)) {
+            for (Backup.Status status : new Backup.Status[]{Backup.Status.BackedUp, Backup.Status.Failed, Backup.Status.Canceled}) {
+                backup.setStatus(status);
+                assertTrue(backupManager.removeVMFromBackupOffering(1L, false));
+                assertTrue(backupManager.removeVMFromBackupOffering(1L, true));
+            }
+        }
+        verify(vm, times(6)).setBackupOfferingId(null);
+        verify(backupScheduleDao, times(6)).remove(61L);
+        verify(backupDao, never()).remove(anyLong());
+    }
+
     private VMInstanceVO commvaultOfferingRemovalVm() {
         VMInstanceVO vm = mock(VMInstanceVO.class);
         when(vm.getId()).thenReturn(1L);
@@ -2124,6 +2256,15 @@ public class BackupManagerTest {
 
     @Test
     public void testRequestRestoreBackupToVMReturnsAcceptedForDetachedProvider() throws NoTransitionException {
+        assertDetachedRestoreStartOptions(new BackupManager.RestoreVmStartOptions(10L, 20L, 30L, "FirstFitPlanner", null));
+    }
+
+    @Test
+    public void testAutomaticRestoreDoesNotReusePreviousStartPlacement() throws NoTransitionException {
+        assertDetachedRestoreStartOptions(null);
+    }
+
+    private void assertDetachedRestoreStartOptions(BackupManager.RestoreVmStartOptions startOptions) throws NoTransitionException {
         Long backupId = 1L;
         Long vmId = 2L;
         Long hostId = 3L;
@@ -2157,9 +2298,18 @@ public class BackupManagerTest {
         when(backupOfferingDao.findByIdIncludingRemoved(offeringId)).thenReturn(offering);
         doReturn(backupProvider).when(backupManager).getBackupProvider("ablestack-veeam");
         when(virtualMachineManager.stateTransitTo(vm, VirtualMachine.Event.RestoringRequested, hostId)).thenReturn(true);
-        when(backupProvider.startRestoreBackupToVM(vm, backup, null, null, false)).thenReturn(new Pair<>(true, null));
+        final Map<String, String> stored = new HashMap<>();
+        stored.put(AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL, "{\"hostId\":14}");
+        Mockito.doAnswer(call -> { stored.put(call.getArgument(1), call.getArgument(2)); return null; })
+                .when(backupDetailsDao).addDetail(eq(backupId), anyString(), anyString(), eq(false));
+        Mockito.doAnswer(call -> { stored.remove(call.getArgument(1)); return null; })
+                .when(backupDetailsDao).removeDetail(eq(backupId), anyString());
+        when(backupProvider.startRestoreBackupToVM(vm, backup, null, null, false)).thenAnswer(call -> {
+            assertEquals(startOptions == null ? null : new Gson().toJson(startOptions),
+                    stored.get(AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL));
+            return new Pair<>(true, null);
+        });
 
-        final BackupManager.RestoreVmStartOptions startOptions = new BackupManager.RestoreVmStartOptions(10L, 20L, 30L, "FirstFitPlanner", null);
         try (MockedStatic<ActionEventUtils> ignored = Mockito.mockStatic(ActionEventUtils.class)) {
             BackupManager.RestoreRequestStatus result = backupManager.requestRestoreBackupToVM(backupId, vmId, false, true, startOptions);
 
@@ -2169,8 +2319,12 @@ public class BackupManagerTest {
             verify(virtualMachineManager, never()).stateTransitTo(vm, VirtualMachine.Event.RestoringSuccess, hostId);
             verify(backupDetailsDao).addDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_START_VM_DETAIL, "true", false);
             verify(backupDetailsDao).addDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_EVENT_ID_DETAIL, "0", false);
-            verify(backupDetailsDao).addDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL,
-                    new Gson().toJson(startOptions), false);
+            if (startOptions == null) {
+                verify(backupDetailsDao).removeDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL);
+            } else {
+                verify(backupDetailsDao).addDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_VM_START_OPTIONS_DETAIL,
+                        new Gson().toJson(startOptions), false);
+            }
         }
     }
 

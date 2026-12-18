@@ -29,7 +29,6 @@ import com.cloud.storage.Storage;
 import com.cloud.utils.Pair;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.script.Script;
-import com.cloud.vm.VirtualMachine;
 import org.apache.cloudstack.backup.AblestackBackupFrameworkUtils;
 import org.apache.cloudstack.backup.BackupAnswer;
 import org.apache.cloudstack.backup.AblestackNasRestoreBackupCommand;
@@ -64,16 +63,13 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
     private static final String MOUNT_COMMAND = "sudo mount -t %s %s %s";
     private static final String UMOUNT_COMMAND = "sudo umount %s";
     private static final String FILE_PATH_PLACEHOLDER = "%s/%s";
-    private static final String ATTACH_QCOW2_DISK_COMMAND = " virsh attach-disk %s %s %s --driver qemu --subdriver qcow2 --cache none";
-    private static final String ATTACH_RBD_DISK_XML_COMMAND = " virsh attach-device %s /dev/stdin <<EOF%sEOF";
-    private static final String CURRENT_DEVICE = "virsh domblklist --domain %s --details | awk '($3 ~ /^(vd|sd|hd)[a-z]+$/) {print $3} "
-            + "($4 ~ /^(vd|sd|hd)[a-z]+$/) {print $4}' | sort -V | tail -n 1";
     @Override
     public Answer execute(AblestackNasRestoreBackupCommand command, LibvirtComputingResource serverResource) {
         try (var rawLease = LibvirtAblestackSharedRawGuard.restore(serverResource, command.getRestoreJobId(),
                 command.isWaitForCompletion(), command.getRestoreVolumePools(), command.getRestoreVolumePaths(), command.getRestoreVolumeAllocation());
                 var provisioning = LibvirtAblestackRestoreProvisioning.begin(command.getRestoreVolumeProvisioningTypes(),
-                command.getRestoreVolumeAllocation(), command.getRestoreJobId())) {
+                command.getRestoreVolumeAllocation(), command.getRestoreJobId());
+                var snapshots = LibvirtAblestackRestoreSnapshotGuard.begin(command, serverResource.getStoragePoolMgr())) {
             try {
                 if (command.getRestoreVolumeAllocation() != null && !command.getRestoreVolumeAllocation().isEmpty()) {
                     LibvirtAblestackRestoreAllocation.check(serverResource.getStoragePoolMgr(), command.getRestoreVolumeAllocation());
@@ -98,7 +94,6 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
         List<String> restoreVolumePaths = command.getRestoreVolumePaths();
         Integer mountTimeout = command.getMountTimeout() * 1000;
         int timeout = command.getTimeout() > 0 ? command.getTimeout() : command.getMountTimeout();
-        String cacheMode = command.getCacheMode();
         KVMStoragePoolManager storagePoolMgr = serverResource.getStoragePoolMgr();
         List<String> volumePaths = command.getVolumePaths();
         List<String> backupFiles = command.getBackupFiles();
@@ -137,14 +132,7 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
                 validateResolvedChainPaths(getMountedBackupPaths(mountDirectory, backupPath, backupFile, backupFileChain), volumePath);
                 int lastIndex = volumePath.lastIndexOf("/");
                 newVolumeId = volumePath.substring(lastIndex + 1);
-                if (command.getRestoreVolumeAllocation() != null && !command.getRestoreVolumeAllocation().isEmpty()) {
-                    restoreVmVolumes(vmName, restoreVolumePaths, backupPath, backupFiles, backupFileChains, volumeChainStates,
-                            mountDirectory, timeout, storagePoolMgr, restoreVolumePools);
-                    // The management server attaches the verified volume after completion.
-                } else {
-                    restoreVolume(backupPath, volumePath, backupFile, backupFileChain, new Pair<>(vmName, command.getVmState()),
-                            mountDirectory, timeout, storagePoolMgr, restoreVolumePools.get(0), cacheMode, restorePlan);
-                }
+                restoreSingleVolume(command, volumePath, mountDirectory, timeout, storagePoolMgr, serverResource);
             } else {
                 restoreVmVolumes(vmName, restoreVolumePaths, backupPath, backupFiles, backupFileChains, volumeChainStates,
                         mountDirectory, timeout, storagePoolMgr, restoreVolumePools);
@@ -171,10 +159,36 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
         return new BackupAnswer(command, true, newVolumeId);
     }
 
-    private void restoreVmVolumes(String vmName, List<String> volumePaths, String backupPath, List<String> backupFiles, List<String> backupFileChains,
+    protected void restoreSingleVolume(AblestackNasRestoreBackupCommand command, String volumePath, String mountDirectory,
+                                       int timeout, KVMStoragePoolManager manager, LibvirtComputingResource resource) {
+        LibvirtAblestackRestoreVolumeAttachment.validate(command);
+        if (command.getRestoreVolumeAllocation() != null && !command.getRestoreVolumeAllocation().isEmpty()) {
+            restoreVmVolumes(command.getVmName(), command.getRestoreVolumePaths(), command.getBackupPath(), command.getBackupFiles(),
+                    command.getBackupFileChains(), command.getVolumeChainStates(), mountDirectory, timeout, manager, command.getRestoreVolumePools());
+        } else {
+            BackupVolumeChainState state = command.getVolumeChainStates() == null || command.getVolumeChainStates().isEmpty()
+                    ? null : command.getVolumeChainStates().get(0);
+            String chain = state != null ? String.join(";", state.getChainFiles())
+                    : command.getBackupFileChains() == null || command.getBackupFileChains().isEmpty() ? null : command.getBackupFileChains().get(0);
+            restoreVolume(command.getBackupPath(), volumePath, command.getBackupFiles().get(0),
+                    chain,
+                    mountDirectory, timeout, manager, command.getRestoreVolumePools().get(0));
+        }
+        LibvirtAblestackRestoreVolumeAttachment.attachIfRequired(command, resource);
+    }
+
+    protected void restoreVmVolumes(String vmName, List<String> volumePaths, String backupPath, List<String> backupFiles, List<String> backupFileChains,
                                             List<BackupVolumeChainState> volumeChainStates,
                                             String mountDirectory, Integer timeout, KVMStoragePoolManager storagePoolMgr,
                                             List<PrimaryDataStoreTO> restoreVolumePools) {
+        restoreVmVolumes(vmName, volumePaths, backupPath, backupFiles, backupFileChains, volumeChainStates,
+                mountDirectory, timeout, storagePoolMgr, restoreVolumePools, () -> { });
+    }
+
+    private void restoreVmVolumes(String vmName, List<String> volumePaths, String backupPath, List<String> backupFiles, List<String> backupFileChains,
+                                            List<BackupVolumeChainState> volumeChainStates,
+                                            String mountDirectory, Integer timeout, KVMStoragePoolManager storagePoolMgr,
+                                            List<PrimaryDataStoreTO> restoreVolumePools, Runnable beforeSwitch) {
         if (volumePaths == null || volumePaths.isEmpty() || restoreVolumePools == null || restoreVolumePools.size() != volumePaths.size()) {
             throw new CloudRuntimeException("Invalid NAS VM restore volume plan");
         }
@@ -196,7 +210,7 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
                     LibvirtAblestackRestoreProgress.volume(index + 1, volumePaths.size(), getRestorableFileBackupPath(chain));
                     return prepareVmVolume(storagePoolMgr, restoreVolumePools.get(index), volumePaths.get(index), temporaryTarget,
                             chain, timeout, String.format(FILE_PATH_PLACEHOLDER, mountDirectory, backupPath), index);
-                });
+                }, beforeSwitch);
     }
 
     private boolean prepareVmVolume(KVMStoragePoolManager manager, PrimaryDataStoreTO pool, String originalTarget, String temporaryTarget,
@@ -224,8 +238,7 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
     }
 
     private void restoreVolume(String backupPath, String volumePath, String backupFile, String backupFileChain,
-                               Pair<String, VirtualMachine.State> vmNameAndState, String mountDirectory, Integer timeout,
-                               KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO restoreVolumePool, String cacheMode, BackupRestorePlan restorePlan) {
+                               String mountDirectory, Integer timeout, KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO restoreVolumePool) {
         List<String> mountedBackupPaths = getMountedBackupPaths(mountDirectory, backupPath, backupFile, backupFileChain);
         validateResolvedChainPaths(mountedBackupPaths, volumePath);
         LibvirtAblestackRestoreProgress.volume(1, 1, getRestorableFileBackupPath(mountedBackupPaths));
@@ -234,13 +247,6 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
         if (!replaceVolumeWithBackup(storagePoolMgr, restoreVolumePool, volumePath, mountedBackupPaths, timeout,
                 String.format(FILE_PATH_PLACEHOLDER, mountDirectory, backupPath), 0, true)) {
             throw new CloudRuntimeException(String.format("Unable to restore backup from volume [%s].", volumePath));
-        }
-        if (AblestackBackupFrameworkUtils.hasRestoreStage(restorePlan, BackupRestoreStage.ATTACH_VOLUME)
-                && VirtualMachine.State.Running.equals(vmNameAndState.second())) {
-            LibvirtAblestackRestoreProgress.phase("ATTACH_VOLUME", "");
-            if (!attachVolumeToVm(storagePoolMgr, vmNameAndState.first(), restoreVolumePool, volumePath, cacheMode)) {
-                throw new CloudRuntimeException(String.format("Failed to attach volume to VM: %s", vmNameAndState.first()));
-            }
         }
     }
 
@@ -798,70 +804,4 @@ public class LibvirtAblestackNasRestoreBackupCommandWrapper extends CommandWrapp
         }
     }
 
-    private boolean attachVolumeToVm(KVMStoragePoolManager storagePoolMgr, String vmName, PrimaryDataStoreTO volumePool, String volumePath, String cacheMode) {
-        String deviceToAttachDiskTo = getDeviceToAttachDisk(vmName);
-        int exitValue;
-        if (volumePool.getPoolType() != Storage.StoragePoolType.RBD) {
-            exitValue = Script.runSimpleBashScriptForExitValue(String.format(ATTACH_QCOW2_DISK_COMMAND, vmName, volumePath, deviceToAttachDiskTo));
-        } else {
-            String xmlForRbdDisk = getXmlForRbdDisk(storagePoolMgr, volumePool, volumePath, deviceToAttachDiskTo, cacheMode);
-            logger.debug("RBD disk xml to attach: {}", xmlForRbdDisk);
-            exitValue = Script.runSimpleBashScriptForExitValue(String.format(ATTACH_RBD_DISK_XML_COMMAND, vmName, xmlForRbdDisk));
-        }
-        return exitValue == 0;
-    }
-
-    private String getDeviceToAttachDisk(String vmName) {
-        String currentDevice = Script.runSimpleBashScript(String.format(CURRENT_DEVICE, vmName));
-        if (StringUtils.isBlank(currentDevice)) {
-            throw new CloudRuntimeException(String.format("Unable to determine next disk target for VM [%s].", vmName));
-        }
-        char lastChar = currentDevice.charAt(currentDevice.length() - 1);
-        char incrementedChar = (char) (lastChar + 1);
-        return currentDevice.substring(0, currentDevice.length() - 1) + incrementedChar;
-    }
-
-    private String getXmlForRbdDisk(KVMStoragePoolManager storagePoolMgr, PrimaryDataStoreTO volumePool, String volumePath, String deviceToAttachDiskTo, String cacheMode) {
-        StringBuilder diskBuilder = new StringBuilder();
-        diskBuilder.append("\n<disk ");
-        diskBuilder.append(" device='disk'");
-        diskBuilder.append(" type='network'");
-        diskBuilder.append(">\n");
-
-        diskBuilder.append("<driver name='qemu' type='raw'");
-        if (StringUtils.isBlank(cacheMode)) {
-            cacheMode = "none";
-        }
-        diskBuilder.append(" cache='").append(cacheMode).append("'/> \n");
-
-        diskBuilder.append("<source ");
-        diskBuilder.append(" protocol='rbd'");
-        diskBuilder.append(" name='" + volumePath + "'");
-        diskBuilder.append(">\n");
-        for (String sourceHost : volumePool.getHost().split(",")) {
-            diskBuilder.append("<host name='");
-            diskBuilder.append(sourceHost.replace("[", "").replace("]", ""));
-            if (volumePool.getPort() != 0) {
-                diskBuilder.append("' port='");
-                diskBuilder.append(volumePool.getPort());
-            }
-            diskBuilder.append("'/>\n");
-        }
-        diskBuilder.append("</source>\n");
-        String authUserName = null;
-        final KVMStoragePool primaryPool = storagePoolMgr.getStoragePool(volumePool.getPoolType(), volumePool.getUuid());
-        if (primaryPool != null) {
-            authUserName = primaryPool.getAuthUserName();
-        }
-        if (StringUtils.isNotBlank(authUserName)) {
-            diskBuilder.append("<auth username='" + authUserName + "'>\n");
-            diskBuilder.append("<secret type='ceph' uuid='" + volumePool.getUuid() + "'/>\n");
-            diskBuilder.append("</auth>\n");
-        }
-        diskBuilder.append("<target dev='" + deviceToAttachDiskTo + "'");
-        diskBuilder.append(" bus='virtio'");
-        diskBuilder.append("/>\n");
-        diskBuilder.append("</disk>\n");
-        return diskBuilder.toString();
-    }
 }

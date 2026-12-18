@@ -310,6 +310,11 @@ public final class AblestackBackupFrameworkUtils {
         return sanitizeAsyncBackupJobId(StringUtils.join(parts, "-"));
     }
 
+    public static String createRestoreAttemptJobId(final String provider, final String backupUuid, final String vmName, final String volumeUuid) {
+        String attempt = (StringUtils.isBlank(volumeUuid) ? "" : volumeUuid + "-") + java.util.UUID.randomUUID();
+        return createRestoreJobId(provider, backupUuid, vmName, attempt);
+    }
+
     public static String sanitizeAsyncBackupJobId(final String backupJobId) {
         return backupJobId == null ? "" : backupJobId.replaceAll("[^A-Za-z0-9_.-]", "_");
     }

@@ -56,6 +56,8 @@ public class LibvirtDetachedBackupConfigurationTest {
         when(connection.getVersion()).thenReturn(9000000L);
         LibvirtComputingResource resource = new LibvirtComputingResource();
         assertNull(resource.getThirdPartyVolumeBackupPath());
+        LibvirtVMDef.setGlobalLibvirtVersion(0);
+        LibvirtVMDef.setGlobalQemuVersion(0);
         try (MockedStatic<AgentPropertiesFileHandler> properties = Mockito.mockStatic(AgentPropertiesFileHandler.class, Mockito.CALLS_REAL_METHODS);
                 MockedStatic<LibvirtConnection> libvirt = Mockito.mockStatic(LibvirtConnection.class);
                 MockedConstruction<KVMHAMonitor> monitor = Mockito.mockConstruction(KVMHAMonitor.class);
@@ -65,6 +67,13 @@ public class LibvirtDetachedBackupConfigurationTest {
             assertTrue(resource.configureForDetachedBackupJob());
             assertEquals(10000000L, resource.getHypervisorLibvirtVersion());
             assertEquals(9000000L, resource.getHypervisorQemuVersion());
+            LibvirtVMDef.DiskDef disk = new LibvirtVMDef.DiskDef();
+            disk.defFileBasedDisk("/staging/restored.qcow2", 1, LibvirtVMDef.DiskDef.DiskBus.SCSI,
+                    LibvirtVMDef.DiskDef.DiskFmtType.QCOW2);
+            disk.setBytesReadRate(16777216L);
+            disk.setIopsWriteRate(2000L);
+            assertTrue(disk.toString().contains("<read_bytes_sec>16777216</read_bytes_sec>"));
+            assertTrue(disk.toString().contains("<write_iops_sec>2000</write_iops_sec>"));
             resource.validateLibvirtAndQemuVersionForIncrementalSnapshots();
             assertEquals(scripts.resolve("ablestack_nasbackup.sh").toString(), resource.getAbleNasBackupPath());
             assertEquals(scripts.resolve("thirdparty_volume_backup.py").toString(), resource.getThirdPartyVolumeBackupPath());
