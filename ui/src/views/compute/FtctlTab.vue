@@ -50,6 +50,36 @@
         <a-button v-if="!standbyProtectionView && $store.getters.apis?.getFtctlRetention" @click="showRetention = true">
           {{ $t('label.ftctl.retention') }}
         </a-button>
+        <a-button v-if="!standbyProtectionView && $store.getters.apis?.checkFtCpu" @click="openCpuCheck">
+          {{ $t('label.ft.cpu.check') }}
+        </a-button>
+        <a-modal v-model:visible="cpuOpen" :title="$t('label.ft.cpu.check')" :footer="null" :width="580">
+          <a-space direction="vertical" style="width:100%">
+            <a-select style="width:100%" v-model:value="cpuPeer" :placeholder="$t('label.ftctl.peer.host.id')" @change="checkCpu(null, false)">
+              <a-select-option v-for="host in cpuHosts" :key="host.id" :value="host.id">{{ host.name }}</a-select-option>
+            </a-select>
+            <a-spin :spinning="cpuBusy">
+              <a-alert v-if="cpuError" type="error" :message="cpuError" />
+              <template v-if="cpuResult">
+                <a-alert
+:type="cpuResult.compatible ? 'success' : 'warning'"
+                  :message="$t(cpuResult.compatible ? 'message.ft.cpu.ok' : 'message.ft.cpu.unknown')" />
+                <p>{{ cpuResult.machine }} · x86_64</p>
+                <a-select show-search style="width:100%" :value="cpuResult.model" @change="model => checkCpu(model, false)">
+                  <a-select-option v-for="model in cpuResult.models" :key="model" :value="model">{{ model }}</a-select-option>
+                </a-select>
+                <p>{{ $t(cpuResult.candidate ? 'message.ft.cpu.candidate' : 'message.ft.cpu.unavailable') }}</p>
+                <a-popconfirm
+v-if="resource.state === 'Stopped' && !protectionConfigured"
+                  :title="$t('message.ft.cpu.confirm')"
+@confirm="checkCpu(cpuResult.model, true)">
+                  <a-button :disabled="!cpuResult.candidate || cpuBusy" type="primary">{{ $t('label.apply') }}</a-button>
+                </a-popconfirm>
+                <a-alert v-if="cpuResult.applied" type="success" :message="$t('message.ft.cpu.saved')" />
+              </template>
+            </a-spin>
+          </a-space>
+        </a-modal>
         <a-button :loading="loadingState" @click="fetchAll({ refresh: true })">
           <template #icon><reload-outlined /></template>
           {{ $t('label.refresh') }}
@@ -635,6 +665,12 @@ export default {
   },
   data () {
     return {
+      cpuOpen: false,
+      cpuBusy: false,
+      cpuPeer: null,
+      cpuHosts: [],
+      cpuResult: null,
+      cpuError: '',
       loadingState: false,
       initialLoadComplete: false,
       errorMessage: null,
@@ -726,7 +762,10 @@ export default {
               label: 'label.ftctl.incident.guesthealth',
               value: guesthealth ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
               color: guesthealth === 'responsive' ? 'green' : guesthealth === 'unresponsive' ? 'orange' : 'default'
-            }
+            },
+            ...['guestmeasuredat', 'guestlastsuccess'].filter(key => this.protection[key]).map(key => ({
+              label: 'label.ft.' + key, value: new Date(this.protection[key]).toLocaleString(), color: 'default'
+            }))
           ]
         }
       ]
@@ -1184,7 +1223,7 @@ export default {
             reason: this.actionDisabledReason('coldRecoverFtctlGuest')
           }]
           : []),
-        ...(this.isCloudManagedFtProtection() && ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
+        ...(this.isCloudManagedFtProtection() && this.confirmedGuestFault()
           ? [{
             api: 'recoverFtctlGuest',
             label: this.$t('label.ftctl.incident.reset'),
@@ -1321,6 +1360,41 @@ export default {
     this.stopPostRegisterAutoRefresh()
   },
   methods: {
+    confirmedGuestFault () {
+      const age = Date.now() - Date.parse(this.protection.guestmeasuredat)
+      return age >= -5000 && age <= 90000 && (this.protection.faultkind === 'guest_panicked' ||
+        (this.protection.faultkind === 'guest_unresponsive' && this.protection.guesthealth === 'unresponsive'))
+    },
+    async openCpuCheck () {
+      this.cpuPeer = this.protection.peerhostid || null
+      this.cpuResult = null
+      this.cpuError = ''
+      this.cpuOpen = true
+      try {
+        const response = await getAPI('listHosts', { type: 'Routing', state: 'Up', zoneid: this.resource.zoneid, listall: true })
+        this.cpuHosts = (response.listhostsresponse.host || []).filter(h => h.hypervisor === 'KVM' && h.id !== this.resource.hostid)
+        if (this.cpuPeer) await this.checkCpu(null, false)
+      } catch (error) {
+        this.$notifyError(error)
+      }
+    },
+    async checkCpu (model, apply) {
+      const peer = this.cpuPeer
+      this.cpuBusy = true
+      this.cpuError = ''
+      try {
+        const params = { virtualmachineid: this.resource.id, peerhostid: peer, apply }
+        if (model) params.model = model
+        const response = await postAPI('checkFtCpu', params)
+        if (peer === this.cpuPeer) this.cpuResult = response.checkftcpuresponse.ftcpu || response.checkftcpuresponse
+      } catch (error) {
+        this.cpuResult = null
+        this.cpuError = this.extractErrorMessage(error, 'checkFtCpu')
+      } finally {
+        this.cpuBusy = false
+      }
+    },
+
     actionAvailable (apiName) {
       const allowUnsafeVmState = apiName === 'releaseFtctlProtection'
       const replicaRecoveryApi = ['releaseFtctlDrReplicaProtection', 'adoptFtctlDrReplica', 'failbackFtctlDrReplica'].includes(apiName)
@@ -1473,7 +1547,7 @@ export default {
         case 'recoverFtctlGuest':
           return this.isCloudManagedFtProtection() && state.activeSide === 'primary' &&
             this.isAdminActiveState() && this.isFenceClearState(state.fencing) &&
-            ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
+            this.confirmedGuestFault()
             ? null : this.$t('message.ftctl.incident.reset.blocked')
         case 'plannedStandbyFtctlMaintenance':
           return state.activeSide === 'primary' && (this.isStablePrimaryProtected() || state.admin === 'paused')

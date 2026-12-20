@@ -2191,7 +2191,14 @@ public class FtctlServiceImplTest {
         FtctlSyncAnswer profileAnswer = new FtctlSyncAnswer(new FtctlSyncProfileCommand(), true, "OK", "ok", 0, "profile-synced");
         FtctlActionAnswer protectAnswer = new FtctlActionAnswer(new FtctlActionCommand(FtctlActionCommand.Action.PROTECT_START, "vm-name"), false, "runtime validation failed",
                 FtctlActionCommand.Action.PROTECT_START, "runtime validation failed", 1, "runtime validation failed");
+        FtctlActionCommand probe = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_OBSERVE, "vm-name");
+        FtctlActionAnswer inventory = new FtctlActionAnswer(probe, true, "OK", probe.getAction(), "ok", 0,
+                "{\"models\":[\"Example\"],\"host\":\"xml\",\"effective\":\"xml\"}");
+        FtctlActionAnswer comparison = new FtctlActionAnswer(probe, true, "OK", probe.getAction(), "ok", 0,
+                "{\"candidate\":true,\"compatible\":true,\"model\":\"Example\"}");
+        Mockito.when(agentManager.send(Mockito.eq(202L), Mockito.any(Command.class))).thenReturn(inventory, comparison);
         Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class)))
+                .thenReturn(inventory, comparison)
                 .thenReturn(clusterAnswer)
                 .thenReturn(profileAnswer)
                 .thenReturn(protectAnswer);
@@ -2429,7 +2436,14 @@ public class FtctlServiceImplTest {
         FtctlStatusAnswer statusAnswer = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, "OK", "ok", "vm-name",
                 "ft", "protected", "replicating", "primary", "running", "clear", "",
                 "2026-04-18T18:10:00+09:00", 0, 0);
+        FtctlActionCommand probe = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_OBSERVE, "vm-name");
+        FtctlActionAnswer inventory = new FtctlActionAnswer(probe, true, "OK", probe.getAction(), "ok", 0,
+                "{\"models\":[\"Example\"],\"host\":\"xml\",\"effective\":\"xml\"}");
+        FtctlActionAnswer comparison = new FtctlActionAnswer(probe, true, "OK", probe.getAction(), "ok", 0,
+                "{\"candidate\":true,\"compatible\":true,\"model\":\"Example\"}");
+        Mockito.when(agentManager.send(Mockito.eq(202L), Mockito.any(Command.class))).thenReturn(inventory, comparison);
         Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(Command.class)))
+                .thenReturn(inventory, comparison)
                 .thenReturn(clusterAnswer)
                 .thenReturn(profileAnswer)
                 .thenReturn(protectAnswer)
@@ -2438,14 +2452,14 @@ public class FtctlServiceImplTest {
         ftctlService.registerFtctlProtection(cmd);
 
         ArgumentCaptor<Command> commandCaptor = ArgumentCaptor.forClass(Command.class);
-        Mockito.verify(agentManager, Mockito.times(4)).send(Mockito.eq(201L), commandCaptor.capture());
-        FtctlSyncProfileCommand profileCommand = (FtctlSyncProfileCommand) commandCaptor.getAllValues().get(1);
+        Mockito.verify(agentManager, Mockito.times(6)).send(Mockito.eq(201L), commandCaptor.capture());
+        FtctlSyncProfileCommand profileCommand = (FtctlSyncProfileCommand) commandCaptor.getAllValues().get(3);
         Assert.assertEquals("remote-nbd", profileCommand.getBackendMode());
         Assert.assertEquals("secondary-local", profileCommand.getTargetStorageScope());
         Assert.assertEquals("rbd", profileCommand.getSecondaryTargetDir());
         Assert.assertEquals("10.0.0.12:10809", profileCommand.getRemoteNbdExportAddr());
 
-        FtctlActionCommand capturedProtectCommand = (FtctlActionCommand) commandCaptor.getAllValues().get(2);
+        FtctlActionCommand capturedProtectCommand = (FtctlActionCommand) commandCaptor.getAllValues().get(4);
         Assert.assertEquals("remote-nbd", capturedProtectCommand.getContextParam("ftctl.backend.mode"));
         Assert.assertEquals("secondary-local", capturedProtectCommand.getContextParam("ftctl.target.storage.scope"));
 
@@ -2753,5 +2767,87 @@ public class FtctlServiceImplTest {
         Mockito.when(oobm.getUsername()).thenReturn(username);
         Mockito.when(oobm.getPassword()).thenReturn(password);
         return oobm;
+    }
+
+    @Test
+    public void cutbackRequiresFreshGenerationAndConfirmedRoles() {
+        com.google.gson.JsonObject state = new com.google.gson.JsonObject();
+        state.addProperty("vm", "v");
+        state.addProperty("secondary_vm_name", "s");
+        state.addProperty("xcolo_failback_from_generation", "protect-v-a");
+        state.addProperty("xcolo_overlay_generation", "protect-v-b");
+        state.addProperty("xcolo_failback_policy", "block-ft-live-cutback");
+        state.addProperty("xcolo_failback_stage", "reprotect");
+        state.addProperty("xcolo_primary_guest_health_gate", "pending");
+        state.addProperty("xcolo_pending_reason", "xcolo_primary_guest_health_pending:qga_stabilizing");
+        Assert.assertEquals(FtctlServiceImpl.Cutback.PENDING, FtctlServiceImpl.cutback(state, "v", "s", "protect-v-a", "protect-v-b"));
+        Assert.assertEquals(FtctlServiceImpl.Cutback.FAILED, FtctlServiceImpl.cutback(state, "v", "s", "protect-v-b", "protect-v-b"));
+        state.addProperty("xcolo_failback_stage", "complete");
+        state.addProperty("xcolo_primary_guest_health_gate", "ok");
+        state.addProperty("xcolo_steady_state_gate", "ok");
+        state.addProperty("active_side", "primary");
+        state.addProperty("protection_state", "colo_running");
+        state.addProperty("transport_state", "mirroring");
+        state.addProperty("fencing_state", "clear");
+        state.addProperty("xcolo_primary_colo_mode", "primary");
+        state.addProperty("xcolo_secondary_colo_mode", "secondary");
+        Assert.assertEquals(FtctlServiceImpl.Cutback.COMPLETE, FtctlServiceImpl.cutback(state, "v", "s", "protect-v-a", "protect-v-b"));
+        Assert.assertEquals(FtctlServiceImpl.Cutback.FAILED, FtctlServiceImpl.cutback(state, "v", "old", "protect-v-a", "protect-v-b"));
+        state.addProperty("transport_state", "failed");
+        Assert.assertEquals(FtctlServiceImpl.Cutback.FAILED, FtctlServiceImpl.cutback(state, "v", "s", "protect-v-a", "protect-v-b"));
+    }
+
+    @Test
+    public void guestEvidenceExpires() {
+        java.time.Instant now = java.time.Instant.now();
+        Assert.assertTrue(FtctlServiceImpl.freshMeasurement(now.minusSeconds(16).toString(), now));
+        Assert.assertFalse(FtctlServiceImpl.freshMeasurement(now.minusSeconds(91).toString(), now));
+        Assert.assertFalse(FtctlServiceImpl.freshMeasurement(null, now));
+        Assert.assertFalse(FtctlServiceImpl.freshMeasurement(now.plusSeconds(10).toString(), now));
+    }
+
+    @Test
+    public void restartObservesOnlyTheOriginalPendingJob() throws Exception {
+        FtctlProtectionVO pair = new FtctlProtectionVO(101L);
+        setField(pair, "id", 804L);
+        pair.setSecondaryVmId(401L);
+        pair.setMode("ft");
+        pair.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(pair);
+        org.apache.cloudstack.framework.jobs.AsyncJobManager jobs = Mockito.mock(org.apache.cloudstack.framework.jobs.AsyncJobManager.class);
+        setField(ftctlService, "ftJobs", jobs);
+        org.apache.cloudstack.framework.jobs.AsyncJob job = Mockito.mock(org.apache.cloudstack.framework.jobs.AsyncJob.class);
+        Mockito.when(jobs.queryJob(3218L, false)).thenReturn(job);
+        Mockito.when(job.getStatus()).thenReturn(org.apache.cloudstack.jobs.JobInfo.Status.IN_PROGRESS);
+        Mockito.when(job.getInstanceId()).thenReturn(101L);
+        Mockito.when(job.getCmd()).thenReturn("ftctl.FailbackFtctlProtectionCmd");
+        String receipt = "{\"job\":3218,\"secondary\":401,\"protection\":804,\"peer\":\"s\",\"previous\":\"protect-vm-name-a\","
+                + "\"next\":\"protect-vm-name-b\",\"until\":" + (System.currentTimeMillis() + 180000) + "}";
+        vmDetails.put("101:ftctl.cutback.receipt", receipt);
+        Method resume = FtctlServiceImpl.class.getDeclaredMethod("resumeCutbackReceipt", UserVmVO.class, FtctlProtectionVO.class, FtctlStatusAnswer.class);
+        resume.setAccessible(true);
+        String state = "{\"vm\":\"vm-name\",\"secondary_vm_name\":\"s\",\"xcolo_failback_from_generation\":\"protect-vm-name-a\","
+                + "\"xcolo_overlay_generation\":\"protect-vm-name-b\",\"xcolo_failback_policy\":\"block-ft-live-cutback\",";
+        FtctlStatusAnswer waiting = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, state
+                + "\"xcolo_failback_stage\":\"reprotect\",\"xcolo_primary_guest_health_gate\":\"pending\","
+                + "\"xcolo_pending_reason\":\"primary_guest_health_pending:qga_stabilizing\"}");
+        resume.invoke(ftctlService, userVm, pair, waiting);
+        Assert.assertEquals(receipt, vmDetails.get("101:ftctl.cutback.receipt"));
+        try {
+            ftctlService.failbackFtctlProtection(101L, true, null, null, null, null, null, null, null);
+            Assert.fail("Duplicate request must not be dispatched");
+        } catch (CloudRuntimeException expected) {
+            Assert.assertNotNull(expected.getMessage());
+        }
+        FtctlStatusAnswer ready = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, state
+                + "\"xcolo_failback_stage\":\"complete\",\"xcolo_primary_guest_health_gate\":\"ok\",\"xcolo_steady_state_gate\":\"ok\","
+                + "\"active_side\":\"primary\",\"transport_state\":\"mirroring\",\"protection_state\":\"colo_running\","
+                + "\"fencing_state\":\"clear\",\"xcolo_primary_colo_mode\":\"primary\",\"xcolo_secondary_colo_mode\":\"secondary\"}");
+        resume.invoke(ftctlService, userVm, pair, ready);
+        resume.invoke(ftctlService, userVm, pair, ready);
+        Mockito.verify(jobs).completeAsyncJob(Mockito.eq(3218L), Mockito.eq(org.apache.cloudstack.jobs.JobInfo.Status.SUCCEEDED),
+                Mockito.eq(0), Mockito.anyString());
+        Mockito.verifyNoInteractions(agentManager);
+        Assert.assertNull(vmDetails.get("101:ftctl.cutback.receipt"));
     }
 }

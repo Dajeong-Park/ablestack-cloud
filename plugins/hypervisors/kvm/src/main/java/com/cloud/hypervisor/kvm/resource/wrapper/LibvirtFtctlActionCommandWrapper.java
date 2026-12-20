@@ -63,6 +63,13 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
             }
             return executeWithRequest(command, "promote-secondary", promotionRequest, timeout);
         }
+        String cpuRequest = command.getContextParam(FtctlActionCommand.FT_CPU_CHECK);
+        if (cpuRequest != null && command.getAction() == FtctlActionCommand.Action.INCIDENT_OBSERVE) {
+            JsonObject input = LibvirtFtctlWrapperHelper.parseJsonObject(cpuRequest);
+            JsonObject result = probe(input);
+            return new FtctlActionAnswer(command, result != null, "FT CPU check", command.getAction(),
+                    result == null ? "unknown" : "ok", result == null ? 1 : 0, result == null ? "" : result.toString());
+        }
         String incidentRequest = command.getContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST);
         if (incidentRequest != null) {
             if ((command.getAction() != FtctlActionCommand.Action.INCIDENT_OBSERVE &&
@@ -73,6 +80,17 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
                     command.getAction() != FtctlActionCommand.Action.PLAN_COMPLETE) ||
                     !"ft".equalsIgnoreCase(command.getMode())) {
                 return new FtctlActionAnswer(command, false, "Invalid FT incident action");
+            }
+            if (command.getAction() == FtctlActionCommand.Action.INCIDENT_OBSERVE) {
+                return observe(command, incidentRequest, timeout);
+            }
+            if (command.getAction() == FtctlActionCommand.Action.INCIDENT_RESET_GUEST) {
+                JsonObject evidence = guestEvidence(command, incidentRequest);
+                String expected = command.getContextParam(FtctlActionCommand.FT_RESET_EXPECTED);
+                if (!("guest_panicked".equals(expected) || "guest_unresponsive".equals(expected))
+                        || evidence == null || !expected.equals(LibvirtFtctlWrapperHelper.getString(evidence, "fault"))) {
+                    return new FtctlActionAnswer(command, false, "FT guest fault not confirmed");
+                }
             }
             return executeWithRequest(command, command.getAction().getCliCommand(), incidentRequest, timeout);
         }
@@ -96,6 +114,58 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
         }
         script.add("--json");
         return executeFtctlScript(command, script);
+    }
+
+    private JsonObject probe(JsonObject request) {
+        Process process = null;
+        try (java.io.InputStream resource = getClass().getResourceAsStream("/ft-runtime-probe.py")) {
+            String source = new String(resource.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            process = new ProcessBuilder("/usr/bin/timeout", "14", "/usr/bin/python3", "-I", "-c", source)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            try (java.io.OutputStream input = process.getOutputStream()) {
+                input.write(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            if (process.waitFor(14, java.util.concurrent.TimeUnit.SECONDS) && process.exitValue() == 0) {
+                JsonObject parsed = LibvirtFtctlWrapperHelper.parseJsonObject(output);
+                if (parsed != null && !parsed.has("error")) {
+                    return parsed;
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (java.io.IOException | RuntimeException e) {
+            logger.warn("FT observation unavailable", e);
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+        return null;
+    }
+
+    private JsonObject guestEvidence(FtctlActionCommand command, String incidentRequest) {
+        JsonObject request = LibvirtFtctlWrapperHelper.parseJsonObject(incidentRequest);
+        request.addProperty("op", "incident");
+        request.addProperty("vm", command.getVmName());
+        return probe(request);
+    }
+
+    private FtctlActionAnswer observe(FtctlActionCommand command, String request, long timeout) {
+        FtctlActionAnswer answer = executeWithRequest(command, command.getAction().getCliCommand(), request, timeout);
+        if (!answer.getResult()) {
+            return answer;
+        }
+        JsonObject observation = LibvirtFtctlWrapperHelper.parseJsonObject(answer.getOutput());
+        String fault = LibvirtFtctlWrapperHelper.getString(observation, "fault");
+        if ("guest_unresponsive".equals(fault)) {
+            JsonObject evidence = guestEvidence(command, request);
+            String guest = evidence == null ? null : LibvirtFtctlWrapperHelper.getString(evidence, "guest");
+            observation.addProperty("guest", StringUtils.defaultIfBlank(guest, "unknown"));
+            observation.addProperty("fault", evidence != null && evidence.has("fault") ? evidence.get("fault").getAsString() : "none");
+        }
+        observation.addProperty("measuredAt", java.time.Instant.now().toString());
+        return new FtctlActionAnswer(command, true, "FT observation", command.getAction(), "ok", 0, observation.toString());
     }
 
     private FtctlActionAnswer executeWithRequest(FtctlActionCommand command, String cliCommand, String request, long timeout) {
