@@ -78,6 +78,9 @@ import org.apache.cloudstack.api.response.VolumeResponse;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
+import com.cloud.utils.concurrency.NamedThreadFactory;
+import com.cloud.utils.fsm.StateListener;
+import com.cloud.utils.fsm.StateMachine2;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
@@ -133,6 +136,7 @@ import org.apache.cloudstack.api.response.ftctl.FtctlRemoteMoldStoragePoolRespon
 import org.apache.cloudstack.api.response.ftctl.FtctlRemoteMoldStoragePoolsResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -178,13 +182,17 @@ import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-public class FtctlServiceImpl extends ManagerBase implements FtctlService {
+public class FtctlServiceImpl extends ManagerBase implements FtctlService, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualMachine> {
     private static final int FAILBACK_ACTION_WAIT_SECONDS = 900;
     private static final int UNPROTECT_ACTION_WAIT_SECONDS = 240;
     private static final int FTCTL_ACTION_LOCK_EXIT_CODE = 20;
@@ -416,6 +424,112 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     @Inject
     private ServiceOfferingDao serviceOfferingDao;
 
+    // The VM state callback runs inside a VM transition. Do not query the DB,
+    // contact an agent or promote a VM on the reporting thread.
+    private final AtomicBoolean incidentListenerRegistered = new AtomicBoolean();
+    private volatile ThreadPoolExecutor incidentWorkers;
+    private volatile ThreadPoolExecutor pollWorkers;
+    private final Set<Long> queuedIncidents = ConcurrentHashMap.newKeySet();
+    private final Set<Long> queuedPolls = ConcurrentHashMap.newKeySet();
+
+    private ThreadPoolExecutor incidentPool(String name) {
+        return new ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(256), new NamedThreadFactory(name));
+    }
+
+    @Override
+    public boolean preStateTransitionEvent(VirtualMachine.State from, VirtualMachine.Event event,
+            VirtualMachine.State to, VirtualMachine vm, boolean success, Object context) {
+        return true;
+    }
+
+    @Override
+    public boolean postStateTransitionEvent(StateMachine2.Transition<VirtualMachine.State, VirtualMachine.Event> transition,
+            VirtualMachine vm, boolean success, Object context) {
+        ThreadPoolExecutor workers = incidentWorkers;
+        if (workers != null && isFtPowerOffHint(transition, vm, success)) {
+            enqueueFtCheck(workers, vm.getId(), true);
+        }
+        return true;
+    }
+
+    static boolean isFtPowerOffHint(StateMachine2.Transition<VirtualMachine.State, VirtualMachine.Event> transition,
+            VirtualMachine vm, boolean success) {
+        return success && vm != null && vm.getType() == VirtualMachine.Type.User &&
+                transition.getCurrentState() == VirtualMachine.State.Running &&
+                transition.getEvent() == VirtualMachine.Event.FollowAgentPowerOffReport &&
+                transition.getToState() == VirtualMachine.State.Stopped;
+    }
+
+    void enqueueFtCheck(ThreadPoolExecutor workers, long vmId, boolean event) {
+        Set<Long> queued = event ? queuedIncidents : queuedPolls;
+        if (!queued.add(vmId)) {
+            return;
+        }
+        long submitted = System.nanoTime();
+        try {
+            workers.execute(new ManagedContextRunnable() {
+                @Override
+                protected void runInContext() {
+                    try {
+                        if (event) {
+                            checkReportedFtStop(vmId, submitted);
+                        } else {
+                            FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+                            if (isCloudManagedFtRuntime(current)) {
+                                reconcileCloudManagedFtPromotion(current);
+                            }
+                        }
+                    } catch (RuntimeException e) {
+                        logger.warn("FT incident check failed for VM {} (event={})", vmId, event, e);
+                    } finally {
+                        queued.remove(vmId);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            queued.remove(vmId);
+            logger.warn("FT incident queue unavailable for VM {}, deferring to periodic check", vmId);
+        }
+    }
+
+    void checkReportedFtStop(long vmId, long submitted) {
+        if (!FtctlServiceEnabled.value() || !FtctlCloudManagedFailoverMonitorEnabled.value()) {
+            return;
+        }
+        FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+        if (!isCloudManagedFtRuntime(current) || !"primary".equals(current.getActiveSide()) ||
+                !"active".equals(current.getAdminState()) || !"colo_running".equals(current.getProtectionState())) {
+            return;
+        }
+        String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
+        UserVmVO vm = userVmDao.findById(vmId);
+        // The state listener may precede commit or race a periodic observation.
+        // Allow one bounded wait on the event worker, never on the agent thread.
+        if (vm != null && (vm.getState() == VirtualMachine.State.Running || cloudManagedFailoverLocks.containsKey(current.getId()))) {
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            vm = userVmDao.findById(vmId);
+            current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+            if (!isCloudManagedFtRuntime(current) || !"colo_running".equals(current.getProtectionState()) ||
+                    !Objects.equals(generation, getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))) {
+                return;
+            }
+        }
+        if (vm == null || vm.getState() != VirtualMachine.State.Stopped || !isFtProtectionGeneration(vm, generation)) {
+            return;
+        }
+        logger.info("FT power-off report for VM {} queued for {} ms, checking generation {}",
+                vmId, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - submitted), generation);
+        // An event must not increment the consecutive host-loss counter. Only
+        // the scheduled monitor owns host fencing and IPMI confirmation.
+        reconcileCloudManagedFtPromotion(current, true);
+    }
+
     @Override
     public boolean start() {
         if (cloudManagedFailbackMonitorTimer == null) {
@@ -460,6 +574,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             runtimeStateSyncTimer.schedule(syncTask, RUNTIME_STATE_SYNC_DELAY_MILLIS, intervalMillis);
         }
         if (cloudManagedFailoverMonitorTimer == null && FtctlCloudManagedFailoverMonitorEnabled.value()) {
+            incidentWorkers = incidentPool("FtctlPowerOff");
+            pollWorkers = incidentPool("FtctlPeriodic");
+            if (incidentListenerRegistered.compareAndSet(false, true)) {
+                VirtualMachine.State.getStateMachine().registerListener(this);
+            }
             TimerTask monitorTask = new ManagedContextTimerTask() {
                 @Override
                 protected void runInContext() {
@@ -491,6 +610,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (cloudManagedFailoverMonitorTimer != null) {
             cloudManagedFailoverMonitorTimer.cancel();
             cloudManagedFailoverMonitorTimer = null;
+            ThreadPoolExecutor events = incidentWorkers;
+            ThreadPoolExecutor polls = pollWorkers;
+            incidentWorkers = null;
+            pollWorkers = null;
+            events.shutdown();
+            polls.shutdown();
         }
         cloudManagedFailbackContexts.clear();
         return true;
@@ -3641,7 +3766,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 return;
             }
             for (FtctlProtectionVO protection : protections) {
-                reconcileCloudManagedFailover(protection);
+                ThreadPoolExecutor workers = pollWorkers;
+                if (workers != null && isCloudManagedFtRuntime(protection)) {
+                    enqueueFtCheck(workers, protection.getPrimaryVmId(), false);
+                } else {
+                    reconcileCloudManagedFailover(protection);
+                }
             }
         } catch (RuntimeException e) {
             logger.warn("Unable to reconcile FTCTL cloud-managed failover candidates", e);
@@ -3696,6 +3826,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private void reconcileCloudManagedFtPromotion(FtctlProtectionVO protection) {
+        reconcileCloudManagedFtPromotion(protection, false);
+    }
+
+    private void reconcileCloudManagedFtPromotion(FtctlProtectionVO protection, boolean powerOffReport) {
         String state = StringUtils.trimToEmpty(protection.getProtectionState()).toLowerCase(Locale.ROOT);
         if (("paused".equalsIgnoreCase(protection.getAdminState()) || "inactive".equalsIgnoreCase(protection.getAdminState())) ||
                 "secondary".equalsIgnoreCase(protection.getActiveSide()) ||
@@ -3725,6 +3859,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         // Its cached state only selects candidates. A fresh IPMI reply is still required for promotion.
         boolean reportedPowerOff = sourceController != null && sourceController.isEnabled() &&
                 sourceController.getPowerState() == OutOfBandManagement.PowerState.Off;
+        if (powerOffReport && (sourceUnavailable || reportedPowerOff)) {
+            return;
+        }
         if (!sourceUnavailable && !reportedPowerOff) {
             clearCloudManagedFailoverCandidate(primary.getId());
             if (source.getStatus() == Status.Up) {
@@ -3814,7 +3951,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 putVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER, "xcolo_promotion_target_unavailable");
                 return;
             }
+            logger.info("FT VM fence verified for VM {} generation {}, promoting peer {}", primary.getId(), generation, secondary.getId());
             promoteFtSecondary(primary, secondary, source, target, current, generation, fence);
+            logger.info("FT promotion processed for VM {} generation {}, active side {}", primary.getId(), generation, current.getActiveSide());
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             logger.debug("Unable to reconcile FT VM incident for {}", primary.getUuid(), e);
         } finally {

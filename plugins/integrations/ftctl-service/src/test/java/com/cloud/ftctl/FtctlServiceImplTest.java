@@ -731,6 +731,31 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void onlySuccessfulAgentStopOfUserVmTriggersCheck() throws Exception {
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.User);
+        var transition = VirtualMachine.State.getStateMachine().getTransition(
+                VirtualMachine.State.Running, VirtualMachine.Event.FollowAgentPowerOffReport);
+        Assert.assertTrue(FtctlServiceImpl.isFtPowerOffHint(transition, vm, true));
+        Assert.assertFalse(FtctlServiceImpl.isFtPowerOffHint(transition, vm, false));
+        Assert.assertFalse(FtctlServiceImpl.isFtPowerOffHint(VirtualMachine.State.getStateMachine().getTransition(
+                VirtualMachine.State.Running, VirtualMachine.Event.StopRequested), vm, true));
+        Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.DomainRouter);
+        Assert.assertFalse(FtctlServiceImpl.isFtPowerOffHint(transition, vm, true));
+    }
+
+    @Test
+    public void eventQueueCoalescesAndReleasesRejectedWork() {
+        var pool = Mockito.mock(java.util.concurrent.ThreadPoolExecutor.class);
+        Mockito.doThrow(new java.util.concurrent.RejectedExecutionException()).doNothing()
+                .when(pool).execute(Mockito.any(Runnable.class));
+        ftctlService.enqueueFtCheck(pool, 101L, true);
+        ftctlService.enqueueFtCheck(pool, 101L, true);
+        ftctlService.enqueueFtCheck(pool, 101L, true);
+        Mockito.verify(pool, Mockito.times(2)).execute(Mockito.any(Runnable.class));
+    }
+
+    @Test
     public void testFtVmIncidentPromotesOnlyAfterMatchingVmFenceWithSourceUp() throws Exception {
         FtctlProtectionVO protection = prepareAutomaticFtPromotion();
         Mockito.when(hostDao.findById(201L).getStatus()).thenReturn(Status.Up);
@@ -772,6 +797,9 @@ public class FtctlServiceImplTest {
             reply.addProperty("transport_state", "colo_failover");
             return new FtctlActionAnswer(command, true, "OK", command.getAction(), "ok", 0, reply.toString());
         });
+        Mockito.when(userVmDao.findById(101L).getState()).thenReturn(VirtualMachine.State.Stopped);
+        ftctlService.checkReportedFtStop(101L, System.nanoTime());
+        Assert.assertEquals("secondary", protection.getActiveSide());
         ftctlService.reconcileCloudManagedFailovers();
         ftctlService.reconcileCloudManagedFailovers();
         Mockito.verify(agentManager, Mockito.times(1)).send(Mockito.eq(202L), Mockito.any(Command.class));
