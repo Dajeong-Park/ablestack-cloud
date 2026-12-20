@@ -235,6 +235,14 @@ public class FtctlServiceImplTest {
             return null;
         }).when(vmInstanceDetailsDao).removeDetail(Mockito.anyLong(), Mockito.anyString());
 
+        Mockito.lenient().when(vmInstanceDetailsDao.createForUpdate(0L)).thenAnswer(invocation ->
+                new VMInstanceDetailVO(101L, "ftctl.source.incident", "", false));
+        Mockito.lenient().when(vmInstanceDetailsDao.update(Mockito.eq(0L), Mockito.any(VMInstanceDetailVO.class))).thenAnswer(invocation -> {
+            VMInstanceDetailVO detail = invocation.getArgument(1);
+            vmDetails.put(detail.getResourceId() + ":" + detail.getName(), detail.getValue());
+            return true;
+        });
+
         Mockito.lenient().when(vmInstanceDetailsDao.findDetail(Mockito.anyLong(), Mockito.anyString())).thenAnswer(invocation -> {
             Long vmId = invocation.getArgument(0);
             String key = invocation.getArgument(1);

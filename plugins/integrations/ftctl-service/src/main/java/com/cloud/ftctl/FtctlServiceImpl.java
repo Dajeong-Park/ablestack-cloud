@@ -5825,7 +5825,17 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         incident.addProperty("measuredAt", measured);
         incident.addProperty("lastSuccess", "responsive".equals(guest) ? measured :
                 (same ? getJsonString(previous, "lastSuccess") : null));
-        putVmDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT, incident.toString());
+        // Readers must not see a missing sample between a DELETE and INSERT.
+        VMInstanceDetailVO existing = vmInstanceDetailsDao.findDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT);
+        if (existing == null) {
+            vmInstanceDetailsDao.addDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT, incident.toString(), false);
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(existing.getId());
+            update.setValue(incident.toString());
+            if (!vmInstanceDetailsDao.update(existing.getId(), update)) {
+                return;
+            }
+        }
         if (changed && Set.of("qemu_crashed", "guest_panicked", "guest_unresponsive", "vm_stop_unconfirmed").contains(StringUtils.trimToEmpty(kind))) {
             publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
                     String.format("FT source incident %s for VM %s", kind, primary.getUuid()));
