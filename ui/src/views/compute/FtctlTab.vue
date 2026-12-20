@@ -1373,6 +1373,8 @@ export default {
       try {
         const response = await getAPI('listHosts', { type: 'Routing', state: 'Up', zoneid: this.resource.zoneid, listall: true })
         this.cpuHosts = (response.listhostsresponse.host || []).filter(h => h.hypervisor === 'KVM' && h.id !== this.resource.hostid)
+        const peer = this.cpuHosts.find(h => h.id === this.cpuPeer || h.name === this.protection.peerhostname)
+        if (peer) this.cpuPeer = peer.id
         if (this.cpuPeer) await this.checkCpu(null, false)
       } catch (error) {
         this.$notifyError(error)
