@@ -3953,7 +3953,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             }
             logger.info("FT VM fence verified for VM {} generation {}, promoting peer {}", primary.getId(), generation, secondary.getId());
             promoteFtSecondary(primary, secondary, source, target, current, generation, fence);
-            logger.info("FT promotion processed for VM {} generation {}, active side {}", primary.getId(), generation, current.getActiveSide());
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             logger.debug("Unable to reconcile FT VM incident for {}", primary.getUuid(), e);
         } finally {
@@ -5578,6 +5577,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                     StringUtils.defaultIfBlank(getJsonString(reply, "reason"), "xcolo_promotion_unconfirmed"));
             return;
         }
+        logger.info("FT promotion confirmed for VM {} generation {}, active side secondary", primary.getId(), generation);
         putVmDetail(primary.getId(), DETAIL_FT_PROMOTED_GENERATION, generation);
         putVmDetail(primary.getId(), DETAIL_FENCING_RESULT, vmFenced ? "vm-stopped-fenced" : FENCING_RESULT_IPMI_CONFIRMED);
         putVmDetail(primary.getId(), DETAIL_FENCING_REASON, vmFenced ? "source_qemu_crashed" : "source_power_confirmed_off");
