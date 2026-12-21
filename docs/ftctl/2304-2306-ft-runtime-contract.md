@@ -1,3 +1,22 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
 # FT 재보호 확인과 게스트 관측
 
 작업 대기와 신규 요청을 구분한다. 원본·피어·이전 세대와 새 세대를 묶어 재보호를 관측하고, 대기 중에는 역동기화를 다시 실행하지 않는다. 완료 판정에는 원본 복귀와 펜싱 해제, COLO 역할과 게스트 준비 확인이 필요하다.
