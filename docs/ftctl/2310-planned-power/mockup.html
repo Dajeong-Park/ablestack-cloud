@@ -76,7 +76,7 @@ progress{width:100%;accent-color:#1468d8}
 .review{border:1px dashed #94a9c0;background:#edf2f8;border-radius:6px;padding:13px;flex-wrap:wrap;margin-top:22px}
 @media(max-width:760px){.nodes{grid-template-columns:1fr;gap:12px}.bar,nav,header,.row{flex-wrap:wrap;height:auto}main,section,header{padding:14px}.choice em{display:inline-block}nav{gap:12px}.heading,.content,footer{padding:14px}}
 </style>
-<header><b>ABLESTACK</b><span>Mold</span><span class="push">화면 설계안 · 실제 VM에 연결되지 않음</span></header>
+<header><b>ABLESTACK</b><span>Mold</span><span class="push">동작 목업 · 실제 구현은 Mold 가상머신 메뉴 이하 모든 구성요소의 표준 스타일 준수 필수</span></header>
 <main>
 <small>컴퓨트　 /　 가상머신　 /　 주문 서비스</small>
 <div class="bar"><div class="row"><h1>주문 서비스</h1><span id="power" class="mark"></span></div><button id="top"></button></div>
@@ -94,7 +94,7 @@ progress{width:100%;accent-color:#1468d8}
 <div class="row review"><b>목업 시나리오</b><select aria-label="시나리오" id="scenario">
 <option value="ok">정상 처리</option><option value="timeout">정상 종료 시간 초과</option>
 <option value="sync">재동기화 실패</option><option value="fence">원본 격리 확인 실패</option>
-<option value="blocked">호스트 기능 미지원</option></select><button id="reset">처음부터 보기</button><small>취소 후 시나리오를 바꿀 수 있습니다.</small></div>
+<option value="blocked">호스트 기능 미지원</option></select><button id="reset">처음부터 보기</button><small>실제 VM에 연결되지 않습니다. 취소 후 시나리오를 바꿀 수 있습니다.</small></div>
 </main>
 <dialog id="dialog" aria-labelledby="title">
 <div class="heading row"><h2 id="title"></h2><button class="close push" aria-label="닫기" onclick="this.closest('dialog').close()">×</button></div>
