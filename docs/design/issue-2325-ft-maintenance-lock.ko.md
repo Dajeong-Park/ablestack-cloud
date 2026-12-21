@@ -1,3 +1,22 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+ -->
+
 # FT 주기 점검과 보조 호스트 유지보수 진입 제어 (#2325)
 
 정상 점검을 기다리는 동안에는 운영자 요청을 같은 비동기 작업 안에 유지한다. 대기 대상은 같은 보호 ID의 주기 관측 한 건이다. 다른 상태 변경은 기다리거나 반복하지 않는다.
