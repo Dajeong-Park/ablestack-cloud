@@ -21,9 +21,9 @@
       <a-alert
         v-if="protection.mirrorstate"
         show-icon
-        :type="protection.mirrorstate === 'pending' ? 'info' : 'warning'"
+        :type="protection.mirrorstate === 'failed' ? 'error' : (['pending', 'confirming'].includes(protection.mirrorstate) ? 'info' : 'warning')"
         :message="$t('ft.power.watch.' + protection.mirrorstate)"
-        :description="$t('ft.power.watch.elapsed', { seconds: protection.mirrorelapsed })" />
+        :description="mirrorDescription" />
       <div class="detail-tab-toolbar ftctl-tab__toolbar">
         <a-button
           v-if="canShowConfigureProtection && !protectionConfigured && !protection.shapeplanactive"
@@ -746,6 +746,16 @@ export default {
     }
   },
   computed: {
+    mirrorDescription () {
+      const p = this.protection
+      const parts = [this.$t('ft.power.watch.elapsed', { seconds: p.mirrorelapsed })]
+      if (p.mirrorstate === 'failed') {
+        if (p.mirrorreason || p.lasterror) parts.push(p.mirrorreason || p.lasterror)
+      } else if (p.mirrorstate === 'pending') {
+        parts.push(p.mirrorbytes == null ? this.$t('ft.power.watch.noMetrics') : Math.floor(p.mirrorbytes / 1048576) + ' MiB')
+      }
+      return parts.join(' · ')
+    },
     blockingLoadingState () {
       return this.loadingState && !this.initialLoadComplete
     },

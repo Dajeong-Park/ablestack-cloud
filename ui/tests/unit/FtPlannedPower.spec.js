@@ -89,7 +89,7 @@ test('a stopped primary never offers shutdown or force, even with an expired shu
   }
 })
 
-test.each(['pending', 'stalled', 'unknown', 'review', 'mismatch'])('does not resubmit protection while %s', async state => {
+test.each(['pending', 'stalled', 'unknown', 'review', 'mismatch', 'confirming', 'paused'])('does not resubmit protection while %s', async state => {
   const model = setup('reprotecting')
   model.pair.mirrorstate = state
   model.choice = 'retry'

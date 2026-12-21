@@ -567,6 +567,19 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "Seconds since FT mirror verification started")
     private Long mirrorElapsed;
 
+    @SerializedName("mirrorreason")
+    @Param(description = "Failure confirmed for the watched reprotection job")
+    private String mirrorReason;
+
+    @SerializedName("mirrorbytes")
+    @Param(description = "Last reported byte count for this job, absent if unavailable")
+    private Long mirrorBytes;
+
+    public void setMirrorEvidence(Long bytes, String reason) {
+        mirrorBytes = bytes;
+        mirrorReason = reason;
+    }
+
     public void setMirror(String state, long elapsed) {
         mirrorState = state;
         mirrorElapsed = elapsed;

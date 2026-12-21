@@ -35,7 +35,7 @@
           <strong>{{ resource.displayname || resource.name }}</strong>
           <span>{{ pair.primaryvirtualmachinehostname || pair.powerhostname || resource.hostname || '—' }} → {{ pair.peerhostname || '—' }}</span>
         </div>
-        <a-alert v-if="pair.mirrorstate && pair.mirrorstate !== 'failed'" show-icon type="info" :message="t('watch.' + pair.mirrorstate)" />
+        <a-alert v-if="pair.mirrorstate" show-icon :type="pair.mirrorstate === 'failed' ? 'error' : (pair.mirrorstate === 'paused' ? 'warning' : 'info')" :description="pair.mirrorreason" :message="t('watch.' + pair.mirrorstate)" />
         <a-alert v-else-if="!primary || !available" type="warning" show-icon :message="role === 'replica' ? t('replicaHint') : t(unavailableStop ? 'unexpected' : 'blocked')" />
         <template v-else>
           <a-radio-group v-if="!starting && !verifying" v-model:value="choice" class="ft-power-choices" :aria-label="t('choose')" :disabled="busy">

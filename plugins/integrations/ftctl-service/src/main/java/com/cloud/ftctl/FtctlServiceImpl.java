@@ -5668,17 +5668,32 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     }
 
     private static final String MIRROR = "ftctl.mirror.watch";
-    private static final ConfigKey<Integer> MirrorWarn = new ConfigKey<>("Advanced", Integer.class,
-            "cloud.ftctl.mirror.stall.seconds", "420", "Warn after no confirmed progress in seconds. Never cancels replication.", true);
-    private static final ConfigKey<Integer> MirrorLost = new ConfigKey<>("Advanced", Integer.class,
-            "cloud.ftctl.mirror.unreachable.seconds", "90", "Grace period for unavailable FT status in seconds.", true);
-    private static final ConfigKey<Integer> MirrorReview = new ConfigKey<>("Advanced", Integer.class,
-            "cloud.ftctl.mirror.review.seconds", "14400", "Request operator review after this many seconds without cancelling protection.", true);
+    // Historical mirror.* seconds keys no longer drive lifecycle or alerts.
+    static String mirrorOutcome(JsonObject watch, String phase, String transport, String stopped) {
+        boolean repeated = StringUtils.isNotBlank(stopped) && watch.has("stopToken")
+                && stopped.equals(watch.get("stopToken").getAsString());
+        watch.remove("stopToken");
+        if ("failed".equals(phase) || "failed".equals(transport)) return "failed";
+        if ("done".equals(phase)) return "confirming";
+        if (!"running".equals(phase)) return "unknown";
+        if (StringUtils.isNotBlank(stopped)) watch.addProperty("stopToken", stopped);
+        return repeated ? "paused" : "pending";
+    }
 
-    static String mirrorHealth(long elapsed, long quiet, long lost, int warn, int grace, int review) {
-        if (lost >= Math.max(1, grace)) return "unknown";
-        if (elapsed >= Math.max(1, review)) return "review";
-        return quiet >= Math.max(1, warn) ? "stalled" : "pending";
+    private String observeStoppedSeed(UserVmVO vm, FtctlProtectionVO pair, JsonObject runtime) {
+        String plan = getJsonString(runtime, "xcolo_disk_plan");
+        if (StringUtils.isBlank(plan) || pair.getPeerHostId() == null) return null;
+        FtctlStatusCommand probe = new FtctlStatusCommand(vm.getInstanceName(), plan);
+        probe.setWait(5);
+        try {
+            Answer result = agentManager.send(pair.getPeerHostId(), probe);
+            if (result != null && result.getResult() && StringUtils.defaultString(result.getDetails()).matches("[0-9]+:[0-9]+:[0-9]+")) {
+                return result.getDetails();
+            }
+        } catch (AgentUnavailableException | OperationTimedoutException ignored) {
+            // An unavailable peer probe cannot establish a stopped task.
+        }
+        return null;
     }
 
     private void watchMirror(UserVmVO vm, FtctlProtectionVO pair, long peer, String prior, String kind) {
@@ -5726,7 +5741,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     }
 
     // Keep the progress watermark across management restarts. An identical status is
-    // evidence of reachability, but cannot extend a stalled copy indefinitely.
+    // evidence of reachability only. No duration implies a terminal outcome.
     static boolean observeMirrorStep(JsonObject watch, String step, long now, Long copied) {
         boolean changed = !watch.has("step." + step);
         if (changed) {
@@ -5746,6 +5761,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     private void reconcileMirror(UserVmVO vm, FtctlProtectionVO pair, FtctlStatusAnswer answer) {
         long id = vm.getId();
         if (StringUtils.isBlank(getDetailValue(id, MIRROR))) return;
+        JsonObject observed = answer == null ? null : parseJsonObject(answer.getDetails());
+        String stopped = "running".equals(getJsonString(observed, "protect_job_state"))
+                ? observeStoppedSeed(vm, pair, observed) : null;
         GlobalLock lock = GlobalLock.getInternLock("ftctl.shape.plan." + id);
         try {
             if (!lock.lock(1)) return;
@@ -5753,11 +5771,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 JsonObject w = parseJsonObject(getDetailValue(id, MIRROR));
                 if (w == null || "failed".equals(getJsonString(w, "state"))) return;
                 long now = System.currentTimeMillis();
-                String state = "pending";
+                String state = "unknown";
                 String prior = getJsonString(w, "prior");
                 String kind = getJsonString(w, "kind");
                 UserVmVO secondary = validateVirtualMachineExists(pair.getSecondaryVmId());
-                JsonObject runtime = answer == null ? null : parseJsonObject(answer.getDetails());
+                JsonObject runtime = observed;
                 String gen = getJsonString(runtime, "xcolo_overlay_generation");
                 String job = getJsonString(runtime, "protect_job_id");
                 String phase = getJsonString(runtime, "protect_job_state");
@@ -5768,14 +5786,17 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                         || fresh && (w.has("gen") && !gen.equals(getJsonString(w, "gen"))
                                 || StringUtils.isNotBlank(job) && !gen.equals(job))) {
                     state = "mismatch";
-                } else if (fresh) {
+                } else if (fresh && gen.equals(job)) {
                     w.addProperty("gen", gen);
                     w.addProperty("seen", now);
                     String step = phase + "/" + answer.getProtectionState() + "/" + answer.getTransportState();
-                    observeMirrorStep(w, step, now, gen.equals(job) ? getJsonLong(runtime, "copied_bytes") : null);
-                    if ("failed".equals(phase) || "failed".equals(answer.getTransportState())) {
-                        state = "failed";
-                    } else if ("colo_running".equals(answer.getProtectionState()) && "mirroring".equals(answer.getTransportState())
+                    Long copied = answer.getSyncCopiedBytes();
+                    observeMirrorStep(w, step, now, copied != null ? copied : getJsonLong(runtime, "copied_bytes"));
+                    state = mirrorOutcome(w, phase, answer.getTransportState(), stopped);
+                    if ("failed".equals(state)) {
+                        String reason = StringUtils.defaultIfBlank(answer.getLastError(), "protect_job_failed");
+                        w.addProperty("reason", StringUtils.left(reason, 256));
+                    } else if ("done".equals(phase) && "colo_running".equals(answer.getProtectionState()) && "mirroring".equals(answer.getTransportState())
                             && "primary".equals(answer.getActiveSide()) && "active".equals(answer.getAdminState())
                             && "clear".equals(answer.getFencingState())
                             && secondary.getInstanceName().equals(getJsonString(runtime, "secondary_vm_name"))
@@ -5804,12 +5825,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                         executeFtctlAgentAction(vm, FtctlActionCommand.Action.RECONCILE_FT_RUNTIME, false);
                     }
                 }
-                if ("pending".equals(state)) {
-                    state = mirrorHealth((now - getJsonLong(w, "started")) / 1000, (now - getJsonLong(w, "progress")) / 1000,
-                            (now - getJsonLong(w, "seen")) / 1000, MirrorWarn.value(), MirrorLost.value(), MirrorReview.value());
-                }
+                if ("unknown".equals(state) || "mismatch".equals(state)) w.remove("stopToken");
                 if (!state.equals(getJsonString(w, "state"))) {
-                    publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT mirror " + state + " " + kind);
+                    publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT mirror " + state + " " + kind + ("failed".equals(state)
+                                    ? " generation=" + gen + " reason=" + getJsonString(w, "reason") : ""));
                 }
                 w.addProperty("state", state);
                 saveWatch(id, w);
@@ -7375,6 +7394,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         if (isCloudManagedFtRuntime(protection)) {
             JsonObject watch = parseJsonObject(getDetailValue(sourceVmId, MIRROR));
             if (watch != null) {
+                response.setMirrorEvidence(getJsonLong(watch, "bytes"), getJsonString(watch, "reason"));
                 response.setMirror(getJsonString(watch, "state"), Math.max(0L, System.currentTimeMillis() - getJsonLong(watch, "started")) / 1000);
             }
             JsonObject plan = powerPlan(sourceVmId);
@@ -9107,7 +9127,6 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {
-                MirrorWarn, MirrorLost, MirrorReview,
                 FtctlServiceEnabled,
                 FtctlRuntimeStateSyncEnabled,
                 FtctlRuntimeStateSyncInterval,

@@ -16,6 +16,11 @@
 // under the License.
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.stream.Stream;
+
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.FtctlStatusAnswer;
 import com.cloud.agent.api.FtctlStatusCommand;
@@ -32,12 +37,63 @@ public class LibvirtFtctlStatusCommandWrapper extends CommandWrapper<FtctlStatus
 
     private static final int DEFAULT_TIMEOUT_SECONDS = 30;
 
+    static boolean matchesSeed(String vm, String plan, String[] args) {
+        if (args.length < 3 || !"convert".equals(args[0])) {
+            return false;
+        }
+        String uri = args[args.length - 2];
+        String dest = args[args.length - 1];
+        for (String disk : plan.split(";")) {
+            String[] fields = disk.split("\\|", -1);
+            if (fields.length == 5 && fields[4].startsWith("/") && uri.startsWith("nbd://")
+                    && uri.endsWith("/ftctl-xcolo-seed-" + vm + "-" + fields[0])
+                    && (dest.equals(fields[4]) || dest.startsWith(fields[4] + ".ftctl-seed."))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Only kernel task stop (T) is evidence. Never confuse sleep, slow I/O
+    // or a disappeared process with an operator pause or failed transfer.
+    private static String stoppedSeed(ProcessHandle process, FtctlStatusCommand command) {
+        ProcessHandle.Info info = process.info();
+        if (!info.command().orElse("").endsWith("/qemu-img")
+                || !matchesSeed(command.getVmName(), command.getSeedPlan(), info.arguments().orElse(new String[0]))) {
+            return null;
+        }
+        Path dir = Path.of("/proc", Long.toString(process.pid()));
+        try {
+            String stat = Files.readString(dir.resolve("stat"));
+            String[] fields = stat.substring(stat.lastIndexOf(')') + 2).split(" ");
+            if (fields.length < 20 || !"T".equals(fields[0])) {
+                return null;
+            }
+            String reads = Files.readAllLines(dir.resolve("io")).stream().filter(line -> line.startsWith("syscr: "))
+                    .findFirst().orElse(null);
+            if (reads != null && process.isAlive()) {
+                return process.pid() + ":" + fields[19] + ":" + reads.substring(7);
+            }
+        } catch (IOException | RuntimeException e) {
+            // A vanishing task supplies no evidence.
+            return null;
+        }
+        return null;
+    }
+
     @Override
     public Answer execute(FtctlStatusCommand command, LibvirtComputingResource serverResource) {
         if (StringUtils.isBlank(command.getVmName())) {
             return new FtctlStatusAnswer(command, false, "Missing VM name for ftctl status command");
         }
 
+        if (command.getSeedPlan() != null) {
+            try (Stream<ProcessHandle> processes = ProcessHandle.allProcesses()) {
+                String token = processes.map(process -> stoppedSeed(process, command))
+                        .filter(java.util.Objects::nonNull).findFirst().orElse("");
+                return new Answer(command, true, token);
+            }
+        }
         final long timeout = (long) (command.getWait() > 0 ? command.getWait() : DEFAULT_TIMEOUT_SECONDS) * 1000;
         Script script = new Script("ablestack_vm_ftctl", timeout, logger);
         script.add("status");

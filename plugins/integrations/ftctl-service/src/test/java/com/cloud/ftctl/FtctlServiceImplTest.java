@@ -133,13 +133,27 @@ public class FtctlServiceImplTest {
 
     @Test
     public void mirrorTimeAloneNeverFailsOrApprovesProtection() {
-        for (long age : new long[]{419, 420, 421, 7200}) {
-            Assert.assertEquals("pending", FtctlServiceImpl.mirrorHealth(age, 10, 0, 420, 90, 14400));
+        JsonObject w = new JsonObject();
+        for (long age : new long[]{419, 420, 421, 7200, 14401, 86400}) {
+            FtctlServiceImpl.observeMirrorStep(w, "running", age * 1000, null);
+            Assert.assertEquals("pending", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", null));
         }
-        Assert.assertEquals("stalled", FtctlServiceImpl.mirrorHealth(421, 420, 0, 420, 90, 14400));
-        Assert.assertEquals("unknown", FtctlServiceImpl.mirrorHealth(421, 420, 90, 420, 90, 14400));
-        Assert.assertEquals("review", FtctlServiceImpl.mirrorHealth(14400, 420, 0, 420, 90, 14400));
+        Assert.assertEquals("unknown", FtctlServiceImpl.mirrorOutcome(w, null, null, null));
+        Assert.assertEquals("confirming", FtctlServiceImpl.mirrorOutcome(w, "done", "planned", null));
     }
+
+    @Test
+    public void stoppedWorkerRequiresSameIdentityAndNoReadsAndResumes() {
+        JsonObject w = new JsonObject();
+        for (String token : new String[]{"1:90:5", "1:90:6", "1:99:6"}) {
+            Assert.assertEquals("pending", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", token));
+        }
+        Assert.assertEquals("paused", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", "1:99:6"));
+        Assert.assertEquals("pending", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", null));
+        Assert.assertEquals("failed", FtctlServiceImpl.mirrorOutcome(w, "failed", "planned", null));
+        Assert.assertEquals("failed", FtctlServiceImpl.mirrorOutcome(w, "done", "failed", null));
+    }
+
     @Test
     public void updatingStoredChangePlanUsesTheDaoUpdateObject() throws Exception {
         VMInstanceDetailVO existing = Mockito.mock(VMInstanceDetailVO.class);
