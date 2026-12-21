@@ -54,6 +54,13 @@ class ProbeTest(unittest.TestCase):
         with mock.patch.object(probe, "virsh", side_effect=ValueError("Guest agent is not responding")):
             self.assertEqual("unknown", probe.guest("vm"))
 
+    def test_libvirt_lock_is_not_a_guest_timeout(self):
+        lock = ValueError("Timed out during operation: cannot acquire state change lock "
+                          "(held by agent=remoteDispatchDomainInterfaceAddresses)")
+        for errors in [[lock], [ValueError("timed out"), lock]]:
+            with mock.patch.object(probe, "virsh", side_effect=errors):
+                self.assertEqual("checking", probe.guest("vm"))
+
     def test_panic_skips_ping(self):
         with mock.patch.object(probe, "virsh", side_effect=["u"] + ['{"return":{"mode":"primary"}}',
                                                                   '{"return":{"status":"guest-panicked"}}'] * 2):

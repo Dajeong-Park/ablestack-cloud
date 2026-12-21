@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 
 def virsh(*args):
     run = subprocess.run(["virsh", "-c", "qemu:///system", *args], capture_output=True,
-                         text=True, timeout=5, env=dict(os.environ, LC_ALL="C"))
+                         text=True, timeout=6 if args[0] == "qemu-agent-command" else 5, env=dict(os.environ, LC_ALL="C"))
     if run.returncode:
         raise ValueError(run.stderr.strip()[:300])
     return run.stdout.strip()
@@ -45,6 +45,8 @@ def guest(uuid):
                 return "not_configured"
             # libvirt also reports a guest-sync deadline without the word "timeout".
             sync_timeout = "guest agent didn't respond to synchronization within '2' seconds" in text
+            if "state change lock" in text or "cannot acquire" in text:
+                return "checking"
             if not sync_timeout and "timed out" not in text and "timeout" not in text:
                 return "unknown"
             if attempt:
