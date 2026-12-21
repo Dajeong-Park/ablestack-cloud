@@ -43,7 +43,9 @@ def guest(uuid):
                 return "checking"
             if "not configured" in text or "not connected" in text:
                 return "not_configured"
-            if "timed out" not in text and "timeout" not in text:
+            # libvirt also reports a guest-sync deadline without the word "timeout".
+            sync_timeout = "guest agent didn't respond to synchronization within '2' seconds" in text
+            if not sync_timeout and "timed out" not in text and "timeout" not in text:
                 return "unknown"
             if attempt:
                 return "unresponsive"

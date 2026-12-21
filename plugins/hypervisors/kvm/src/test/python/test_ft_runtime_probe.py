@@ -40,6 +40,20 @@ class ProbeTest(unittest.TestCase):
             with mock.patch.object(probe, "virsh", side_effect=[ValueError("timed out"), second]):
                 self.assertEqual(expected, probe.guest("vm"))
 
+    def test_libvirt_sync_deadline_requires_confirmation(self):
+        deadline = ValueError("error: Guest agent is not responding: guest agent didn't respond to synchronization within '2' seconds")
+        for second, expected in [(deadline, "unresponsive"), ('{"return":{}}', "responsive"),
+                                 (ValueError("domain is not running"), "checking"),
+                                 (ValueError("not connected"), "not_configured"),
+                                 (ValueError("permission denied"), "unknown")]:
+            with mock.patch.object(probe, "virsh", side_effect=[deadline, second]) as ping:
+                self.assertEqual(expected, probe.guest("vm"))
+                self.assertEqual(2, ping.call_count)
+
+    def test_unconfirmed_agent_error_is_not_a_deadline(self):
+        with mock.patch.object(probe, "virsh", side_effect=ValueError("Guest agent is not responding")):
+            self.assertEqual("unknown", probe.guest("vm"))
+
     def test_panic_skips_ping(self):
         with mock.patch.object(probe, "virsh", side_effect=["u"] + ['{"return":{"mode":"primary"}}',
                                                                   '{"return":{"status":"guest-panicked"}}'] * 2):
