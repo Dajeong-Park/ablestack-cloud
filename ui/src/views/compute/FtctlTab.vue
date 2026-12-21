@@ -18,6 +18,12 @@
 <template>
   <a-spin :spinning="blockingLoadingState">
     <div class="ftctl-tab">
+      <a-alert
+        v-if="protection.mirrorstate"
+        show-icon
+        :type="protection.mirrorstate === 'pending' ? 'info' : 'warning'"
+        :message="$t('ft.power.watch.' + protection.mirrorstate)"
+        :description="$t('ft.power.watch.elapsed', { seconds: protection.mirrorelapsed })" />
       <div class="detail-tab-toolbar ftctl-tab__toolbar">
         <a-button
           v-if="canShowConfigureProtection && !protectionConfigured && !protection.shapeplanactive"

@@ -35,7 +35,8 @@
           <strong>{{ resource.displayname || resource.name }}</strong>
           <span>{{ pair.primaryvirtualmachinehostname || pair.powerhostname || resource.hostname || '—' }} → {{ pair.peerhostname || '—' }}</span>
         </div>
-        <a-alert v-if="!primary || !available" type="warning" show-icon :message="role === 'replica' ? t('replicaHint') : t(unavailableStop ? 'unexpected' : 'blocked')" />
+        <a-alert v-if="pair.mirrorstate && pair.mirrorstate !== 'failed'" show-icon type="info" :message="t('watch.' + pair.mirrorstate)" />
+        <a-alert v-else-if="!primary || !available" type="warning" show-icon :message="role === 'replica' ? t('replicaHint') : t(unavailableStop ? 'unexpected' : 'blocked')" />
         <template v-else>
           <a-radio-group v-if="!starting && !verifying" v-model:value="choice" class="ft-power-choices" :aria-label="t('choose')" :disabled="busy">
             <a-radio v-for="item in choices" :key="item" :value="item">{{ t(item) }}</a-radio>
@@ -112,7 +113,7 @@ export default {
     },
     starting () { return ['stopped', 'starting', 'reprotecting'].includes(this.phase) },
     available () {
-      return !this.unavailableStop && this.pair.powergeneration && (this.phase || this.pair.activeside === 'primary' &&
+      return (!this.pair.mirrorstate || this.pair.mirrorstate === 'failed') && !this.unavailableStop && this.pair.powergeneration && (this.phase || this.pair.activeside === 'primary' &&
         this.pair.transportstate === 'mirroring' && this.pair.adminstate === 'active')
     },
     choices () {
@@ -191,7 +192,11 @@ export default {
           const job = res.queryasyncjobresultresponse || res
           if (Number(job.jobstatus) === 0) continue
           if (Number(job.jobstatus) !== 1) throw new Error(job.jobresult?.errortext || this.t('check'))
-          this.$message.success(this.t(this.choice) + ' · ' + this.$t('label.succeeded'))
+          if (this.starting) {
+            this.$message.info(this.t('watch.pending'))
+          } else {
+            this.$message.success(this.t(this.choice) + ' · ' + this.$t('label.succeeded'))
+          }
           this.$emit('refresh-data')
           this.$emit('close-action')
           return

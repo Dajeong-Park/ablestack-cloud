@@ -712,7 +712,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             registerFtctlProtection(cmd);
             UserVmVO relocated = validateVirtualMachineExists(primary.getId());
             FtctlProtectionVO replacement = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
-            awaitFtMirroring(relocated, replacement, newPeer.getId(), null);
+            watchMirror(relocated, replacement, newPeer.getId(), null, "relocation");
             return buildProtectionResponse(relocated);
         } catch (Exception failure) {
             boolean restored = recoverFtRelocationProtection(primary.getId(), previous, originalHostId, originalStandbyOffering);
@@ -4519,10 +4519,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             saveChangePhase(vmId, plan, "reprotecting");
         }
         if ("reprotecting".equals(changeField(plan, "phase"))) {
+            if (mirrorPending(vmId)) return changePlanResponse(primary, plan);
             String maintenance = getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
             if (StringUtils.isNotBlank(maintenance)) {
                 runPlannedChangeTransition(() -> resumePlannedFtctlStandbyMaintenance(primary, maintenance));
             }
+            if (StringUtils.isNotBlank(getDetailValue(vmId, MIRROR))) return changePlanResponse(primary, plan);
             String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
             if (!isFtProtectionGeneration(primary, generation) || generation.equals(changeField(plan, "generation"))) {
                 throw new CloudRuntimeException("The replacement FT generation is not ready");
@@ -4743,6 +4745,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             writeShapePhase(vmId, plan, "reprotecting");
         }
         if ("reprotecting".equals(changeField(plan, "phase"))) {
+            if (mirrorPending(vmId)) return;
             Long peer = optionalShapeId(plan, "peer_host");
             FtctlProtectionVO registration = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
             if (registration == null) {
@@ -4761,21 +4764,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 retryShapeProtection(validateVirtualMachineExists(vmId), registration, plan);
             }
             UserVmVO active = validateVirtualMachineExists(vmId);
-            awaitFtMirroring(active, registration, peer, changeField(plan, "generation"));
-            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_DESCRIBE_SHAPE, active.getInstanceName());
-            command.setMode("ft");
-            command.setWait(60);
-            JsonObject shape = parseJsonObject(sendFtctlActionWithLockRetry(active.getHostId(), command, active).getOutput());
-            List<Long> attached = volumeDao.findByInstance(vmId).stream().map(VolumeVO::getId).collect(Collectors.toList());
-            if (!"ok".equals(changeField(shape, "result")) || shape.getAsJsonObject("vcpus").get("current").getAsInt() != plan.get("cpus").getAsInt()
-                    || shape.getAsJsonObject("memory").get("configured").getAsLong() != plan.get("memory").getAsLong() * 1024 * 1024
-                    || plan.has("attach") && !attached.contains(optionalShapeId(plan, "attach"))
-                    || plan.has("detach") && attached.contains(optionalShapeId(plan, "detach"))
-                    || attached.size() != shape.getAsJsonObject("disks").size()) {
-                throw new CloudRuntimeException("The new FT generation does not match the approved guest shape");
-            }
-            plan.addProperty("replacement_generation", getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION));
-            writeShapePhase(vmId, plan, "completed");
+            watchMirror(active, registration, peer, changeField(plan, "generation"), "shape");
         }
     }
 
@@ -5545,7 +5534,15 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         return plan != null && !"completed".equals(changeField(plan, "phase"));
     }
 
+    private boolean mirrorPending(long vmId) {
+        JsonObject watch = parseJsonObject(getDetailValue(vmId, MIRROR));
+        return watch != null && !"failed".equals(getJsonString(watch, "state"));
+    }
+
     private void ensureNoActiveChangePlan(long vmId) {
+        if (mirrorPending(vmId)) {
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+        }
         if (powerPlan(vmId) != null || changeInProgress(readChangePlan(vmId)) || ftctlLifecyclePolicy.hasActiveShapePlan(vmId)) {
             throw new CloudRuntimeException("A planned FT change is in progress for this VM");
         }
@@ -5656,66 +5653,224 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                     throw new CloudRuntimeException("Unable to confirm safe FT runtime before retrying standby resume");
                 }
             }
+            String receipt = null;
             if ("standby_maintenance".equals(runtime.getTransportState())) {
-                executeFtctlAgentAction(primary, FtctlActionCommand.Action.RESUME_STANDBY_LIVE, false);
+                receipt = executeFtctlAgentAction(primary, FtctlActionCommand.Action.RESUME_STANDBY_LIVE, false).getOutput();
             }
-            FtctlStatusAnswer ready = awaitFtMirroring(primary, protection, protection.getPeerHostId(), suspendedGeneration);
-            removeVmDetail(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+            watchMirror(primary, protection, protection.getPeerHostId(), suspendedGeneration, "maintenance", receipt);
             FtctlActionResponse response = new FtctlActionResponse();
             response.setAction("planned-standby-resume");
-            response.setResult("ok");
-            response.setProtectionState(ready.getProtectionState());
-            response.setTransportState(ready.getTransportState());
-            response.setActiveSide(ready.getActiveSide());
-            response.setAdminState(ready.getAdminState());
+            response.setResult("pending");
             return response;
         } finally {
             cloudManagedFailoverLocks.remove(protection.getId(), lock);
         }
     }
 
-    private FtctlStatusAnswer awaitFtMirroring(UserVmVO primary, FtctlProtectionVO protection, long peerHostId, String suspendedGeneration) {
-        if (!isCloudManagedFtRuntime(protection) || !Objects.equals(protection.getPeerHostId(), peerHostId)
-                || protection.getSecondaryVmId() == null) {
-            throw new CloudRuntimeException("The expected standby registration is missing");
+    private static final String MIRROR = "ftctl.mirror.watch";
+    private static final ConfigKey<Integer> MirrorWarn = new ConfigKey<>("Advanced", Integer.class,
+            "cloud.ftctl.mirror.stall.seconds", "420", "Warn after no confirmed progress in seconds. Never cancels replication.", true);
+    private static final ConfigKey<Integer> MirrorLost = new ConfigKey<>("Advanced", Integer.class,
+            "cloud.ftctl.mirror.unreachable.seconds", "90", "Grace period for unavailable FT status in seconds.", true);
+    private static final ConfigKey<Integer> MirrorReview = new ConfigKey<>("Advanced", Integer.class,
+            "cloud.ftctl.mirror.review.seconds", "14400", "Request operator review after this many seconds without cancelling protection.", true);
+
+    static String mirrorHealth(long elapsed, long quiet, long lost, int warn, int grace, int review) {
+        if (lost >= Math.max(1, grace)) return "unknown";
+        if (elapsed >= Math.max(1, review)) return "review";
+        return quiet >= Math.max(1, warn) ? "stalled" : "pending";
+    }
+
+    private void watchMirror(UserVmVO vm, FtctlProtectionVO pair, long peer, String prior, String kind) {
+        watchMirror(vm, pair, peer, prior, kind, null);
+    }
+
+    private void watchMirror(UserVmVO vm, FtctlProtectionVO pair, long peer, String prior, String kind, String receipt) {
+        long id = vm.getId();
+        requirePower(isCloudManagedFtRuntime(pair) && Objects.equals(peer, pair.getPeerHostId())
+                && pair.getSecondaryVmId() != null && vm.getHostId() != null);
+        JsonObject previous = parseJsonObject(getDetailValue(id, MIRROR));
+        if (previous != null && !"failed".equals(getJsonString(previous, "state"))) {
+            requirePower(kind.equals(getJsonString(previous, "kind")) && Objects.equals(pair.getId(), getJsonLong(previous, "pair"))
+                    && Objects.equals(prior, getJsonString(previous, "prior")));
+            return;
         }
-        UserVmVO secondary = validateVirtualMachineExists(protection.getSecondaryVmId());
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(420);
-        long nextReconcile = System.nanoTime();
-        do {
-            FtctlStatusAnswer ready = fetchRuntimeStatus(primary);
-            if (ready != null) {
-                persistRuntimeState(primary, ready);
-                JsonObject runtime = parseJsonObject(ready.getDetails());
-                String generation = getJsonString(runtime, "xcolo_overlay_generation");
-                if ("colo_running".equals(ready.getProtectionState()) && "mirroring".equals(ready.getTransportState())
-                        && "primary".equals(ready.getActiveSide()) && "active".equals(ready.getAdminState())
-                        && "clear".equals(ready.getFencingState()) && isFtProtectionGeneration(primary, generation)
-                        && !Objects.equals(suspendedGeneration, generation)
-                        && secondary.getInstanceName().equals(getJsonString(runtime, "secondary_vm_name"))
-                        && verifyRunningFtStandby(secondary.getId(), peerHostId)) {
-                    return ready;
-                }
-                if ("failed".equals(getJsonString(runtime, "protect_job_state")) || "failed".equals(ready.getTransportState())) {
-                    throw new CloudRuntimeException("FT standby protection failed: " + StringUtils.defaultIfBlank(ready.getLastError(), "runtime error"));
-                }
-                if ("done".equals(getJsonString(runtime, "protect_job_state")) && System.nanoTime() >= nextReconcile) {
-                    nextReconcile = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
-                    try {
-                        executeFtctlAgentAction(primary, FtctlActionCommand.Action.RECONCILE_FT_RUNTIME, false);
-                    } catch (CloudRuntimeException e) {
-                        logger.debug("FT runtime is still converging for VM {}", primary.getUuid(), e);
+        JsonObject w = new JsonObject();
+        String job = getJsonString(parseFirstJsonObject(receipt), "job_id");
+        if (isFtProtectionGeneration(vm, job) && !job.equals(prior)) {
+            w.addProperty("gen", job);
+        }
+        w.addProperty("kind", kind);
+        w.addProperty("pair", pair.getId());
+        w.addProperty("peer", peer);
+        w.addProperty("host", vm.getHostId());
+        w.addProperty("secondary", pair.getSecondaryVmId());
+        w.addProperty("prior", prior);
+        w.addProperty("started", System.currentTimeMillis());
+        w.addProperty("progress", System.currentTimeMillis());
+        w.addProperty("seen", System.currentTimeMillis());
+        w.addProperty("state", "pending");
+        saveWatch(id, w);
+        publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT mirror pending " + kind + " pair=" + pair.getId());
+    }
+
+    private void saveWatch(long id, JsonObject w) {
+        VMInstanceDetailVO old = vmInstanceDetailsDao.findDetail(id, MIRROR);
+        if (old == null) {
+            requirePower(vmInstanceDetailsDao.persist(new VMInstanceDetailVO(id, MIRROR, w.toString(), false)) != null);
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(old.getId());
+            update.setValue(w.toString());
+            requirePower(vmInstanceDetailsDao.update(old.getId(), update));
+        }
+    }
+
+    // Keep the progress watermark across management restarts. An identical status is
+    // evidence of reachability, but cannot extend a stalled copy indefinitely.
+    static boolean observeMirrorStep(JsonObject watch, String step, long now, Long copied) {
+        boolean changed = !watch.has("step." + step);
+        if (changed) {
+            watch.addProperty("step." + step, true);
+            watch.addProperty("step", step);
+        }
+        if (copied != null && copied > 0 && (!watch.has("bytes") || copied > watch.get("bytes").getAsLong())) {
+            watch.addProperty("bytes", copied);
+            changed = true;
+        }
+        if (changed) {
+            watch.addProperty("progress", now);
+        }
+        return changed;
+    }
+
+    private void reconcileMirror(UserVmVO vm, FtctlProtectionVO pair, FtctlStatusAnswer answer) {
+        long id = vm.getId();
+        if (StringUtils.isBlank(getDetailValue(id, MIRROR))) return;
+        GlobalLock lock = GlobalLock.getInternLock("ftctl.shape.plan." + id);
+        try {
+            if (!lock.lock(1)) return;
+            try {
+                JsonObject w = parseJsonObject(getDetailValue(id, MIRROR));
+                if (w == null || "failed".equals(getJsonString(w, "state"))) return;
+                long now = System.currentTimeMillis();
+                String state = "pending";
+                String prior = getJsonString(w, "prior");
+                String kind = getJsonString(w, "kind");
+                UserVmVO secondary = validateVirtualMachineExists(pair.getSecondaryVmId());
+                JsonObject runtime = answer == null ? null : parseJsonObject(answer.getDetails());
+                String gen = getJsonString(runtime, "xcolo_overlay_generation");
+                String job = getJsonString(runtime, "protect_job_id");
+                String phase = getJsonString(runtime, "protect_job_state");
+                boolean fresh = isFtProtectionGeneration(vm, gen) && !gen.equals(prior);
+                if (!Objects.equals(getJsonLong(w, "pair"), pair.getId()) || !Objects.equals(getJsonLong(w, "host"), vm.getHostId())
+                        || !Objects.equals(getJsonLong(w, "peer"), pair.getPeerHostId())
+                        || !Objects.equals(getJsonLong(w, "secondary"), pair.getSecondaryVmId())
+                        || fresh && (w.has("gen") && !gen.equals(getJsonString(w, "gen"))
+                                || StringUtils.isNotBlank(job) && !gen.equals(job))) {
+                    state = "mismatch";
+                } else if (fresh) {
+                    w.addProperty("gen", gen);
+                    w.addProperty("seen", now);
+                    String step = phase + "/" + answer.getProtectionState() + "/" + answer.getTransportState();
+                    observeMirrorStep(w, step, now, gen.equals(job) ? getJsonLong(runtime, "copied_bytes") : null);
+                    if ("failed".equals(phase) || "failed".equals(answer.getTransportState())) {
+                        state = "failed";
+                    } else if ("colo_running".equals(answer.getProtectionState()) && "mirroring".equals(answer.getTransportState())
+                            && "primary".equals(answer.getActiveSide()) && "active".equals(answer.getAdminState())
+                            && "clear".equals(answer.getFencingState())
+                            && secondary.getInstanceName().equals(getJsonString(runtime, "secondary_vm_name"))
+                            && verifyRunningFtStandby(secondary.getId(), pair.getPeerHostId())) {
+                        FtctlProtectionVO latest = ftctlProtectionDao.findActiveByPrimaryVmId(id);
+                        requirePower(latest != null && Objects.equals(pair.getId(), latest.getId())
+                                && Objects.equals(pair.getPeerHostId(), latest.getPeerHostId())
+                                && Objects.equals(pair.getSecondaryVmId(), latest.getSecondaryVmId()));
+                        if ("power".equals(kind)) {
+                            com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Void>) txn -> {
+                                finishPowerWatch(vm, latest, prior, gen);
+                                removeVmDetail(id, MIRROR);
+                                return null;
+                            });
+                        } else {
+                            finishMirror(vm, latest, kind, prior, gen);
+                            removeVmDetail(id, MIRROR);
+                        }
+                        publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                                "FT mirror verified " + kind + " generation=" + gen + " elapsedMs=" + (now - getJsonLong(w, "started")));
+                        logger.info("Verified FT mirroring for VM {} operation {} generation {} elapsedMs={}", id, kind, gen, now - getJsonLong(w, "started"));
+                        return;
+                    } else if ("done".equals(phase) && (!w.has("checked") || now - getJsonLong(w, "checked") >= 20000)) {
+                        w.addProperty("checked", now);
+                        saveWatch(id, w);
+                        executeFtctlAgentAction(vm, FtctlActionCommand.Action.RECONCILE_FT_RUNTIME, false);
                     }
                 }
+                if ("pending".equals(state)) {
+                    state = mirrorHealth((now - getJsonLong(w, "started")) / 1000, (now - getJsonLong(w, "progress")) / 1000,
+                            (now - getJsonLong(w, "seen")) / 1000, MirrorWarn.value(), MirrorLost.value(), MirrorReview.value());
+                }
+                if (!state.equals(getJsonString(w, "state"))) {
+                    publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT mirror " + state + " " + kind);
+                }
+                w.addProperty("state", state);
+                saveWatch(id, w);
+            } finally {
+                lock.unlock();
             }
-            try {
-                Thread.sleep(3000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new CloudRuntimeException("Interrupted while verifying FT standby mirroring", e);
+        } catch (Exception ex) {
+            logger.warn("Cannot confirm FT mirror for VM {}", id, ex);
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
+    private void finishPowerWatch(UserVmVO primary, FtctlProtectionVO pair, String prior, String gen) {
+        long vmId = primary.getId();
+        requirePower(gen.equals(getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))
+                && ("peer:" + pair.getPeerHostId() + ":" + prior).equals(getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
+        JsonObject power = powerPlan(vmId);
+        requirePower("reprotecting".equals(changeField(power, "phase")) && prior.equals(changeField(power, "generation"))
+                && power.get("source").equals(liveDisks(pair, true)) && power.get("target").equals(liveDisks(pair, false)));
+        removeVmDetail(vmId, POWER);
+        removeVmDetail(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+    }
+
+    private void finishMirror(UserVmVO primary, FtctlProtectionVO pair, String kind, String prior, String gen) throws Exception {
+        long vmId = primary.getId();
+        requirePower(gen.equals(getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION)));
+        if ("shape".equals(kind)) {
+            JsonObject plan = readShapePlan(vmId);
+            requirePower("reprotecting".equals(changeField(plan, "phase")) && prior.equals(changeField(plan, "generation")));
+            UserVmVO active = primary;
+            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_DESCRIBE_SHAPE, active.getInstanceName());
+            command.setMode("ft");
+            command.setWait(60);
+            JsonObject shape = parseJsonObject(sendFtctlActionWithLockRetry(active.getHostId(), command, active).getOutput());
+            List<Long> attached = volumeDao.findByInstance(vmId).stream().map(VolumeVO::getId).collect(Collectors.toList());
+            if (!"ok".equals(changeField(shape, "result")) || shape.getAsJsonObject("vcpus").get("current").getAsInt() != plan.get("cpus").getAsInt()
+                    || shape.getAsJsonObject("memory").get("configured").getAsLong() != plan.get("memory").getAsLong() * 1024 * 1024
+                    || plan.has("attach") && !attached.contains(optionalShapeId(plan, "attach"))
+                    || plan.has("detach") && attached.contains(optionalShapeId(plan, "detach"))
+                    || attached.size() != shape.getAsJsonObject("disks").size()) {
+                throw new CloudRuntimeException("The new FT generation does not match the approved guest shape");
             }
-        } while (System.nanoTime() < deadline);
-        throw new CloudRuntimeException("Timed out waiting for verified FT standby mirroring. Check the protection state before retrying.");
+            plan.addProperty("replacement_generation", getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION));
+            writeShapePhase(vmId, plan, "completed");
+        } else if ("maintenance".equals(kind)) {
+            requirePower(("peer:" + pair.getPeerHostId() + ":" + prior).equals(getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
+            JsonObject plan = readChangePlan(vmId);
+            if ("reprotecting".equals(changeField(plan, "phase"))) {
+                requirePower(prior.equals(changeField(plan, "generation")));
+                String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
+                if (!isFtProtectionGeneration(primary, generation) || generation.equals(changeField(plan, "generation"))) {
+                    throw new CloudRuntimeException("The replacement FT generation is not ready");
+                }
+                plan.addProperty("replacement_generation", generation);
+                sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_COMPLETE, "completed");
+                archiveChangeSnapshot(primary, plan);
+                saveChangePhase(vmId, plan, "completed");
+            }
+            removeVmDetail(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+        }
     }
 
     private boolean verifyRunningFtStandby(long vmId, long peerHostId) {
@@ -5819,6 +5974,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 requirePower(isCloudManagedFtRuntime(pair) && pair.getSecondaryVmId() != null && pair.getPeerHostId() != null
                         && "primary".equals(pair.getActiveSide()) && "clear".equals(pair.getFencingState()));
                 UserVmVO replica = validateVirtualMachineExists(pair.getSecondaryVmId());
+                if (mirrorPending(id)) {
+                    throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+                }
                 JsonObject plan = powerPlan(id);
                 String generation = getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION);
                 if (plan == null) {
@@ -5906,24 +6064,23 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                         powerPhase(id, plan, "reprotecting");
                     }
                     FtctlStatusAnswer runtime = fetchRuntimeStatus(primary);
+                    String receipt = null;
                     requirePower(runtime != null && "primary".equals(runtime.getActiveSide()));
                     if ("standby_maintenance".equals(runtime.getTransportState())) {
                         FtctlActionCommand cmd = new FtctlActionCommand(FtctlActionCommand.Action.PROTECT_START, primary.getInstanceName());
                         cmd.setMode("ft");
                         cmd.setPeerUri(resolvePeerUri(pair.getPeerHostId()));
-                        sendFtctlActionWithLockRetry(host, cmd, primary);
+                        receipt = sendFtctlActionWithLockRetry(host, cmd, primary).getOutput();
                     } else if ("failed".equals(runtime.getTransportState())) {
                         plan.addProperty("source_host", host);
                         plan.addProperty("peer_host", pair.getPeerHostId());
                         retryShapeProtection(primary, pair, plan);
                     }
-                    awaitFtMirroring(primary, pair, pair.getPeerHostId(), token);
-                    removeVmDetail(id, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
-                    removeVmDetail(id, POWER);
+                    watchMirror(primary, pair, pair.getPeerHostId(), token, "power", receipt);
                 }
                 FtctlActionResponse response = new FtctlActionResponse();
                 response.setAction("planned-power-" + operation);
-                response.setResult("ok");
+                response.setResult("start".equals(operation) ? "pending" : "ok");
                 return response;
             } finally {
                 lock.unlock();
@@ -7216,6 +7373,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             }
         }
         if (isCloudManagedFtRuntime(protection)) {
+            JsonObject watch = parseJsonObject(getDetailValue(sourceVmId, MIRROR));
+            if (watch != null) {
+                response.setMirror(getJsonString(watch, "state"), Math.max(0L, System.currentTimeMillis() - getJsonLong(watch, "started")) / 1000);
+            }
             JsonObject plan = powerPlan(sourceVmId);
             if (plan != null && plan.has("host")) {
                 response.setPowerHostName(resolveHostName(plan.get("host").getAsLong()));
@@ -7946,6 +8107,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         reconcilePlannedShutdown(primaryVm, protection);
         FtctlStatusAnswer statusAnswer = fetchRuntimeStatus(primaryVm);
         if (statusAnswer == null) {
+            reconcileMirror(primaryVm, protection, null);
             if (isCloudManagedFtRuntime(protection)) {
                 removeVmDetail(primaryVm.getId(), DETAIL_FT_RUNTIME_OBSERVATION);
             }
@@ -7954,7 +8116,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             return;
         }
         resumeCutbackReceipt(primaryVm, protection, statusAnswer);
+        // The return value means changed. Stable observations must also advance the watch.
         persistRuntimeState(primaryVm, statusAnswer);
+        reconcileMirror(primaryVm, protection, statusAnswer);
         try {
             FtctlProtectionVO latestProtection = refreshProtection(primaryVm);
             if (isCloudManagedFailbackReverseReady(latestProtection)) {
@@ -8943,6 +9107,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     @Override
     public ConfigKey<?>[] getConfigKeys() {
         return new ConfigKey<?>[] {
+                MirrorWarn, MirrorLost, MirrorReview,
                 FtctlServiceEnabled,
                 FtctlRuntimeStateSyncEnabled,
                 FtctlRuntimeStateSyncInterval,

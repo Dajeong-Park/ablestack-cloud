@@ -1,4 +1,11 @@
 {
+  "ft.power.watch.pending": "Reprotection accepted. Verifying mirroring.",
+  "ft.power.watch.stalled": "No progress observed. Check copy and disk verification.",
+  "ft.power.watch.unknown": "Waiting for host status.",
+  "ft.power.watch.mismatch": "Generation or target changed. Check protection.",
+  "ft.power.watch.failed": "Reprotection failed. Check the latest error.",
+  "ft.power.watch.review": "Long-running reprotection. Check operation status.",
+  "ft.power.watch.elapsed": "Elapsed {seconds}s · Do not repeat protection before confirmation.",
   "ft.power.offInventory": "Both VMs are stopped by plan. Checks reporting both domains absent are included in the failure history.",
   "ft.power.verify": "Verify stop",
   "ft.power.verifyHint": "Check both hosts without issuing any power commands.",

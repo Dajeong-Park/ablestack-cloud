@@ -558,4 +558,17 @@ public class FtctlProtectionResponse extends BaseResponse {
         powerPhase = phase;
         powerGeneration = generation;
     }
+
+    @SerializedName("mirrorstate")
+    @Param(description = "Pending FT mirror verification state")
+    private String mirrorState;
+
+    @SerializedName("mirrorelapsed")
+    @Param(description = "Seconds since FT mirror verification started")
+    private Long mirrorElapsed;
+
+    public void setMirror(String state, long elapsed) {
+        mirrorState = state;
+        mirrorElapsed = elapsed;
+    }
 }

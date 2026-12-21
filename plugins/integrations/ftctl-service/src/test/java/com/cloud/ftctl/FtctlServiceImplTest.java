@@ -118,6 +118,29 @@ import java.util.Map;
 @RunWith(MockitoJUnitRunner.class)
 public class FtctlServiceImplTest {
     @Test
+    public void progressSurvivesRestartWithoutTrustingRepeatedStatusOrCounterRegression() {
+        com.google.gson.JsonObject watch = new com.google.gson.JsonObject();
+        Assert.assertTrue(FtctlServiceImpl.observeMirrorStep(watch, "copy", 1L, 32L));
+        watch = com.google.gson.JsonParser.parseString(watch.toString()).getAsJsonObject();
+        Assert.assertFalse(FtctlServiceImpl.observeMirrorStep(watch, "copy", 421L, 32L));
+        Assert.assertFalse(FtctlServiceImpl.observeMirrorStep(watch, "copy", 425L, 31L));
+        Assert.assertEquals(1L, watch.get("progress").getAsLong());
+        Assert.assertTrue(FtctlServiceImpl.observeMirrorStep(watch, "copy", 440L, 64L));
+        Assert.assertTrue(FtctlServiceImpl.observeMirrorStep(watch, "verify", 510L, null));
+        Assert.assertFalse(FtctlServiceImpl.observeMirrorStep(watch, "copy", 550L, null));
+        Assert.assertEquals(510L, watch.get("progress").getAsLong());
+    }
+
+    @Test
+    public void mirrorTimeAloneNeverFailsOrApprovesProtection() {
+        for (long age : new long[]{419, 420, 421, 7200}) {
+            Assert.assertEquals("pending", FtctlServiceImpl.mirrorHealth(age, 10, 0, 420, 90, 14400));
+        }
+        Assert.assertEquals("stalled", FtctlServiceImpl.mirrorHealth(421, 420, 0, 420, 90, 14400));
+        Assert.assertEquals("unknown", FtctlServiceImpl.mirrorHealth(421, 420, 90, 420, 90, 14400));
+        Assert.assertEquals("review", FtctlServiceImpl.mirrorHealth(14400, 420, 0, 420, 90, 14400));
+    }
+    @Test
     public void updatingStoredChangePlanUsesTheDaoUpdateObject() throws Exception {
         VMInstanceDetailVO existing = Mockito.mock(VMInstanceDetailVO.class);
         VMInstanceDetailVO update = Mockito.mock(VMInstanceDetailVO.class);
