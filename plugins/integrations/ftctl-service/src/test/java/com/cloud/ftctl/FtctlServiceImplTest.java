@@ -175,20 +175,62 @@ public class FtctlServiceImplTest {
     }
 
     @Test
-    public void plannedTransitionRetriesTemporaryControllerLock() throws Exception {
-        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
-        Runnable transition = () -> {
-            if (attempts.incrementAndGet() == 1) {
-                throw new com.cloud.utils.exception.CloudRuntimeException("Another FT operation is already in progress");
-            }
-        };
-        Method method = FtctlServiceImpl.class.getDeclaredMethod("runPlannedChangeTransition", Runnable.class);
-        method.setAccessible(true);
-        method.invoke(ftctlService, transition);
-
-        org.junit.Assert.assertEquals(2, attempts.get());
+    public void conflictingManagerCannotDispatchOrLeakLocalOwnership() throws Exception {
+        maintenancePair();
+        try (MockedStatic<DbUtil> locks = Mockito.mockStatic(DbUtil.class)) {
+            locks.when(() -> DbUtil.getGlobalLock(Mockito.eq("ftctl.vm.fence.101"), Mockito.anyInt())).thenReturn(false);
+            Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
+                    101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false));
+        }
+        Assert.assertTrue(owners().isEmpty());
+        Mockito.verifyNoInteractions(agentManager);
     }
 
+    @Test
+    public void observationWaitRejectsChangedPairAndDuplicateOperator() throws Exception {
+        FtctlProtectionVO pair = maintenancePair();
+        Map<Long, Object> locks = owners();
+        java.util.Set<?> waiting = (java.util.Set<?>) getFieldValue(ftctlService, "standbyWaiters");
+        try (MockedStatic<DbUtil> ignored = mockAutomaticFenceLock()) {
+            for (String mutation : java.util.List.of("generation", "peer", "registration", "fence", "fault")) {
+                setField(pair, "id", 821L);
+                pair.setPeerHostId(202L);
+                pair.setFencingState("clear");
+                vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-current");
+                var check = new FtctlServiceImpl.PeriodicObservation();
+                locks.put(821L, check);
+                var finish = java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    long deadline = System.nanoTime() + 5000000000L;
+                    while (!waiting.contains(821L) && System.nanoTime() < deadline) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(1000000);
+                    }
+                    try {
+                        Assert.assertTrue(waiting.contains(821L));
+                        Assert.assertThrows(CloudRuntimeException.class, () ->
+                                ftctlService.acquireStandbyTransition(821L, "generation", new Object()));
+                        switch (mutation) {
+                            case "generation": vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-new"); break;
+                            case "peer": pair.setPeerHostId(203L); break;
+                            case "registration": setField(pair, "id", 823L); break;
+                            case "fence": pair.setFencingState("pending"); break;
+                            default: break;
+                        }
+                        check.healthy = !"fault".equals(mutation);
+                    } catch (Exception e) {
+                        throw new AssertionError(e);
+                    } finally {
+                        locks.remove(821L, check);
+                        check.finished.countDown();
+                    }
+                });
+                Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
+                        101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false));
+                finish.get(6, java.util.concurrent.TimeUnit.SECONDS);
+                Assert.assertTrue(waiting.isEmpty() && locks.isEmpty());
+            }
+        }
+        Mockito.verifyNoInteractions(agentManager);
+    }
 
     @Mock
     private FtctlLifecyclePolicy ftctlLifecyclePolicy;
@@ -1009,30 +1051,101 @@ public class FtctlServiceImplTest {
         Mockito.verify(userVmService, Mockito.never()).stopVirtualMachine(Mockito.anyLong(), Mockito.anyBoolean());
     }
 
+    private FtctlProtectionVO maintenancePair() throws Exception {
+        FtctlProtectionVO pair = prepareAutomaticFtPromotion();
+        pair.setFencingState("clear");
+        Mockito.when(hostDao.findById(201L).getStatus()).thenReturn(Status.Up);
+        Mockito.when(userVmDao.findById(102L).getState()).thenReturn(VirtualMachine.State.Running);
+        return pair;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<Long, Object> owners() throws Exception {
+        return (Map<Long, Object>) getFieldValue(ftctlService, "cloudManagedFailoverLocks");
+    }
+
+    @Test
+    public void observationHandoffDispatchesExactlyOnce() throws Exception {
+        FtctlProtectionVO pair = maintenancePair();
+        String generation = vmDetails.get("101:ftctl.last.protected.generation");
+        java.util.Set<?> waiting = (java.util.Set<?>) getFieldValue(ftctlService, "standbyWaiters");
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class))).thenAnswer(call -> {
+            FtctlActionCommand command = call.getArgument(1);
+            if (command.getAction() == FtctlActionCommand.Action.INCIDENT_OBSERVE) {
+                entered.countDown();
+                long end = System.nanoTime() + 5000000000L;
+                while (!waiting.contains(821L) && System.nanoTime() < end) {
+                    Thread.sleep(5);
+                }
+                Assert.assertTrue(waiting.contains(821L));
+                JsonObject response = new JsonObject();
+                response.addProperty("generation", generation);
+                response.addProperty("fault", "none");
+                response.addProperty("guest", "responsive");
+                response.addProperty("colo_role", "primary");
+                response.addProperty("measuredAt", java.time.Instant.now().toString());
+                return new FtctlActionAnswer(command, true, "OK", command.getAction(), "ok", 0, response.toString());
+            }
+            Assert.assertEquals(FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, command.getAction());
+            return new FtctlActionAnswer(command, true, "OK", command.getAction(), "ok", 0, "ok");
+        });
+        FtctlStatusAnswer status = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, "OK", "ok", "vm-name",
+                "ft", "degraded", "standby_maintenance", "primary", "paused", "clear", "", java.time.Instant.now().toString(), 0, 0);
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(FtctlStatusCommand.class))).thenReturn(status);
+        UserVmVO stopped = Mockito.mock(UserVmVO.class);
+        Mockito.when(stopped.getState()).thenReturn(VirtualMachine.State.Stopped);
+        Mockito.when(userVmService.stopFtctlSecondaryVm(102L)).thenReturn(stopped);
+        var observe = java.util.concurrent.CompletableFuture.runAsync(() ->
+                ftctlService.reconcileFtSourceIncident(pair, userVm, hostDao.findById(201L), generation, false));
+        Assert.assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        try (MockedStatic<DbUtil> ignored = mockAutomaticFenceLock()) {
+            ftctlService.executeFtctlAction(101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false);
+        } finally {
+            observe.get(6, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        Mockito.verify(agentManager, Mockito.times(2)).send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class));
+        Mockito.verify(userVmService).stopFtctlSecondaryVm(102L);
+        Assert.assertTrue(waiting.isEmpty() && owners().isEmpty());
+    }
+
+    @Test
+    public void noHandoffOnUnconfirmedObservationTimeoutInterruptOrWriter() throws Exception {
+        Map<Long, Object> locks = owners();
+        var check = new FtctlServiceImpl.PeriodicObservation();
+        locks.put(821L, check);
+        Runnable enter = () -> ftctlService.acquireStandbyTransition(821L, "generation", new Object());
+        Assert.assertTrue(Assert.assertThrows(CloudRuntimeException.class, enter::run).getMessage().contains("pending"));
+        Thread.currentThread().interrupt();
+        try {
+            Assert.assertThrows(CloudRuntimeException.class, enter::run);
+        } finally {
+            Assert.assertTrue(Thread.interrupted());
+        }
+        check.finished.countDown();
+        Assert.assertTrue(Assert.assertThrows(CloudRuntimeException.class, enter::run).getMessage().contains("healthy"));
+        Object writer = new Object();
+        locks.put(821L, writer);
+        Assert.assertThrows(CloudRuntimeException.class, enter::run);
+        ftctlService.acquireStandbyTransition(822L, "generation", new Object());
+        Assert.assertSame(writer, locks.get(821L));
+        Assert.assertTrue(((java.util.Set<?>) getFieldValue(ftctlService, "standbyWaiters")).isEmpty());
+    }
+
     @Test
     public void testStandbyMaintenanceDoesNotStopPeerWhenPrimaryDetachFails() throws Exception {
-        FtctlProtectionVO protection = new FtctlProtectionVO(101L);
-        protection.setMode("ft");
-        protection.setProvisioningBackend("cloud-managed");
-        protection.setActiveSide("primary");
-        protection.setTransportState("mirroring");
-        protection.setSecondaryVmId(102L);
-        protection.setPeerHostId(202L);
-        vmDetails.put("101:ftctl.last.protected.generation", "protect-vm-name-current");
-        UserVmVO standby = Mockito.mock(UserVmVO.class);
-        Mockito.when(standby.getState()).thenReturn(VirtualMachine.State.Running);
-        Mockito.when(standby.getHostId()).thenReturn(202L);
-        Mockito.when(userVmDao.findById(102L)).thenReturn(standby);
-        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(protection);
+        maintenancePair();
         Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class))).thenAnswer(invocation -> {
             FtctlActionCommand command = invocation.getArgument(1);
             Assert.assertEquals(FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, command.getAction());
             return new FtctlActionAnswer(command, false, "primary detach unconfirmed");
         });
 
-        Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
-                101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false));
-
+        try (MockedStatic<DbUtil> ignored = mockAutomaticFenceLock()) {
+            Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
+                    101L, FtctlActionCommand.Action.PLANNED_STANDBY_MAINTENANCE, false));
+        }
+        Mockito.verify(agentManager).send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class));
         Mockito.verify(userVmService, Mockito.never()).stopFtctlSecondaryVm(102L);
         Assert.assertNull(vmDetails.get("101:" + FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL));
     }
