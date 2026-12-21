@@ -272,6 +272,7 @@ known_categories = {
     'DisasterRecovery': 'dr',
     'Ftctl': 'FTCTL',
     'ftctl': 'FTCTL',
+    'checkFtCpu.xml': 'FTCTL',
     'UnmanagedInstance': 'Virtual Machine',
     'Rolling': 'Rolling Maintenance',
     'importVsphereStoragePolicies' : 'vSphere storage policies',
