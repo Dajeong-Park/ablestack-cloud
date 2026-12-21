@@ -1,4 +1,5 @@
 {
+  "ft.power.watch.accepted": "Resume request accepted",
   "ft.power.watch.pending": "Reprotection in progress",
   "ft.power.watch.noMetrics": "Transfer metrics unavailable",
   "ft.power.watch.confirming": "Copy job finished. Verifying standby and mirroring.",

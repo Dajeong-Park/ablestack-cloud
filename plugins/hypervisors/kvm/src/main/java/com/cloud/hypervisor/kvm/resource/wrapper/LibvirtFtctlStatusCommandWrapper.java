@@ -69,10 +69,10 @@ public class LibvirtFtctlStatusCommandWrapper extends CommandWrapper<FtctlStatus
             if (fields.length < 20 || !"T".equals(fields[0])) {
                 return null;
             }
-            String reads = Files.readAllLines(dir.resolve("io")).stream().filter(line -> line.startsWith("syscr: "))
-                    .findFirst().orElse(null);
-            if (reads != null && process.isAlive()) {
-                return process.pid() + ":" + fields[19] + ":" + reads.substring(7);
+            // Sparse NBD scans can advance without read(2). Detect any scheduling between stops.
+            String[] schedule = Files.readString(dir.resolve("schedstat")).trim().split(" +");
+            if (schedule.length == 3 && !"0".equals(schedule[2]) && process.isAlive()) {
+                return process.pid() + ":" + fields[19] + ":" + schedule[2];
             }
         } catch (IOException | RuntimeException e) {
             // A vanishing task supplies no evidence.

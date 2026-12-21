@@ -126,7 +126,7 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
           class="ftctl-tab__alert" />
 
         <a-alert
-          v-if="lastAction.message"
+          v-if="lastAction.message && !protection.mirrorstate"
           :type="lastAction.success ? 'success' : 'error'"
           show-icon
           class="ftctl-tab__alert">
@@ -2391,7 +2391,7 @@ export default {
           return true
         }
         this.applyActionPayload(payload)
-        this.$message.success(`${this.actionLabel(commandName)} ${this.$t('label.succeeded')}`)
+        this.$message.success(commandName === 'resumeFtctlProtection' ? this.$t('ft.power.watch.accepted') : `${this.actionLabel(commandName)} ${this.$t('label.succeeded')}`)
         this.lastAction = {
           success: true,
           message: this.buildActionMessage(commandName, payload),
@@ -2432,7 +2432,7 @@ export default {
         title: actionLabel,
         description: this.resource?.name || this.resource?.displayname || this.resource?.id,
         loadingMessage: `${actionLabel} ${this.$t('label.in.progress')}`,
-        successMessage: `${actionLabel} ${this.$t('label.succeeded')}`,
+        successMessage: commandName === 'resumeFtctlProtection' ? this.$t('ft.power.watch.accepted') : `${actionLabel} ${this.$t('label.succeeded')}`,
         errorMessage: `${actionLabel} ${this.$t('label.failed')}`,
         resourceId: this.resource?.id,
         successMethod: async (result) => {
@@ -2465,6 +2465,7 @@ export default {
       return this.actionDefinitions.find(action => action.api === commandName)?.label || commandName
     },
     buildActionMessage (commandName, payload) {
+      if (commandName === 'resumeFtctlProtection') return this.$t('ft.power.watch.accepted')
       let message = `${this.actionLabel(commandName)} ${this.$t('label.completed')}`
       if (payload.result) {
         message += ` (${payload.result})`
@@ -2532,7 +2533,7 @@ export default {
       }
       const protection = String(this.protection.protectionstate || '').toLowerCase()
       const transport = String(this.protection.transportstate || '').toLowerCase()
-      const activeRefresh = ['syncing', 'failing_over', 'failover_required', 'failed_over', 'failing_back'].includes(protection) ||
+      const activeRefresh = Boolean(this.protection.mirrorstate) || ['syncing', 'failing_over', 'failover_required', 'failed_over', 'failing_back'].includes(protection) ||
         ['copying', 'reverse_syncing', 'reverse_sync_ready', 'reverse_sync_pending', 'finalizing', 'primary_restoring'].includes(transport)
       this.startSyncAutoRefresh(activeRefresh ? 10000 : 30000)
     },
