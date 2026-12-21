@@ -1,5 +1,7 @@
 {
   "ft.power.watch.accepted": "재개 요청 접수",
+  "ft.power.watch.checkEvents": "최근 이벤트를 확인하세요.",
+  "ft.power.watch.lost": "복제 작업이 결과 없이 종료됨",
   "ft.power.watch.pending": "재보호 진행 중",
   "ft.power.watch.noMetrics": "전송량 미제공",
   "ft.power.watch.confirming": "복제 작업이 끝났습니다. 보조 VM과 미러링 상태를 확인하고 있습니다.",

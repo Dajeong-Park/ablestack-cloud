@@ -746,17 +746,20 @@ export default {
       const summary = this.operationalSummary
       const notice = summary.type === 'info' ? null : summary.message
       if (!state) return { type: summary.type, message: notice }
+      const hint = notice === this.$t('message.ftctl.status.warning') || notice === this.$t('message.ftctl.status.failure')
+        ? this.$t('ft.power.watch.checkEvents') : notice
       const severity = ['paused', 'unknown'].includes(state) ? 'warning' : 'info'
       return {
         type: state === 'failed' || summary.type === 'error' ? 'error' : (notice ? 'warning' : severity),
-        message: [this.$t('ft.power.watch.' + state), notice].filter(Boolean).join(' · ')
+        message: [this.$t('ft.power.watch.' + state), hint].filter(Boolean).join(' · ')
       }
     },
     mirrorDescription () {
       const p = this.protection
       const parts = [this.$t('ft.power.watch.elapsed', { seconds: p.mirrorelapsed })]
       if (p.mirrorstate === 'failed') {
-        if (p.mirrorreason || p.lasterror) parts.push(p.mirrorreason || p.lasterror)
+        const reason = p.mirrorreason || p.lasterror
+        if (reason) parts.push(reason === 'protect_worker_exited_without_result' ? this.$t('ft.power.watch.lost') : reason)
       } else if (p.mirrorstate === 'pending') {
         parts.push(p.mirrorbytes == null ? this.$t('ft.power.watch.noMetrics') : Math.floor(p.mirrorbytes / 1048576) + ' MiB')
       }

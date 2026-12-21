@@ -29,4 +29,22 @@ public class LibvirtFtctlStatusCommandProbeTest {
         args[2] = "/path/other";
         Assert.assertFalse(LibvirtFtctlStatusCommandWrapper.matchesSeed("i-2-348-VM", plan, args));
     }
+
+    @Test
+    public void missingWorkerRequiresAnIdentifiedRunningGeneration() {
+        com.google.gson.JsonObject data = new com.google.gson.JsonObject();
+        data.addProperty("protect_job_id", "job");
+        data.addProperty("protect_job_state", "running");
+        data.addProperty("protect_job_pid", "99999999");
+        Assert.assertFalse(LibvirtFtctlStatusCommandWrapper.missingWorker(data));
+        data.addProperty("xcolo_overlay_generation", "job");
+        if (java.nio.file.Files.isDirectory(java.nio.file.Path.of("/proc/self"))) {
+            Assert.assertTrue(LibvirtFtctlStatusCommandWrapper.missingWorker(data));
+        }
+        data.addProperty("protect_job_pid", ProcessHandle.current().pid());
+        Assert.assertFalse(LibvirtFtctlStatusCommandWrapper.missingWorker(data));
+        data.addProperty("protect_job_pid", "99999999");
+        data.addProperty("protect_job_state", "done");
+        Assert.assertFalse(LibvirtFtctlStatusCommandWrapper.missingWorker(data));
+    }
 }

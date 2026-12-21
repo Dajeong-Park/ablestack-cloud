@@ -94,6 +94,19 @@ public class LibvirtFtctlStatusCommandWrapper extends CommandWrapper<FtctlStatus
                 return new Answer(command, true, token);
             }
         }
+        return readStatus(command, true);
+    }
+
+    static boolean missingWorker(JsonObject payload) {
+        Long pid = LibvirtFtctlWrapperHelper.getLong(payload, "protect_job_pid");
+        String job = LibvirtFtctlWrapperHelper.getString(payload, "protect_job_id");
+        return pid != null && pid > 1 && StringUtils.isNotBlank(job)
+                && job.equals(LibvirtFtctlWrapperHelper.getString(payload, "xcolo_overlay_generation"))
+                && "running".equals(LibvirtFtctlWrapperHelper.getString(payload, "protect_job_state"))
+                && Files.isDirectory(Path.of("/proc/self")) && Files.notExists(Path.of("/proc", pid.toString()));
+    }
+
+    private FtctlStatusAnswer readStatus(FtctlStatusCommand command, boolean confirmExit) {
         final long timeout = (long) (command.getWait() > 0 ? command.getWait() : DEFAULT_TIMEOUT_SECONDS) * 1000;
         Script script = new Script("ablestack_vm_ftctl", timeout, logger);
         script.add("status");
@@ -112,6 +125,21 @@ public class LibvirtFtctlStatusCommandWrapper extends CommandWrapper<FtctlStatus
         }
 
         boolean success = exitValue == 0;
+        // The worker can finish between the status snapshot and the PID probe.
+        // Require the same running receipt again AFTER observing its exit.
+        if (success && confirmExit && missingWorker(payload)) {
+            FtctlStatusAnswer fresh = readStatus(command, false);
+            JsonObject second = LibvirtFtctlWrapperHelper.parseJsonObject(fresh.getDetails());
+            if (!fresh.getResult() || second == null || !missingWorker(second)
+                    || !payload.get("protect_job_id").equals(second.get("protect_job_id"))
+                    || !payload.get("protect_job_pid").equals(second.get("protect_job_pid"))) {
+                return fresh;
+            }
+            payload = second;
+            payload.addProperty("protect_job_state", "failed");
+            payload.addProperty("last_error", "protect_worker_exited_without_result");
+            output = payload.toString();
+        }
         JsonObject syncProgress = LibvirtFtctlWrapperHelper.getObject(payload, "sync_progress");
         return new FtctlStatusAnswer(command, success, StringUtils.defaultIfBlank(output, success ? "OK" : "ftctl status failed"),
                 LibvirtFtctlWrapperHelper.getString(payload, "result"),
