@@ -5546,7 +5546,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     }
 
     private void ensureNoActiveChangePlan(long vmId) {
-        if (changeInProgress(readChangePlan(vmId)) || ftctlLifecyclePolicy.hasActiveShapePlan(vmId)) {
+        if (powerPlan(vmId) != null || changeInProgress(readChangePlan(vmId)) || ftctlLifecyclePolicy.hasActiveShapePlan(vmId)) {
             throw new CloudRuntimeException("A planned FT change is in progress for this VM");
         }
     }
@@ -5734,6 +5734,209 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         } catch (AgentUnavailableException | OperationTimedoutException | NoTransitionException e) {
             logger.debug("Unable to verify running FT standby {}", vm.getUuid(), e);
             return false;
+        }
+    }
+
+    private static final String POWER = "ftctl.planned.power";
+
+    private JsonObject powerPlan(long id) {
+        String raw = getDetailValue(id, POWER);
+        if (StringUtils.isBlank(raw)) {
+            return null;
+        }
+        JsonObject plan = parseJsonObject(raw);
+        if (plan == null || !plan.has("phase")) {
+            throw new CloudRuntimeException("Invalid FT power record");
+        }
+        return plan;
+    }
+
+    private void powerPhase(long id, JsonObject plan, String phase) {
+        plan.addProperty("phase", phase);
+        VMInstanceDetailVO old = vmInstanceDetailsDao.findDetail(id, POWER);
+        if (old == null) {
+            if (vmInstanceDetailsDao.persist(new VMInstanceDetailVO(id, POWER, plan.toString(), false)) == null) {
+                throw new CloudRuntimeException("Cannot save FT power intent");
+            }
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(old.getId());
+            update.setValue(plan.toString());
+            if (!vmInstanceDetailsDao.update(old.getId(), update)) {
+                throw new CloudRuntimeException("Cannot advance FT power operation");
+            }
+        }
+    }
+
+    private String powerProbe(long host, UserVmVO vm, String uuid, String operation) throws Exception {
+        // During ACPI shutdown a transient domain may vanish between list and domuuid.
+        // Repeat only observations. Never infer "off" from an absent/failed agent response.
+        int attempts = "check".equals(operation) ? 4 : 1;
+        for (int i = 1; i < attempts; i++) {
+            try {
+                return powerProbeOnce(host, vm, uuid, operation);
+            } catch (CloudRuntimeException | AgentUnavailableException | OperationTimedoutException unavailable) {
+                logger.debug("FT power observation {} unavailable for {}", i, vm.getUuid(), unavailable);
+                Thread.sleep(1000);
+            }
+        }
+        return powerProbeOnce(host, vm, uuid, operation);
+    }
+
+    private String powerProbeOnce(long host, UserVmVO vm, String uuid, String operation) throws Exception {
+        JsonObject input = new JsonObject();
+        input.addProperty("vm", vm.getInstanceName());
+        input.addProperty("uuid", uuid);
+        input.addProperty("power", operation);
+        FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_OBSERVE, vm.getInstanceName());
+        command.setMode("ft");
+        command.setWait(25);
+        command.setContextParam("ft.planned.power", input.toString());
+        Answer answer = agentManager.send(host, command);
+        String result = answer instanceof FtctlActionAnswer && answer.getResult()
+                ? getJsonString(parseJsonObject(((FtctlActionAnswer) answer).getOutput()), "verified") : null;
+        if (!"off".equals(result) && !"on".equals(result) && !"requested".equals(result)) {
+            throw new CloudRuntimeException("FT host cannot confirm power operation on " + vm.getInstanceName());
+        }
+        return result;
+    }
+
+    private void requirePower(boolean safe) {
+        if (!safe) {
+            throw new CloudRuntimeException("FT power evidence changed or incomplete. Refresh the protection before continuing.");
+        }
+    }
+
+    @Override
+    public FtctlActionResponse plannedPower(long id, String operation, String token, boolean confirmed) {
+        GlobalLock lock = GlobalLock.getInternLock("ftctl.shape.plan." + id);
+        try {
+            if (!lock.lock(2)) {
+                throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+            }
+            try {
+                UserVmVO primary = validateVirtualMachineExists(id);
+                FtctlProtectionVO pair = ftctlProtectionDao.findActiveByPrimaryVmId(id);
+                requirePower(isCloudManagedFtRuntime(pair) && pair.getSecondaryVmId() != null && pair.getPeerHostId() != null
+                        && "primary".equals(pair.getActiveSide()) && "clear".equals(pair.getFencingState()));
+                UserVmVO replica = validateVirtualMachineExists(pair.getSecondaryVmId());
+                JsonObject plan = powerPlan(id);
+                String generation = getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION);
+                if (plan == null) {
+                    ensureNoActiveChangePlan(id);
+                    requirePower("stop".equals(operation) && isFtProtectionGeneration(primary, generation) && generation.equals(token)
+                            && "active".equals(pair.getAdminState()) && "mirroring".equals(pair.getTransportState())
+                            && primary.getState() == VirtualMachine.State.Running && primary.getHostId() != null
+                            && !Objects.equals(primary.getHostId(), pair.getPeerHostId())
+                            && "on".equals(powerProbe(primary.getHostId(), primary, primary.getUuid(), "check"))
+                            && "on".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    plan = new JsonObject();
+                    plan.addProperty("generation", generation);
+                    plan.addProperty("host", primary.getHostId());
+                    plan.addProperty("peer", pair.getPeerHostId());
+                    plan.addProperty("pair", pair.getId());
+                    plan.addProperty("replica", replica.getUuid());
+                    plan.add("source", liveDisks(pair, true));
+                    plan.add("target", liveDisks(pair, false));
+                    powerPhase(id, plan, "preparing");
+                }
+                long host = plan.get("host").getAsLong();
+                String phase = getJsonString(plan, "phase");
+                requirePower(plan.get("pair").getAsLong() == pair.getId() && plan.get("peer").getAsLong() == pair.getPeerHostId()
+                        && replica.getUuid().equals(getJsonString(plan, "replica")) && getJsonString(plan, "generation").equals(token)
+                        && plan.get("source").equals(liveDisks(pair, true)) && plan.get("target").equals(liveDisks(pair, false))
+                        && (primary.getHostId() == null || host == primary.getHostId()));
+                if ("preparing".equals(phase) && "stop".equals(operation)) {
+                    requirePower(token.equals(generation));
+                    runPlannedChangeTransition(() -> {
+                        UserVmVO current = validateVirtualMachineExists(id);
+                        requirePower(Objects.equals(current.getHostId(), host)
+                                && token.equals(getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION)));
+                        prepareFtctlStandbyMaintenance(current);
+                    });
+                    powerPhase(id, plan, "shutdown");
+                    phase = "shutdown";
+                }
+                requirePower(("peer:" + pair.getPeerHostId() + ":" + token).equals(getDetailValue(id, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
+                if ("verify".equals(operation)) {
+                    requirePower(token.equals(generation) && ("shutdown".equals(phase) || "timeout".equals(phase))
+                            && "standby_maintenance".equals(pair.getTransportState()) && "paused".equals(pair.getAdminState())
+                            && primary.getState() == VirtualMachine.State.Stopped && replica.getState() == VirtualMachine.State.Stopped
+                            && "off".equals(powerProbe(host, primary, primary.getUuid(), "check"))
+                            && "off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    powerPhase(id, plan, "stopped");
+                } else if ("stop".equals(operation) || "force".equals(operation)) {
+                    boolean force = "force".equals(operation);
+                    requirePower(token.equals(generation) && (force ? confirmed && "timeout".equals(phase)
+                            : "shutdown".equals(phase) || "timeout".equals(phase)));
+                    requirePower("off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    String result = powerProbe(host, primary, primary.getUuid(), "check");
+                    if ("on".equals(result)) {
+                        requirePower(primary.getState() == VirtualMachine.State.Running);
+                        result = powerProbe(host, primary, primary.getUuid(), force ? "force" : "shutdown");
+                    }
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
+                    while (!"off".equals(result) && System.nanoTime() < deadline) {
+                        Thread.sleep(2000);
+                        result = powerProbe(host, primary, primary.getUuid(), "check");
+                    }
+                    if (!"off".equals(result)) {
+                        powerPhase(id, plan, "timeout");
+                        throw new CloudRuntimeException("Guest shutdown timed out. Explicit confirmation is required to force power off.");
+                    }
+                    if (validateVirtualMachineExists(id).getState() == VirtualMachine.State.Running) {
+                        // Cloud bookkeeping only after libvirt has confirmed the domain is gone.
+                        virtualMachineManager.stopForced(primary.getUuid());
+                    }
+                    requirePower(validateVirtualMachineExists(id).getState() == VirtualMachine.State.Stopped
+                            && "off".equals(powerProbe(host, primary, primary.getUuid(), "check"))
+                            && "off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    powerPhase(id, plan, "stopped");
+                } else {
+                    requirePower("start".equals(operation) && Set.of("stopped", "starting", "reprotecting").contains(phase));
+                    if (!"reprotecting".equals(phase)) {
+                        requirePower(token.equals(generation) && "off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                        if (primary.getState() == VirtualMachine.State.Stopped) {
+                            requirePower("off".equals(powerProbe(host, primary, primary.getUuid(), "check")));
+                            powerPhase(id, plan, "starting");
+                            userVmManager.startVirtualMachine(id, host, new HashMap<>(), null);
+                            primary = validateVirtualMachineExists(id);
+                        }
+                        requirePower(primary.getState() == VirtualMachine.State.Running && Objects.equals(host, primary.getHostId())
+                                && "on".equals(powerProbe(host, primary, primary.getUuid(), "check")));
+                        powerPhase(id, plan, "reprotecting");
+                    }
+                    FtctlStatusAnswer runtime = fetchRuntimeStatus(primary);
+                    requirePower(runtime != null && "primary".equals(runtime.getActiveSide()));
+                    if ("standby_maintenance".equals(runtime.getTransportState())) {
+                        FtctlActionCommand cmd = new FtctlActionCommand(FtctlActionCommand.Action.PROTECT_START, primary.getInstanceName());
+                        cmd.setMode("ft");
+                        cmd.setPeerUri(resolvePeerUri(pair.getPeerHostId()));
+                        sendFtctlActionWithLockRetry(host, cmd, primary);
+                    } else if ("failed".equals(runtime.getTransportState())) {
+                        plan.addProperty("source_host", host);
+                        plan.addProperty("peer_host", pair.getPeerHostId());
+                        retryShapeProtection(primary, pair, plan);
+                    }
+                    awaitFtMirroring(primary, pair, pair.getPeerHostId(), token);
+                    removeVmDetail(id, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+                    removeVmDetail(id, POWER);
+                }
+                FtctlActionResponse response = new FtctlActionResponse();
+                response.setAction("planned-power-" + operation);
+                response.setResult("ok");
+                return response;
+            } finally {
+                lock.unlock();
+            }
+        } catch (CloudRuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new CloudRuntimeException("FT planned power " + operation + " interrupted", e);
+        } finally {
+            lock.releaseRef();
         }
     }
 
@@ -7012,6 +7215,14 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 response.setSecondaryServiceOfferingId(offering.getUuid());
             }
         }
+        if (isCloudManagedFtRuntime(protection)) {
+            JsonObject plan = powerPlan(sourceVmId);
+            if (plan != null && plan.has("host")) {
+                response.setPowerHostName(resolveHostName(plan.get("host").getAsLong()));
+            }
+            response.setPower(getJsonString(plan, "phase"), plan == null ? getDetailValue(sourceVmId, DETAIL_FT_PROTECTED_GENERATION)
+                    : getJsonString(plan, "generation"));
+        }
         response.setPlannedStandbyMaintenance(isCloudManagedFtRuntime(protection)
                 && StringUtils.isNotBlank(getDetailValue(sourceVmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
         response.setMode(getDetailValue(sourceVmId, DETAIL_MODE));
@@ -7704,6 +7915,26 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         }
     }
 
+    // A late ACPI shutdown or management restart can leave a completed stop awaiting
+    // confirmation. This path must never issue a power command, even if a VM reappears.
+    private void reconcilePlannedShutdown(UserVmVO source, FtctlProtectionVO pair) {
+        if (source.getState() != VirtualMachine.State.Stopped || !isCloudManagedFtRuntime(pair)
+                || !"primary".equals(pair.getActiveSide()) || !"paused".equals(pair.getAdminState())
+                || !"standby_maintenance".equals(pair.getTransportState()) || pair.getSecondaryVmId() == null) {
+            return;
+        }
+        try {
+            JsonObject plan = powerPlan(source.getId());
+            String phase = getJsonString(plan, "phase");
+            if (("shutdown".equals(phase) || "timeout".equals(phase))
+                    && validateVirtualMachineExists(pair.getSecondaryVmId()).getState() == VirtualMachine.State.Stopped) {
+                plannedPower(source.getId(), "verify", getJsonString(plan, "generation"), false);
+            }
+        } catch (CloudRuntimeException pending) {
+            logger.debug("FT planned shutdown is not yet confirmed for {}", source.getUuid(), pending);
+        }
+    }
+
     private void syncProtectionRuntimeState(FtctlProtectionVO protection) {
         if (protection == null) {
             return;
@@ -7712,6 +7943,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         if (primaryVm == null) {
             return;
         }
+        reconcilePlannedShutdown(primaryVm, protection);
         FtctlStatusAnswer statusAnswer = fetchRuntimeStatus(primaryVm);
         if (statusAnswer == null) {
             if (isCloudManagedFtRuntime(protection)) {

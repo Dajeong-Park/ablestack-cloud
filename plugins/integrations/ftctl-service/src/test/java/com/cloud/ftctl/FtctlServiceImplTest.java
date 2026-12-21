@@ -881,6 +881,50 @@ public class FtctlServiceImplTest {
     }
 
     @Test
+    public void powerObservationCanRetryButPowerActionsAreNeverReplayed() throws Exception {
+        Method probe = FtctlServiceImpl.class.getDeclaredMethod("powerProbe", long.class, UserVmVO.class, String.class, String.class);
+        probe.setAccessible(true);
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        Mockito.when(agentManager.send(Mockito.eq(201L), Mockito.any(FtctlActionCommand.class))).thenAnswer(invocation -> {
+            FtctlActionCommand cmd = invocation.getArgument(1);
+            String input = cmd.getContextParam("ft.planned.power");
+            if (calls.incrementAndGet() == 2 && input.contains("\"check\"")) {
+                return new FtctlActionAnswer(cmd, true, "OK", cmd.getAction(), "ok", 0, "{\"verified\":\"off\"}");
+            }
+            return new FtctlActionAnswer(cmd, false, "Domain unavailable");
+        });
+        Assert.assertEquals("off", probe.invoke(ftctlService, 201L, userVm, "vm-uuid", "check"));
+        Assert.assertEquals(2, calls.get());
+        for (String action : List.of("shutdown", "force")) {
+            calls.set(0);
+            Assert.assertThrows(java.lang.reflect.InvocationTargetException.class,
+                    () -> probe.invoke(ftctlService, 201L, userVm, "vm-uuid", action));
+            Assert.assertEquals(1, calls.get());
+        }
+    }
+
+    @Test
+    public void retainedPowerKeepsOriginalRoleAndGenerationAndBlocksOtherActions() throws Exception {
+        FtctlProtectionVO pair = new FtctlProtectionVO(101L);
+        pair.setMode("ft");
+        pair.setProvisioningBackend("cloud-managed");
+        pair.setActiveSide("primary");
+        pair.setTransportState("standby_maintenance");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(pair);
+        vmDetails.put("101:ftctl.planned.power", "{\"phase\":\"stopped\",\"generation\":\"protect-vm-name-first\"}");
+        GetFtctlProtectionCmd cmd = Mockito.mock(GetFtctlProtectionCmd.class);
+        Mockito.when(cmd.getVirtualMachineId()).thenReturn(101L);
+        FtctlProtectionResponse response = ftctlService.getFtctlProtection(cmd);
+        Assert.assertEquals("primary", getFieldValue(response, "protectionRole"));
+        Assert.assertEquals("stopped", getFieldValue(response, "powerPhase"));
+        Assert.assertEquals("protect-vm-name-first", getFieldValue(response, "powerGeneration"));
+        Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.releaseFtctlProtection(101L, true));
+        Assert.assertThrows(CloudRuntimeException.class, () -> ftctlService.executeFtctlAction(
+                101L, FtctlActionCommand.Action.FAILOVER, false));
+        Mockito.verify(userVmService, Mockito.never()).stopVirtualMachine(Mockito.anyLong(), Mockito.anyBoolean());
+    }
+
+    @Test
     public void testStandbyMaintenanceDoesNotStopPeerWhenPrimaryDetachFails() throws Exception {
         FtctlProtectionVO protection = new FtctlProtectionVO(101L);
         protection.setMode("ft");

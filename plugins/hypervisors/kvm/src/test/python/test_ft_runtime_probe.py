@@ -26,6 +26,18 @@ spec.loader.exec_module(probe)
 
 
 class ProbeTest(unittest.TestCase):
+    def test_planned_power(self):
+        req = dict(vm="source", uuid="id", power="shutdown")
+        for action, cmd in [("shutdown", ("shutdown", "id", "--mode", "acpi")), ("force", ("destroy", "id"))]:
+            with mock.patch.object(probe, "virsh", side_effect=["source", "id", "running", '{"return":[]}',
+                                                               '{"return":{"mode":"none"}}', ""]) as run:
+                self.assertEqual("requested", probe.planned_power(dict(req, power=action))["verified"])
+                run.assert_called_with(*cmd)
+        for replies in [["source", "other"], ["", "id"], ["source", "id", "running", '{"return":[1]}',
+                        '{"return":{"mode":"none"}}'], ["source", "id", "running", '{"return":[]}', '{"return":{"mode":"primary"}}']]:
+            with mock.patch.object(probe, "virsh", side_effect=replies), self.assertRaises(ValueError):
+                probe.planned_power(req)
+
     def test_checkpoint_is_not_timeout(self):
         with mock.patch.object(probe, "virsh", side_effect=ValueError("domain is not running")):
             self.assertEqual("checking", probe.guest("vm"))

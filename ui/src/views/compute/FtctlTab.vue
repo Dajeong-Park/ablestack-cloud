@@ -357,6 +357,9 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
         </div>
       </div>
 
+      <MoldDialog v-if="powerVisible" :visible="powerVisible" :title="$t('ft.power.title')" size="md" focus-guard form-actions @cancel="powerVisible = false">
+        <FtPlannedPower :resource="resource" @close-action="powerVisible = false" @refresh-data="handleProtectionSaved" />
+      </MoldDialog>
       <MoldDialog
         :visible="showProtectionModal"
         :title="$t('label.ftctl.protection.configure.dialog')"
@@ -630,6 +633,7 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
 </template>
 <script>
 import MoldMenuItem from '@/components/view/MoldMenuItem'
+import FtPlannedPower from './FtPlannedPower.vue'
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
@@ -645,6 +649,7 @@ const RECENT_EVENT_COUNT = 5
 export default {
   name: 'FtctlTab',
   components: {
+    FtPlannedPower,
     MoldMenuItem,
     FtctlChangePlanDialog,
     FtctlRetentionDialog,
@@ -681,6 +686,7 @@ export default {
       showEventsModal: false,
       confirmationApi: null,
       syncProgressState: {},
+      powerVisible: false,
       showProtectionModal: false,
       showRelocationModal: false,
       showChangePlan: false,
@@ -743,13 +749,19 @@ export default {
     recentEvents () {
       return this.events.slice(0, RECENT_EVENT_COUNT)
     },
+    plannedPairStopped () {
+      const p = this.protection
+      return p.powerphase === 'stopped' && p.adminstate === 'paused' && p.transportstate === 'standby_maintenance' &&
+        p.primaryvirtualmachinestate === 'Stopped' && p.secondaryvirtualmachinestate === 'Stopped' &&
+        p.fencingstate === 'clear' && p.activeside === 'primary' && p.protectionstate === 'degraded'
+    },
     protectionStatusGroups () {
       const { protectionstate, transportstate, fencingstate, activeside, guesthealth } = this.protection
       return [
         {
           key: 'protection',
           items: [
-            { label: 'label.ftctl.protection.state', value: protectionstate, color: this.stateTagColor(protectionstate) },
+            { label: 'label.ftctl.protection.state', value: this.plannedPairStopped ? this.$t('ft.power.stopped') : protectionstate, color: this.stateTagColor(protectionstate) },
             { label: 'label.ftctl.transport.state', value: transportstate, color: this.stateTagColor(transportstate) },
             { label: 'label.ftctl.fencing.state', value: fencingstate, color: this.stateTagColor(fencingstate) }
           ]
@@ -757,10 +769,10 @@ export default {
         {
           key: 'guest',
           items: [
-            { label: 'label.ftctl.active.side', value: activeside, color: this.sideTagColor(activeside) },
+            { label: 'label.ftctl.active.side', value: this.plannedPairStopped ? '—' : activeside, color: this.sideTagColor(activeside) },
             {
               label: 'label.ftctl.incident.guesthealth',
-              value: guesthealth ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
+              value: guesthealth && !this.plannedPairStopped ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
               color: guesthealth === 'responsive' ? 'green' : guesthealth === 'unresponsive' ? 'orange' : 'default'
             },
             ...['guestmeasuredat', 'guestlastsuccess'].filter(key => this.protection[key]).map(key => ({
@@ -1016,6 +1028,15 @@ export default {
       const transport = String(this.protection.transportstate || '').toLowerCase()
       const fencing = String(this.protection.fencingstate || '').toLowerCase()
 
+      if (this.plannedPairStopped) {
+        const otherFailure = this.events.some(event => {
+          if (!['fail', 'error', 'locked', 'timeout'].includes(this.normalizeState(event.result))) return false
+          const detail = this.parseEventDetails(event.details)
+          return event.event !== 'inventory.check' || event.stage !== 'inventory' || event.result !== 'fail' ||
+            detail?.primary_domain_state !== 'not-found' || detail?.standby_domain_state !== 'not-found'
+        })
+        if (!otherFailure) return { type: 'warning', message: this.$t('ft.power.offInventory') }
+      }
       if (this.eventStats.fail > 0 || ['error', 'rearm_exhausted'].includes(protection)) {
         return { type: 'error', message: this.$t('message.ftctl.status.failure') }
       }
@@ -1168,6 +1189,7 @@ export default {
     },
     primaryProtectionAction () {
       const { activeSide, admin } = this.ftctlActionState
+      if (this.protection.powerphase) return this.protectionActions.find(action => action.api === 'plannedStopFtctlProtection')
       let preferred = 'failoverFtctlProtection'
       if (this.replicaRecoveryActionView) {
         preferred = 'failbackFtctlDrReplica'
@@ -1276,7 +1298,7 @@ export default {
             },
             {
               api: 'plannedStopFtctlProtection',
-              label: this.$t('label.ftctl.planned.stop'),
+              label: this.$t(this.protection.powerphase ? 'ft.power.title' : 'ft.power.choose'),
               icon: 'PauseCircleOutlined',
               danger: true,
               confirm: true,
@@ -1544,6 +1566,9 @@ export default {
       return null
     },
     actionDisabledReason (apiName, options = {}) {
+      if (this.protection.powerphase) {
+        return apiName === 'plannedStopFtctlProtection' && this.protection.protectionrole === 'primary' ? null : this.$t('ft.power.blocked')
+      }
       const baseReason = this.baseActionDisabledReason(apiName, options)
       if (baseReason) {
         return baseReason
@@ -1608,6 +1633,10 @@ export default {
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
+      if (apiName === 'plannedStopFtctlProtection' && this.isCloudManagedFtProtection()) {
+        this.powerVisible = true
+        return
+      }
       if (apiName === 'relocateFtctlProtection') {
         this.showRelocationModal = true
       } else if (apiName === 'executeFtctlChangePlan') {

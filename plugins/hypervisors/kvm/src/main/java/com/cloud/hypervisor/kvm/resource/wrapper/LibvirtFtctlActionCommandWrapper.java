@@ -63,10 +63,23 @@ public class LibvirtFtctlActionCommandWrapper extends CommandWrapper<FtctlAction
             }
             return executeWithRequest(command, "promote-secondary", promotionRequest, timeout);
         }
+        String power = command.getContextParam("ft.planned.power");
+        if (power != null) {
+            JsonObject input = LibvirtFtctlWrapperHelper.parseJsonObject(power);
+            if (command.getAction() != FtctlActionCommand.Action.INCIDENT_OBSERVE || !"ft".equals(command.getMode())
+                    || input == null || !input.has("vm") || !command.getVmName().equals(input.get("vm").getAsString())) {
+                return new FtctlActionAnswer(command, false, "Invalid planned FT power request");
+            }
+            input.addProperty("op", "planned_power");
+            JsonObject result = probe(input);
+            return new FtctlActionAnswer(command, result != null, "FT power check", command.getAction(),
+                    result == null ? "unknown" : "ok", result == null ? 1 : 0, result == null ? "" : result.toString());
+        }
         String cpuRequest = command.getContextParam(FtctlActionCommand.FT_CPU_CHECK);
         if (cpuRequest != null && command.getAction() == FtctlActionCommand.Action.INCIDENT_OBSERVE) {
             JsonObject input = LibvirtFtctlWrapperHelper.parseJsonObject(cpuRequest);
-            JsonObject result = probe(input);
+            JsonObject result = input != null && input.has("op") && !"planned_power".equals(input.get("op").getAsString())
+                    ? probe(input) : null;
             return new FtctlActionAnswer(command, result != null, "FT CPU check", command.getAction(),
                     result == null ? "unknown" : "ok", result == null ? 1 : 0, result == null ? "" : result.toString());
         }

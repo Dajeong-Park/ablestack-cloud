@@ -191,9 +191,34 @@ def live_pair(req):
     return dict(verified=req["generation"], role=req["role"])
 
 
+def planned_power(req):
+    # A failed lookup is not proof that either writer is gone.
+    name, uuid, action = req["vm"], req["uuid"], req["power"]
+    names = virsh("list", "--name").splitlines()
+    if name not in names:
+        if uuid in virsh("list", "--uuid").splitlines():
+            raise ValueError("unexpected domain")
+        return dict(verified="off")
+    if virsh("domuuid", name) != uuid:
+        raise ValueError("identity")
+    if action == "check":
+        return dict(verified="on")
+    if action not in ("shutdown", "force") or virsh("domstate", uuid) != "running":
+        raise ValueError("power")
+    jobs = json.loads(virsh("qemu-monitor-command", uuid, '{"execute":"query-block-jobs"}'))["return"]
+    colo = json.loads(virsh("qemu-monitor-command", uuid, '{"execute":"query-colo-status"}'))["return"]
+    if jobs or colo["mode"] != "none":
+        raise ValueError("writer still protected")
+    if action == "force":
+        virsh("destroy", uuid)
+    else:
+        virsh("shutdown", uuid, "--mode", "acpi")
+    return dict(verified="requested")
+
+
 if __name__ == "__main__":
     request = json.load(sys.stdin)
     try:
-        print(json.dumps({"live_pair": live_pair, "incident": incident, "inventory": inventory, "compare": compare}[request["op"]](request), separators=(",", ":")))
+        print(json.dumps({"planned_power": planned_power, "live_pair": live_pair, "incident": incident, "inventory": inventory, "compare": compare}[request["op"]](request), separators=(",", ":")))
     except (ValueError, KeyError, AttributeError, ET.ParseError, subprocess.TimeoutExpired, OSError):
         print(json.dumps({"error": "unconfirmed"}))
