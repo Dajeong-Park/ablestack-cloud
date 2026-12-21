@@ -1,4 +1,5 @@
 {
+  "ft.power.offInventory": "계획 정지로 두 VM이 꺼져 있습니다. 이때 양쪽 도메인을 찾지 못한 점검도 실패 이력에 포함됩니다.",
   "ft.power.verify": "정지 상태 확인",
   "ft.power.verifyHint": "양쪽 호스트에서 정지 여부를 확인합니다. 전원 명령은 보내지 않습니다.",
   "ft.power.resumeHint": "FT 전원 관리에서 시작 및 재보호를 선택하세요. 기존 복제본과 다시 동기화합니다.",

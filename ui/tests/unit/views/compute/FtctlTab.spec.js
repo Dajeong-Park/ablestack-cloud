@@ -1129,3 +1129,30 @@ describe('Views > compute > FtctlTab.vue', () => {
     wrapper.unmount()
   })
 })
+
+test('a confirmed planned stop explains absent domains without masking other failures', () => {
+  const model = {
+    protection: {
+      powerphase: 'stopped',
+      adminstate: 'paused',
+      transportstate: 'standby_maintenance',
+      primaryvirtualmachinestate: 'Stopped',
+      secondaryvirtualmachinestate: 'Stopped',
+      fencingstate: 'clear',
+      activeside: 'primary',
+      protectionstate: 'degraded'
+    },
+    $t: key => key,
+    eventStats: { fail: 1 },
+    events: [{ event: 'inventory.check', stage: 'inventory', result: 'fail', details: { primary_domain_state: 'not-found', standby_domain_state: 'not-found' } }],
+    normalizeState: value => value,
+    parseEventDetails: FtctlTab.methods.parseEventDetails
+  }
+  Object.defineProperty(model, 'plannedPairStopped', { get: FtctlTab.computed.plannedPairStopped.bind(model) })
+  expect(FtctlTab.computed.operationalSummary.call(model).message).toBe('ft.power.offInventory')
+  model.events.push({ event: 'other', result: 'fail' })
+  expect(FtctlTab.computed.operationalSummary.call(model).type).toBe('error')
+  model.events.pop()
+  model.protection.powerphase = 'reprotecting'
+  expect(FtctlTab.computed.operationalSummary.call(model).type).toBe('error')
+})

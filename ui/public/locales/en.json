@@ -1,4 +1,5 @@
 {
+  "ft.power.offInventory": "Both VMs are stopped by plan. Checks reporting both domains absent are included in the failure history.",
   "ft.power.verify": "Verify stop",
   "ft.power.verifyHint": "Check both hosts without issuing any power commands.",
   "ft.power.resumeHint": "Choose Start and reprotect to synchronize with the existing replica.",

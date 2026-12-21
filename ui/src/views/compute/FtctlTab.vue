@@ -749,13 +749,19 @@ export default {
     recentEvents () {
       return this.events.slice(0, RECENT_EVENT_COUNT)
     },
+    plannedPairStopped () {
+      const p = this.protection
+      return p.powerphase === 'stopped' && p.adminstate === 'paused' && p.transportstate === 'standby_maintenance' &&
+        p.primaryvirtualmachinestate === 'Stopped' && p.secondaryvirtualmachinestate === 'Stopped' &&
+        p.fencingstate === 'clear' && p.activeside === 'primary' && p.protectionstate === 'degraded'
+    },
     protectionStatusGroups () {
       const { protectionstate, transportstate, fencingstate, activeside, guesthealth } = this.protection
       return [
         {
           key: 'protection',
           items: [
-            { label: 'label.ftctl.protection.state', value: protectionstate, color: this.stateTagColor(protectionstate) },
+            { label: 'label.ftctl.protection.state', value: this.plannedPairStopped ? this.$t('ft.power.stopped') : protectionstate, color: this.stateTagColor(protectionstate) },
             { label: 'label.ftctl.transport.state', value: transportstate, color: this.stateTagColor(transportstate) },
             { label: 'label.ftctl.fencing.state', value: fencingstate, color: this.stateTagColor(fencingstate) }
           ]
@@ -763,10 +769,10 @@ export default {
         {
           key: 'guest',
           items: [
-            { label: 'label.ftctl.active.side', value: activeside, color: this.sideTagColor(activeside) },
+            { label: 'label.ftctl.active.side', value: this.plannedPairStopped ? '—' : activeside, color: this.sideTagColor(activeside) },
             {
               label: 'label.ftctl.incident.guesthealth',
-              value: guesthealth ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
+              value: guesthealth && !this.plannedPairStopped ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
               color: guesthealth === 'responsive' ? 'green' : guesthealth === 'unresponsive' ? 'orange' : 'default'
             },
             ...['guestmeasuredat', 'guestlastsuccess'].filter(key => this.protection[key]).map(key => ({
@@ -1022,6 +1028,15 @@ export default {
       const transport = String(this.protection.transportstate || '').toLowerCase()
       const fencing = String(this.protection.fencingstate || '').toLowerCase()
 
+      if (this.plannedPairStopped) {
+        const otherFailure = this.events.some(event => {
+          if (!['fail', 'error', 'locked', 'timeout'].includes(this.normalizeState(event.result))) return false
+          const detail = this.parseEventDetails(event.details)
+          return event.event !== 'inventory.check' || event.stage !== 'inventory' || event.result !== 'fail' ||
+            detail?.primary_domain_state !== 'not-found' || detail?.standby_domain_state !== 'not-found'
+        })
+        if (!otherFailure) return { type: 'warning', message: this.$t('ft.power.offInventory') }
+      }
       if (this.eventStats.fail > 0 || ['error', 'rearm_exhausted'].includes(protection)) {
         return { type: 'error', message: this.$t('message.ftctl.status.failure') }
       }
