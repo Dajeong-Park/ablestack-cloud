@@ -75,12 +75,44 @@ input[type=radio],input[type=checkbox]{width:17px;height:17px;accent-color:#1264
 progress{width:100%;accent-color:#1468d8}
 .review{border:1px dashed #94a9c0;background:#edf2f8;border-radius:6px;padding:13px;flex-wrap:wrap;margin-top:22px}
 @media(max-width:760px){.nodes{grid-template-columns:1fr;gap:12px}.bar,nav,header,.row{flex-wrap:wrap;height:auto}main,section,header{padding:14px}.choice em{display:inline-block}nav{gap:12px}.heading,.content,footer{padding:14px}}
+[hidden]{display:none!important}
+nav button{background:transparent;padding:10px 4px;border:none;border-bottom:3px solid transparent;border-radius:0}
+nav button[aria-current=true]{color:#135fc2;border-color:#1264ce;font-weight:bold}
+nav{margin-top:12px;gap:22px}
+#detail{margin-top:16px}
+#ribbon{display:flex;align-items:center;gap:13px;padding:14px 18px;background:#eaf4ff;border:1px solid #a4cbfa;border-left:4px solid #1677d4;border-radius:5px;margin-bottom:22px}
+#ribbon[data-tone=replica]{background:#f0efff;border-color:#c9c6f3;border-left-color:#6552bd}
+#ribbon[data-tone=caution]{background:#fff6e5;border-color:#f4d298;border-left-color:#b16b08}
+#ribbon svg{width:27px;flex:none;color:#165cae}
+#ribbon[data-tone=replica] svg{color:#5947a6}
+#ribbon[data-tone=caution] svg{color:#975503}
+#ribbon p{font-size:14px;margin-top:2px;color:#334966}
+#ribbon strong{font-size:17px}
+#ribbon span{margin-left:13px;font-size:14px}
+#ribbon button{background:transparent;color:#1357a4;border:none;white-space:nowrap}
+dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:36px;margin:6px 0 18px}
+dl div{display:grid;grid-template-columns:118px 1fr;border-bottom:1px solid #e4eaf1;padding:14px 0}
+dt{color:#53657b}dd{margin:0;font-weight:500}
+@media(max-width:760px){dl{grid-template-columns:1fr}#ribbon{flex-wrap:wrap}#ribbon span{display:block;margin:0}nav{gap:8px}}
 </style>
 <header><b>ABLESTACK</b><span>Mold</span><span class="push">동작 목업 · 실제 구현은 Mold 가상머신 메뉴 이하 모든 구성요소의 표준 스타일 준수 필수</span></header>
 <main>
-<small>컴퓨트　 /　 가상머신　 /　 주문 서비스</small>
+<small id="crumb"></small>
 <div class="bar"><div class="row"><h1>주문 서비스</h1><span id="power" class="mark"></span></div><button id="top"></button></div>
-<nav><span>상세</span><span>볼륨</span><span>네트워크</span><span>스냅샷</span><b>장애보호</b><span>작업 이력</span></nav>
+<nav aria-label="가상머신 탭"><button id="details">상세</button><button id="volumes">볼륨</button><button id="nics">NIC</button><button id="snap">스냅샷</button><button id="ftctl">장애보호</button><button id="history">작업 이력</button></nav>
+<section id="detail">
+<div id="ribbon" role="status">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 3 5v6c0 5 4 9 9 11 5-2 9-6 9-11V5z"/><path d="m8 12 3 3 5-6"/></svg>
+<div><strong id="role"></strong><span id="activity"></span><p id="restriction"></p></div>
+<button class="push" id="toFT">장애보호 보기 ›</button>
+</div>
+<h3>기본 정보</h3>
+<dl><div><dt>이름</dt><dd id="vmname"></dd></div><div><dt>상태</dt><dd id="vmstate"></dd></div><div><dt>운영체제</dt><dd>Rocky Linux 9</dd></div><div><dt>호스트</dt><dd id="host"></dd></div><div><dt>Zone</dt><dd>서울</dd></div><div><dt>하이퍼바이저</dt><dd>KVM</dd></div></dl>
+<h3>컴퓨트 및 스토리지</h3>
+<dl><div><dt>CPU</dt><dd>4 vCPU</dd></div><div><dt>메모리</dt><dd>8 GiB</dd></div><div><dt>루트 디스크</dt><dd>100 GiB</dd></div><div><dt>스토리지</dt><dd id="storage"></dd></div></dl>
+</section>
+<section id="other" hidden></section>
+<div id="ftpanel" hidden>
 <section aria-live="polite">
 <div class="row"><h2>장애보호</h2><span class="mark" id="badge"></span><button class="push primary" id="action"></button></div>
 <div class="nodes">
@@ -90,7 +122,12 @@ progress{width:100%;accent-color:#1468d8}
 </div>
 <div id="status"></div>
 </section>
-<section><h3>최근 작업</h3><ol id="log"></ol></section>
+</div>
+<section id="events" hidden><h3>최근 작업</h3><ol id="log"></ol></section>
+<div class="row review"><b>상세 탭 미리보기</b>
+<select aria-label="대상 VM" id="which"><option value="primary">FT 보호 원본</option><option value="replica">FT 복제본</option><option value="plain">일반 VM</option></select>
+<select aria-label="보호 쌍 상태" id="pair"><option value="live">정상 미러링</option><option value="promoted">피어 전환 완료</option><option value="off">계획 정지</option><option value="failed">재보호 실패</option></select>
+<small>다른 탭으로 이동하면 리본이 사라집니다.</small></div>
 <div class="row review"><b>목업 시나리오</b><select aria-label="시나리오" id="scenario">
 <option value="ok">정상 처리</option><option value="timeout">정상 종료 시간 초과</option>
 <option value="sync">재동기화 실패</option><option value="fence">원본 격리 확인 실패</option>
@@ -115,7 +152,57 @@ const views = {
   unknown:['상태 미확인','운영자 확인 필요','격리 미확인','승격 차단','전환 보류','원본의 쓰기 중단을 확인할 수 없어 피어 승격을 차단했습니다. 양쪽 상태를 확인하세요.','',''],
   busy:['작업 중','계획 작업 중','확인 중','확인 중','상태 확인 중','작업 중에는 전원 조작과 중복 요청을 차단합니다.','','']
 }
-let state, timer
+let state, timer, tab='details'
+function changeTab(id){
+  tab=id
+  document.querySelectorAll('nav button').forEach(el=>el.setAttribute('aria-current',String(el.id===id)))
+  $('detail').hidden=id!=='details'
+  $('ftpanel').hidden=id!=='ftctl'
+  $('events').hidden=id!=='history'&&id!=='ftctl'
+  const rows={volumes:'루트 디스크　 ·　 100 GiB',nics:'기본 NIC　 ·　 서비스 네트워크',snap:'등록된 스냅샷이 없습니다.'}
+  $('other').hidden=!rows[id]
+  $('other').textContent=rows[id]||''
+  updateDetail()
+}
+function updateDetail(){
+  const replica=$('which').value==='replica'
+  const plain=$('which').value==='plain'||state==='removed'
+  const name=replica?'주문 서비스 대기':$('which').value==='plain'?'개발 서버':'주문 서비스'
+  const power=replica?({live:'실행 중',promoted:'실행 중',off:'정지됨'}[state]||'확인 중'):views[state][0]
+  $('crumb').textContent='컴퓨트　 /　 가상머신　 /　 '+name
+  document.querySelector('h1').textContent=$('vmname').textContent=name
+  $('power').textContent=$('vmstate').textContent=power
+  $('host').textContent=replica?'호스트 B':'호스트 A'
+  $('storage').textContent=replica?'Glue':'GFS2'
+  $('ribbon').hidden=tab!=='details'||plain
+  $('role').textContent=replica?'FT 복제본':'FT 보호 원본'
+  const live=state==='live', promoted=state==='promoted'
+  $('activity').textContent=live?(replica?'대기 중 · 미러링 정상':'서비스 제공 중 · 미러링 정상'):
+    promoted?(replica?'서비스 제공 중 · 피어 전환 완료':'원본 격리됨 · 복제본에서 서비스 제공 중'):views[state][1]
+  $('ribbon').dataset.tone=live?(replica?'replica':'primary'):'caution'
+  $('restriction').textContent=replica?'이 VM은 직접 시작·정지·재부팅할 수 없습니다. 원본 VM의 장애보호 탭에서 관리하세요.':
+    promoted?'원본을 직접 시작하지 마세요. 장애보호 탭에서 페일백을 진행하세요.':
+    state==='off'?'보호 구성을 유지하고 있습니다. 시작 및 재보호로 서비스를 다시 시작하세요.':
+    state==='failed'?'원본은 실행 중이지만 보호되지 않습니다. 장애보호 탭에서 재보호를 다시 시도하세요.':
+    live?'일반 정지·강제 정지·재부팅이 제한됩니다. 정지하려면 FT 정지 방식을 선택하세요.':views[state][5]
+  $('toFT').textContent=replica?'원본 장애보호 보기 ›':'장애보호 보기 ›'
+  $('top').hidden=plain||replica||!views[state][6]
+  $('action').hidden=plain||replica||!views[state][7]
+  $('pair').disabled=plain||['busy','syncing'].includes(state)
+  $('which').disabled=['busy','syncing'].includes(state)
+  $('ftctl').disabled=$('which').value==='plain'
+  if(['live','off','promoted','failed'].includes(state))$('pair').value=state
+  else $('pair').selectedIndex=-1
+}
+document.querySelectorAll('nav button').forEach(el=>el.onclick=()=>changeTab(el.id))
+$('which').onchange=()=>{
+  if($('which').value==='plain'||state==='removed')$('pair').value='live'
+  $('log').textContent=''
+  render($('pair').value||'live')
+  changeTab('details')
+}
+$('pair').onchange=()=>{ $('log').textContent='';render($('pair').value);changeTab('details') }
+$('toFT').onclick=()=>{ $('which').value='primary';changeTab('ftctl') }
 function render(key, event) {
   state=key
   const v=views[key]
@@ -126,6 +213,7 @@ function render(key, event) {
   $('top').hidden=!v[6]
   $('action').hidden=!v[7]
   $('scenario').disabled=!['live','off'].includes(key)
+  updateDetail()
   if (event) { const item=document.createElement('li'); item.textContent=event; $('log').prepend(item) }
 }
 function show(title,html,button,run,danger=false) {
@@ -141,6 +229,7 @@ function note(text,type=''){return '<div class="note '+type+'">'+text+'</div>'}
 function step(message,done){
   render('busy',message)
   $('status').textContent=message
+  $('restriction').textContent=message
   timer=setTimeout(done,1000)
 }
 function boot(retry=false){
@@ -149,6 +238,8 @@ function boot(retry=false){
   timer=setTimeout(()=>!retry&&$('scenario').value==='sync'?render('failed','보조 디스크 동기화 실패'):render('live','미러링 정상 · 게스트 응답 2/2 · 보호 활성'),2200)
 }
 function openAction(){
+  if($('which').value!=='primary')return
+  changeTab('ftctl')
   const scenario=$('scenario').value
   if(state==='off') return show('시작 및 재보호',note('원본을 먼저 시작합니다. 기존 보조 VM과 디스크를 확인하고 자동으로 보호를 복구합니다.')+note('보호 활성 전에는 장애 발생 시 자동으로 전환되지 않습니다.','warn'),'시작 및 재보호',()=>step('단일 활성 상태와 원본 디스크 확인 중',()=>boot()))
   if(state==='failed') return show('재보호 재시도',note('원본은 계속 실행됩니다. 기존 보호 쌍의 재동기화를 다시 시도합니다.'),'재시도',()=>boot(true))
@@ -189,7 +280,10 @@ function openAction(){
 }
 $('cancel').onclick=()=>modal.close()
 $('top').onclick=$('action').onclick=openAction
-$('reset').onclick=()=>{clearTimeout(timer);$('log').textContent='';render('live','보호 등록 완료 · 게스트 응답 2/2');openAction()}
-$('reset').click()
+$('reset').onclick=()=>{clearTimeout(timer);$('which').value='primary';$('log').textContent='';render('live','보호 등록 완료 · 게스트 응답 2/2');openAction()}
+$('which').value=location.hash==='#replica'?'replica':'primary'
+render('live','보호 등록 완료 · 게스트 응답 2/2')
+changeTab('details')
+if(location.hash==='#power')openAction()
 </script>
 </html>
