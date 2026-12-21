@@ -2879,4 +2879,38 @@ public class FtctlServiceImplTest {
             data.add(key, value);
         }
     }
+
+    @Test
+    public void adoptedPairRejectsStaleFailureAndRepeatedAdoptionAfterReload() throws Exception {
+        FtctlProtectionVO pair = new FtctlProtectionVO(101L);
+        setField(pair, "id", 801L);
+        pair.setMode("ft");
+        pair.setProvisioningBackend(FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED);
+        pair.setSecondaryVmId(202L);
+        pair.setProtectionState("colo_running");
+        pair.setTransportState("mirroring");
+        pair.setActiveSide("primary");
+        pair.setFencingState("clear");
+        Mockito.when(ftctlProtectionDao.findActiveByPrimaryVmId(101L)).thenReturn(pair);
+        Mockito.when(userVmDao.findById(202L)).thenReturn(Mockito.mock(UserVmVO.class));
+        String active = "protect-vm-name-20261221092646-current";
+        vmDetails.put("101:ftctl.live.adopted.generation", active);
+        vmDetails.put("101:ftctl.last.protected.generation", active);
+        Method method = FtctlServiceImpl.class.getDeclaredMethod("persistRuntimeState", UserVmVO.class, FtctlStatusAnswer.class);
+        method.setAccessible(true);
+        com.google.gson.JsonObject status = new com.google.gson.JsonObject();
+        status.addProperty("xcolo_overlay_generation", "protect-vm-name-20261221060619-failed");
+        FtctlStatusAnswer stale = new FtctlStatusAnswer(new FtctlStatusCommand("vm-name"), true, status.toString(),
+                "ok", "vm-name", "ft", "error", "failed", "primary", "active", "vm-fenced", "qga_timeout", null, 0, 0);
+        Assert.assertEquals(false, method.invoke(ftctlService, userVm, stale));
+        Assert.assertEquals("colo_running", pair.getProtectionState());
+        try {
+            ftctlService.reconcileLiveProtection(101L);
+            Assert.fail("Already adopted generation must not be replayed");
+        } catch (com.cloud.utils.exception.CloudRuntimeException expected) {
+            Assert.assertTrue(expected.getMessage().contains("failed FT reprotection"));
+        }
+        Assert.assertEquals(active, vmDetails.get("101:ftctl.last.protected.generation"));
+        Mockito.verify(agentManager, Mockito.never()).send(Mockito.anyLong(), Mockito.any(Command.class));
+    }
 }
