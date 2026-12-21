@@ -329,10 +329,12 @@ public class FtctlServiceImplTest {
     public void testProtectionReleasePreservesRecoveryAndActiveShapeApproval() throws Exception {
         long vmId = 101L;
         String copy = "ftctl.recovery.snapshot.example";
+        String hypervisor = "ftctl.cpu.hypervisor";
         String restore = "ftctl.recovery.restore.example";
         String shape = "ftctl.planned.shape";
         String registration = "ftctl.enabled";
         Mockito.when(vmInstanceDetailsDao.listDetails(vmId)).thenReturn(List.of(
+                new VMInstanceDetailVO(vmId, hypervisor, "true", false),
                 new VMInstanceDetailVO(vmId, copy, "{}", false), new VMInstanceDetailVO(vmId, restore, "{}", false),
                 new VMInstanceDetailVO(vmId, shape, "{}", false), new VMInstanceDetailVO(vmId, registration, "true", false)));
         Method clear = FtctlServiceImpl.class.getDeclaredMethod("clearReleasedProtectionDetails", long.class);
@@ -340,6 +342,7 @@ public class FtctlServiceImplTest {
         clear.invoke(ftctlService, vmId);
         Mockito.verify(vmInstanceDetailsDao).removeDetail(vmId, registration);
         Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, copy);
+        Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, hypervisor);
         Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, restore);
         Mockito.verify(vmInstanceDetailsDao, Mockito.never()).removeDetail(vmId, shape);
     }

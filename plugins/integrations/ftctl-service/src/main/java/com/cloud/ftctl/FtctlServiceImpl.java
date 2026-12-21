@@ -273,6 +273,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     private static final String DETAIL_FT_RUNTIME_OBSERVATION = "ftctl.last.runtime.observation";
     private static final String DETAIL_FT_FAILBACK_STAGE = "ftctl.failback.stage";
     private static final String DETAIL_FT_FAILBACK_RETRY = "ftctl.failback.retry";
+    private static final String DETAIL_FT_CPU_HYPERVISOR = "ftctl.cpu.hypervisor";
     private static final String DETAIL_FT_SOURCE_INCIDENT = "ftctl.source.incident";
     private static final String DETAIL_FT_PROTECTED_GENERATION = "ftctl.last.protected.generation";
     private static final String DETAIL_FT_SECONDARY_OFFERING = "ftctl.secondary.service.offering";
@@ -1557,7 +1558,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 }
                 putVmDetail(vmId, VmDetailConstants.GUEST_CPU_MODE, "custom");
                 putVmDetail(vmId, VmDetailConstants.GUEST_CPU_MODEL, model);
-                putVmDetail(vmId, "ftctl.cpu.hypervisor", "true");
+                putVmDetail(vmId, DETAIL_FT_CPU_HYPERVISOR, "true");
                 return null;
             });
         }
@@ -2739,6 +2740,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     private void clearReleasedProtectionDetails(long vmId) {
         vmInstanceDetailsDao.listDetails(vmId).stream().map(VMInstanceDetailVO::getName)
                 .filter(name -> name.startsWith("ftctl.") && !name.startsWith(DETAIL_FT_RECOVERY)
+                        && !DETAIL_FT_CPU_HYPERVISOR.equals(name)
                         && !FtctlLifecyclePolicy.SHAPE_PLAN_DETAIL.equals(name))
                 .forEach(name -> vmInstanceDetailsDao.removeDetail(vmId, name));
     }
