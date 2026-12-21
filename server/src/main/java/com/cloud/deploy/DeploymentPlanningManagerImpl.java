@@ -358,8 +358,15 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
 
     protected DeploymentPlan constrainDeploymentToSelectedStorage(VirtualMachineProfile vmProfile, DeploymentPlan plan,
             ExcludeList avoids, List<StoragePoolVO> pools) throws InsufficientServerCapacityException {
-        if (pools.isEmpty()) {
+        Map<VolumeVO, DiskProfile> offeringDisks = taggedFirstDeploymentDisks(vmProfile, plan);
+        if (pools.isEmpty() && offeringDisks.isEmpty()) {
             return plan;
+        }
+        String storageRequirements = describeSelectedStorage(pools);
+        if (!offeringDisks.isEmpty()) {
+            storageRequirements += " and disk offering tags " + offeringDisks.entrySet().stream()
+                    .map(entry -> entry.getKey().getName() + " " + Arrays.toString(entry.getValue().getTags()))
+                    .collect(Collectors.joining(", ", "[", "]"));
         }
         List<HostVO> hosts = _hostDao.listAllRoutingHostsByZoneAndHypervisorType(plan.getDataCenterId(), vmProfile.getHypervisorType());
         Set<Long> eligibleHosts = new HashSet<>();
@@ -381,15 +388,13 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             }
             boolean accessible = true;
             for (StoragePoolVO pool : pools) {
-                if (pool.getDataCenterId() != host.getDataCenterId()
-                        || (pool.getScope() == ScopeType.CLUSTER && !Objects.equals(pool.getClusterId(), host.getClusterId()))
-                        || (pool.getScope() == ScopeType.HOST && pool.getClusterId() != null
-                            && !pool.getClusterId().equals(host.getClusterId()))
-                        || (pool.getScope() == ScopeType.HOST && _poolHostDao.findByPoolHost(pool.getId(), host.getId()) == null)
-                        || !hostCanAccessSPool(host, pool)) {
+                if (!hostCanUsePlacementPool(host, pool)) {
                     accessible = false;
                     break;
                 }
+            }
+            if (accessible && !offeringDisks.isEmpty()) {
+                accessible = hostCanPlaceTaggedDisks(host, vmProfile, plan, avoids, offeringDisks);
             }
             if (accessible) {
                 eligibleHosts.add(host.getId());
@@ -401,7 +406,7 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
             throw selectedStoragePlacementFailure(vmProfile, plan,
                     "No Up, Enabled routing host in requested placement [pod=" + plan.getPodId()
                             + ", cluster=" + plan.getClusterId() + ", host=" + plan.getHostId()
-                            + "] can access all selected primary storages " + describeSelectedStorage(pools));
+                            + "] can access all selected primary storages " + storageRequirements);
         }
         for (HostVO host : hosts) {
             if (!eligibleHosts.contains(host.getId())) {
@@ -426,8 +431,66 @@ StateListener<State, VirtualMachine.Event, VirtualMachine>, Configurable {
         }
         storagePlan.setMigrationPlan(plan.isMigrationPlan());
         logger.debug("Selected primary storages {} constrain VM [{}] to hosts {}, clusters {} and plan [{}].",
-                describeSelectedStorage(pools), vmProfile, eligibleHosts, eligibleClusters, storagePlan);
+                storageRequirements, vmProfile, eligibleHosts, eligibleClusters, storagePlan);
         return storagePlan;
+    }
+
+    private Map<VolumeVO, DiskProfile> taggedFirstDeploymentDisks(VirtualMachineProfile vmProfile, DeploymentPlan plan) {
+        Map<VolumeVO, DiskProfile> disks = new LinkedHashMap<>();
+        VirtualMachine vm = vmProfile.getVirtualMachine();
+        if (vmProfile.getType() != VirtualMachine.Type.User || vm.getLastHostId() != null || plan.isMigrationPlan()) {
+            return disks;
+        }
+        List<VolumeVO> volumes = _volsDao.findUsableVolumesForInstance(vm.getId());
+        if (volumes == null) {
+            return disks;
+        }
+        for (VolumeVO volume : volumes) {
+            if (volume.getState() != Volume.State.Allocated || storageSelectionService.requiredPool(volume, vm) != null) {
+                continue;
+            }
+            // ROOT overrides and DATA offerings are already recorded on each volume.
+            // The compute offering may still carry the original ROOT storage tags.
+            DiskOfferingVO offering = _diskOfferingDao.findById(volume.getDiskOfferingId());
+            if (offering != null && offering.getTagsArray() != null && offering.getTagsArray().length > 0) {
+                disks.put(volume, new DiskProfile(volume, offering, vmProfile.getHypervisorType()));
+            }
+        }
+        return disks;
+    }
+
+    private boolean hostCanPlaceTaggedDisks(Host host, VirtualMachineProfile vmProfile, DeploymentPlan plan,
+            ExcludeList avoids, Map<VolumeVO, DiskProfile> disks) {
+        DataCenterDeployment hostPlan = new DataCenterDeployment(plan.getDataCenterId(), host.getPodId(), host.getClusterId(),
+                host.getId(), plan.getPoolId(), plan.getPhysicalNetworkId(), plan.getReservationContext());
+        for (DiskProfile disk : disks.values()) {
+            boolean suitable = false;
+            for (StoragePoolAllocator allocator : _storagePoolAllocators) {
+                // Allocators exclude nonmatching pools as they scan a cluster. Keep
+                // these exclusions local to this disk and host candidate.
+                ExcludeList localAvoids = new ExcludeList(avoids.getDataCentersToAvoid(), avoids.getPodsToAvoid(),
+                        avoids.getClustersToAvoid(), avoids.getHostsToAvoid(), avoids.getPoolsToAvoid());
+                List<StoragePool> matches = allocator.allocateToPool(disk, vmProfile, hostPlan, localAvoids,
+                        StoragePoolAllocator.RETURN_UPTO_ALL);
+                if (matches != null && matches.stream().anyMatch(pool -> !avoids.shouldAvoid(pool) && hostCanUsePlacementPool(host, pool))) {
+                    suitable = true;
+                    break;
+                }
+            }
+            if (!suitable) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean hostCanUsePlacementPool(Host host, StoragePool pool) {
+        StoragePoolVO record = pool instanceof StoragePoolVO ? (StoragePoolVO) pool : _storagePoolDao.findById(pool.getId());
+        return record != null && pool.getDataCenterId() == host.getDataCenterId()
+                && (record.getScope() != ScopeType.CLUSTER || Objects.equals(pool.getClusterId(), host.getClusterId()))
+                && (record.getScope() != ScopeType.HOST || pool.getClusterId() == null || pool.getClusterId().equals(host.getClusterId()))
+                && (record.getScope() != ScopeType.HOST || _poolHostDao.findByPoolHost(pool.getId(), host.getId()) != null)
+                && hostCanAccessSPool(host, pool);
     }
 
     private String describeSelectedStorage(List<StoragePoolVO> pools) {

@@ -25,6 +25,7 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -40,6 +41,7 @@ import java.util.Map;
 import java.util.Set;
 
 import org.apache.cloudstack.affinity.dao.AffinityGroupVMMapDao;
+import org.apache.cloudstack.engine.subsystem.api.storage.StoragePoolAllocator;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.junit.Before;
@@ -62,15 +64,19 @@ import com.cloud.host.dao.HostDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
 import com.cloud.offering.ServiceOffering;
 import com.cloud.resource.ResourceState;
+import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.StoragePool;
 import com.cloud.storage.StoragePoolHostVO;
 import com.cloud.storage.VmStorageSelectionService;
 import com.cloud.storage.VolumeVO;
+import com.cloud.storage.Volume;
+import com.cloud.storage.dao.DiskOfferingDao;
 import com.cloud.storage.dao.StoragePoolHostDao;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.template.VirtualMachineTemplate;
 import com.cloud.vm.ReservationContext;
+import com.cloud.vm.DiskProfile;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VirtualMachineProfile;
 
@@ -81,6 +87,8 @@ public class SelectedStorageDeploymentTest {
     private VolumeDao volumes;
     private PrimaryDataStoreDao pools;
     private VmStorageSelectionService selection;
+    private DiskOfferingDao diskOfferings;
+    private StoragePoolAllocator allocator;
     private AffinityGroupVMMapDao affinityGroups;
     private VirtualMachine vm;
     private VirtualMachineProfile profile;
@@ -97,12 +105,17 @@ public class SelectedStorageDeploymentTest {
         volumes = mock(VolumeDao.class);
         pools = mock(PrimaryDataStoreDao.class);
         selection = mock(VmStorageSelectionService.class);
+        when(selection.requiredPool(any(), any())).thenReturn(null);
+        diskOfferings = mock(DiskOfferingDao.class);
+        allocator = mock(StoragePoolAllocator.class);
         affinityGroups = mock(AffinityGroupVMMapDao.class);
         ReflectionTestUtils.setField(manager, "_hostDao", hosts);
         ReflectionTestUtils.setField(manager, "_poolHostDao", poolHosts);
         ReflectionTestUtils.setField(manager, "_volsDao", volumes);
         ReflectionTestUtils.setField(manager, "_storagePoolDao", pools);
         ReflectionTestUtils.setField(manager, "storageSelectionService", selection);
+        ReflectionTestUtils.setField(manager, "_diskOfferingDao", diskOfferings);
+        manager.setStoragePoolAllocators(List.of(allocator));
         ReflectionTestUtils.setField(manager, "_affinityGroupVMMapDao", affinityGroups);
         profile = mock(VirtualMachineProfile.class);
         vm = mock(VirtualMachine.class);
@@ -121,6 +134,105 @@ public class SelectedStorageDeploymentTest {
             StoragePool pool = invocation.getArgument(1);
             return access.getOrDefault(pool.getId(), Set.of(311L, 321L)).contains(host.getId());
         }).when(manager).hostCanAccessSPool(any(), any());
+    }
+
+    @Test
+    public void rootAndDataOfferingTagsSelectTheirClusterWithoutAnExplicitPool() throws Exception {
+        when(profile.getType()).thenReturn(VirtualMachine.Type.User);
+        VolumeVO root = allocatedVolume(368L, Volume.Type.ROOT, 16L);
+        VolumeVO data = allocatedVolume(369L, Volume.Type.DATADISK, 16L);
+        when(volumes.findUsableVolumesForInstance(146L)).thenReturn(List.of(root, data));
+        offering(16L, "[32 Cluster] rbd");
+        when(allocator.allocateToPool(any(), any(), any(), any(), anyInt())).thenAnswer(invocation -> {
+            DeploymentPlan hostPlan = invocation.getArgument(2);
+            // A pool excluded in one host's scan must not leak into another scan.
+            ExcludeList localAvoids = invocation.getArgument(3);
+            assertFalse(localAvoids.shouldAvoid(rbd32));
+            localAvoids.addPool(2L);
+            return Long.valueOf(32L).equals(hostPlan.getClusterId()) ? List.of(rbd32) : List.of();
+        });
+        DeploymentPlanner planner = readyPlanner();
+        DeployDestination destination = destination(host32);
+        when(planner.plan(any(), any(), any())).thenReturn(destination);
+        ExcludeList avoids = new ExcludeList();
+
+        manager.planDeployment(profile, new DataCenterDeployment(1L), avoids, planner);
+
+        ArgumentCaptor<DeploymentPlan> placement = ArgumentCaptor.forClass(DeploymentPlan.class);
+        verify(planner).plan(any(), placement.capture(), any());
+        assertEquals(Long.valueOf(32L), placement.getValue().getClusterId());
+        assertNull(placement.getValue().getPoolId());
+        assertTrue(avoids.shouldAvoid(host31));
+        assertFalse(avoids.shouldAvoid(rbd32));
+        ArgumentCaptor<DiskProfile> disks = ArgumentCaptor.forClass(DiskProfile.class);
+        verify(allocator, org.mockito.Mockito.atLeastOnce()).allocateToPool(disks.capture(), any(), any(), any(), anyInt());
+        assertTrue(disks.getAllValues().stream().anyMatch(disk -> disk.getVolumeId() == 368L));
+        assertTrue(disks.getAllValues().stream().anyMatch(disk -> disk.getVolumeId() == 369L));
+        assertTrue(disks.getAllValues().stream().allMatch(disk -> disk.getDiskOfferingId() == 16L
+                && java.util.Arrays.equals(disk.getTags(), new String[] {"[32 Cluster] rbd"})));
+    }
+
+    @Test
+    public void matchingOfferingPoolsRemainAlternativesAcrossClusters() throws Exception {
+        when(profile.getType()).thenReturn(VirtualMachine.Type.User);
+        VolumeVO root = allocatedVolume(368L, Volume.Type.ROOT, 16L);
+        when(volumes.findUsableVolumesForInstance(146L)).thenReturn(List.of(root));
+        offering(16L, "rbd");
+        StoragePoolVO rbd31 = pool(1L, "31-RBD", ScopeType.CLUSTER, 31L);
+        when(allocator.allocateToPool(any(), any(), any(), any(), anyInt())).thenReturn(List.of(rbd31, rbd32));
+        ExcludeList avoids = new ExcludeList();
+
+        DeploymentPlan placement = constrain(new DataCenterDeployment(1L), avoids);
+
+        assertNull(placement.getClusterId());
+        assertFalse(avoids.shouldAvoid(host31));
+        assertFalse(avoids.shouldAvoid(host32));
+    }
+
+    @Test
+    public void explicitStorageSelectionKeepsPriorityOverOfferingTags() throws Exception {
+        when(profile.getType()).thenReturn(VirtualMachine.Type.User);
+        VolumeVO root = allocatedVolume(368L, Volume.Type.ROOT, 16L);
+        when(volumes.findUsableVolumesForInstance(146L)).thenReturn(List.of(root));
+        when(selection.requiredPool(root, vm)).thenReturn(2L);
+        offering(16L, "[31 Cluster] rbd");
+
+        DeploymentPlan placement = constrain(new DataCenterDeployment(1L), new ExcludeList(), rbd32);
+
+        assertEquals(Long.valueOf(32L), placement.getClusterId());
+        verifyNoInteractions(allocator);
+    }
+
+    @Test
+    public void untaggedOfferingKeepsAutomaticPlacementUnchanged() throws Exception {
+        when(profile.getType()).thenReturn(VirtualMachine.Type.User);
+        VolumeVO root = allocatedVolume(368L, Volume.Type.ROOT, 16L);
+        when(volumes.findUsableVolumesForInstance(146L)).thenReturn(List.of(root));
+        offering(16L);
+        DataCenterDeployment plan = new DataCenterDeployment(1L);
+
+        assertSame(plan, constrain(plan, new ExcludeList()));
+
+        verifyNoInteractions(hosts, allocator);
+    }
+
+    private VolumeVO allocatedVolume(long id, Volume.Type type, long offeringId) {
+        VolumeVO volume = mock(VolumeVO.class);
+        when(volume.getId()).thenReturn(id);
+        when(volume.getName()).thenReturn(type + "-" + id);
+        when(volume.getState()).thenReturn(Volume.State.Allocated);
+        when(volume.getVolumeType()).thenReturn(type);
+        when(volume.getDiskOfferingId()).thenReturn(offeringId);
+        when(volume.getSize()).thenReturn(100L * 1024 * 1024 * 1024);
+        return volume;
+    }
+
+    private DiskOfferingVO offering(long id, String... tags) {
+        DiskOfferingVO offering = mock(DiskOfferingVO.class);
+        when(offering.getId()).thenReturn(id);
+        when(offering.getTagsArray()).thenReturn(tags);
+        when(diskOfferings.findById(id)).thenReturn(offering);
+        return offering;
     }
 
     @Test
