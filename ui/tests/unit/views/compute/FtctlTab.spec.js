@@ -1156,3 +1156,17 @@ test('a confirmed planned stop explains absent domains without masking other fai
   model.protection.powerphase = 'reprotecting'
   expect(FtctlTab.computed.operationalSummary.call(model).type).toBe('error')
 })
+
+it('keeps reprotection and event severity in a single operational ribbon', () => {
+  const model = { protection: { mirrorstate: 'pending', mirrorelapsed: 278 }, operationalSummary: { type: 'warning', message: 'check' }, $t: key => key }
+  const ribbon = () => FtctlTab.computed.statusRibbon.call(model)
+  expect(ribbon()).toEqual({ type: 'warning', message: 'ft.power.watch.pending · check' })
+  expect(FtctlTab.computed.mirrorDescription.call(model)).toContain('ft.power.watch.noMetrics')
+  model.protection.mirrorstate = 'failed'
+  expect(ribbon().type).toBe('error')
+  model.operationalSummary = { type: null, message: null }
+  model.protection.mirrorstate = 'pending'
+  expect(ribbon()).toEqual({ type: 'info', message: 'ft.power.watch.pending' })
+  delete model.protection.mirrorstate
+  expect(ribbon().message).toBeFalsy()
+})

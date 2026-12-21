@@ -120,7 +120,7 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
           class="ftctl-tab__alert" />
 
         <a-alert
-          v-if="lastAction.message"
+          v-if="lastAction.message && !protection.mirrorstate"
           :type="lastAction.success ? 'success' : 'error'"
           show-icon
           class="ftctl-tab__alert">
@@ -151,13 +151,14 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
 
         <template v-if="protectionConfigured">
           <a-alert
-            v-if="operationalSummary.message && operationalSummary.type !== 'info'"
-            :type="operationalSummary.type"
+            v-if="statusRibbon.message"
+            :type="statusRibbon.type"
             show-icon
             class="ftctl-tab__alert">
             <template #message>
-              <div>{{ operationalSummary.message }}</div>
-              <div class="ftctl-tab__meta">
+              <div class="ftctl-tab__status-line" :title="statusRibbon.message">{{ statusRibbon.message }}</div>
+              <div class="ftctl-tab__meta ftctl-tab__status-line" :title="protection.mirrorstate ? mirrorDescription : undefined">
+                <template v-if="protection.mirrorstate">{{ mirrorDescription }} | </template>
                 {{ $t('label.events') }}: {{ eventStats.total }} |
                 {{ $t('label.ftctl.warnings') }}: {{ eventStats.warn }} |
                 {{ $t('label.ftctl.failures') }}: {{ eventStats.fail }}
@@ -740,6 +741,30 @@ export default {
     }
   },
   computed: {
+    statusRibbon () {
+      const state = this.protection.mirrorstate
+      const summary = this.operationalSummary
+      const notice = summary.type === 'info' ? null : summary.message
+      if (!state) return { type: summary.type, message: notice }
+      const hint = notice === this.$t('message.ftctl.status.warning') || notice === this.$t('message.ftctl.status.failure')
+        ? this.$t('ft.power.watch.checkEvents') : notice
+      const severity = ['paused', 'unknown'].includes(state) ? 'warning' : 'info'
+      return {
+        type: state === 'failed' || summary.type === 'error' ? 'error' : (notice ? 'warning' : severity),
+        message: [this.$t('ft.power.watch.' + state), hint].filter(Boolean).join(' · ')
+      }
+    },
+    mirrorDescription () {
+      const p = this.protection
+      const parts = [this.$t('ft.power.watch.elapsed', { seconds: p.mirrorelapsed })]
+      if (p.mirrorstate === 'failed') {
+        const reason = p.mirrorreason || p.lasterror
+        if (reason) parts.push(reason === 'protect_worker_exited_without_result' ? this.$t('ft.power.watch.lost') : reason)
+      } else if (p.mirrorstate === 'pending') {
+        parts.push(p.mirrorbytes == null ? this.$t('ft.power.watch.noMetrics') : Math.floor(p.mirrorbytes / 1048576) + ' MiB')
+      }
+      return parts.join(' · ')
+    },
     blockingLoadingState () {
       return this.loadingState && !this.initialLoadComplete
     },
@@ -2375,7 +2400,7 @@ export default {
           return true
         }
         this.applyActionPayload(payload)
-        this.$message.success(`${this.actionLabel(commandName)} ${this.$t('label.succeeded')}`)
+        this.$message.success(commandName === 'resumeFtctlProtection' ? this.$t('ft.power.watch.accepted') : `${this.actionLabel(commandName)} ${this.$t('label.succeeded')}`)
         this.lastAction = {
           success: true,
           message: this.buildActionMessage(commandName, payload),
@@ -2416,7 +2441,7 @@ export default {
         title: actionLabel,
         description: this.resource?.name || this.resource?.displayname || this.resource?.id,
         loadingMessage: `${actionLabel} ${this.$t('label.in.progress')}`,
-        successMessage: `${actionLabel} ${this.$t('label.succeeded')}`,
+        successMessage: commandName === 'resumeFtctlProtection' ? this.$t('ft.power.watch.accepted') : `${actionLabel} ${this.$t('label.succeeded')}`,
         errorMessage: `${actionLabel} ${this.$t('label.failed')}`,
         resourceId: this.resource?.id,
         successMethod: async (result) => {
@@ -2449,6 +2474,7 @@ export default {
       return this.actionDefinitions.find(action => action.api === commandName)?.label || commandName
     },
     buildActionMessage (commandName, payload) {
+      if (commandName === 'resumeFtctlProtection') return this.$t('ft.power.watch.accepted')
       let message = `${this.actionLabel(commandName)} ${this.$t('label.completed')}`
       if (payload.result) {
         message += ` (${payload.result})`
@@ -2516,7 +2542,7 @@ export default {
       }
       const protection = String(this.protection.protectionstate || '').toLowerCase()
       const transport = String(this.protection.transportstate || '').toLowerCase()
-      const activeRefresh = ['syncing', 'failing_over', 'failover_required', 'failed_over', 'failing_back'].includes(protection) ||
+      const activeRefresh = Boolean(this.protection.mirrorstate) || ['syncing', 'failing_over', 'failover_required', 'failed_over', 'failing_back'].includes(protection) ||
         ['copying', 'reverse_syncing', 'reverse_sync_ready', 'reverse_sync_pending', 'finalizing', 'primary_restoring'].includes(transport)
       this.startSyncAutoRefresh(activeRefresh ? 10000 : 30000)
     },
@@ -2820,5 +2846,10 @@ export default {
   .ftctl-tab__status-row { gap: 6px; }
   .ftctl-tab__summary-card :deep(.ant-card-body) { padding: 8px; }
   .ftctl-tab__empty-state { padding: 16px; gap: 12px; }
+}
+.ftctl-tab__status-line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>

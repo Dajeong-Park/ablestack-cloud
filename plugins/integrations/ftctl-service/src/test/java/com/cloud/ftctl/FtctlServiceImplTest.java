@@ -118,6 +118,43 @@ import java.util.Map;
 @RunWith(MockitoJUnitRunner.class)
 public class FtctlServiceImplTest {
     @Test
+    public void progressSurvivesRestartWithoutTrustingRepeatedStatusOrCounterRegression() {
+        com.google.gson.JsonObject watch = new com.google.gson.JsonObject();
+        Assert.assertTrue(FtctlServiceImpl.observeMirrorStep(watch, "copy", 1L, 32L));
+        watch = com.google.gson.JsonParser.parseString(watch.toString()).getAsJsonObject();
+        Assert.assertFalse(FtctlServiceImpl.observeMirrorStep(watch, "copy", 421L, 32L));
+        Assert.assertFalse(FtctlServiceImpl.observeMirrorStep(watch, "copy", 425L, 31L));
+        Assert.assertEquals(1L, watch.get("progress").getAsLong());
+        Assert.assertTrue(FtctlServiceImpl.observeMirrorStep(watch, "copy", 440L, 64L));
+        Assert.assertTrue(FtctlServiceImpl.observeMirrorStep(watch, "verify", 510L, null));
+        Assert.assertFalse(FtctlServiceImpl.observeMirrorStep(watch, "copy", 550L, null));
+        Assert.assertEquals(510L, watch.get("progress").getAsLong());
+    }
+
+    @Test
+    public void mirrorTimeAloneNeverFailsOrApprovesProtection() {
+        JsonObject w = new JsonObject();
+        for (long age : new long[]{419, 420, 421, 7200, 14401, 86400}) {
+            FtctlServiceImpl.observeMirrorStep(w, "running", age * 1000, null);
+            Assert.assertEquals("pending", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", null));
+        }
+        Assert.assertEquals("unknown", FtctlServiceImpl.mirrorOutcome(w, null, null, null));
+        Assert.assertEquals("confirming", FtctlServiceImpl.mirrorOutcome(w, "done", "planned", null));
+    }
+
+    @Test
+    public void stoppedWorkerRequiresSameIdentityAndNoReadsAndResumes() {
+        JsonObject w = new JsonObject();
+        for (String token : new String[]{"1:90:5", "1:90:6", "1:99:6"}) {
+            Assert.assertEquals("pending", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", token));
+        }
+        Assert.assertEquals("paused", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", "1:99:6"));
+        Assert.assertEquals("pending", FtctlServiceImpl.mirrorOutcome(w, "running", "planned", null));
+        Assert.assertEquals("failed", FtctlServiceImpl.mirrorOutcome(w, "failed", "planned", null));
+        Assert.assertEquals("failed", FtctlServiceImpl.mirrorOutcome(w, "done", "failed", null));
+    }
+
+    @Test
     public void updatingStoredChangePlanUsesTheDaoUpdateObject() throws Exception {
         VMInstanceDetailVO existing = Mockito.mock(VMInstanceDetailVO.class);
         VMInstanceDetailVO update = Mockito.mock(VMInstanceDetailVO.class);
