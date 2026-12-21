@@ -18,12 +18,6 @@
 <template>
   <a-spin :spinning="blockingLoadingState">
     <div class="ftctl-tab">
-      <a-alert
-        v-if="protection.mirrorstate"
-        show-icon
-        :type="protection.mirrorstate === 'failed' ? 'error' : (['pending', 'confirming'].includes(protection.mirrorstate) ? 'info' : 'warning')"
-        :message="$t('ft.power.watch.' + protection.mirrorstate)"
-        :description="mirrorDescription" />
       <div class="detail-tab-toolbar ftctl-tab__toolbar">
         <a-button
           v-if="canShowConfigureProtection && !protectionConfigured && !protection.shapeplanactive"
@@ -157,13 +151,14 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
 
         <template v-if="protectionConfigured">
           <a-alert
-            v-if="operationalSummary.message && operationalSummary.type !== 'info'"
-            :type="operationalSummary.type"
+            v-if="statusRibbon.message"
+            :type="statusRibbon.type"
             show-icon
             class="ftctl-tab__alert">
             <template #message>
-              <div>{{ operationalSummary.message }}</div>
-              <div class="ftctl-tab__meta">
+              <div class="ftctl-tab__status-line" :title="statusRibbon.message">{{ statusRibbon.message }}</div>
+              <div class="ftctl-tab__meta ftctl-tab__status-line" :title="protection.mirrorstate ? mirrorDescription : undefined">
+                <template v-if="protection.mirrorstate">{{ mirrorDescription }} | </template>
                 {{ $t('label.events') }}: {{ eventStats.total }} |
                 {{ $t('label.ftctl.warnings') }}: {{ eventStats.warn }} |
                 {{ $t('label.ftctl.failures') }}: {{ eventStats.fail }}
@@ -746,6 +741,17 @@ export default {
     }
   },
   computed: {
+    statusRibbon () {
+      const state = this.protection.mirrorstate
+      const summary = this.operationalSummary
+      const notice = summary.type === 'info' ? null : summary.message
+      if (!state) return { type: summary.type, message: notice }
+      const severity = ['paused', 'unknown'].includes(state) ? 'warning' : 'info'
+      return {
+        type: state === 'failed' || summary.type === 'error' ? 'error' : (notice ? 'warning' : severity),
+        message: [this.$t('ft.power.watch.' + state), notice].filter(Boolean).join(' · ')
+      }
+    },
     mirrorDescription () {
       const p = this.protection
       const parts = [this.$t('ft.power.watch.elapsed', { seconds: p.mirrorelapsed })]
@@ -2837,5 +2843,10 @@ export default {
   .ftctl-tab__status-row { gap: 6px; }
   .ftctl-tab__summary-card :deep(.ant-card-body) { padding: 8px; }
   .ftctl-tab__empty-state { padding: 16px; gap: 12px; }
+}
+.ftctl-tab__status-line {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>
