@@ -20,6 +20,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class FtctlActionCommand extends Command {
+    public static final String FT_CPU_CHECK = "ft.cpu.check";
+    public static final String FT_RESET_EXPECTED = "ft.reset.expected";
     public static final String FT_TARGET_PROMOTION_REQUEST = "ftctl.xcolo.target.promotion.request";
 
     public static final String FT_SOURCE_INCIDENT_REQUEST = "ftctl.xcolo.source.incident.request";

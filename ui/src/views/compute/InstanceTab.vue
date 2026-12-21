@@ -27,6 +27,7 @@
       :animated="false"
       @change="handleChangeTab">
       <a-tab-pane :tab="$t('label.details')" key="details">
+        <FtPlannedPower v-if="visibleCurrentTab === 'details' && resource.ftctlprotected" ribbon :resource="resource" :show-ft="showFtTab" @tab="handleChangeTab" />
         <KubernetesNodeNotice :resource="resource" />
         <VmObservation v-if="$route.meta?.name === 'vm'" :resource="resource" :read-failed="readFailed" @tab="handleChangeTab" />
         <a-alert v-if="vm.qemuagentversion === 'Not Installed'" :message="$t('message.alert.qemuagentversion')" type="error" show-icon class="vm-summary-notice" />
@@ -168,6 +169,7 @@
 import scrollActivity from '@/utils/scrollActivity'
 import KubernetesNodeNotice from '@/views/compute/KubernetesNodeNotice'
 
+import FtPlannedPower from './FtPlannedPower.vue'
 import { getAPI, postAPI } from '@/api'
 import { mixinDevice } from '@/utils/mixin.js'
 import ResourceLayout from '@/layouts/ResourceLayout'
@@ -198,6 +200,7 @@ export default {
   name: 'InstanceTab',
   directives: { scrollActivity },
   components: {
+    FtPlannedPower,
     KubernetesNodeNotice,
     VmObservation,
     VmDevicesTab,

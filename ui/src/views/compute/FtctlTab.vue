@@ -50,6 +50,36 @@
         <a-button v-if="!standbyProtectionView && $store.getters.apis?.getFtctlRetention" @click="showRetention = true">
           {{ $t('label.ftctl.retention') }}
         </a-button>
+        <a-button v-if="!standbyProtectionView && $store.getters.apis?.checkFtCpu" @click="openCpuCheck">
+          {{ $t('label.ft.cpu.check') }}
+        </a-button>
+        <a-modal v-model:visible="cpuOpen" :title="$t('label.ft.cpu.check')" :footer="null" :width="580">
+          <a-space direction="vertical" style="width:100%">
+            <a-select style="width:100%" v-model:value="cpuPeer" :placeholder="$t('label.ftctl.peer.host.id')" @change="checkCpu(null, false)">
+              <a-select-option v-for="host in cpuHosts" :key="host.id" :value="host.id">{{ host.name }}</a-select-option>
+            </a-select>
+            <a-spin :spinning="cpuBusy">
+              <a-alert v-if="cpuError" type="error" :message="cpuError" />
+              <template v-if="cpuResult">
+                <a-alert
+:type="cpuResult.compatible ? 'success' : 'warning'"
+                  :message="$t(cpuResult.compatible ? 'message.ft.cpu.ok' : 'message.ft.cpu.unknown')" />
+                <p>{{ cpuResult.machine }} · x86_64</p>
+                <a-select show-search style="width:100%" :value="cpuResult.model" @change="model => checkCpu(model, false)">
+                  <a-select-option v-for="model in cpuResult.models" :key="model" :value="model">{{ model }}</a-select-option>
+                </a-select>
+                <p>{{ $t(cpuResult.candidate ? 'message.ft.cpu.candidate' : 'message.ft.cpu.unavailable') }}</p>
+                <a-popconfirm
+v-if="resource.state === 'Stopped' && !protectionConfigured"
+                  :title="$t('message.ft.cpu.confirm')"
+@confirm="checkCpu(cpuResult.model, true)">
+                  <a-button :disabled="!cpuResult.candidate || cpuBusy" type="primary">{{ $t('label.apply') }}</a-button>
+                </a-popconfirm>
+                <a-alert v-if="cpuResult.applied" type="success" :message="$t('message.ft.cpu.saved')" />
+              </template>
+            </a-spin>
+          </a-space>
+        </a-modal>
         <a-button :loading="loadingState" @click="fetchAll({ refresh: true })">
           <template #icon><reload-outlined /></template>
           {{ $t('label.refresh') }}
@@ -327,6 +357,9 @@
         </div>
       </div>
 
+      <MoldDialog v-if="powerVisible" :visible="powerVisible" :title="$t('ft.power.title')" size="md" focus-guard form-actions @cancel="powerVisible = false">
+        <FtPlannedPower :resource="resource" @close-action="powerVisible = false" @refresh-data="handleProtectionSaved" />
+      </MoldDialog>
       <MoldDialog
         :visible="showProtectionModal"
         :title="$t('label.ftctl.protection.configure.dialog')"
@@ -600,6 +633,7 @@
 </template>
 <script>
 import MoldMenuItem from '@/components/view/MoldMenuItem'
+import FtPlannedPower from './FtPlannedPower.vue'
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
@@ -615,6 +649,7 @@ const RECENT_EVENT_COUNT = 5
 export default {
   name: 'FtctlTab',
   components: {
+    FtPlannedPower,
     MoldMenuItem,
     FtctlChangePlanDialog,
     FtctlRetentionDialog,
@@ -635,6 +670,12 @@ export default {
   },
   data () {
     return {
+      cpuOpen: false,
+      cpuBusy: false,
+      cpuPeer: null,
+      cpuHosts: [],
+      cpuResult: null,
+      cpuError: '',
       loadingState: false,
       initialLoadComplete: false,
       errorMessage: null,
@@ -645,6 +686,7 @@ export default {
       showEventsModal: false,
       confirmationApi: null,
       syncProgressState: {},
+      powerVisible: false,
       showProtectionModal: false,
       showRelocationModal: false,
       showChangePlan: false,
@@ -707,13 +749,19 @@ export default {
     recentEvents () {
       return this.events.slice(0, RECENT_EVENT_COUNT)
     },
+    plannedPairStopped () {
+      const p = this.protection
+      return p.powerphase === 'stopped' && p.adminstate === 'paused' && p.transportstate === 'standby_maintenance' &&
+        p.primaryvirtualmachinestate === 'Stopped' && p.secondaryvirtualmachinestate === 'Stopped' &&
+        p.fencingstate === 'clear' && p.activeside === 'primary' && p.protectionstate === 'degraded'
+    },
     protectionStatusGroups () {
       const { protectionstate, transportstate, fencingstate, activeside, guesthealth } = this.protection
       return [
         {
           key: 'protection',
           items: [
-            { label: 'label.ftctl.protection.state', value: protectionstate, color: this.stateTagColor(protectionstate) },
+            { label: 'label.ftctl.protection.state', value: this.plannedPairStopped ? this.$t('ft.power.stopped') : protectionstate, color: this.stateTagColor(protectionstate) },
             { label: 'label.ftctl.transport.state', value: transportstate, color: this.stateTagColor(transportstate) },
             { label: 'label.ftctl.fencing.state', value: fencingstate, color: this.stateTagColor(fencingstate) }
           ]
@@ -721,12 +769,15 @@ export default {
         {
           key: 'guest',
           items: [
-            { label: 'label.ftctl.active.side', value: activeside, color: this.sideTagColor(activeside) },
+            { label: 'label.ftctl.active.side', value: this.plannedPairStopped ? '—' : activeside, color: this.sideTagColor(activeside) },
             {
               label: 'label.ftctl.incident.guesthealth',
-              value: guesthealth ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
+              value: guesthealth && !this.plannedPairStopped ? this.$t('message.ftctl.guesthealth.' + guesthealth) : null,
               color: guesthealth === 'responsive' ? 'green' : guesthealth === 'unresponsive' ? 'orange' : 'default'
-            }
+            },
+            ...['guestmeasuredat', 'guestlastsuccess'].filter(key => this.protection[key]).map(key => ({
+              label: 'label.ft.' + key, value: new Date(this.protection[key]).toLocaleString(), color: 'default'
+            }))
           ]
         }
       ]
@@ -977,6 +1028,15 @@ export default {
       const transport = String(this.protection.transportstate || '').toLowerCase()
       const fencing = String(this.protection.fencingstate || '').toLowerCase()
 
+      if (this.plannedPairStopped) {
+        const otherFailure = this.events.some(event => {
+          if (!['fail', 'error', 'locked', 'timeout'].includes(this.normalizeState(event.result))) return false
+          const detail = this.parseEventDetails(event.details)
+          return event.event !== 'inventory.check' || event.stage !== 'inventory' || event.result !== 'fail' ||
+            detail?.primary_domain_state !== 'not-found' || detail?.standby_domain_state !== 'not-found'
+        })
+        if (!otherFailure) return { type: 'warning', message: this.$t('ft.power.offInventory') }
+      }
       if (this.eventStats.fail > 0 || ['error', 'rearm_exhausted'].includes(protection)) {
         return { type: 'error', message: this.$t('message.ftctl.status.failure') }
       }
@@ -1129,6 +1189,7 @@ export default {
     },
     primaryProtectionAction () {
       const { activeSide, admin } = this.ftctlActionState
+      if (this.protection.powerphase) return this.protectionActions.find(action => action.api === 'plannedStopFtctlProtection')
       let preferred = 'failoverFtctlProtection'
       if (this.replicaRecoveryActionView) {
         preferred = 'failbackFtctlDrReplica'
@@ -1184,7 +1245,7 @@ export default {
             reason: this.actionDisabledReason('coldRecoverFtctlGuest')
           }]
           : []),
-        ...(this.isCloudManagedFtProtection() && ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
+        ...(this.isCloudManagedFtProtection() && this.confirmedGuestFault()
           ? [{
             api: 'recoverFtctlGuest',
             label: this.$t('label.ftctl.incident.reset'),
@@ -1237,7 +1298,7 @@ export default {
             },
             {
               api: 'plannedStopFtctlProtection',
-              label: this.$t('label.ftctl.planned.stop'),
+              label: this.$t(this.protection.powerphase ? 'ft.power.title' : 'ft.power.choose'),
               icon: 'PauseCircleOutlined',
               danger: true,
               confirm: true,
@@ -1256,7 +1317,9 @@ export default {
         },
         {
           api: 'resumeFtctlProtection',
-          label: this.$t('label.ftctl.resume'),
+          label: this.$t(this.isLiveRecovery() ? 'label.ftctl.reconcile.live' : 'label.ftctl.resume'),
+          confirm: this.isLiveRecovery(),
+          confirmMessage: this.$t('message.ftctl.reconcile.live'),
           icon: 'PlayCircleOutlined',
           disabled: this.isActionDisabled('resumeFtctlProtection'),
           reason: this.actionDisabledReason('resumeFtctlProtection')
@@ -1321,6 +1384,43 @@ export default {
     this.stopPostRegisterAutoRefresh()
   },
   methods: {
+    confirmedGuestFault () {
+      const age = Date.now() - Date.parse(this.protection.guestmeasuredat)
+      return age >= -5000 && age <= 90000 && (this.protection.faultkind === 'guest_panicked' ||
+        (this.protection.faultkind === 'guest_unresponsive' && this.protection.guesthealth === 'unresponsive'))
+    },
+    async openCpuCheck () {
+      this.cpuPeer = this.protection.peerhostid || null
+      this.cpuResult = null
+      this.cpuError = ''
+      this.cpuOpen = true
+      try {
+        const response = await getAPI('listHosts', { type: 'Routing', state: 'Up', zoneid: this.resource.zoneid, listall: true })
+        this.cpuHosts = (response.listhostsresponse.host || []).filter(h => h.hypervisor === 'KVM' && h.id !== this.resource.hostid)
+        const peer = this.cpuHosts.find(h => h.id === this.cpuPeer || h.name === this.protection.peerhostname)
+        if (peer) this.cpuPeer = peer.id
+        if (this.cpuPeer) await this.checkCpu(null, false)
+      } catch (error) {
+        this.$notifyError(error)
+      }
+    },
+    async checkCpu (model, apply) {
+      const peer = this.cpuPeer
+      this.cpuBusy = true
+      this.cpuError = ''
+      try {
+        const params = { virtualmachineid: this.resource.id, peerhostid: peer, apply }
+        if (model) params.model = model
+        const response = await postAPI('checkFtCpu', params)
+        if (peer === this.cpuPeer) this.cpuResult = response.checkftcpuresponse.ftcpu || response.checkftcpuresponse
+      } catch (error) {
+        this.cpuResult = null
+        this.cpuError = this.extractErrorMessage(error, 'checkFtCpu')
+      } finally {
+        this.cpuBusy = false
+      }
+    },
+
     actionAvailable (apiName) {
       const allowUnsafeVmState = apiName === 'releaseFtctlProtection'
       const replicaRecoveryApi = ['releaseFtctlDrReplicaProtection', 'adoptFtctlDrReplica', 'failbackFtctlDrReplica'].includes(apiName)
@@ -1341,6 +1441,12 @@ export default {
     },
     isFenceClearState (state = this.ftctlActionState.fencing) {
       return !state || ['clear', 'cleared'].includes(state)
+    },
+    isLiveRecovery () {
+      const state = this.ftctlActionState
+      return this.isCloudManagedFtProtection() && state.protection === 'error' && state.transport === 'failed' &&
+        state.activeSide === 'primary' && state.fencing === 'vm-fenced' && state.admin === 'active' &&
+        !this.protection.plannedstandbymaintenance
     },
     isStablePrimaryProtected () {
       const state = this.ftctlActionState
@@ -1460,6 +1566,9 @@ export default {
       return null
     },
     actionDisabledReason (apiName, options = {}) {
+      if (this.protection.powerphase) {
+        return apiName === 'plannedStopFtctlProtection' && this.protection.protectionrole === 'primary' ? null : this.$t('ft.power.blocked')
+      }
       const baseReason = this.baseActionDisabledReason(apiName, options)
       if (baseReason) {
         return baseReason
@@ -1473,7 +1582,7 @@ export default {
         case 'recoverFtctlGuest':
           return this.isCloudManagedFtProtection() && state.activeSide === 'primary' &&
             this.isAdminActiveState() && this.isFenceClearState(state.fencing) &&
-            ['guest_unresponsive', 'guest_panicked'].includes(this.protection.faultkind)
+            this.confirmedGuestFault()
             ? null : this.$t('message.ftctl.incident.reset.blocked')
         case 'plannedStandbyFtctlMaintenance':
           return state.activeSide === 'primary' && (this.isStablePrimaryProtected() || state.admin === 'paused')
@@ -1492,7 +1601,7 @@ export default {
           }
           return null
         case 'resumeFtctlProtection':
-          return state.admin === 'paused' || this.protection.plannedstandbymaintenance
+          return this.isLiveRecovery() || state.admin === 'paused' || this.protection.plannedstandbymaintenance
             ? null : 'Resume is available only while protection is paused.'
         case 'failoverFtctlProtection':
           return this.isForwardFailoverReady() ? null : 'Failover requires primary active side, clear fencing, and ready mirroring.'
@@ -1524,6 +1633,10 @@ export default {
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
+      if (apiName === 'plannedStopFtctlProtection' && this.isCloudManagedFtProtection()) {
+        this.powerVisible = true
+        return
+      }
       if (apiName === 'relocateFtctlProtection') {
         this.showRelocationModal = true
       } else if (apiName === 'executeFtctlChangePlan') {
@@ -1547,7 +1660,9 @@ export default {
     async confirmProtectionAction () {
       const apiName = this.confirmationApi
       if (!this.confirmationAction || this.actionDisabledReason(apiName, { ignoreRefreshLoading: true })) return
-      await this.runAction(apiName, {}, { ignoreRefreshLoading: true })
+      const reconcile = apiName === 'resumeFtctlProtection'
+      if (reconcile && !this.isLiveRecovery()) return
+      await this.runAction(apiName, reconcile ? { reconcilelive: true } : {}, { ignoreRefreshLoading: true })
       if (this.confirmationApi === apiName) this.confirmationApi = null
     },
     openProtectionModal () {

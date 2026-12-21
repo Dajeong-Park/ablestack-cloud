@@ -1,5 +1,20 @@
-<!-- Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements.
-See NOTICE. Apache License, Version 2.0. http://www.apache.org/licenses/LICENSE-2.0 -->
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 <template>
   <section class="nfs-identity-panel">
     <a-alert v-if="error" type="warning" show-icon :message="$t('message.storage.nfs.identity.unavailable')" />
@@ -13,7 +28,7 @@ See NOTICE. Apache License, Version 2.0. http://www.apache.org/licenses/LICENSE-
         <a-descriptions-item :label="$t('label.storage.nfs.identity.domain')">{{ report?.observeddomain || '-' }}</a-descriptions-item>
         <a-descriptions-item label="Security">AUTH_SYS (sec=sys)</a-descriptions-item>
       </a-descriptions>
-      <a-table v-if="report?.endpoints?.length" size="small" :columns="columns" :data-source="report.endpoints" row-key="endpoint"  :scroll="{ x: 620 }" />
+      <a-table v-if="report?.endpoints?.length" size="small" :columns="columns" :data-source="report.endpoints" row-key="endpoint" :pagination="{ hideOnSinglePage: true }" :scroll="{ x: 620 }" />
     </a-spin>
     <a-alert class="nfs-identity-help" type="info" show-icon :message="$t('message.storage.nfs.identity.' + (mode === 'NUMERIC' ? 'numeric' : 'name'))">
       <template #description>

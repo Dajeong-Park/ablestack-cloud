@@ -1,21 +1,19 @@
-<!--
- Licensed to the Apache Software Foundation (ASF) under one
- or more contributor license agreements.  See the NOTICE file
- distributed with this work for additional information
- regarding copyright ownership.  The ASF licenses this file
- to you under the Apache License, Version 2.0 (the
- "License"); you may not use this file except in compliance
- with the License.  You may obtain a copy of the License at
-
-   http://www.apache.org/licenses/LICENSE-2.0
-
- Unless required by applicable law or agreed to in writing,
- software distributed under the License is distributed on an
- "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- KIND, either express or implied.  See the License for the
- specific language governing permissions and limitations
- under the License.
--->
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 <template>
   <div class="sharedfs-detail" :class="{ 'workspace-fill': viewportScroll }">
@@ -84,8 +82,19 @@
             </a-space>
           </div>
           <template v-if="storageService.instance">
-            <NfsLocalProbeNotice :shares="storageService.nfsExports" :unavailable="!!storageReadErrors.inventory || !!storageReadErrors.nfsExports" />
-            <StorageNfsIdentityPanel :report="nfsIdentity.report" :loading="nfsIdentity.loading" :error="nfsIdentity.error" :mode="nfsIdentity.report?.mode || 'NAME_DOMAIN'" />
+            <a-alert
+              v-if="nfsIdentity.error || (nfsIdentity.report && nfsIdentity.report.observationstatus !== 'APPLIED')"
+              class="storage-service__alert"
+              type="warning"
+              show-icon
+              :message="nfsIdentity.error ? $t('message.storage.nfs.identity.unavailable') : $t('label.storage.nfs.identity.effective') + ' · ' + (nfsIdentity.report.observationstatus || $t('label.unknown'))" />
+            <a-alert
+              v-if="storageReadErrors.inventory || storageReadErrors.nfsExports"
+              class="storage-service__alert"
+              type="warning"
+              show-icon
+              :message="$t('label.storage.nfs.probe.unknown')"
+              :description="$t('message.storage.nfs.probe.unknown')" />
             <a-alert
               v-if="storageIdentityDrift"
               class="storage-service__alert"
@@ -163,11 +172,21 @@
                 rowKey="key"
                 :columns="nfsExportColumns"
                 :dataSource="nfsExportRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1580 }"
                 :locale="storageTableLocale('message.storage.service.no.nfs.exports')">
                 <template #bodyCell="{ column, record }">
-                  <template v-if="column.key === 'state'">
+                  <template v-if="column.key === 'name' && record.raw.localprobe?.ports?.length">
+                    <span class="nfs-export-probe">
+                      <ellipsis-text :value="record.name" :code="true" />
+                      <a-button type="link" size="small" @click="nfsProbeKey = record.key">
+                        {{ $t('label.storage.nfs.probe.details') }}
+                      </a-button>
+                      <a-tag v-if="record.raw.localprobe.ports.some(port => port.status === 'FAILED')" color="error">{{ $t('label.storage.nfs.probe.failed') }}</a-tag>
+                    </span>
+                  </template>
+                  <template v-else-if="column.key === 'state'">
                     <a-tag :color="runtimeColor(record)">{{ storageCellValue(record, column) }}</a-tag>
                   </template>
                   <template v-else-if="column.key === 'actions'">
@@ -201,6 +220,17 @@
                   </template>
                 </template>
               </a-table>
+              <MoldDialog
+                v-if="selectedNfsProbe"
+                :visible="true"
+                :title="$t('label.storage.nfs.probe.details')"
+                size="xl"
+                @cancel="nfsProbeKey = null">
+                <NfsLocalProbeNotice
+                  :shares="selectedNfsProbeShares"
+                  :unavailable="!!storageReadErrors.inventory || !!storageReadErrors.nfsExports" />
+                <template #footer><a-button @click="nfsProbeKey = null">{{ $t('label.close') }}</a-button></template>
+              </MoldDialog>
             </section>
 
             <section class="storage-table-section">
@@ -222,6 +252,7 @@
                 rowKey="key"
                 :columns="nfsAclColumns"
                 :dataSource="nfsAclRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1360 }"
                 :locale="storageTableLocale('message.storage.service.no.access.rules')">
@@ -264,6 +295,7 @@
                 rowKey="key"
                 :columns="nfsVolumeColumns"
                 :dataSource="nfsVolumeRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1490 }"
                 :locale="storageTableLocale('message.storage.service.no.backing.volumes')">
@@ -305,6 +337,7 @@
                 rowKey="key"
                 :columns="nfsSessionColumns"
                 :dataSource="nfsSessionRows"
+                :pagination="{ hideOnSinglePage: true }"
 
                 :scroll="{ x: 1160 }"
                 :locale="storageTableLocale('message.storage.service.no.sessions')">
@@ -2022,7 +2055,7 @@ class="storage-service-inline-alert"
           </a-form-item>
           <a-space wrap>
             <a-checkbox v-model:checked="forms.smbShare.readonly">{{ $t('label.storage.service.permission.readonly') }}</a-checkbox>
-            <a-checkbox v-model:checked="forms.smbShare.browseable">{{ $t('label.storage.service.browseable') }}</a-checkbox>
+            <a-checkbox v-model:checked="forms.smbShare.browseable">{{ $t('label.storage.service.browseable') }}</a-checkbox> <!-- codespell:ignore browseable -->
             <a-checkbox v-model:checked="forms.smbShare.guestok">{{ $t('label.storage.service.guest.access') }}</a-checkbox>
           </a-space>
           <SmbClientAccessFields v-if="actionModal.type === 'smbShare'" v-model:value="forms.smbShare.clientaccess" :disabled="actionModal.loading || configurationProtected" />
@@ -2750,6 +2783,7 @@ export default {
   data () {
     return {
       nfsObservationNow: Date.now(),
+      nfsProbeKey: null,
       nfsIdentity: { report: null, loading: false, error: false, read: 0 },
       vm: {},
       volume: {},
@@ -2909,7 +2943,7 @@ export default {
           quotaamount: null,
           quotaunit: 'GiB',
           readonly: false,
-          browseable: true,
+          browseable: true, // codespell:ignore browseable
           guestok: false,
           createdirectory: true,
           crossprotocol: false,
@@ -4079,6 +4113,12 @@ export default {
         { title: this.$t('label.actions'), dataIndex: 'actions', key: 'actions', fixed: 'right', width: 170, align: 'right', className: 'storage-table-actions-column' }
       ]
     },
+    selectedNfsProbeShares () {
+      return this.selectedNfsProbe ? [this.selectedNfsProbe.raw] : []
+    },
+    selectedNfsProbe () {
+      return this.nfsProbeKey && this.nfsExportRows.find(row => row.key === this.nfsProbeKey)
+    },
     nfsExportRows () {
       return this.storageService.nfsExports.map((share, index) => {
         const name = this.clientVisibleName(share.name || share.exportname, `nfs${index + 1}`)
@@ -4231,7 +4271,7 @@ export default {
           physicalPath: config.backingPath || '-',
           pathStatus: share.pathstatus === 'LEGACY' ? '-' : [share.pathstatus, share.pathreason].filter(Boolean).join(' · ') || '-',
           endpoint: this.smbEndpointPairSummary || `${share.listenip || this.serviceEndpoint || '-'}:${share.port || 445}`,
-          browseable: this.booleanLabel(share.browseable ?? config.browseable),
+          browseable: this.booleanLabel(share.browseable ?? config.browseable), // codespell:ignore browseable
           guestOk: this.booleanLabel(share.guestok ?? share.guestOk ?? config.guestOk),
           permission: this.permissionLabel(share.permission || (share.readonly || config.readOnly ? 'READ_ONLY' : 'READ_WRITE')),
           capacity: this.formatCapacityValue(share.quotabytes || share.quotaBytes || share.capacitybytes || share.sizebytes),
@@ -4970,7 +5010,7 @@ export default {
     window.removeEventListener('popstate', this.storagePopstate)
   },
   watch: {
-    currentTab (tab) { this.syncNfsObservationClock(tab) },
+    currentTab (tab) { this.nfsProbeKey = null; this.syncNfsObservationClock(tab) },
 
     'resource.id' () { this.smbCreationRow = null; this.smbClientAccessRow = null },
     forms: {
@@ -5004,6 +5044,7 @@ export default {
       flush: 'post',
       handler () {
         if (this._storageDataScope === this.storageReadScope) return
+        this.nfsProbeKey = null
         this.resetConfigurationProtection()
         this.fetchStorageServiceData()
       }
@@ -7927,7 +7968,7 @@ export default {
         quotaamount: null,
         quotaunit: 'GiB',
         readonly: false,
-        browseable: true,
+        browseable: true, // codespell:ignore browseable
         guestok: false,
         relativepath: '',
         nestedpath: true,
@@ -7966,7 +8007,7 @@ export default {
         quotaamount: quota.amount,
         quotaunit: quota.unit,
         readonly: this.boolValue(share.readonly ?? share.readOnly ?? config.readOnly),
-        browseable: this.boolValue(share.browseable ?? config.browseable),
+        browseable: this.boolValue(share.browseable ?? config.browseable), // codespell:ignore browseable
         guestok: this.boolValue(share.guestok ?? share.guestOk ?? config.guestOk),
         createdirectory: config.createDirectory === undefined && config.createdirectory === undefined ? true : this.boolValue(config.createDirectory ?? config.createdirectory),
         crossprotocol: this.boolValue(config.crossProtocol ?? config.crossprotocol),
@@ -9332,6 +9373,21 @@ export default {
   .storage-service__inner-tabs {
     margin-top: 16px;
   }
+  .nfs-export-probe {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 2px;
+
+    .ant-btn {
+      max-width: 100%;
+      height: auto;
+      padding: 0;
+      white-space: normal;
+      text-align: left;
+    }
+  }
+
   .storage-protocol-topbar {
     display: flex;
     align-items: flex-start;

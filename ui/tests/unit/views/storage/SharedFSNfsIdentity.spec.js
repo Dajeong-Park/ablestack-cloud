@@ -84,7 +84,7 @@ describe('NFS identity actual serializer and mounted request contract', () => {
     expect(wrapper.vm.nfsIdentity.report).toBe(null)
     expect(wrapper.vm.nfsIdentity.loading).toBe(false)
   })
-  test('service observation panel is owned by the NFS pane', async () => {
+  test('NFS keeps identity details out of the overview and scopes probes to the selected export', async () => {
     wrapper.unmount()
     wrapper = shallowMount(SharedFSTab, {
       props: { resource: { id: 'sharedfs' } },
@@ -108,8 +108,29 @@ describe('NFS identity actual serializer and mounted request contract', () => {
     await flushPromises()
     const nfs = wrapper.find('[data-pane="NFS"]')
     const details = wrapper.find('[data-pane="label.details"]')
-    expect(nfs.findComponent(StorageNfsIdentityPanel).exists()).toBe(true)
+    expect(nfs.findComponent(StorageNfsIdentityPanel).exists()).toBe(false)
+    expect(nfs.find('.storage-panel--connection').exists()).toBe(true)
+    expect(nfs.find('.storage-panel--status').exists()).toBe(true)
+    expect(wrapper.vm.selectedNfsProbe).toBeFalsy()
+    wrapper.vm.storageService.nfsExports = [{ id: 'one' }, { id: 'two' }]
+    wrapper.vm.nfsProbeKey = 'two'
+    expect(wrapper.vm.selectedNfsProbe.raw.id).toBe('two')
+    wrapper.vm.storageService.nfsExports = []
+    expect(wrapper.vm.selectedNfsProbe).toBeFalsy()
     expect(details.findComponent(StorageNfsIdentityPanel).exists()).toBe(false)
+  })
+  test('NFS sessions keep their peer and disconnect target separate from other protocols', () => {
+    const session = { protocol: 'NFS', peer: '192.0.2.10', local: '192.0.2.20', sessionId: 'client-1', exportName: 'data' }
+    wrapper.vm.storageService.sessions = [{ resultjson: JSON.stringify({ sessions: [session, { protocol: 'SMB' }] }) }]
+    expect(wrapper.vm.nfsSessionRows).toHaveLength(1)
+    const row = wrapper.vm.nfsSessionRows[0]
+    expect(row).toMatchObject({ sessionId: 'client-1', protocol: 'NFS', resourceName: 'data' })
+    wrapper.vm.openActionModal('disconnectSession', row)
+    const submit = jest.spyOn(wrapper.vm, 'runStorageAction').mockImplementation(() => {})
+    wrapper.vm.disconnectSession()
+    expect(submit).toHaveBeenCalledWith('disconnectSession', 'disconnectStorageServiceSession', {
+      instanceid: 'instance', protocol: 'NFS', peer: row.peer, local: row.local, sessionid: 'client-1', force: true
+    }, 'label.storage.service.disconnect.session')
   })
   test('panel exposes configured vs applied policy and scoped client requirements', () => {
     const panel = mount(StorageNfsIdentityPanel, { props: { report: wire.getstoragenfsidentitymappingresponse.nfsidentitymapping, mode: 'NUMERIC' }, global: { mocks: { $t: k => k } } })
