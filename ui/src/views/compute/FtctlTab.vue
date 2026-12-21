@@ -357,6 +357,9 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
         </div>
       </div>
 
+      <MoldDialog v-if="powerVisible" :visible="powerVisible" :title="$t('ft.power.title')" size="md" focus-guard form-actions @cancel="powerVisible = false">
+        <FtPlannedPower :resource="resource" @close-action="powerVisible = false" @refresh-data="handleProtectionSaved" />
+      </MoldDialog>
       <MoldDialog
         :visible="showProtectionModal"
         :title="$t('label.ftctl.protection.configure.dialog')"
@@ -630,6 +633,7 @@ v-if="resource.state === 'Stopped' && !protectionConfigured"
 </template>
 <script>
 import MoldMenuItem from '@/components/view/MoldMenuItem'
+import FtPlannedPower from './FtPlannedPower.vue'
 import { getAPI, postAPI } from '@/api'
 import eventBus from '@/config/eventBus'
 import MoldDialog from '@/components/view/MoldDialog'
@@ -645,6 +649,7 @@ const RECENT_EVENT_COUNT = 5
 export default {
   name: 'FtctlTab',
   components: {
+    FtPlannedPower,
     MoldMenuItem,
     FtctlChangePlanDialog,
     FtctlRetentionDialog,
@@ -681,6 +686,7 @@ export default {
       showEventsModal: false,
       confirmationApi: null,
       syncProgressState: {},
+      powerVisible: false,
       showProtectionModal: false,
       showRelocationModal: false,
       showChangePlan: false,
@@ -1168,6 +1174,7 @@ export default {
     },
     primaryProtectionAction () {
       const { activeSide, admin } = this.ftctlActionState
+      if (this.protection.powerphase) return this.protectionActions.find(action => action.api === 'plannedStopFtctlProtection')
       let preferred = 'failoverFtctlProtection'
       if (this.replicaRecoveryActionView) {
         preferred = 'failbackFtctlDrReplica'
@@ -1276,7 +1283,7 @@ export default {
             },
             {
               api: 'plannedStopFtctlProtection',
-              label: this.$t('label.ftctl.planned.stop'),
+              label: this.$t(this.protection.powerphase ? 'ft.power.title' : 'ft.power.choose'),
               icon: 'PauseCircleOutlined',
               danger: true,
               confirm: true,
@@ -1544,6 +1551,9 @@ export default {
       return null
     },
     actionDisabledReason (apiName, options = {}) {
+      if (this.protection.powerphase) {
+        return apiName === 'plannedStopFtctlProtection' && this.protection.protectionrole === 'primary' ? null : this.$t('ft.power.blocked')
+      }
       const baseReason = this.baseActionDisabledReason(apiName, options)
       if (baseReason) {
         return baseReason
@@ -1608,6 +1618,10 @@ export default {
     selectProtectionAction (apiName) {
       const action = this.protectionActions.find(item => item.api === apiName)
       if (!action || action.disabled) return
+      if (apiName === 'plannedStopFtctlProtection' && this.isCloudManagedFtProtection()) {
+        this.powerVisible = true
+        return
+      }
       if (apiName === 'relocateFtctlProtection') {
         this.showRelocationModal = true
       } else if (apiName === 'executeFtctlChangePlan') {

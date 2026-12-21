@@ -537,4 +537,25 @@ public class FtctlProtectionResponse extends BaseResponse {
     public void setSyncProgressJson(String syncProgressJson) {
         this.syncProgressJson = syncProgressJson;
     }
+
+    @SerializedName("powerhostname")
+    @Param(description = "Original host retained for planned startup")
+    private String powerHostName;
+
+    public void setPowerHostName(String hostName) {
+        powerHostName = hostName;
+    }
+
+    @SerializedName("powerphase")
+    @Param(description = "Retained FT power operation phase")
+    private String powerPhase;
+
+    @SerializedName("powergeneration")
+    @Param(description = "Expected protection generation for planned power")
+    private String powerGeneration;
+
+    public void setPower(String phase, String generation) {
+        powerPhase = phase;
+        powerGeneration = generation;
+    }
 }

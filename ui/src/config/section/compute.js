@@ -234,6 +234,16 @@ export default {
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/EditVM.vue')))
         },
         {
+          api: 'plannedStopFtctlProtection',
+          standardDialogSize: 'md',
+          icon: 'poweroff-outlined',
+          label: 'ft.power.title',
+          dataView: true,
+          popup: true,
+          show: (record, store) => isFtProtected(record) && !!store.apis.getFtctlProtection && ['Stopped', 'Running'].includes(record.state),
+          component: shallowRef(defineAsyncComponent(() => import('@/views/compute/FtPlannedPower.vue')))
+        },
+        {
           api: 'startVirtualMachine',
           icon: 'caret-right-outlined',
           label: 'label.action.start.instance',
@@ -250,7 +260,7 @@ export default {
 
             return []
           },
-          show: (record) => { return ['Stopped'].includes(record.state) },
+          show: (record) => { return !isFtProtected(record) && ['Stopped'].includes(record.state) },
           disabled: (record, store, selectedItems) => isFastClonePowerOperationBlocked(record, selectedItems, true),
           tooltip: (record, store, selectedItems) => getFastClonePowerOperationTooltip(record, selectedItems, 'label.action.start.instance', true),
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/StartVirtualMachine.vue')))
@@ -268,7 +278,7 @@ export default {
             return (['Admin'].includes(store.userInfo.roletype) || store.features.allowuserforcestopvm)
               ? ['forced'] : []
           },
-          show: (record) => { return ['Running'].includes(record.state) },
+          show: (record) => { return !isFtProtected(record) && ['Running'].includes(record.state) },
           disabled: (record, store, selectedItems) => isFtProtected(record, selectedItems) || isFastClonePowerOperationBlocked(record, selectedItems),
           tooltip: (record, store, selectedItems) => isFtProtected(record, selectedItems) ? 'message.ftctl.vm.operation.blocked' : getFastClonePowerOperationTooltip(record, selectedItems, 'label.action.stop.instance')
         },

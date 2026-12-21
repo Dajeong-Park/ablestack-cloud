@@ -170,4 +170,5 @@ public interface FtctlService extends PluggableService, Configurable {
 
     FtctlActionResponse confirmFtctlFence(Long virtualMachineId, String remoteMoldApiUrl,
                                           String remoteMoldApiKey, String remoteMoldSecretKey) throws CloudRuntimeException;
+    FtctlActionResponse plannedPower(long id, String operation, String token, boolean confirmed);
 }
