@@ -184,6 +184,32 @@ public class Gfs2VolumeAllocationTest {
             }
         }
     }
+    @Test public void sparseRootRequiresZeroMapAndSupportedTools() throws Exception {
+        KVMPhysicalDisk template = source();
+        when(template.getFormat()).thenReturn(PhysicalDiskFormat.QCOW2);
+        runner.register(Path.of(template.getPath()), "qcow2", 65536, 65536);
+        volume.setVolumeType(Volume.Type.ROOT);
+        for (String mode : List.of("safe", "unsupported", "unknown", "full", "incomplete")) {
+            volume.setUuid(java.util.UUID.randomUUID().toString());
+            volume.setAllocation(VolumeAllocationPolicy.request("full".equals(mode) ? "full" : "falloc", "qcow2", null));
+            runner.supported = !"unsupported".equals(mode);
+            runner.zero = !"unknown".equals(mode);
+            runner.length = "incomplete".equals(mode) ? SIZE / 2 : SIZE;
+            runner.calls.clear();
+            adapter.create(volume, pool, template, 60000);
+            List<String> copy = runner.calls.stream().filter(c -> c.contains("convert") && c.contains("-n")).findFirst().get();
+            assertEquals("safe".equals(mode), copy.contains("--target-is-zero"));
+            assertEquals("safe".equals(mode) ? "4096" : "0", copy.get(copy.indexOf("-S") + 1));
+            assertTrue(runner.calls.stream().anyMatch(c -> c.contains("compare")));
+            if ("safe".equals(mode)) {
+                assertTrue(runner.calls.stream().anyMatch(c -> c.toString().contains("extended_l2=on")));
+                adapter.create(volume, pool, template, 60000);
+                assertEquals(1, runner.calls.stream().filter(c -> c.contains("--target-is-zero")).count());
+            }
+            cleanStage();
+        }
+    }
+
     @Test public void fullAndFallocCopiesDisableSparseConversion() throws Exception {
         KVMPhysicalDisk source = source();
         for (String policy : List.of("full", "falloc")) {
@@ -413,12 +439,19 @@ public class Gfs2VolumeAllocationTest {
             private final String format; private final long size; private final long used;
             Image(String format, long size, long used) { this.format = format; this.size = size; this.used = used; }
         }
+        boolean supported, zero;
+        long length;
         void register(Path p, String format, long size, long used) throws Exception { images.put(Files.getAttribute(p, "unix:ino"), new Image(format, size, used)); }
         @Override public String run(List<String> a, long timeout) {
             calls.add(a); timeouts.add(timeout);
             try {
                 if (failTimeout) { throw new CloudRuntimeException("GFS2_ALLOCATION_TIMEOUT"); }
                 String op = a.get(0).equals("stat") ? "stat" : a.get(1);
+                if (a.contains("--help")) { return supported ? "--target-is-zero" : ""; }
+                if (a.contains("help")) { return "extended_l2"; }
+                if (op.equals("map")) {
+                    return "[{\"start\":0,\"length\":" + length + ",\"zero\":" + zero + ",\"data\":false}]";
+                }
                 if (op.equals("measure")) {
                     long size = Long.parseLong(a.get(a.indexOf("--size")+1)); long full = size + (a.contains("qcow2") ? 4096 : 0);
                     return "{\"required\":4096,\"fully-allocated\":"+full+"}";
@@ -443,7 +476,7 @@ public class Gfs2VolumeAllocationTest {
                 }
                 Path p = Path.of(a.get(a.size()-1)); Image i = images.get(Files.getAttribute(p, "unix:ino")); long used = falseUsage ? 0 : i.used;
                 if (op.equals("stat")) { return (used/512)+":"+Files.size(p); }
-                if (op.equals("info")) { return "{\"format\":\""+(wrongFormat?"qcow2":i.format)+"\",\"virtual-size\":"+i.size+",\"actual-size\":"+used+(backing?",\"backing-filename\":\"other\"":"")+"}"; }
+                if (op.equals("info")) { return "{\"format\":\""+(wrongFormat?"qcow2":i.format)+"\",\"virtual-size\":"+i.size+",\"actual-size\":"+used+(supported?",\"format-specific\":{\"data\":{\"extended-l2\":true}}":"")+(backing?",\"backing-filename\":\"other\"":"")+"}"; }
                 throw new AssertionError(a);
             } catch (CloudRuntimeException e) { throw e; }
             catch (Exception e) { throw new CloudRuntimeException(e.toString(), e); }
