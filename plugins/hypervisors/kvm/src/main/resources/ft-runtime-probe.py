@@ -84,7 +84,8 @@ def cpu_cmd(cmd, xml, machine):
 
 def inventory(req):
     machine = req["machine"]
-    if not re.fullmatch(r"pc-i440fx-[0-9.]+", machine):
+    if (not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*", machine)
+            or "i440fx" not in machine.lower() or "q35" in machine.lower()):
         raise ValueError("machine")
     caps = ET.fromstring(virsh("domcapabilities", "--machine", machine, "--virttype", "kvm"))
     if caps.findtext("arch") != "x86_64" or caps.findtext("machine") != machine:

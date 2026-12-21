@@ -51,6 +51,10 @@ test.each(['q35', 'pc-q35-9.2', 'pc', '', undefined, 'virt'])('unsupported type 
 })
 test('machine normalization matches server, and q35 prefix is not accepted', () => {
   expect(isFtMachineCompatible(machine(' PC-i440FX-9.2 '))).toBe(true)
+  expect(isFtMachineCompatible(machine('i440fx'))).toBe(true)
+  expect(isFtMachineCompatible(machine('vendor-I440FX-v1'))).toBe(true)
+  expect(isFtMachineCompatible(machine('q35-i440fx'))).toBe(false)
+  expect(isFtMachineCompatible(machine('i440fx,accel=kvm'))).toBe(false)
   expect(isFtMachineCompatible(machine('pc-q35-9.2'))).toBe(false)
 })
 test('compatible FT remains visible when DR has no relationship', async () => {

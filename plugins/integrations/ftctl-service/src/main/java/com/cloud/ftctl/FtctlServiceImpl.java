@@ -7933,6 +7933,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         response.setFtMachineCompatibilityMessage(compatibility.message);
     }
 
+    static boolean isFtMachineType(String name) {
+        String value = StringUtils.trimToEmpty(name).toLowerCase(Locale.ROOT);
+        return value.matches("[a-z0-9][a-z0-9_.+-]*") && value.contains("i440fx") && !value.contains("q35");
+    }
+
     private FtMachineTypeCompatibility resolveFtMachineTypeCompatibility(Long virtualMachineId) {
         String machineType = StringUtils.trimToNull(getDetailValue(virtualMachineId, VmDetailConstants.KVM_GUEST_OS_MACHINE_TYPE));
         if (StringUtils.isBlank(machineType)) {
@@ -7940,13 +7945,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                     String.format("FT requires an explicit source VM machine type contract. Create the VM with FT compatibility (%s).",
                             FTCTL_DEFAULT_XCOLO_MACHINE_TYPE));
         }
-        String normalizedMachineType = StringUtils.lowerCase(machineType, Locale.ROOT);
-        if (StringUtils.startsWith(normalizedMachineType, "pc-i440fx-")) {
+        if (isFtMachineType(machineType)) {
             return new FtMachineTypeCompatibility(machineType, true,
                     String.format("FT-compatible machine type: %s", machineType));
         }
         return new FtMachineTypeCompatibility(machineType, false,
-                String.format("FT supports only pc-i440fx machine types for this QEMU version. Current configured machine type: %s.",
+                String.format("FT supports only i440fx machine types for this QEMU version. Current configured machine type: %s.",
                         machineType));
     }
 

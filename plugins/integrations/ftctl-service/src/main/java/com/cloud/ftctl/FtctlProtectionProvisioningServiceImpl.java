@@ -1305,7 +1305,7 @@ public class FtctlProtectionProvisioningServiceImpl extends ManagerBase implemen
             logger.warn("Ignoring unsupported FTCTL q35 machine type detail {} and using {}", value, FTCTL_DEFAULT_XCOLO_MACHINE_TYPE);
             return FTCTL_DEFAULT_XCOLO_MACHINE_TYPE;
         }
-        if (!StringUtils.startsWith(value, "pc-i440fx-")) {
+        if (!FtctlServiceImpl.isFtMachineType(value)) {
             logger.warn("Ignoring unsupported FTCTL machine type detail {} and using {}", value, FTCTL_DEFAULT_XCOLO_MACHINE_TYPE);
             return FTCTL_DEFAULT_XCOLO_MACHINE_TYPE;
         }

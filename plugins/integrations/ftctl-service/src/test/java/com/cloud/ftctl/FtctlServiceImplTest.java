@@ -2994,4 +2994,14 @@ public class FtctlServiceImplTest {
         Assert.assertEquals(active, vmDetails.get("101:ftctl.last.protected.generation"));
         Mockito.verify(agentManager, Mockito.never()).send(Mockito.anyLong(), Mockito.any(Command.class));
     }
+
+    @Test
+    public void acceptsI440fxFamilyNamesOnly() {
+        for (String name : new String[]{"pc-i440fx-11.1", "i440fx", " vendor-I440FX-9.2 "}) {
+            Assert.assertTrue(FtctlServiceImpl.isFtMachineType(name));
+        }
+        for (String name : new String[]{null, "", "pc-q35-9.2", "q35-i440fx", "i440fx,accel=kvm"}) {
+            Assert.assertFalse(FtctlServiceImpl.isFtMachineType(name));
+        }
+    }
 }
