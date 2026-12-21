@@ -21,7 +21,7 @@ import com.cloud.agent.api.Answer;
 import com.cloud.agent.api.Command;
 import com.cloud.hypervisor.kvm.resource.LibvirtComputingResource;
 import com.cloud.utils.LogUtils;
-import com.google.gson.Gson;
+import com.cloud.serializer.GsonHelper;
 import org.apache.cloudstack.backup.AblestackCommvaultRestoreBackupCommand;
 import org.apache.cloudstack.backup.AblestackCommvaultTakeBackupCommand;
 import org.apache.cloudstack.backup.AblestackNasRestoreBackupCommand;
@@ -71,7 +71,7 @@ public final class LibvirtAblestackJobMain {
             if (!SUPPORTED_COMMANDS.contains(commandClass)) {
                 throw new IllegalArgumentException("Unsupported backup command class: " + args[0]);
             }
-            final Command command = new Gson().fromJson(Files.readString(Path.of(args[1])), commandClass);
+            final Command command = GsonHelper.getGson().fromJson(Files.readString(Path.of(args[1])), commandClass);
             enableSynchronousExecution(command);
             final LibvirtComputingResource resource = new LibvirtComputingResource();
             if (!resource.configureForDetachedBackupJob()) {

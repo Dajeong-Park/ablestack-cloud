@@ -179,6 +179,9 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapper extends CommandWra
             AblestackSourceGuestCredentials guestCredentials = cmd.getSourceGuestCredentials();
             Map<String, String> environment = guestCredentials == null ? new java.util.HashMap<>()
                     : new java.util.HashMap<>(guestCredentials.toEnvironment("N2K"));
+            if (CLOUD_TARGET_PROVIDER.equals(targetProvider) && StringUtils.isNotBlank(cmd.getCloudGuestOsId())) {
+                environment.put("N2K_CLOUD_GUEST_OS_ID", cmd.getCloudGuestOsId());
+            }
             if (CLOUD_TARGET_PROVIDER.equals(targetProvider) && StringUtils.isNotBlank(cmd.getCloudCaCertificate())) {
                 Path certificate = Path.of(cmd.getWorkdir(), "mold-api-ca.crt");
                 Files.writeString(certificate, cmd.getCloudCaCertificate(), StandardCharsets.US_ASCII);

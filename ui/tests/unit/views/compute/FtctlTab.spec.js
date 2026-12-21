@@ -1168,3 +1168,44 @@ describe('Views > compute > FtctlTab.vue', () => {
     wrapper.unmount()
   })
 })
+
+test('a confirmed planned stop explains absent domains without masking other failures', () => {
+  const model = {
+    protection: {
+      powerphase: 'stopped',
+      adminstate: 'paused',
+      transportstate: 'standby_maintenance',
+      primaryvirtualmachinestate: 'Stopped',
+      secondaryvirtualmachinestate: 'Stopped',
+      fencingstate: 'clear',
+      activeside: 'primary',
+      protectionstate: 'degraded'
+    },
+    $t: key => key,
+    eventStats: { fail: 1 },
+    events: [{ event: 'inventory.check', stage: 'inventory', result: 'fail', details: { primary_domain_state: 'not-found', standby_domain_state: 'not-found' } }],
+    normalizeState: value => value,
+    parseEventDetails: FtctlTab.methods.parseEventDetails
+  }
+  Object.defineProperty(model, 'plannedPairStopped', { get: FtctlTab.computed.plannedPairStopped.bind(model) })
+  expect(FtctlTab.computed.operationalSummary.call(model).message).toBe('ft.power.offInventory')
+  model.events.push({ event: 'other', result: 'fail' })
+  expect(FtctlTab.computed.operationalSummary.call(model).type).toBe('error')
+  model.events.pop()
+  model.protection.powerphase = 'reprotecting'
+  expect(FtctlTab.computed.operationalSummary.call(model).type).toBe('error')
+})
+
+it('keeps reprotection and event severity in a single operational ribbon', () => {
+  const model = { protection: { mirrorstate: 'pending', mirrorelapsed: 278 }, operationalSummary: { type: 'warning', message: 'check' }, $t: key => key }
+  const ribbon = () => FtctlTab.computed.statusRibbon.call(model)
+  expect(ribbon()).toEqual({ type: 'warning', message: 'ft.power.watch.pending · check' })
+  expect(FtctlTab.computed.mirrorDescription.call(model)).toContain('ft.power.watch.noMetrics')
+  model.protection.mirrorstate = 'failed'
+  expect(ribbon().type).toBe('error')
+  model.operationalSummary = { type: null, message: null }
+  model.protection.mirrorstate = 'pending'
+  expect(ribbon()).toEqual({ type: 'info', message: 'ft.power.watch.pending' })
+  delete model.protection.mirrorstate
+  expect(ribbon().message).toBeFalsy()
+})

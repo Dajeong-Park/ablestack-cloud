@@ -17,6 +17,7 @@
 package com.cloud.kubernetes.cluster;
 
 public class KubernetesClusterEventTypes {
+    public static final String EVENT_KUBERNETES_CLUSTER_API_TRUST = "KUBERNETES.CLUSTER.API.TRUST";
     public static final String EVENT_KUBERNETES_CLUSTER_CREATE = "KUBERNETES.CLUSTER.CREATE";
     public static final String EVENT_KUBERNETES_CLUSTER_DELETE = "KUBERNETES.CLUSTER.DELETE";
     public static final String EVENT_KUBERNETES_CLUSTER_START = "KUBERNETES.CLUSTER.START";

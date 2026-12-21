@@ -84,8 +84,9 @@ public final class LibvirtUnmanageInstanceCommandWrapper extends CommandWrapper<
                 // define domain using reconstructed vmSpec
                 logger.debug("Unmanaging Stopped KVM instance: {}", instanceName);
                 LibvirtVMDef vm = libvirtComputingResource.createVMFromSpec(vmSpec);
-                libvirtComputingResource.createVbd(conn, vmSpec, instanceName, vm);
                 conn = libvirtUtilitiesHelper.getConnectionByType(vm.getHvsType());
+                libvirtComputingResource.createVbd(conn, vmSpec, instanceName, vm);
+                libvirtComputingResource.createVifs(vmSpec, vm);
                 String vmInitialSpecification = vm.toString();
                 vmFinalSpecification = performXmlTransformHook(vmInitialSpecification, libvirtComputingResource);
             }

@@ -17,6 +17,7 @@
 package org.apache.cloudstack.backup;
 
 import java.util.Objects;
+import java.util.List;
 
 import com.cloud.storage.Volume;
 import com.cloud.vm.VirtualMachine;
@@ -24,6 +25,15 @@ import com.cloud.vm.VirtualMachine;
 /** Preserve disk slots when ABLESTACK restores data into an already attached volume. */
 public final class AblestackBackupRestoreDeviceIds {
     private AblestackBackupRestoreDeviceIds() { }
+
+    public static long nextAvailable(List<? extends Volume> volumes, int maxDataVolumes) {
+        for (long slot = 1; slot <= maxDataVolumes + 1; slot++) {
+            if (slot == 3) { continue; }
+            final long candidate = slot;
+            if (volumes.stream().noneMatch(volume -> Objects.equals(volume.getDeviceId(), candidate))) { return slot; }
+        }
+        throw new IllegalStateException("All device Ids are in use.");
+    }
 
     public static Long existingAttachment(String provider, VirtualMachine vm, Volume volume) {
         if (!(BackupProviderNameUtils.isNasFamily(provider) || ThirdPartyBackupStagingService.isStagingProvider(provider))

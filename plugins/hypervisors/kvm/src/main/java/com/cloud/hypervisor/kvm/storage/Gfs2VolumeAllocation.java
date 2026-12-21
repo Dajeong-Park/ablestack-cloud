@@ -36,6 +36,7 @@ import java.util.Map;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
 import com.cloud.storage.Storage;
+import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.google.gson.JsonObject;
@@ -43,6 +44,7 @@ import com.google.gson.JsonParser;
 
 /** Creation-time GFS2 allocation. File blocks are an observation, never a persistent reservation. */
 public class Gfs2VolumeAllocation {
+    private static final org.apache.logging.log4j.Logger LOG = org.apache.logging.log4j.LogManager.getLogger(Gfs2VolumeAllocation.class);
     private static final int FALLOC_RETRIES = 2;
     static final String RECEIPT = "cloudstack.allocation.v1";
     interface Runner { String run(List<String> arguments, long timeout); }
@@ -178,6 +180,20 @@ public class Gfs2VolumeAllocation {
             Map<String, String> intent, Path directory, Context context, boolean allowCreate) throws IOException {
         String format = intent.get(VolumeAllocationPolicy.FORMAT), policy = intent.get(VolumeAllocationPolicy.POLICY);
         String operation = source == null ? "create" : "copy";
+        context.request = backend() + " volume=" + volume.getUuid() + " bytes=" + volume.getSize()
+                + " format=" + format + " policy=" + policy + " operation=" + operation;
+        try {
+            return allocate(volume, pool, source, intent, directory, context, allowCreate, format, policy, operation);
+        } catch (IOException | RuntimeException failure) {
+            LOG.warn("Allocation failed {} stage={} elapsedMs={} budgetMs={} error={}", context.request,
+                    context.stage, context.elapsed(), context.budget, failure.getClass().getSimpleName());
+            throw failure;
+        }
+    }
+
+    private VolumeObjectTO allocate(VolumeObjectTO volume, KVMStoragePool pool, KVMPhysicalDisk source,
+            Map<String, String> intent, Path directory, Context context, boolean allowCreate,
+            String format, String policy, String operation) throws IOException {
         Path original = null;
         BasicFileAttributes sourceBefore = null;
         String sourceFormat = "raw";
@@ -202,18 +218,31 @@ public class Gfs2VolumeAllocation {
                 volume.getVolumeType() + "/" + volume.getSize() + "/" + intent.get(VolumeAllocationPolicy.VERSION) + "/" + format + "/" + policy + "/" + operation + "/" +
                 (source == null ? "zero" : original + "/" + sourceFormat + "/" + sourceBefore.size() + "/" + sourceBefore.lastModifiedTime());
         String fingerprint = digest(identity);
+        boolean blankGfsData = source == null && "GFS2".equals(backend())
+                && volume.getVolumeType() == Volume.Type.DATADISK;
         Path target = directory.resolve(volume.getUuid());
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            context.stage = "receipt";
             requireReceipt(target, fingerprint);
-            long used = verify(context, target, original, sourceFormat, format, policy, volume.getSize());
+            long used = blankGfsData ? verifyBlankData(context, target, format, policy, volume.getSize())
+                    : verify(context, target, original, sourceFormat, format, policy, volume.getSize());
             requireSourceUnchanged(original, sourceBefore);
             return result(volume, intent, operation, used);
         }
         if (!allowCreate) throw new CloudRuntimeException("GFS2_ALLOCATION_TARGET_MISSING: verification cannot create or repair an image");
-        JsonObject measured = json(context.run("qemu-img", "measure", "--output=json", "-O", format, "-o", "preallocation=" + policy,
+        String options = "preallocation=" + policy;
+        boolean sparseRoot = source != null && volume.getVolumeType() == Volume.Type.ROOT && "GFS2".equals(backend())
+                && "qcow2".equals(format) && "qcow2".equals(sourceFormat) && "falloc".equals(policy)
+                && context.run("qemu-img", "convert", "--help").contains("--target-is-zero")
+                && context.run("qemu-img", "create", "-f", "qcow2", "-o", "help").contains("extended_l2");
+        if (sparseRoot || (blankGfsData && "qcow2".equals(format) && "falloc".equals(policy))) {
+            // Unwritten subclusters must read as zero without reading the file's old contents.
+            options += ",compat=1.1,cluster_size=65536,extended_l2=on";
+        }
+        JsonObject measured = json(context.run("qemu-img", "measure", "--output=json", "-O", format, "-o", options,
                 "--size", volume.getSize().toString()));
         long needed = measured.get((source != null || List.of("falloc", "full").contains(policy)) ? "fully-allocated" : "required").getAsLong();
-        int attempts = "falloc".equals(policy) ? FALLOC_RETRIES + 1 : 1;
+        int attempts = !blankGfsData && "falloc".equals(policy) ? FALLOC_RETRIES + 1 : 1;
         for (int attempt = 1; attempt <= attempts; attempt++) {
             requireSourceUnchanged(original, sourceBefore);
             if (needed < 0 || Math.min(pool.getAvailable(), available(directory)) < needed) {
@@ -223,15 +252,21 @@ public class Gfs2VolumeAllocation {
             Path stage = work.resolve("image");
             RuntimeException pending = null;
             try {
-                context.run("qemu-img", "create", "-f", format, "-o", "preallocation=" + policy, stage.toString(), volume.getSize().toString());
-                if (source != null) {
+                context.run("qemu-img", "create", "-f", format, "-o", options, stage.toString(), volume.getSize().toString());
+                if (sparseRoot && freshZeroTarget(context, stage, volume.getSize())) {
+                    // The private, newly created image has no backing and its entire logical map reads zero.
+                    // Omitting --target-is-zero would discard preallocated clusters on sparse writes.
+                    context.run("qemu-img", "convert", "-n", "--target-is-zero", "-S", "4096",
+                            "-f", sourceFormat, "-O", format, original.toString(), stage.toString());
+                } else if (source != null) {
                     // Preserve fully allocated targets. Falloc copy may write zero data; only Full promises eager initialization.
                     context.run("qemu-img", "convert", "-n", "-S", List.of("falloc", "full").contains(policy) ? "0" : "4096",
                             "-f", sourceFormat, "-O", format, original.toString(), stage.toString());
                 }
                 long used;
                 try {
-                    used = verify(context, stage, original, sourceFormat, format, policy, volume.getSize(), work);
+                    used = blankGfsData ? verifyBlankData(context, stage, format, policy, volume.getSize())
+                            : verify(context, stage, original, sourceFormat, format, policy, volume.getSize(), work);
                 } catch (Gfs2AllocationFailureEvidence.ContentMismatch failure) {
                     String evidence = Gfs2AllocationFailureEvidence.preserve(work, directory, fingerprint,
                             volume.getUuid(), format, policy, volume.getSize(), sourceFormat, original, failure);
@@ -247,11 +282,13 @@ public class Gfs2VolumeAllocation {
                             " attempt(s); " + evidence, failure);
                 }
                 requireSourceUnchanged(original, sourceBefore);
+                context.stage = "publish";
                 attributes(stage).write(RECEIPT, ByteBuffer.wrap(fingerprint.getBytes(StandardCharsets.UTF_8)));
                 try (FileChannel image = FileChannel.open(stage, StandardOpenOption.WRITE)) { image.force(true); }
                 // link(2) publishes the verified inode atomically and fails EEXIST across hosts; never overwrite.
                 Files.createLink(target, stage);
                 try (FileChannel parent = FileChannel.open(directory, StandardOpenOption.READ)) { parent.force(true); }
+                LOG.info("Allocation published {} elapsedMs={} allocatedBytes={}", context.request, context.elapsed(), used);
                 return result(volume, intent, operation, used);
             } catch (RuntimeException failure) { pending = failure; throw failure; }
             finally {
@@ -272,12 +309,31 @@ public class Gfs2VolumeAllocation {
 
     protected long available(Path directory) throws IOException { return Files.getFileStore(directory).getUsableSpace(); }
 
-    private long verify(Context context, Path image, Path original, String sourceFormat, String format, String policy, long expected) throws IOException {
-        return verify(context, image, original, sourceFormat, format, policy, expected, null);
+    private boolean freshZeroTarget(Context context, Path stage, long size) {
+        JsonObject target = info(context, stage, "qcow2");
+        requireStandalone(target, "qcow2");
+        if (target.get("virtual-size").getAsLong() != size || !target.has("format-specific")) {
+            return false;
+        }
+        JsonObject data = target.getAsJsonObject("format-specific").getAsJsonObject("data");
+        if (data == null || !data.has("extended-l2") || !data.get("extended-l2").getAsBoolean()) {
+            return false;
+        }
+        // Inspect only allocation metadata, never scan the payload for zeroes.
+        long next = 0;
+        String map = context.run("qemu-img", "map", "--output=json", "-f", "qcow2", stage.toString());
+        for (var entry : new JsonParser().parse(map).getAsJsonArray()) {
+            JsonObject extent = entry.getAsJsonObject();
+            if (extent.get("start").getAsLong() != next || !extent.get("zero").getAsBoolean()
+                    || extent.get("data").getAsBoolean() || extent.get("length").getAsLong() <= 0) {
+                return false;
+            }
+            next = Math.addExact(next, extent.get("length").getAsLong());
+        }
+        return next == size;
     }
 
-    private long verify(Context context, Path image, Path original, String sourceFormat, String format, String policy, long expected,
-            Path evidenceDirectory) throws IOException {
+    private long verifyImageProperties(Context context, Path image, String format, String policy, long expected) throws IOException {
         if (!Files.isRegularFile(image, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(image)) {
             throw new CloudRuntimeException("GFS2_ALLOCATION_VERIFICATION_FAILED: regular owned image required");
         }
@@ -290,6 +346,25 @@ public class Gfs2VolumeAllocation {
                 (List.of("falloc", "full").contains(policy) && (used < expected || length < expected))) {
             throw new CloudRuntimeException("GFS2_ALLOCATION_VERIFICATION_FAILED: format, size or preallocated file blocks do not match");
         }
+        return used;
+    }
+
+    private long verifyBlankData(Context context, Path image, String format, String policy, long expected) throws IOException {
+        long used = verifyImageProperties(context, image, format, policy, expected);
+        // RAW has no qemu-img consistency checker. Never request repair or compare disk contents.
+        if ("qcow2".equals(format)) {
+            context.run("qemu-img", "check", "--output=json", "-f", format, image.toString());
+        }
+        return used;
+    }
+
+    private long verify(Context context, Path image, Path original, String sourceFormat, String format, String policy, long expected) throws IOException {
+        return verify(context, image, original, sourceFormat, format, policy, expected, null);
+    }
+
+    private long verify(Context context, Path image, Path original, String sourceFormat, String format, String policy, long expected,
+            Path evidenceDirectory) throws IOException {
+        long used = verifyImageProperties(context, image, format, policy, expected);
         if (original == null) {
             Path zero = evidenceDirectory == null
                     ? Files.createTempFile("cloudstack-allocation-zero-", ".raw", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
@@ -371,12 +446,35 @@ public class Gfs2VolumeAllocation {
         } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
     private final class Context {
-        private final long deadline;
-        Context(long timeout) { deadline = System.nanoTime() + Math.max(1, Math.min(timeout > 0 ? timeout : 3_600_000, 3_600_000)) * 1_000_000; }
+        private final long started = System.nanoTime();
+        private final long budget;
+        private String request;
+        private String stage = "prepare";
+
+        Context(long timeout) {
+            budget = Math.max(1, Math.min(timeout > 0 ? timeout : 3_600_000, 3_600_000));
+        }
+
+        long elapsed() {
+            return (System.nanoTime() - started) / 1_000_000;
+        }
+
         String run(String... arguments) {
-            long remaining = (deadline - System.nanoTime()) / 1_000_000;
-            if (remaining <= 0) { throw new CloudRuntimeException("GFS2_ALLOCATION_TIMEOUT"); }
-            return runner.run(List.of(arguments), remaining);
+            stage = "qemu-img".equals(arguments[0]) ? arguments[1] : arguments[0];
+            long remaining = budget - elapsed();
+            if (remaining <= 0) { throw new CloudRuntimeException("GFS2_ALLOCATION_TIMEOUT: " + stage); }
+            long start = elapsed();
+            boolean ok = false;
+            try {
+                String output = runner.run(List.of(arguments), remaining);
+                ok = true;
+                return output;
+            } finally {
+                if (request != null) {
+                    LOG.info("Allocation {} command={} stage={} success={} elapsedMs={} remainingAtStartMs={} budgetMs={}",
+                            request, arguments[0], stage, ok, elapsed() - start, remaining, budget);
+                }
+            }
         }
     }
 }

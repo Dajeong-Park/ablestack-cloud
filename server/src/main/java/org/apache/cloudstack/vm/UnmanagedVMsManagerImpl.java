@@ -112,6 +112,7 @@ import com.cloud.storage.DataStoreRole;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.GuestOS;
 import com.cloud.storage.GuestOSHypervisor;
+import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.ScopeType;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotVO;
@@ -146,6 +147,8 @@ import com.cloud.utils.DateUtil;
 import com.cloud.utils.concurrency.NamedThreadFactory;
 import com.cloud.utils.db.EntityManager;
 import com.cloud.utils.db.GlobalLock;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.utils.net.NetUtils;
@@ -987,7 +990,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
 
     private Pair<DiskProfile, StoragePool> importDisk(UnmanagedInstanceTO.Disk disk, VirtualMachine vm, Cluster cluster, DiskOffering diskOffering,
                                                       Volume.Type type, String name, Long diskSize, Long minIops, Long maxIops, VirtualMachineTemplate template,
-                                                      Account owner, Long deviceId) {
+                                                      Account owner, Long deviceId, String stoppedKvmSourceUuid) {
         final DataCenter zone = dataCenterDao.findById(vm.getDataCenterId());
         final String path = getImportedDiskPath(disk);
         String chainInfo = disk.getChainInfo();
@@ -998,8 +1001,11 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             chainInfo = gson.toJson(diskInfo);
         }
         StoragePool storagePool = getStoragePool(disk, zone, cluster, diskOffering);
-        DiskProfile profile = volumeManager.importVolume(type, name, diskOffering, diskSize,
-                minIops, maxIops, vm.getDataCenterId(), vm.getHypervisorType(), vm, template, owner, deviceId, storagePool.getId(), storagePool.getPoolType(), path, chainInfo);
+        DiskProfile profile = stoppedKvmSourceUuid == null
+                ? volumeManager.importVolume(type, name, diskOffering, diskSize, minIops, maxIops, vm.getDataCenterId(),
+                        vm.getHypervisorType(), vm, template, owner, deviceId, storagePool.getId(), storagePool.getPoolType(), path, chainInfo)
+                : volumeManager.importUnmanagedKvmVolume(type, name, diskOffering, minIops, maxIops, vm, template, owner,
+                        deviceId, storagePool, path, stoppedKvmSourceUuid, disk);
 
         return new Pair<DiskProfile, StoragePool>(profile, storagePool);
     }
@@ -1209,6 +1215,22 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
     }
 
+    private String getPreviouslyManagedStoppedKvmUuid(UnmanagedInstanceTO instance, Cluster cluster, Account owner,
+            boolean sameHypervisor) {
+        String uuid = instance.getStoppedKvmDomainUuid();
+        if (!sameHypervisor || cluster.getHypervisorType() != Hypervisor.HypervisorType.KVM
+                || instance.getPowerState() != UnmanagedInstanceTO.PowerState.PowerOff || StringUtils.isBlank(uuid)) {
+            return null;
+        }
+        VMInstanceVO source = vmDao.findByUuidIncludingRemoved(uuid);
+        if (source == null || source.getRemoved() == null || source.getHypervisorType() != Hypervisor.HypervisorType.KVM
+                || source.getAccountId() != owner.getId() || source.getDataCenterId() != cluster.getDataCenterId()
+                || !source.getInstanceName().equals(instance.getName())) {
+            return null;
+        }
+        return uuid;
+    }
+
     private UserVm importVirtualMachineInternal(final UnmanagedInstanceTO unmanagedInstance, final String instanceNameInternal, final DataCenter zone, final Cluster cluster, final HostVO host,
                                                 final VirtualMachineTemplate template, final String displayName, final String hostName, final Account caller, final Account owner, final Long userId,
                                                 final ServiceOfferingVO serviceOffering, final Map<String, Long> dataDiskOfferingMap,
@@ -1231,6 +1253,12 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             internalCSName = instanceNameInternal;
         }
         Map<String, String> allDetails = new HashMap<>(details);
+        allDetails.remove(VmDetailConstants.KVM_UNMANAGED_SOURCE);
+        String stoppedKvmSourceUuid = getPreviouslyManagedStoppedKvmUuid(unmanagedInstance, cluster, owner,
+                isImportUnmanagedFromSameHypervisor);
+        if (stoppedKvmSourceUuid != null && migrateAllowed) {
+            throw new InvalidParameterValueException("Start the re-registered KVM instance on its original host before migrating it");
+        }
         if (validatedServiceOffering.isDynamic()) {
             allDetails.put(VmDetailConstants.CPU_NUMBER, String.valueOf(validatedServiceOffering.getCpu()));
             allDetails.put(VmDetailConstants.MEMORY, String.valueOf(validatedServiceOffering.getRamSize()));
@@ -1324,7 +1352,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
             DiskOfferingVO diskOffering = diskOfferingDao.findById(serviceOffering.getDiskOfferingId());
             diskProfileStoragePoolList.add(importDisk(rootDisk, userVm, cluster, diskOffering, Volume.Type.ROOT, String.format("ROOT-%d", userVm.getId()),
-                    rootDisk.getCapacity(), minIops, maxIops, template, owner, null));
+                    rootDisk.getCapacity(), minIops, maxIops, template, owner, null, stoppedKvmSourceUuid));
             long deviceId = 1L;
             for (UnmanagedInstanceTO.Disk disk : dataDisks) {
                 if (disk.getCapacity() == null || disk.getCapacity() == 0) {
@@ -1333,7 +1361,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 DiskOffering offering = diskOfferingDao.findById(dataDiskOfferingMap.get(disk.getDiskId()));
                 diskProfileStoragePoolList.add(importDisk(disk, userVm, cluster, offering, Volume.Type.DATADISK, String.format("DATA-%d-%s", userVm.getId(), disk.getDiskId()),
                         disk.getCapacity(), offering.getMinIops(), offering.getMaxIops(),
-                        template, owner, deviceId));
+                        template, owner, deviceId, stoppedKvmSourceUuid));
                 deviceId++;
             }
         } catch (Exception e) {
@@ -1348,6 +1376,10 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 Network.IpAddresses ipAddresses = nicIpAddressMap.get(nic.getNicId());
                 importNic(nic, userVm, network, ipAddresses, nicIndex, nicIndex == 0, forced);
                 nicIndex++;
+            }
+            if (stoppedKvmSourceUuid != null) {
+                vmInstanceDetailsDao.addDetail(userVm.getId(), VmDetailConstants.KVM_UNMANAGED_SOURCE,
+                        stoppedKvmSourceUuid + ":" + host.getId(), false);
             }
         } catch (Exception e) {
             logger.error(String.format("Failed to import NICs while importing vm: %s", displayName), e);
@@ -3861,7 +3893,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), clusterName, sourceHostName, existingVcenterId, username, null, serviceOfferingDetails,
                     buildNicSelectionMap(nicNetworkMap, nicIpAddressMap), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), displayName,
-                    workdir, gson.toJson(targetStoragePlan.toContextMap(guestMode, Boolean.TRUE.equals(cmd.getKeepSourceVmRunning()))));
+                    workdir, importTargetContext(targetStoragePlan, guestMode, Boolean.TRUE.equals(cmd.getKeepSourceVmRunning()), cmd, owner, sourceVMwareInstance, null));
             importVmTasksManager.updateImportVMTaskV2KStep(importVMTask, ImportVmTask.V2KStep.Phase1_In_Progress);
             startVmwareInstanceToKVMUsingAblestackV2K(sourceVMName, sourceVMwareInstance, convertHost, targetStorageLocation,
                     vcenter, username, password, cmd.getSplitMode(), persistedImportTask.getCreated(), workdir, targetStoragePlan,
@@ -3997,17 +4029,71 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setTargetProfile(targetStoragePlan.getTargetProfile());
         cmd.setTargetProvider(targetStoragePlan.getTargetProvider());
         configureAblestackV2KCloudTarget(cmd, targetStoragePlan, importTask, zone, owner, serviceOffering,
-                targetStoragePool, convertHost, nicNetworkMap, hostName, displayName);
+                targetStoragePool, convertHost, nicNetworkMap, hostName, displayName, sourceVmwareInstance);
         int timeoutSeconds = UnmanagedVMsManager.ConvertVmwareInstanceToKvmTimeout.value() * 60 * 60;
         cmd.setWait(timeoutSeconds);
 
         startAblestackV2KConversionProcess(cmd, convertHost, sourceVM);
     }
 
+    String importTargetContext(AblestackV2KTargetStoragePlan target, String guestMode, boolean keepSourceRunning, ImportVmCmd cmd,
+                               Account owner, UnmanagedInstanceTO source, String previousContext) {
+        Map<String, String> context = target.toContextMap(guestMode, keepSourceRunning);
+        if (ABLESTACK_CLOUD_TARGET_PROVIDER.equals(target.getTargetProvider())) {
+            String guestOsId = AblestackV2KTargetStoragePlan.guestOsId(previousContext);
+            if (guestOsId == null) {
+                guestOsId = resolveImportGuestOs(cmd.getGuestOsId(), cmd.getTemplateId(), owner, source).getUuid();
+            }
+            context.put(AblestackV2KTargetStoragePlan.GUEST_OS_ID, guestOsId);
+        }
+        return gson.toJson(context);
+    }
+
+    GuestOSVO resolveImportGuestOs(Long guestOsId, Long templateId, Account owner, UnmanagedInstanceTO source) {
+        if (guestOsId == null && templateId != null) {
+            VMTemplateVO template = getTemplateForImportInstance(templateId, Hypervisor.HypervisorType.KVM);
+            accountService.checkAccess(owner, org.apache.cloudstack.acl.SecurityChecker.AccessType.UseEntry, false, template);
+            guestOsId = template.getGuestOSId();
+        }
+        if (guestOsId != null) {
+            GuestOSVO selected = guestOSDao.findById(guestOsId);
+            if (selected == null) {
+                throw new InvalidParameterValueException("The selected guest OS type is no longer available");
+            }
+            return selected;
+        }
+
+        GuestOSVO detected = null;
+        if (source != null && StringUtils.isNotBlank(source.getOperatingSystem())) {
+            detected = guestOSDao.findOneByDisplayName(source.getOperatingSystem());
+        }
+        if (detected == null && source != null && StringUtils.isNoneBlank(
+                source.getOperatingSystemId(), source.getHypervisorType(), source.getHostHypervisorVersion())) {
+            GuestOSHypervisor mapping = guestOSHypervisorDao.findByOsNameAndHypervisor(
+                    source.getOperatingSystemId(), source.getHypervisorType(), source.getHostHypervisorVersion());
+            if (mapping != null) {
+                detected = guestOSDao.findById(mapping.getGuestOsId());
+            }
+        }
+        if (detected != null) {
+            return detected;
+        }
+        GuestOSVO fallback = guestOSDao.findOneByDisplayName("Other (64-bit)");
+        if (fallback == null) {
+            throw new CloudRuntimeException("The default guest OS type Other (64-bit) is unavailable");
+        }
+        return fallback;
+    }
+
+    private String cloudImportGuestOsId(ImportVMTaskVO task, UnmanagedInstanceTO source) {
+        String stored = AblestackV2KTargetStoragePlan.guestOsId(task.getTargetContextJson());
+        return stored == null ? resolveImportGuestOs(null, null, null, source).getUuid() : stored;
+    }
+
     private void configureAblestackV2KCloudTarget(AblestackV2KConvertInstanceCommand cmd, AblestackV2KTargetStoragePlan targetStoragePlan,
                                                   ImportVMTaskVO importTask, DataCenter zone, Account owner, ServiceOfferingVO serviceOffering,
                                                   StoragePoolVO targetStoragePool, HostVO convertHost, Map<String, Long> nicNetworkMap,
-                                                  String hostName, String displayName) {
+                                                  String hostName, String displayName, UnmanagedInstanceTO source) {
         if (targetStoragePlan == null || !StringUtils.equals(targetStoragePlan.getTargetProvider(), ABLESTACK_CLOUD_TARGET_PROVIDER)) {
             return;
         }
@@ -4037,6 +4123,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setCloudDisplayName(StringUtils.defaultIfBlank(displayName, cmd.getVmName()));
         cmd.setCloudCpuSpeed(DEFAULT_CLOUD_CPU_SPEED);
         cmd.setCloudNicSelectionJson(importTask.getNicNetworkMap());
+        cmd.setCloudGuestOsId(cloudImportGuestOsId(importTask, source));
         cmd.setRegisterOnly(isV2KRegistrationOnly(importTask));
         cmd.setKeepSourceVmRunning(cmd.isRegisterOnly() && AblestackV2KTargetStoragePlan.keepSourceVmRunning(importTask.getTargetContextJson()));
     }
@@ -4057,7 +4144,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
     private void configureAblestackN2KCloudTarget(AblestackN2KConvertInstanceCommand cmd, AblestackV2KTargetStoragePlan targetStoragePlan,
                                                   ImportVMTaskVO importTask, DataCenter zone, Account owner, ServiceOfferingVO serviceOffering,
                                                   StoragePoolVO targetStoragePool, HostVO convertHost, Map<String, Long> nicNetworkMap,
-                                                  String hostName, String displayName) {
+                                                  String hostName, String displayName, UnmanagedInstanceTO source) {
         if (targetStoragePlan == null || !StringUtils.equals(targetStoragePlan.getTargetProvider(), ABLESTACK_CLOUD_TARGET_PROVIDER)) {
             return;
         }
@@ -4086,6 +4173,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                 StringUtils.defaultIfBlank(displayName, cmd.getVmName())));
         cmd.setCloudDisplayName(StringUtils.defaultIfBlank(displayName, cmd.getVmName()));
         cmd.setCloudCpuSpeed(DEFAULT_CLOUD_CPU_SPEED);
+        cmd.setCloudGuestOsId(cloudImportGuestOsId(importTask, source));
     }
 
     private String readMoldApiCaCertificate(String endpoint) {
@@ -4236,6 +4324,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         if (task == null) {
             throw new InvalidParameterValueException(String.format("Unable to find import VM task with ID %s", cmd.getImportVmTaskId()));
         }
+        if (isCompletedV2KImport(task) || importVmTasksManager.recoverCompletedV2KCloudTask(task)) {
+            return;
+        }
         if (!StringUtils.equals(task.getV2kStep(), ImportVmTask.V2KStep.Phase1_Completed.name())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not ready for phase2 execution", cmd.getImportVmTaskId()));
         }
@@ -4286,6 +4377,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         Account owner = accountService.getActiveAccountById(task.getAccountId());
         Map<String, Long> nicNetworkMap = getTaskNicNetworkMap(task);
         String targetVmName = StringUtils.defaultIfBlank(task.getTargetVMName(), task.getDisplayName());
+        task = claimV2KPhase2(task);
+        boolean launchAccepted = false;
         try {
             if (task.getCreated() == null) {
                 throw new CloudRuntimeException(String.format("Import VM task %s does not have created timestamp required for stable ablestack-v2k target disk naming",
@@ -4299,16 +4392,43 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             startVmwareInstanceToKVMUsingAblestackV2K(task.getSourceVMName(), sourceInstance, convertHost,
                     targetStorageLocation, vcenter, username, password, "phase2", task.getCreated(), task.getWorkdir(), targetStoragePlan,
                     task, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap, targetVmName, targetVmName, false, getSourceGuestCredentials(cmd), cmd.getBoundSourceCredential());
-            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
+            launchAccepted = true;
             triggerAblestackV2KPhase2MonitoringInBackground(task.getUuid());
         } catch (RuntimeException e) {
             logger.error(String.format("Error while executing ablestack-v2k phase2 workflow for task %s", task.getUuid()), e);
             if (!isV2KRegistrationOnly(task)) {
                 cleanupAblestackV2KDomain(task, convertHost);
             }
+            if (!launchAccepted) {
+                task.setV2kStep(ImportVmTask.V2KStep.Phase1_Completed.name());
+                task.setCurrentPhase(ImportVmTask.MigrationPhase.Phase1.getValue());
+                task.setMigrationStep(ImportVmTask.V2KStep.Phase1_Completed.name());
+            }
             importVmTasksManager.updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed, StringUtils.defaultIfBlank(e.getMessage(), "ablestack-v2k phase2 workflow failed"));
             throw e;
         }
+    }
+
+    private boolean isCompletedV2KImport(ImportVMTaskVO task) {
+        return ImportVmTask.MigrationTool.AblestackV2K.getValue().equals(task.getMigrationTool())
+                && task.getState() == ImportVmTask.TaskState.Completed && task.getVmId() != null;
+    }
+
+    protected ImportVMTaskVO claimV2KPhase2(ImportVMTaskVO observed) {
+        return Transaction.execute((TransactionCallback<ImportVMTaskVO>) transaction -> {
+            ImportVMTaskVO task = importVMTaskDao.lockRow(observed.getId(), true);
+            if (task == null || task.getRemoved() != null || task.getVmId() != null
+                    || !StringUtils.equals(task.getWorkdir(), observed.getWorkdir())
+                    || !ImportVmTask.V2KStep.Phase1_Completed.name().equals(task.getV2kStep())
+                    || (task.getState() != ImportVmTask.TaskState.Running && task.getState() != ImportVmTask.TaskState.Failed)) {
+                throw new InvalidParameterValueException("The import task is no longer ready for phase2 execution");
+            }
+            task.setState(ImportVmTask.TaskState.Running);
+            task.setErrorCode(null);
+            task.setDescription("Starting ablestack-v2k phase2");
+            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
+            return task;
+        });
     }
 
     protected void resumeAblestackV2KVmImport(ImportUnmanagedInstanceForAblestackV2KCmd cmd) {
@@ -4326,6 +4446,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
         if (!StringUtils.equals(task.getMigrationTool(), ImportVmTask.MigrationTool.AblestackV2K.getValue())) {
             throw new InvalidParameterValueException(String.format("Import VM task %s is not an ablestack-v2k task", cmd.getImportVmTaskId()));
+        }
+        if (isCompletedV2KImport(task) || importVmTasksManager.recoverCompletedV2KCloudTask(task)) {
+            return;
         }
         String guestMode = validateV2KGuestConfigurationMode(cmd, task);
         if (resume && StringUtils.isBlank(task.getWorkdir())) {
@@ -4394,8 +4517,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), task.getSourceClusterName(), task.getSourceHostName(), existingVcenterId, username, null,
                     getTaskServiceOfferingDetails(task), getTaskNicSelectionMap(task), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), targetVmName, workdir,
-                    gson.toJson(targetStoragePlan.toContextMap(guestMode,
-                            AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()))));
+                    importTargetContext(targetStoragePlan, guestMode,
+                            AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()),
+                            cmd, owner, sourceInstance, task.getTargetContextJson()));
             task.setState(ImportVmTask.TaskState.Running);
             task.setVmId(null);
             task.setUpdated(DateUtil.now());
@@ -4536,7 +4660,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         while (System.currentTimeMillis() < deadline) {
             AblestackV2KStatusAnswer status = getAblestackV2KStatus(convertHost, task.getSourceVMName(), task.getWorkdir());
             if (status != null) {
-                if (isFailedV2KMigrationState(status.getMigrationState())) {
+                if (isFailedV2KMigrationState(status.getMigrationState())
+                        && !"phase1".equalsIgnoreCase(status.getPhase())) {
                     throw new CloudRuntimeException(String.format("ablestack-v2k phase2 failed for task %s: %s / %s / %s",
                             task.getUuid(), status.getPhase(), status.getMigrationState(), status.getMigrationStep()));
                 }
@@ -5056,9 +5181,9 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     serviceOfferingDetails, buildNicSelectionMap(nicNetworkMap, nicIpAddressMap), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), displayName, workdir,
                     cmd.getSplitMode(), gson.toJson(sourceContext),
-                    gson.toJson(targetStoragePlan.toContextMap(guestMode, Boolean.TRUE.equals(cmd.getKeepSourceVmRunning()))));
+                    importTargetContext(targetStoragePlan, guestMode, Boolean.TRUE.equals(cmd.getKeepSourceVmRunning()), cmd, owner, sourceNutanixInstance, null));
             importVmTasksManager.updateImportVMTaskV2KStep(importVMTask, ImportVmTask.V2KStep.Phase1_In_Progress);
-            startNutanixInstanceToKVMUsingAblestackN2K(sourceVMName, convertHost, targetStorageLocation, cmd.getHost(),
+            startNutanixInstanceToKVMUsingAblestackN2K(sourceVMName, sourceNutanixInstance, convertHost, targetStorageLocation, cmd.getHost(),
                     cmd.getUsername(), cmd.getPassword(), cmd.getSplitMode(), cmd.getSourceApi(), cmd.isInsecure(), workdir,
                     nfsHost, targetStoragePlan, persistedImportTask, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap,
                     hostName, displayName, retentionSeconds, false, startTargetVm, getSourceGuestCredentials(cmd), cmd.getBoundSourceCredential());
@@ -5129,13 +5254,13 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
 
         try {
+            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
             DataStoreTO targetStorageLocation = getPrimaryStorageLocationTO(targetStoragePool);
             UnmanagedInstanceTO sourceInstance = getNutanixSourceInstanceForTask(task, prismEndpoint, username, password, cmd.isInsecure(), cmd.getBoundSourceCredential());
             AblestackV2KTargetStoragePlan targetStoragePlan = resolveAblestackV2KTargetStoragePlan(task.getSourceVMName(),
                     sourceInstance, targetStorageLocation, task.getCreated());
             String nfsHost = null;
-            importVmTasksManager.updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
-            startNutanixInstanceToKVMUsingAblestackN2K(task.getSourceVMName(), convertHost, targetStorageLocation,
+            startNutanixInstanceToKVMUsingAblestackN2K(task.getSourceVMName(), sourceInstance, convertHost, targetStorageLocation,
                     prismEndpoint, username, password, "phase2", "v3", cmd.isInsecure(), task.getWorkdir(), nfsHost,
                     targetStoragePlan, task, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap, targetVmName, targetVmName,
                     retentionSeconds, false, startTargetVm, getSourceGuestCredentials(cmd), cmd.getBoundSourceCredential());
@@ -5143,6 +5268,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         } catch (RuntimeException e) {
             logger.error(String.format("Error while executing ablestack-n2k phase2 workflow for task %s", task.getUuid()), e);
             cleanupAblestackN2KWorkdir(task, convertHost);
+            task.setMigrationStep("phase2_failed");
             importVmTasksManager.updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed,
                     StringUtils.defaultIfBlank(e.getMessage(), "ablestack-n2k phase2 workflow failed"));
             throw e;
@@ -5278,15 +5404,16 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
                     targetStoragePool.getId(), prismEndpoint, sourceApi, gson.toJson(sourceInstance),
                     getTaskServiceOfferingDetails(task), getTaskNicSelectionMap(task), targetStoragePlan.getTargetProfile(),
                     targetStoragePlan.getTargetFormat(), targetStoragePlan.getTargetStorage(), targetVmName, workdir,
-                    splitMode, gson.toJson(sourceContext), gson.toJson(targetStoragePlan.toContextMap(guestMode,
-                            AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()))));
+                    splitMode, gson.toJson(sourceContext), importTargetContext(targetStoragePlan, guestMode,
+                            AblestackV2KTargetStoragePlan.keepSourceVmRunning(task.getTargetContextJson()),
+                            cmd, owner, sourceInstance, task.getTargetContextJson()));
             task.setState(ImportVmTask.TaskState.Running);
             task.setVmId(null);
             task.setUpdated(DateUtil.now());
             importVMTaskDao.update(task.getId(), task);
             importVmTasksManager.updateImportVMTaskV2KStep(task, StringUtils.equalsIgnoreCase(splitMode, "phase2") ?
                     ImportVmTask.V2KStep.Phase2_In_Progress : ImportVmTask.V2KStep.Phase1_In_Progress);
-            startNutanixInstanceToKVMUsingAblestackN2K(task.getSourceVMName(), convertHost, targetStorageLocation,
+            startNutanixInstanceToKVMUsingAblestackN2K(task.getSourceVMName(), sourceInstance, convertHost, targetStorageLocation,
                     prismEndpoint, username, password, splitMode, sourceApi, insecure, workdir, nfsHost,
                     targetStoragePlan, task, zone, owner, serviceOffering, targetStoragePool, nicNetworkMap, targetVmName, targetVmName,
                     retentionSeconds, resume, startTargetVm, getSourceGuestCredentials(cmd), cmd.getBoundSourceCredential());
@@ -5302,7 +5429,8 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         }
     }
 
-    private void startNutanixInstanceToKVMUsingAblestackN2K(String sourceVM, HostVO convertHost, DataStoreTO targetStorageLocation,
+    private void startNutanixInstanceToKVMUsingAblestackN2K(String sourceVM, UnmanagedInstanceTO source, HostVO convertHost,
+                                                            DataStoreTO targetStorageLocation,
                                                             String prismEndpoint, String username, String password,
                                                             String splitMode, String sourceApi, boolean insecure,
                                                             String workdir, String nfsHost, AblestackV2KTargetStoragePlan targetStoragePlan,
@@ -5360,7 +5488,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setTargetDestinationPath(targetStoragePlan.getDestinationPath());
         cmd.setTargetProvider(targetStoragePlan.getTargetProvider());
         configureAblestackN2KCloudTarget(cmd, targetStoragePlan, importTask, zone, owner, serviceOffering,
-                targetStoragePool, convertHost, nicNetworkMap, hostName, displayName);
+                targetStoragePool, convertHost, nicNetworkMap, hostName, displayName, source);
         int timeoutSeconds = UnmanagedVMsManager.ConvertVmwareInstanceToKvmTimeout.value() * 60 * 60;
         cmd.setWait(timeoutSeconds);
 

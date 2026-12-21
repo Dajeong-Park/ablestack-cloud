@@ -78,6 +78,9 @@ import org.apache.cloudstack.api.response.VolumeResponse;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.user.User;
 import com.cloud.utils.component.ManagerBase;
+import com.cloud.utils.concurrency.NamedThreadFactory;
+import com.cloud.utils.fsm.StateListener;
+import com.cloud.utils.fsm.StateMachine2;
 import com.cloud.utils.db.GlobalLock;
 import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.utils.fsm.NoTransitionException;
@@ -96,6 +99,8 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.api.ApiCommandResourceType;
 import org.apache.cloudstack.api.command.admin.ftctl.GetFtctlCheckCmd;
+import org.apache.cloudstack.api.command.admin.ftctl.CheckFtCpuCmd;
+import org.apache.cloudstack.api.response.ftctl.FtCpuResponse;
 import org.apache.cloudstack.api.command.admin.ftctl.GetFtctlEventsCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.GetFtctlHealthCmd;
 import org.apache.cloudstack.api.command.admin.ftctl.GetFtctlProtectionCmd;
@@ -133,6 +138,7 @@ import org.apache.cloudstack.api.response.ftctl.FtctlRemoteMoldStoragePoolRespon
 import org.apache.cloudstack.api.response.ftctl.FtctlRemoteMoldStoragePoolsResponse;
 import org.apache.cloudstack.context.CallContext;
 import org.apache.cloudstack.framework.config.ConfigKey;
+import org.apache.cloudstack.managed.context.ManagedContextRunnable;
 import org.apache.cloudstack.managed.context.ManagedContextTimerTask;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
@@ -178,13 +184,17 @@ import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
-public class FtctlServiceImpl extends ManagerBase implements FtctlService {
+public class FtctlServiceImpl extends ManagerBase implements FtctlService, StateListener<VirtualMachine.State, VirtualMachine.Event, VirtualMachine> {
     private static final int FAILBACK_ACTION_WAIT_SECONDS = 900;
     private static final int UNPROTECT_ACTION_WAIT_SECONDS = 240;
     private static final int FTCTL_ACTION_LOCK_EXIT_CODE = 20;
@@ -263,6 +273,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private static final String DETAIL_FT_RUNTIME_OBSERVATION = "ftctl.last.runtime.observation";
     private static final String DETAIL_FT_FAILBACK_STAGE = "ftctl.failback.stage";
     private static final String DETAIL_FT_FAILBACK_RETRY = "ftctl.failback.retry";
+    private static final String DETAIL_FT_CPU_HYPERVISOR = "ftctl.cpu.hypervisor";
     private static final String DETAIL_FT_SOURCE_INCIDENT = "ftctl.source.incident";
     private static final String DETAIL_FT_PROTECTED_GENERATION = "ftctl.last.protected.generation";
     private static final String DETAIL_FT_SECONDARY_OFFERING = "ftctl.secondary.service.offering";
@@ -421,6 +432,112 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     @Inject
     private ServiceOfferingDao serviceOfferingDao;
 
+    // The VM state callback runs inside a VM transition. Do not query the DB,
+    // contact an agent or promote a VM on the reporting thread.
+    private final AtomicBoolean incidentListenerRegistered = new AtomicBoolean();
+    private volatile ThreadPoolExecutor incidentWorkers;
+    private volatile ThreadPoolExecutor pollWorkers;
+    private final Set<Long> queuedIncidents = ConcurrentHashMap.newKeySet();
+    private final Set<Long> queuedPolls = ConcurrentHashMap.newKeySet();
+
+    private ThreadPoolExecutor incidentPool(String name) {
+        return new ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(256), new NamedThreadFactory(name));
+    }
+
+    @Override
+    public boolean preStateTransitionEvent(VirtualMachine.State from, VirtualMachine.Event event,
+            VirtualMachine.State to, VirtualMachine vm, boolean success, Object context) {
+        return true;
+    }
+
+    @Override
+    public boolean postStateTransitionEvent(StateMachine2.Transition<VirtualMachine.State, VirtualMachine.Event> transition,
+            VirtualMachine vm, boolean success, Object context) {
+        ThreadPoolExecutor workers = incidentWorkers;
+        if (workers != null && isFtPowerOffHint(transition, vm, success)) {
+            enqueueFtCheck(workers, vm.getId(), true);
+        }
+        return true;
+    }
+
+    static boolean isFtPowerOffHint(StateMachine2.Transition<VirtualMachine.State, VirtualMachine.Event> transition,
+            VirtualMachine vm, boolean success) {
+        return success && vm != null && vm.getType() == VirtualMachine.Type.User &&
+                transition.getCurrentState() == VirtualMachine.State.Running &&
+                transition.getEvent() == VirtualMachine.Event.FollowAgentPowerOffReport &&
+                transition.getToState() == VirtualMachine.State.Stopped;
+    }
+
+    void enqueueFtCheck(ThreadPoolExecutor workers, long vmId, boolean event) {
+        Set<Long> queued = event ? queuedIncidents : queuedPolls;
+        if (!queued.add(vmId)) {
+            return;
+        }
+        long submitted = System.nanoTime();
+        try {
+            workers.execute(new ManagedContextRunnable() {
+                @Override
+                protected void runInContext() {
+                    try {
+                        if (event) {
+                            checkReportedFtStop(vmId, submitted);
+                        } else {
+                            FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+                            if (isCloudManagedFtRuntime(current)) {
+                                reconcileCloudManagedFtPromotion(current);
+                            }
+                        }
+                    } catch (RuntimeException e) {
+                        logger.warn("FT incident check failed for VM {} (event={})", vmId, event, e);
+                    } finally {
+                        queued.remove(vmId);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            queued.remove(vmId);
+            logger.warn("FT incident queue unavailable for VM {}, deferring to periodic check", vmId);
+        }
+    }
+
+    void checkReportedFtStop(long vmId, long submitted) {
+        if (!FtctlServiceEnabled.value() || !FtctlCloudManagedFailoverMonitorEnabled.value()) {
+            return;
+        }
+        FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+        if (!isCloudManagedFtRuntime(current) || !"primary".equals(current.getActiveSide()) ||
+                !"active".equals(current.getAdminState()) || !"colo_running".equals(current.getProtectionState())) {
+            return;
+        }
+        String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
+        UserVmVO vm = userVmDao.findById(vmId);
+        // The state listener may precede commit or race a periodic observation.
+        // Allow one bounded wait on the event worker, never on the agent thread.
+        if (vm != null && (vm.getState() == VirtualMachine.State.Running || cloudManagedFailoverLocks.containsKey(current.getId()))) {
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            vm = userVmDao.findById(vmId);
+            current = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+            if (!isCloudManagedFtRuntime(current) || !"colo_running".equals(current.getProtectionState()) ||
+                    !Objects.equals(generation, getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))) {
+                return;
+            }
+        }
+        if (vm == null || vm.getState() != VirtualMachine.State.Stopped || !isFtProtectionGeneration(vm, generation)) {
+            return;
+        }
+        logger.info("FT power-off report for VM {} queued for {} ms, checking generation {}",
+                vmId, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - submitted), generation);
+        // An event must not increment the consecutive host-loss counter. Only
+        // the scheduled monitor owns host fencing and IPMI confirmation.
+        reconcileCloudManagedFtPromotion(current, true);
+    }
+
     @Override
     public boolean start() {
         if (cloudManagedFailbackMonitorTimer == null) {
@@ -465,6 +582,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             runtimeStateSyncTimer.schedule(syncTask, RUNTIME_STATE_SYNC_DELAY_MILLIS, intervalMillis);
         }
         if (cloudManagedFailoverMonitorTimer == null && FtctlCloudManagedFailoverMonitorEnabled.value()) {
+            incidentWorkers = incidentPool("FtctlPowerOff");
+            pollWorkers = incidentPool("FtctlPeriodic");
+            if (incidentListenerRegistered.compareAndSet(false, true)) {
+                VirtualMachine.State.getStateMachine().registerListener(this);
+            }
             TimerTask monitorTask = new ManagedContextTimerTask() {
                 @Override
                 protected void runInContext() {
@@ -496,6 +618,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (cloudManagedFailoverMonitorTimer != null) {
             cloudManagedFailoverMonitorTimer.cancel();
             cloudManagedFailoverMonitorTimer = null;
+            ThreadPoolExecutor events = incidentWorkers;
+            ThreadPoolExecutor polls = pollWorkers;
+            incidentWorkers = null;
+            pollWorkers = null;
+            events.shutdown();
+            polls.shutdown();
         }
         cloudManagedFailbackContexts.clear();
         return true;
@@ -589,7 +717,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             registerFtctlProtection(cmd);
             UserVmVO relocated = validateVirtualMachineExists(primary.getId());
             FtctlProtectionVO replacement = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
-            awaitFtMirroring(relocated, replacement, newPeer.getId(), null);
+            watchMirror(relocated, replacement, newPeer.getId(), null, "relocation");
             return buildProtectionResponse(relocated);
         } catch (Exception failure) {
             boolean restored = recoverFtRelocationProtection(primary.getId(), previous, originalHostId, originalStandbyOffering);
@@ -709,6 +837,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         validateResolvedRegisterRequest(cmd, backendMode, targetStorageScope, secondaryTargetDir, remoteNbdExportAddr, automaticXcoloPeer != null);
         validateDrCloudManagedTargetNetworks(cmd, provisioningBackend);
         validateFtMachineTypeContractBeforeProvisioning(userVm, cmd);
+        if ("ft".equalsIgnoreCase(cmd.getMode()) && "cloud-managed".equalsIgnoreCase(provisioningBackend)
+                && !checkFtCpu(userVm.getId(), cmd.getPeerHostId(), null, false).isCompatible()) {
+            throw new CloudRuntimeException("FT CPU incompatible or unconfirmed. Verify a common model on both hosts before registration.");
+        }
         if ("ft".equalsIgnoreCase(cmd.getMode())) {
             validateFtStoragePlacement(cmd, userVm, targetStoragePool);
             reconcileFailedFtProvisioningBeforeRegistration(userVm);
@@ -1356,6 +1488,93 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (StringUtils.isBlank(cmd.getNetworkIds())) {
             throw new CloudRuntimeException("FTCTL DR cloud-managed registration requires target network IDs for standby VM creation");
         }
+    }
+
+    private JsonObject runtimeProbe(Long host, UserVmVO vm, JsonObject query) {
+        FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_OBSERVE, vm.getInstanceName());
+        command.setMode("ft");
+        command.setWait(25);
+        command.setContextParam(FtctlActionCommand.FT_CPU_CHECK, query.toString());
+        try {
+            Answer answer = agentManager.send(host, command);
+            if (answer instanceof FtctlActionAnswer && answer.getResult()) {
+                JsonObject probe = parseJsonObject(((FtctlActionAnswer) answer).getOutput());
+                if (probe != null && (probe.has("models") || probe.has("compatible") || probe.has("verified"))) {
+                    return probe;
+                }
+            }
+        } catch (OperationTimedoutException | AgentUnavailableException e) {
+            logger.warn("FT runtime probe unavailable on host {}", host, e);
+        }
+        if ("live_pair".equals(getJsonString(query, "op"))) {
+            throw new CloudRuntimeException("FT live evidence unavailable on host " + host + ". Check event history, QMP disks, roles and guest response.");
+        }
+        throw new CloudRuntimeException("FT CPU compatibility unknown. Verify KVM agent and libvirt on both hosts.");
+    }
+
+    @Override
+    public FtCpuResponse checkFtCpu(Long vmId, Long peerId, String selected, boolean apply) {
+        UserVmVO vm = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(vm);
+        Long sourceId = requireExecutionHostId(vm);
+        HostVO peer = peerId == null ? null : hostDao.findById(peerId);
+        if (peer == null || peer.getStatus() != Status.Up || sourceId.equals(peerId)
+                || !Objects.equals(peer.getDataCenterId(), vm.getDataCenterId())
+                || peer.getHypervisorType() != com.cloud.hypervisor.Hypervisor.HypervisorType.KVM) {
+            throw new CloudRuntimeException("Select another available KVM host in the same zone");
+        }
+        FtMachineTypeCompatibility machine = resolveFtMachineTypeCompatibility(vmId);
+        if (!machine.compatible) {
+            throw new CloudRuntimeException(machine.message);
+        }
+        boolean running = vm.getState() == VirtualMachine.State.Running;
+        JsonObject input = new JsonObject();
+        input.addProperty("op", "inventory");
+        input.addProperty("uuid", vm.getUuid());
+        input.addProperty("machine", machine.machineType);
+        input.addProperty("running", running);
+        JsonObject source = runtimeProbe(sourceId, vm, input);
+        input.addProperty("running", false);
+        JsonObject target = runtimeProbe(peerId, vm, input);
+        List<String> common = new ArrayList<>();
+        for (JsonElement model : source.getAsJsonArray("models")) {
+            if (target.getAsJsonArray("models").contains(model) && model.getAsString().matches("[a-zA-Z0-9._+-]+")) {
+                common.add(model.getAsString());
+            }
+        }
+        if (StringUtils.isNotBlank(selected) && !common.contains(selected)) {
+            throw new CloudRuntimeException("CPU model is not available on both hosts");
+        }
+        input.addProperty("op", "compare");
+        input.addProperty("hosts", getJsonString(source, "host") + getJsonString(target, "host"));
+        input.addProperty("effective", getJsonString(source, "effective"));
+        input.addProperty("model", selected);
+        JsonObject left = runtimeProbe(sourceId, vm, input);
+        String model = getJsonString(left, "model");
+        input.addProperty("model", model);
+        JsonObject right = runtimeProbe(peerId, vm, input);
+        boolean candidate = common.contains(model) && left.get("candidate").getAsBoolean() && right.get("candidate").getAsBoolean();
+        boolean compatible = running && left.get("compatible").getAsBoolean() && right.get("compatible").getAsBoolean();
+        if (apply) {
+            if (!candidate || !model.equals(selected)) {
+                throw new CloudRuntimeException("Select a verified common CPU model");
+            }
+            com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Void>) txn -> {
+                UserVmVO locked = userVmDao.lockRow(vmId, true);
+                if (locked == null || locked.getState() != VirtualMachine.State.Stopped
+                        || !sourceId.equals(getExecutionHostId(locked)) || findActiveProtectionForVm(vmId) != null) {
+                    throw new CloudRuntimeException("FT CPU changes require a stopped VM without active protection");
+                }
+                putVmDetail(vmId, VmDetailConstants.GUEST_CPU_MODE, "custom");
+                putVmDetail(vmId, VmDetailConstants.GUEST_CPU_MODEL, model);
+                putVmDetail(vmId, DETAIL_FT_CPU_HYPERVISOR, "true");
+                return null;
+            });
+        }
+        FtCpuResponse response = new FtCpuResponse();
+        response.assign(machine.machineType, compatible, candidate, model, common, apply, getJsonString(source, "version"),
+                getJsonString(target, "version"));
+        return response;
     }
 
     private void validateFtMachineTypeContractBeforeProvisioning(UserVmVO userVm, RegisterFtctlProtectionCmd cmd) {
@@ -2406,6 +2625,151 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         return response;
     }
 
+    private static final String LIVE_ADOPTED = "ftctl.live.adopted.generation";
+
+    private void checkRecoveryPair(UserVmVO source, UserVmVO peer, FtctlProtectionVO pair, String previous) {
+        long id = source.getId();
+        if (!isCloudManagedFtRuntime(pair) || pair.getPrimaryVmId() != id || peer == null ||
+                !Objects.equals(pair.getSecondaryVmId(), peer.getId()) || !peer.getInstanceName().equals(pair.getSecondaryVmName()) ||
+                !Objects.equals(peer.getHostId(), pair.getPeerHostId()) || peer.getHostId() == null ||
+                source.getHostId() == null || source.getHostId().equals(peer.getHostId()) ||
+                !source.getHostId().toString().equals(getDetailValue(id, DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID)) ||
+                source.getState() != VirtualMachine.State.Running || peer.getState() != VirtualMachine.State.Running ||
+                !"error".equals(pair.getProtectionState()) || !"failed".equals(pair.getTransportState()) ||
+                !"vm-fenced".equals(pair.getFencingState()) || !"active".equals(pair.getAdminState()) ||
+                !"primary".equals(pair.getActiveSide()) || StringUtils.isBlank(pair.getLastError()) ||
+                !isFtProtectionGeneration(source, previous) || !previous.equals(getDetailValue(id, DETAIL_FT_PROMOTED_GENERATION)) ||
+                !previous.equals(getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION)) ||
+                !"reprotect".equals(getDetailValue(id, DETAIL_FT_FAILBACK_STAGE)) ||
+                StringUtils.isNotBlank(getDetailValue(id, CUTBACK_RECEIPT)) ||
+                StringUtils.isNotBlank(getDetailValue(id, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL))) {
+            throw new CloudRuntimeException("Expected a failed FT reprotection with the original running pair and no pending operation");
+        }
+        ensureNoActiveChangePlan(id);
+    }
+
+    static boolean liveCandidate(JsonObject data, String source, String uuid, String peer, String previous, String next) {
+        if (data == null || next == null || !next.startsWith("protect-" + source + "-") || next.equals(previous)) {
+            return false;
+        }
+        Map<String, String> required = Map.ofEntries(
+                Map.entry("vm", source), Map.entry("profile", uuid), Map.entry("secondary_vm_name", peer),
+                Map.entry("mode", "ft"), Map.entry("admin_state", "active"), Map.entry("active_side", "primary"),
+                Map.entry("protection_state", "colo_running"), Map.entry("transport_state", "mirroring"),
+                Map.entry("fencing_state", "clear"), Map.entry("xcolo_primary_guest_health_gate", "ok"),
+                Map.entry("xcolo_live_reprotect", "yes"), Map.entry("protect_job_id", next),
+                Map.entry("protect_job_state", "done"), Map.entry("xcolo_overlay_generation", next));
+        return required.entrySet().stream().allMatch(e -> data.has(e.getKey()) && data.get(e.getKey()).isJsonPrimitive()
+                && e.getValue().equals(data.get(e.getKey()).getAsString()));
+    }
+
+    private String liveGeneration(UserVmVO source, UserVmVO peer, FtctlStatusAnswer status, String previous) {
+        JsonObject data = status == null ? null : parseJsonObject(status.getDetails());
+        String next = getJsonString(data, "xcolo_overlay_generation");
+        if (!isFtProtectionGeneration(source, next) || !liveCandidate(data, source.getInstanceName(), source.getUuid(),
+                peer.getInstanceName(), previous, next) || StringUtils.isNotBlank(status.getLastError())) {
+            throw new CloudRuntimeException("The original FT profile has no verified completed live protection job");
+        }
+        return next;
+    }
+
+    private JsonObject liveDisks(FtctlProtectionVO pair, boolean original) {
+        long owner = original ? pair.getPrimaryVmId() : pair.getSecondaryVmId();
+        JsonObject disks = new JsonObject();
+        for (FtctlProtectionVolumeVO mapping : ftctlProtectionVolumeDao.listActiveByProtectionId(pair.getId())) {
+            Long id = original ? mapping.getPrimaryVolumeId() : mapping.getSecondaryVolumeId();
+            VolumeVO volume = id == null ? null : volumeDao.findById(id);
+            String target = resolveKvmDiskTarget(pair.getPrimaryVmId(), mapping.getPrimaryVolumeId());
+            if (volume == null || !Objects.equals(volume.getInstanceId(), owner) || StringUtils.isBlank(volume.getPath())
+                    || StringUtils.isBlank(target) || disks.has(target)) {
+                throw new CloudRuntimeException("Invalid FT volume mapping");
+            }
+            disks.addProperty(target, volume.getPath());
+        }
+        if (disks.entrySet().isEmpty() || disks.entrySet().size() != volumeDao.findByInstance(owner).size()) {
+            throw new CloudRuntimeException("Incomplete FT volume mapping");
+        }
+        return disks;
+    }
+
+    private void verifyLiveSide(UserVmVO source, UserVmVO vm, FtctlProtectionVO pair, String previous, String next, JsonObject disks) {
+        String role = source.getId() == vm.getId() ? "primary" : "secondary";
+        JsonObject request = new JsonObject();
+        request.addProperty("op", "live_pair");
+        request.addProperty("role", role);
+        request.addProperty("vm", vm.getInstanceName());
+        request.addProperty("source", source.getInstanceName());
+        // Both QEMU processes use the source domain UUID during COLO.
+        request.addProperty("uuid", source.getUuid());
+        request.addProperty("previous", previous);
+        request.addProperty("generation", next);
+        request.addProperty("failure", pair.getLastError());
+        request.add("disks", disks);
+        JsonObject reply = runtimeProbe(vm.getHostId(), vm, request);
+        if (!next.equals(getJsonString(reply, "verified")) || !role.equals(getJsonString(reply, "role"))) {
+            throw new CloudRuntimeException("Unable to verify FT history, guest, role and live disks on " + role);
+        }
+    }
+
+    @Override
+    public FtctlActionResponse reconcileLiveProtection(Long vmId) {
+        UserVmVO source = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(source);
+        FtctlProtectionVO pair = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+        if (!isCloudManagedFtRuntime(pair) || pair.getSecondaryVmId() == null) {
+            throw new CloudRuntimeException("A registered FT pair is required");
+        }
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(pair.getId(), lock) != null) {
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+        }
+        try {
+            UserVmVO peer = validateVirtualMachineExists(pair.getSecondaryVmId());
+            String previous = getDetailValue(vmId, DETAIL_FT_PROMOTED_GENERATION);
+            checkRecoveryPair(source, peer, pair, previous);
+            String next = liveGeneration(source, peer, fetchRuntimeStatus(source), previous);
+            JsonObject primaryDisks = liveDisks(pair, true);
+            JsonObject peerDisks = liveDisks(pair, false);
+            verifyLiveSide(source, peer, pair, previous, next, peerDisks);
+            verifyLiveSide(source, source, pair, previous, next, primaryDisks);
+            FtctlStatusAnswer status = fetchRuntimeStatus(source);
+            if (!next.equals(liveGeneration(source, peer, status, previous))) {
+                throw new CloudRuntimeException("FT generation changed during verification");
+            }
+            com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Void>) txn -> {
+                UserVmVO locked = userVmDao.lockRow(vmId, true);
+                FtctlProtectionVO current = ftctlProtectionDao.lockRow(pair.getId(), true);
+                UserVmVO standby = userVmDao.findById(peer.getId());
+                checkRecoveryPair(locked, standby, current, previous);
+                if (current.getRemoved() != null || !Objects.equals(current.getLastError(), pair.getLastError()) ||
+                        !Objects.equals(source.getHostId(), locked.getHostId()) || !Objects.equals(peer.getHostId(), standby.getHostId())
+                        || !primaryDisks.equals(liveDisks(current, true)) || !peerDisks.equals(liveDisks(current, false))) {
+                    throw new CloudRuntimeException("FT pair changed during verification");
+                }
+                removeVmDetail(vmId, DETAIL_FT_PROMOTED_GENERATION);
+                removeVmDetail(vmId, DETAIL_LAST_ERROR);
+                putVmDetail(vmId, LIVE_ADOPTED, next);
+                if (!persistRuntimeState(locked, status) || !next.equals(getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))) {
+                    throw new CloudRuntimeException("Unable to reconcile live FT protection");
+                }
+                return null;
+            });
+            publishFtctlEvent(source, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                    "Reconciled live FT protection for " + source.getUuid() + " from " + previous + " to " + next);
+            FtctlActionResponse response = new FtctlActionResponse();
+            response.setObjectName("ftctlaction");
+            response.setVirtualMachineId(vmId);
+            response.setVmName(source.getInstanceName());
+            response.setAction("resumeFtctlProtection");
+            response.setResult("ok");
+            response.setExitCode(0);
+            response.setOutput("Reconciled live FT protection " + next);
+            return response;
+        } finally {
+            cloudManagedFailoverLocks.remove(pair.getId(), lock);
+        }
+    }
+
     @Override
     public FtctlActionResponse executeFtctlAction(Long virtualMachineId, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException {
         UserVmVO userVm = validateVirtualMachineExists(virtualMachineId);
@@ -2530,6 +2894,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     private void clearReleasedProtectionDetails(long vmId) {
         vmInstanceDetailsDao.listDetails(vmId).stream().map(VMInstanceDetailVO::getName)
                 .filter(name -> name.startsWith("ftctl.") && !name.startsWith(DETAIL_FT_RECOVERY)
+                        && !DETAIL_FT_CPU_HYPERVISOR.equals(name)
                         && !FtctlLifecyclePolicy.SHAPE_PLAN_DETAIL.equals(name))
                 .forEach(name -> vmInstanceDetailsDao.removeDetail(vmId, name));
     }
@@ -3034,8 +3399,105 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
     }
 
+    private static final String CUTBACK_RECEIPT = "ftctl.cutback.receipt";
+    private final Set<Long> cutbackWorkers = ConcurrentHashMap.newKeySet();
+    @Inject private org.apache.cloudstack.framework.jobs.AsyncJobManager ftJobs;
+
+    enum Cutback { PENDING, COMPLETE, FAILED }
+
+    static Cutback cutback(JsonObject state, String vm, String peer, String previous, String next) {
+        if (state == null || StringUtils.isAnyBlank(previous, next, peer, vm) || previous.equals(next)
+                || !next.startsWith("protect-" + vm + "-") || !previous.startsWith("protect-" + vm + "-")) {
+            return Cutback.FAILED;
+        }
+        java.util.function.Function<String, String> field = key ->
+                state.has(key) && state.get(key).isJsonPrimitive() ? state.get(key).getAsString() : "";
+        if (!vm.equals(field.apply("vm")) || !peer.equals(field.apply("secondary_vm_name"))
+                || !previous.equals(field.apply("xcolo_failback_from_generation"))
+                || !next.equals(field.apply("xcolo_overlay_generation"))
+                || !"block-ft-live-cutback".equals(field.apply("xcolo_failback_policy"))
+                || "failed".equals(field.apply("transport_state")) || "error".equals(field.apply("protection_state"))
+                || "failed".equals(field.apply("xcolo_primary_guest_health_gate"))) {
+            return Cutback.FAILED;
+        }
+        String stage = field.apply("xcolo_failback_stage");
+        if ("reprotect".equals(stage) && "pending".equals(field.apply("xcolo_primary_guest_health_gate"))
+                && field.apply("xcolo_pending_reason").matches("(xcolo_)?primary_guest_health_pending:qga_(stabilizing|transient_wait)")) {
+            return Cutback.PENDING;
+        }
+        return "complete".equals(stage) && "primary".equals(field.apply("active_side"))
+                && "clear".equals(field.apply("fencing_state")) && "colo_running".equals(field.apply("protection_state"))
+                && "mirroring".equals(field.apply("transport_state")) && "ok".equals(field.apply("xcolo_steady_state_gate"))
+                && "primary".equals(field.apply("xcolo_primary_colo_mode")) && "secondary".equals(field.apply("xcolo_secondary_colo_mode"))
+                && "ok".equals(field.apply("xcolo_primary_guest_health_gate")) ? Cutback.COMPLETE : Cutback.FAILED;
+    }
+
     private FtctlActionAnswer sendManagedFtFailback(Long hostId, FtctlActionCommand command, UserVmVO primary)
             throws OperationTimedoutException, AgentUnavailableException {
+        Long id = primary.getId();
+        if (!cutbackWorkers.add(id)) {
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+        }
+        try {
+            if (StringUtils.isNotBlank(getDetailValue(id, CUTBACK_RECEIPT))) {
+                throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+            }
+            return runManagedFtFailback(hostId, command, primary);
+        } finally {
+            cutbackWorkers.remove(id);
+        }
+    }
+
+    // A restart can interrupt the waiting worker. Only reconcile its original in-flight job.
+    private void resumeCutbackReceipt(UserVmVO vm, FtctlProtectionVO protection, FtctlStatusAnswer status) {
+        if (!isCloudManagedFtRuntime(protection) || cutbackWorkers.contains(vm.getId())) {
+            return;
+        }
+        JsonObject receipt = parseJsonObject(getDetailValue(vm.getId(), CUTBACK_RECEIPT));
+        if (receipt == null || !receipt.has("job") || ftJobs == null) {
+            return;
+        }
+        long jobId = receipt.get("job").getAsLong();
+        org.apache.cloudstack.framework.jobs.AsyncJob job = ftJobs.queryJob(jobId, false);
+        if (job == null || job.getStatus() != org.apache.cloudstack.jobs.JobInfo.Status.IN_PROGRESS) {
+            removeVmDetail(vm.getId(), CUTBACK_RECEIPT);
+            return;
+        }
+        if (!Objects.equals(vm.getId(), job.getInstanceId()) || !StringUtils.endsWith(job.getCmd(), ".FailbackFtctlProtectionCmd")) {
+            return;
+        }
+        Cutback result = assessReceipt(vm, receipt, status);
+        if (result == Cutback.PENDING) {
+            return;
+        }
+        boolean ok = result == Cutback.COMPLETE;
+        ftJobs.completeAsyncJob(jobId, ok ? org.apache.cloudstack.jobs.JobInfo.Status.SUCCEEDED :
+                org.apache.cloudstack.jobs.JobInfo.Status.FAILED, ok ? 0 : 530,
+                ok ? "{\"result\":\"ok\",\"action\":\"FAILBACK\"}" : "{\"error\":\"FT cutback verification failed\"}");
+        removeVmDetail(vm.getId(), CUTBACK_RECEIPT);
+        publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT failback job " + jobId + " " + result);
+    }
+
+    private Cutback assessReceipt(UserVmVO vm, JsonObject receipt, FtctlStatusAnswer status) {
+        FtctlProtectionVO current = ftctlProtectionDao.findActiveByPrimaryVmId(vm.getId());
+        if (current == null || !Objects.equals(current.getId(), receipt.get("protection").getAsLong())
+                || !Objects.equals(current.getSecondaryVmId(), receipt.get("secondary").getAsLong())
+                || System.currentTimeMillis() > receipt.get("until").getAsLong()) {
+            return Cutback.FAILED;
+        }
+        if (status == null) {
+            return Cutback.PENDING;
+        }
+        return cutback(parseJsonObject(status.getDetails()), vm.getInstanceName(), getJsonString(receipt, "peer"),
+                getJsonString(receipt, "previous"), getJsonString(receipt, "next"));
+    }
+
+    private FtctlActionAnswer runManagedFtFailback(Long hostId, FtctlActionCommand command, UserVmVO primary)
+            throws OperationTimedoutException, AgentUnavailableException {
+        FtctlProtectionVO pair = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+        String previous = StringUtils.defaultIfBlank(getDetailValue(primary.getId(), DETAIL_FT_PROMOTED_GENERATION),
+                getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION));
+        Integer exit = null;
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(FTCTL_ACTION_LOCK_RETRY_TIMEOUT_MILLIS);
         while (true) {
             Answer answer = agentManager.send(hostId, command);
@@ -3043,6 +3505,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 break;
             }
             FtctlActionAnswer action = (FtctlActionAnswer) answer;
+            exit = action.getExitCode();
             if (action.getResult()) {
                 return action;
             }
@@ -3057,6 +3520,48 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             sleepBeforeFtctlLockRetry(command.getAction(), primary);
         }
         FtctlStatusAnswer status = fetchRuntimeStatus(primary);
+        JsonObject runtime = status == null ? null : parseJsonObject(status.getDetails());
+        String next = getJsonString(runtime, "xcolo_overlay_generation");
+        if (pair != null && pair.getSecondaryVmId() != null && StringUtils.isNotBlank(previous)) {
+            UserVmVO peer = userVmDao.findById(pair.getSecondaryVmId());
+            if (peer != null && cutback(runtime, primary.getInstanceName(), peer.getInstanceName(), previous, next) != Cutback.FAILED) {
+                JsonObject receipt = new JsonObject();
+                receipt.addProperty("previous", previous);
+                receipt.addProperty("next", next);
+                receipt.addProperty("secondary", peer.getId());
+                receipt.addProperty("protection", pair.getId());
+                receipt.addProperty("peer", peer.getInstanceName());
+                receipt.addProperty("until", System.currentTimeMillis() + 180000L);
+                String job = org.apache.cloudstack.framework.jobs.AsyncJobExecutionContext.getOriginJobId();
+                if (StringUtils.isNumeric(job)) {
+                    receipt.addProperty("job", Long.parseLong(job));
+                    putVmDetail(primary.getId(), CUTBACK_RECEIPT, receipt.toString());
+                }
+                logger.info("FT cutback verification job={} exit={} generation={}", job, exit, next);
+                try {
+                    while (true) {
+                        Cutback outcome = assessReceipt(primary, receipt, status);
+                        if (outcome == Cutback.COMPLETE) {
+                            return new FtctlActionAnswer(command, true, "Verified live failback", command.getAction(), "ok", 0, receipt.toString());
+                        }
+                        if (outcome == Cutback.FAILED) {
+                            throw new CloudRuntimeException("FT failback verification failed or expired for " + next + ", stage=" +
+                                    getJsonString(status == null ? null : parseJsonObject(status.getDetails()), "xcolo_failback_stage")
+                                    + ", error=" + (status == null ? "status unavailable" : status.getLastError()));
+                        }
+                        Thread.sleep(3000);
+                        status = fetchRuntimeStatus(primary);
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CloudRuntimeException("Interrupted while observing FT cutback", interrupted);
+                } finally {
+                    if (!Thread.currentThread().isInterrupted()) {
+                        removeVmDetail(primary.getId(), CUTBACK_RECEIPT);
+                    }
+                }
+            }
+        }
         if (status != null) {
             persistRuntimeState(primary, status);
             if (StringUtils.isNotBlank(status.getLastError())) {
@@ -3647,7 +4152,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 return;
             }
             for (FtctlProtectionVO protection : protections) {
-                reconcileCloudManagedFailover(protection);
+                ThreadPoolExecutor workers = pollWorkers;
+                if (workers != null && isCloudManagedFtRuntime(protection)) {
+                    enqueueFtCheck(workers, protection.getPrimaryVmId(), false);
+                } else {
+                    reconcileCloudManagedFailover(protection);
+                }
             }
         } catch (RuntimeException e) {
             logger.warn("Unable to reconcile FTCTL cloud-managed failover candidates", e);
@@ -3702,6 +4212,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
     }
 
     private void reconcileCloudManagedFtPromotion(FtctlProtectionVO protection) {
+        reconcileCloudManagedFtPromotion(protection, false);
+    }
+
+    private void reconcileCloudManagedFtPromotion(FtctlProtectionVO protection, boolean powerOffReport) {
         String state = StringUtils.trimToEmpty(protection.getProtectionState()).toLowerCase(Locale.ROOT);
         if (("paused".equalsIgnoreCase(protection.getAdminState()) || "inactive".equalsIgnoreCase(protection.getAdminState())) ||
                 "secondary".equalsIgnoreCase(protection.getActiveSide()) ||
@@ -3732,6 +4246,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         // Its cached state only selects candidates. A fresh IPMI reply is still required for promotion.
         boolean reportedPowerOff = sourceController != null && sourceController.isEnabled() &&
                 sourceController.getPowerState() == OutOfBandManagement.PowerState.Off;
+        if (powerOffReport && (sourceUnavailable || reportedPowerOff)) {
+            return;
+        }
         if (!sourceUnavailable && !reportedPowerOff) {
             clearCloudManagedFailoverCandidate(primary.getId());
             if (source.getStatus() == Status.Up) {
@@ -3795,6 +4312,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             if (observation == null || !generation.equals(getJsonString(observation, "generation"))) {
                 return;
             }
+            FtctlProtectionVO observedPair = ftctlProtectionDao.findActiveByPrimaryVmId(primary.getId());
+            if (observedPair == null || !Objects.equals(observedPair.getId(), protection.getId())
+                    || !"primary".equals(observedPair.getActiveSide()) || !"active".equals(observedPair.getAdminState())
+                    || !generation.equals(getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION))) {
+                return;
+            }
             saveFtSourceIncident(primary, observation);
             String kind = getJsonString(observation, "fault");
             if (!"qemu_crashed".equals(kind) || !observation.has("fence") || !observation.get("fence").isJsonObject()) {
@@ -3819,6 +4342,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 putVmDetail(primary.getId(), DETAIL_FT_PROMOTION_BLOCKER, "xcolo_promotion_target_unavailable");
                 return;
             }
+            logger.info("FT VM fence verified for VM {} generation {}, promoting peer {}", primary.getId(), generation, secondary.getId());
             promoteAutomaticFtSecondary(primary, secondary, source, target, current, generation, fence);
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             logger.debug("Unable to reconcile FT VM incident for {}", primary.getUuid(), e);
@@ -3838,6 +4362,21 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         command.setWait(20);
         command.setContextParam(FtctlActionCommand.FT_SOURCE_INCIDENT_REQUEST, request.toString());
         if (action == FtctlActionCommand.Action.INCIDENT_RESET_GUEST) {
+            JsonObject incident = parseJsonObject(getDetailValue(primary.getId(), DETAIL_FT_SOURCE_INCIDENT));
+            String expected = getJsonString(incident, "kind");
+            if (!generation.equals(getJsonString(incident, "generation"))
+                    || !freshMeasurement(getJsonString(incident, "measuredAt"), Instant.now())
+                    || !Set.of("guest_panicked", "guest_unresponsive").contains(StringUtils.defaultString(expected))) {
+                throw new CloudRuntimeException("Current FT guest fault is not confirmed");
+            }
+            JsonObject fresh = requestFtSourceIncident(primary, source, generation, FtctlActionCommand.Action.INCIDENT_OBSERVE);
+            if (!generation.equals(getJsonString(fresh, "generation")) || !expected.equals(getJsonString(fresh, "fault"))
+                    || !"primary".equals(getJsonString(fresh, "colo_role"))
+                    || !freshMeasurement(getJsonString(fresh, "measuredAt"), Instant.now())
+                    || !generation.equals(getDetailValue(primary.getId(), DETAIL_FT_PROTECTED_GENERATION))) {
+                throw new CloudRuntimeException("Guest fault changed before FT recovery");
+            }
+            command.setContextParam(FtctlActionCommand.FT_RESET_EXPECTED, expected);
             FtctlActionAnswer answer = sendFtctlActionWithLockRetry(source.getId(), command, primary);
             return parseJsonObject(answer.getOutput());
         }
@@ -3985,10 +4524,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             saveChangePhase(vmId, plan, "reprotecting");
         }
         if ("reprotecting".equals(changeField(plan, "phase"))) {
+            if (mirrorPending(vmId)) return changePlanResponse(primary, plan);
             String maintenance = getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
             if (StringUtils.isNotBlank(maintenance)) {
                 runPlannedChangeTransition(() -> resumePlannedFtctlStandbyMaintenance(primary, maintenance));
             }
+            if (StringUtils.isNotBlank(getDetailValue(vmId, MIRROR))) return changePlanResponse(primary, plan);
             String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
             if (!isFtProtectionGeneration(primary, generation) || generation.equals(changeField(plan, "generation"))) {
                 throw new CloudRuntimeException("The replacement FT generation is not ready");
@@ -4209,6 +4750,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             writeShapePhase(vmId, plan, "reprotecting");
         }
         if ("reprotecting".equals(changeField(plan, "phase"))) {
+            if (mirrorPending(vmId)) return;
             Long peer = optionalShapeId(plan, "peer_host");
             FtctlProtectionVO registration = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
             if (registration == null) {
@@ -4227,21 +4769,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 retryShapeProtection(validateVirtualMachineExists(vmId), registration, plan);
             }
             UserVmVO active = validateVirtualMachineExists(vmId);
-            awaitFtMirroring(active, registration, peer, changeField(plan, "generation"));
-            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_DESCRIBE_SHAPE, active.getInstanceName());
-            command.setMode("ft");
-            command.setWait(60);
-            JsonObject shape = parseJsonObject(sendFtctlActionWithLockRetry(active.getHostId(), command, active).getOutput());
-            List<Long> attached = volumeDao.findByInstance(vmId).stream().map(VolumeVO::getId).collect(Collectors.toList());
-            if (!"ok".equals(changeField(shape, "result")) || shape.getAsJsonObject("vcpus").get("current").getAsInt() != plan.get("cpus").getAsInt()
-                    || shape.getAsJsonObject("memory").get("configured").getAsLong() != plan.get("memory").getAsLong() * 1024 * 1024
-                    || plan.has("attach") && !attached.contains(optionalShapeId(plan, "attach"))
-                    || plan.has("detach") && attached.contains(optionalShapeId(plan, "detach"))
-                    || attached.size() != shape.getAsJsonObject("disks").size()) {
-                throw new CloudRuntimeException("The new FT generation does not match the approved guest shape");
-            }
-            plan.addProperty("replacement_generation", getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION));
-            writeShapePhase(vmId, plan, "completed");
+            watchMirror(active, registration, peer, changeField(plan, "generation"), "shape");
         }
     }
 
@@ -5011,8 +5539,16 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         return plan != null && !"completed".equals(changeField(plan, "phase"));
     }
 
+    private boolean mirrorPending(long vmId) {
+        JsonObject watch = parseJsonObject(getDetailValue(vmId, MIRROR));
+        return watch != null && !"failed".equals(getJsonString(watch, "state"));
+    }
+
     private void ensureNoActiveChangePlan(long vmId) {
-        if (changeInProgress(readChangePlan(vmId)) || ftctlLifecyclePolicy.hasActiveShapePlan(vmId)) {
+        if (mirrorPending(vmId)) {
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+        }
+        if (powerPlan(vmId) != null || changeInProgress(readChangePlan(vmId)) || ftctlLifecyclePolicy.hasActiveShapePlan(vmId)) {
             throw new CloudRuntimeException("A planned FT change is in progress for this VM");
         }
     }
@@ -5122,66 +5658,243 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     throw new CloudRuntimeException("Unable to confirm safe FT runtime before retrying standby resume");
                 }
             }
+            String receipt = null;
             if ("standby_maintenance".equals(runtime.getTransportState())) {
-                executeFtctlAgentAction(primary, FtctlActionCommand.Action.RESUME_STANDBY_LIVE, false);
+                receipt = executeFtctlAgentAction(primary, FtctlActionCommand.Action.RESUME_STANDBY_LIVE, false).getOutput();
             }
-            FtctlStatusAnswer ready = awaitFtMirroring(primary, protection, protection.getPeerHostId(), suspendedGeneration);
-            removeVmDetail(primary.getId(), FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+            watchMirror(primary, protection, protection.getPeerHostId(), suspendedGeneration, "maintenance", receipt);
             FtctlActionResponse response = new FtctlActionResponse();
             response.setAction("planned-standby-resume");
-            response.setResult("ok");
-            response.setProtectionState(ready.getProtectionState());
-            response.setTransportState(ready.getTransportState());
-            response.setActiveSide(ready.getActiveSide());
-            response.setAdminState(ready.getAdminState());
+            response.setResult("pending");
             return response;
         } finally {
             cloudManagedFailoverLocks.remove(protection.getId(), lock);
         }
     }
 
-    private FtctlStatusAnswer awaitFtMirroring(UserVmVO primary, FtctlProtectionVO protection, long peerHostId, String suspendedGeneration) {
-        if (!isCloudManagedFtRuntime(protection) || !Objects.equals(protection.getPeerHostId(), peerHostId)
-                || protection.getSecondaryVmId() == null) {
-            throw new CloudRuntimeException("The expected standby registration is missing");
+    private static final String MIRROR = "ftctl.mirror.watch";
+    // Historical mirror.* seconds keys no longer drive lifecycle or alerts.
+    static String mirrorOutcome(JsonObject watch, String phase, String transport, String stopped) {
+        boolean repeated = StringUtils.isNotBlank(stopped) && watch.has("stopToken")
+                && stopped.equals(watch.get("stopToken").getAsString());
+        watch.remove("stopToken");
+        if ("failed".equals(phase) || "failed".equals(transport)) return "failed";
+        if ("done".equals(phase)) return "confirming";
+        if (!"running".equals(phase)) return "unknown";
+        if (StringUtils.isNotBlank(stopped)) watch.addProperty("stopToken", stopped);
+        return repeated ? "paused" : "pending";
+    }
+
+    private String observeStoppedSeed(UserVmVO vm, FtctlProtectionVO pair, JsonObject runtime) {
+        String plan = getJsonString(runtime, "xcolo_disk_plan");
+        if (StringUtils.isBlank(plan) || pair.getPeerHostId() == null) return null;
+        FtctlStatusCommand probe = new FtctlStatusCommand(vm.getInstanceName(), plan);
+        probe.setWait(5);
+        try {
+            Answer result = agentManager.send(pair.getPeerHostId(), probe);
+            if (result != null && result.getResult() && StringUtils.defaultString(result.getDetails()).matches("[0-9]+:[0-9]+:[0-9]+")) {
+                return result.getDetails();
+            }
+        } catch (AgentUnavailableException | OperationTimedoutException ignored) {
+            // An unavailable peer probe cannot establish a stopped task.
         }
-        UserVmVO secondary = validateVirtualMachineExists(protection.getSecondaryVmId());
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(420);
-        long nextReconcile = System.nanoTime();
-        do {
-            FtctlStatusAnswer ready = fetchRuntimeStatus(primary);
-            if (ready != null) {
-                persistRuntimeState(primary, ready);
-                JsonObject runtime = parseJsonObject(ready.getDetails());
-                String generation = getJsonString(runtime, "xcolo_overlay_generation");
-                if ("colo_running".equals(ready.getProtectionState()) && "mirroring".equals(ready.getTransportState())
-                        && "primary".equals(ready.getActiveSide()) && "active".equals(ready.getAdminState())
-                        && "clear".equals(ready.getFencingState()) && isFtProtectionGeneration(primary, generation)
-                        && !Objects.equals(suspendedGeneration, generation)
-                        && secondary.getInstanceName().equals(getJsonString(runtime, "secondary_vm_name"))
-                        && verifyRunningFtStandby(secondary.getId(), peerHostId)) {
-                    return ready;
-                }
-                if ("failed".equals(getJsonString(runtime, "protect_job_state")) || "failed".equals(ready.getTransportState())) {
-                    throw new CloudRuntimeException("FT standby protection failed: " + StringUtils.defaultIfBlank(ready.getLastError(), "runtime error"));
-                }
-                if ("done".equals(getJsonString(runtime, "protect_job_state")) && System.nanoTime() >= nextReconcile) {
-                    nextReconcile = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
-                    try {
-                        executeFtctlAgentAction(primary, FtctlActionCommand.Action.RECONCILE_FT_RUNTIME, false);
-                    } catch (CloudRuntimeException e) {
-                        logger.debug("FT runtime is still converging for VM {}", primary.getUuid(), e);
+        return null;
+    }
+
+    private void watchMirror(UserVmVO vm, FtctlProtectionVO pair, long peer, String prior, String kind) {
+        watchMirror(vm, pair, peer, prior, kind, null);
+    }
+
+    private void watchMirror(UserVmVO vm, FtctlProtectionVO pair, long peer, String prior, String kind, String receipt) {
+        long id = vm.getId();
+        requirePower(isCloudManagedFtRuntime(pair) && Objects.equals(peer, pair.getPeerHostId())
+                && pair.getSecondaryVmId() != null && vm.getHostId() != null);
+        JsonObject previous = parseJsonObject(getDetailValue(id, MIRROR));
+        if (previous != null && !"failed".equals(getJsonString(previous, "state"))) {
+            requirePower(kind.equals(getJsonString(previous, "kind")) && Objects.equals(pair.getId(), getJsonLong(previous, "pair"))
+                    && Objects.equals(prior, getJsonString(previous, "prior")));
+            return;
+        }
+        JsonObject w = new JsonObject();
+        String job = getJsonString(parseFirstJsonObject(receipt), "job_id");
+        if (isFtProtectionGeneration(vm, job) && !job.equals(prior)) {
+            w.addProperty("gen", job);
+        }
+        w.addProperty("kind", kind);
+        w.addProperty("pair", pair.getId());
+        w.addProperty("peer", peer);
+        w.addProperty("host", vm.getHostId());
+        w.addProperty("secondary", pair.getSecondaryVmId());
+        w.addProperty("prior", prior);
+        w.addProperty("started", System.currentTimeMillis());
+        w.addProperty("progress", System.currentTimeMillis());
+        w.addProperty("seen", System.currentTimeMillis());
+        w.addProperty("state", "pending");
+        saveWatch(id, w);
+        publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT mirror pending " + kind + " pair=" + pair.getId());
+    }
+
+    private void saveWatch(long id, JsonObject w) {
+        VMInstanceDetailVO old = vmInstanceDetailsDao.findDetail(id, MIRROR);
+        if (old == null) {
+            requirePower(vmInstanceDetailsDao.persist(new VMInstanceDetailVO(id, MIRROR, w.toString(), false)) != null);
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(old.getId());
+            update.setValue(w.toString());
+            requirePower(vmInstanceDetailsDao.update(old.getId(), update));
+        }
+    }
+
+    // Keep the progress watermark across management restarts. An identical status is
+    // evidence of reachability only. No duration implies a terminal outcome.
+    static boolean observeMirrorStep(JsonObject watch, String step, long now, Long copied) {
+        boolean changed = !watch.has("step." + step);
+        if (changed) {
+            watch.addProperty("step." + step, true);
+            watch.addProperty("step", step);
+        }
+        if (copied != null && copied > 0 && (!watch.has("bytes") || copied > watch.get("bytes").getAsLong())) {
+            watch.addProperty("bytes", copied);
+            changed = true;
+        }
+        if (changed) {
+            watch.addProperty("progress", now);
+        }
+        return changed;
+    }
+
+    private void reconcileMirror(UserVmVO vm, FtctlProtectionVO pair, FtctlStatusAnswer answer) {
+        long id = vm.getId();
+        if (StringUtils.isBlank(getDetailValue(id, MIRROR))) return;
+        JsonObject observed = answer == null ? null : parseJsonObject(answer.getDetails());
+        String stopped = "running".equals(getJsonString(observed, "protect_job_state"))
+                ? observeStoppedSeed(vm, pair, observed) : null;
+        GlobalLock lock = GlobalLock.getInternLock("ftctl.shape.plan." + id);
+        try {
+            if (!lock.lock(1)) return;
+            try {
+                JsonObject w = parseJsonObject(getDetailValue(id, MIRROR));
+                if (w == null || "failed".equals(getJsonString(w, "state"))) return;
+                long now = System.currentTimeMillis();
+                String state = "unknown";
+                String prior = getJsonString(w, "prior");
+                String kind = getJsonString(w, "kind");
+                UserVmVO secondary = validateVirtualMachineExists(pair.getSecondaryVmId());
+                JsonObject runtime = observed;
+                String gen = getJsonString(runtime, "xcolo_overlay_generation");
+                String job = getJsonString(runtime, "protect_job_id");
+                String phase = getJsonString(runtime, "protect_job_state");
+                boolean fresh = isFtProtectionGeneration(vm, gen) && !gen.equals(prior);
+                if (!Objects.equals(getJsonLong(w, "pair"), pair.getId()) || !Objects.equals(getJsonLong(w, "host"), vm.getHostId())
+                        || !Objects.equals(getJsonLong(w, "peer"), pair.getPeerHostId())
+                        || !Objects.equals(getJsonLong(w, "secondary"), pair.getSecondaryVmId())
+                        || fresh && (w.has("gen") && !gen.equals(getJsonString(w, "gen"))
+                                || StringUtils.isNotBlank(job) && !gen.equals(job))) {
+                    state = "mismatch";
+                } else if (fresh && gen.equals(job)) {
+                    w.addProperty("gen", gen);
+                    w.addProperty("seen", now);
+                    String step = phase + "/" + answer.getProtectionState() + "/" + answer.getTransportState();
+                    Long copied = answer.getSyncCopiedBytes();
+                    observeMirrorStep(w, step, now, copied != null ? copied : getJsonLong(runtime, "copied_bytes"));
+                    state = mirrorOutcome(w, phase, answer.getTransportState(), stopped);
+                    if ("failed".equals(state)) {
+                        String reason = StringUtils.defaultIfBlank(answer.getLastError(), "protect_job_failed");
+                        w.addProperty("reason", StringUtils.left(reason, 256));
+                    } else if ("done".equals(phase) && "colo_running".equals(answer.getProtectionState()) && "mirroring".equals(answer.getTransportState())
+                            && "primary".equals(answer.getActiveSide()) && "active".equals(answer.getAdminState())
+                            && "clear".equals(answer.getFencingState())
+                            && secondary.getInstanceName().equals(getJsonString(runtime, "secondary_vm_name"))
+                            && verifyRunningFtStandby(secondary.getId(), pair.getPeerHostId())) {
+                        FtctlProtectionVO latest = ftctlProtectionDao.findActiveByPrimaryVmId(id);
+                        requirePower(latest != null && Objects.equals(pair.getId(), latest.getId())
+                                && Objects.equals(pair.getPeerHostId(), latest.getPeerHostId())
+                                && Objects.equals(pair.getSecondaryVmId(), latest.getSecondaryVmId()));
+                        if ("power".equals(kind)) {
+                            com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Void>) txn -> {
+                                finishPowerWatch(vm, latest, prior, gen);
+                                removeVmDetail(id, MIRROR);
+                                return null;
+                            });
+                        } else {
+                            finishMirror(vm, latest, kind, prior, gen);
+                            removeVmDetail(id, MIRROR);
+                        }
+                        publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                                "FT mirror verified " + kind + " generation=" + gen + " elapsedMs=" + (now - getJsonLong(w, "started")));
+                        logger.info("Verified FT mirroring for VM {} operation {} generation {} elapsedMs={}", id, kind, gen, now - getJsonLong(w, "started"));
+                        return;
+                    } else if ("done".equals(phase) && (!w.has("checked") || now - getJsonLong(w, "checked") >= 20000)) {
+                        w.addProperty("checked", now);
+                        saveWatch(id, w);
+                        executeFtctlAgentAction(vm, FtctlActionCommand.Action.RECONCILE_FT_RUNTIME, false);
                     }
                 }
+                if ("unknown".equals(state) || "mismatch".equals(state)) w.remove("stopToken");
+                if (!state.equals(getJsonString(w, "state"))) {
+                    publishFtctlEvent(vm, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE, "FT mirror " + state + " " + kind + ("failed".equals(state)
+                                    ? " generation=" + gen + " reason=" + getJsonString(w, "reason") : ""));
+                }
+                w.addProperty("state", state);
+                saveWatch(id, w);
+            } finally {
+                lock.unlock();
             }
-            try {
-                Thread.sleep(3000);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new CloudRuntimeException("Interrupted while verifying FT standby mirroring", e);
+        } catch (Exception ex) {
+            logger.warn("Cannot confirm FT mirror for VM {}", id, ex);
+        } finally {
+            lock.releaseRef();
+        }
+    }
+
+    private void finishPowerWatch(UserVmVO primary, FtctlProtectionVO pair, String prior, String gen) {
+        long vmId = primary.getId();
+        requirePower(gen.equals(getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))
+                && ("peer:" + pair.getPeerHostId() + ":" + prior).equals(getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
+        JsonObject power = powerPlan(vmId);
+        requirePower("reprotecting".equals(changeField(power, "phase")) && prior.equals(changeField(power, "generation"))
+                && power.get("source").equals(liveDisks(pair, true)) && power.get("target").equals(liveDisks(pair, false)));
+        removeVmDetail(vmId, POWER);
+        removeVmDetail(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+    }
+
+    private void finishMirror(UserVmVO primary, FtctlProtectionVO pair, String kind, String prior, String gen) throws Exception {
+        long vmId = primary.getId();
+        requirePower(gen.equals(getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION)));
+        if ("shape".equals(kind)) {
+            JsonObject plan = readShapePlan(vmId);
+            requirePower("reprotecting".equals(changeField(plan, "phase")) && prior.equals(changeField(plan, "generation")));
+            UserVmVO active = primary;
+            FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.CHANGE_DESCRIBE_SHAPE, active.getInstanceName());
+            command.setMode("ft");
+            command.setWait(60);
+            JsonObject shape = parseJsonObject(sendFtctlActionWithLockRetry(active.getHostId(), command, active).getOutput());
+            List<Long> attached = volumeDao.findByInstance(vmId).stream().map(VolumeVO::getId).collect(Collectors.toList());
+            if (!"ok".equals(changeField(shape, "result")) || shape.getAsJsonObject("vcpus").get("current").getAsInt() != plan.get("cpus").getAsInt()
+                    || shape.getAsJsonObject("memory").get("configured").getAsLong() != plan.get("memory").getAsLong() * 1024 * 1024
+                    || plan.has("attach") && !attached.contains(optionalShapeId(plan, "attach"))
+                    || plan.has("detach") && attached.contains(optionalShapeId(plan, "detach"))
+                    || attached.size() != shape.getAsJsonObject("disks").size()) {
+                throw new CloudRuntimeException("The new FT generation does not match the approved guest shape");
             }
-        } while (System.nanoTime() < deadline);
-        throw new CloudRuntimeException("Timed out waiting for verified FT standby mirroring. Check the protection state before retrying.");
+            plan.addProperty("replacement_generation", getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION));
+            writeShapePhase(vmId, plan, "completed");
+        } else if ("maintenance".equals(kind)) {
+            requirePower(("peer:" + pair.getPeerHostId() + ":" + prior).equals(getDetailValue(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
+            JsonObject plan = readChangePlan(vmId);
+            if ("reprotecting".equals(changeField(plan, "phase"))) {
+                requirePower(prior.equals(changeField(plan, "generation")));
+                String generation = getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION);
+                if (!isFtProtectionGeneration(primary, generation) || generation.equals(changeField(plan, "generation"))) {
+                    throw new CloudRuntimeException("The replacement FT generation is not ready");
+                }
+                plan.addProperty("replacement_generation", generation);
+                sendChangeProof(primary, plan, FtctlActionCommand.Action.CHANGE_COMPLETE, "completed");
+                archiveChangeSnapshot(primary, plan);
+                saveChangePhase(vmId, plan, "completed");
+            }
+            removeVmDetail(vmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL);
+        }
     }
 
     private boolean verifyRunningFtStandby(long vmId, long peerHostId) {
@@ -5200,6 +5913,211 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         } catch (AgentUnavailableException | OperationTimedoutException | NoTransitionException e) {
             logger.debug("Unable to verify running FT standby {}", vm.getUuid(), e);
             return false;
+        }
+    }
+
+    private static final String POWER = "ftctl.planned.power";
+
+    private JsonObject powerPlan(long id) {
+        String raw = getDetailValue(id, POWER);
+        if (StringUtils.isBlank(raw)) {
+            return null;
+        }
+        JsonObject plan = parseJsonObject(raw);
+        if (plan == null || !plan.has("phase")) {
+            throw new CloudRuntimeException("Invalid FT power record");
+        }
+        return plan;
+    }
+
+    private void powerPhase(long id, JsonObject plan, String phase) {
+        plan.addProperty("phase", phase);
+        VMInstanceDetailVO old = vmInstanceDetailsDao.findDetail(id, POWER);
+        if (old == null) {
+            if (vmInstanceDetailsDao.persist(new VMInstanceDetailVO(id, POWER, plan.toString(), false)) == null) {
+                throw new CloudRuntimeException("Cannot save FT power intent");
+            }
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(old.getId());
+            update.setValue(plan.toString());
+            if (!vmInstanceDetailsDao.update(old.getId(), update)) {
+                throw new CloudRuntimeException("Cannot advance FT power operation");
+            }
+        }
+    }
+
+    private String powerProbe(long host, UserVmVO vm, String uuid, String operation) throws Exception {
+        // During ACPI shutdown a transient domain may vanish between list and domuuid.
+        // Repeat only observations. Never infer "off" from an absent/failed agent response.
+        int attempts = "check".equals(operation) ? 4 : 1;
+        for (int i = 1; i < attempts; i++) {
+            try {
+                return powerProbeOnce(host, vm, uuid, operation);
+            } catch (CloudRuntimeException | AgentUnavailableException | OperationTimedoutException unavailable) {
+                logger.debug("FT power observation {} unavailable for {}", i, vm.getUuid(), unavailable);
+                Thread.sleep(1000);
+            }
+        }
+        return powerProbeOnce(host, vm, uuid, operation);
+    }
+
+    private String powerProbeOnce(long host, UserVmVO vm, String uuid, String operation) throws Exception {
+        JsonObject input = new JsonObject();
+        input.addProperty("vm", vm.getInstanceName());
+        input.addProperty("uuid", uuid);
+        input.addProperty("power", operation);
+        FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_OBSERVE, vm.getInstanceName());
+        command.setMode("ft");
+        command.setWait(25);
+        command.setContextParam("ft.planned.power", input.toString());
+        Answer answer = agentManager.send(host, command);
+        String result = answer instanceof FtctlActionAnswer && answer.getResult()
+                ? getJsonString(parseJsonObject(((FtctlActionAnswer) answer).getOutput()), "verified") : null;
+        if (!"off".equals(result) && !"on".equals(result) && !"requested".equals(result)) {
+            throw new CloudRuntimeException("FT host cannot confirm power operation on " + vm.getInstanceName());
+        }
+        return result;
+    }
+
+    private void requirePower(boolean safe) {
+        if (!safe) {
+            throw new CloudRuntimeException("FT power evidence changed or incomplete. Refresh the protection before continuing.");
+        }
+    }
+
+    @Override
+    public FtctlActionResponse plannedPower(long id, String operation, String token, boolean confirmed) {
+        GlobalLock lock = GlobalLock.getInternLock("ftctl.shape.plan." + id);
+        try {
+            if (!lock.lock(2)) {
+                throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+            }
+            try {
+                UserVmVO primary = validateVirtualMachineExists(id);
+                FtctlProtectionVO pair = ftctlProtectionDao.findActiveByPrimaryVmId(id);
+                requirePower(isCloudManagedFtRuntime(pair) && pair.getSecondaryVmId() != null && pair.getPeerHostId() != null
+                        && "primary".equals(pair.getActiveSide()) && "clear".equals(pair.getFencingState()));
+                UserVmVO replica = validateVirtualMachineExists(pair.getSecondaryVmId());
+                if (mirrorPending(id)) {
+                    throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+                }
+                JsonObject plan = powerPlan(id);
+                String generation = getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION);
+                if (plan == null) {
+                    ensureNoActiveChangePlan(id);
+                    requirePower("stop".equals(operation) && isFtProtectionGeneration(primary, generation) && generation.equals(token)
+                            && "active".equals(pair.getAdminState()) && "mirroring".equals(pair.getTransportState())
+                            && primary.getState() == VirtualMachine.State.Running && primary.getHostId() != null
+                            && !Objects.equals(primary.getHostId(), pair.getPeerHostId())
+                            && "on".equals(powerProbe(primary.getHostId(), primary, primary.getUuid(), "check"))
+                            && "on".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    plan = new JsonObject();
+                    plan.addProperty("generation", generation);
+                    plan.addProperty("host", primary.getHostId());
+                    plan.addProperty("peer", pair.getPeerHostId());
+                    plan.addProperty("pair", pair.getId());
+                    plan.addProperty("replica", replica.getUuid());
+                    plan.add("source", liveDisks(pair, true));
+                    plan.add("target", liveDisks(pair, false));
+                    powerPhase(id, plan, "preparing");
+                }
+                long host = plan.get("host").getAsLong();
+                String phase = getJsonString(plan, "phase");
+                requirePower(plan.get("pair").getAsLong() == pair.getId() && plan.get("peer").getAsLong() == pair.getPeerHostId()
+                        && replica.getUuid().equals(getJsonString(plan, "replica")) && getJsonString(plan, "generation").equals(token)
+                        && plan.get("source").equals(liveDisks(pair, true)) && plan.get("target").equals(liveDisks(pair, false))
+                        && (primary.getHostId() == null || host == primary.getHostId()));
+                if ("preparing".equals(phase) && "stop".equals(operation)) {
+                    requirePower(token.equals(generation));
+                    runPlannedChangeTransition(() -> {
+                        UserVmVO current = validateVirtualMachineExists(id);
+                        requirePower(Objects.equals(current.getHostId(), host)
+                                && token.equals(getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION)));
+                        prepareFtctlStandbyMaintenance(current);
+                    });
+                    powerPhase(id, plan, "shutdown");
+                    phase = "shutdown";
+                }
+                requirePower(("peer:" + pair.getPeerHostId() + ":" + token).equals(getDetailValue(id, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
+                if ("verify".equals(operation)) {
+                    requirePower(token.equals(generation) && ("shutdown".equals(phase) || "timeout".equals(phase))
+                            && "standby_maintenance".equals(pair.getTransportState()) && "paused".equals(pair.getAdminState())
+                            && primary.getState() == VirtualMachine.State.Stopped && replica.getState() == VirtualMachine.State.Stopped
+                            && "off".equals(powerProbe(host, primary, primary.getUuid(), "check"))
+                            && "off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    powerPhase(id, plan, "stopped");
+                } else if ("stop".equals(operation) || "force".equals(operation)) {
+                    boolean force = "force".equals(operation);
+                    requirePower(token.equals(generation) && (force ? confirmed && "timeout".equals(phase)
+                            : "shutdown".equals(phase) || "timeout".equals(phase)));
+                    requirePower("off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    String result = powerProbe(host, primary, primary.getUuid(), "check");
+                    if ("on".equals(result)) {
+                        requirePower(primary.getState() == VirtualMachine.State.Running);
+                        result = powerProbe(host, primary, primary.getUuid(), force ? "force" : "shutdown");
+                    }
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
+                    while (!"off".equals(result) && System.nanoTime() < deadline) {
+                        Thread.sleep(2000);
+                        result = powerProbe(host, primary, primary.getUuid(), "check");
+                    }
+                    if (!"off".equals(result)) {
+                        powerPhase(id, plan, "timeout");
+                        throw new CloudRuntimeException("Guest shutdown timed out. Explicit confirmation is required to force power off.");
+                    }
+                    if (validateVirtualMachineExists(id).getState() == VirtualMachine.State.Running) {
+                        // Cloud bookkeeping only after libvirt has confirmed the domain is gone.
+                        virtualMachineManager.stopForced(primary.getUuid());
+                    }
+                    requirePower(validateVirtualMachineExists(id).getState() == VirtualMachine.State.Stopped
+                            && "off".equals(powerProbe(host, primary, primary.getUuid(), "check"))
+                            && "off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                    powerPhase(id, plan, "stopped");
+                } else {
+                    requirePower("start".equals(operation) && Set.of("stopped", "starting", "reprotecting").contains(phase));
+                    if (!"reprotecting".equals(phase)) {
+                        requirePower(token.equals(generation) && "off".equals(powerProbe(pair.getPeerHostId(), replica, primary.getUuid(), "check")));
+                        if (primary.getState() == VirtualMachine.State.Stopped) {
+                            requirePower("off".equals(powerProbe(host, primary, primary.getUuid(), "check")));
+                            powerPhase(id, plan, "starting");
+                            userVmManager.startVirtualMachine(id, host, new HashMap<>(), null);
+                            primary = validateVirtualMachineExists(id);
+                        }
+                        requirePower(primary.getState() == VirtualMachine.State.Running && Objects.equals(host, primary.getHostId())
+                                && "on".equals(powerProbe(host, primary, primary.getUuid(), "check")));
+                        powerPhase(id, plan, "reprotecting");
+                    }
+                    FtctlStatusAnswer runtime = fetchRuntimeStatus(primary);
+                    String receipt = null;
+                    requirePower(runtime != null && "primary".equals(runtime.getActiveSide()));
+                    if ("standby_maintenance".equals(runtime.getTransportState())) {
+                        FtctlActionCommand cmd = new FtctlActionCommand(FtctlActionCommand.Action.PROTECT_START, primary.getInstanceName());
+                        cmd.setMode("ft");
+                        cmd.setPeerUri(resolvePeerUri(pair.getPeerHostId()));
+                        receipt = sendFtctlActionWithLockRetry(host, cmd, primary).getOutput();
+                    } else if ("failed".equals(runtime.getTransportState())) {
+                        plan.addProperty("source_host", host);
+                        plan.addProperty("peer_host", pair.getPeerHostId());
+                        retryShapeProtection(primary, pair, plan);
+                    }
+                    watchMirror(primary, pair, pair.getPeerHostId(), token, "power", receipt);
+                }
+                FtctlActionResponse response = new FtctlActionResponse();
+                response.setAction("planned-power-" + operation);
+                response.setResult("start".equals(operation) ? "pending" : "ok");
+                return response;
+            } finally {
+                lock.unlock();
+            }
+        } catch (CloudRuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            throw new CloudRuntimeException("FT planned power " + operation + " interrupted", e);
+        } finally {
+            lock.releaseRef();
         }
     }
 
@@ -5398,21 +6316,61 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
     }
 
+    static boolean freshMeasurement(String measuredAt, Instant now) {
+        try {
+            return measuredAt != null && !Instant.parse(measuredAt).isBefore(now.minusSeconds(90))
+                    && !Instant.parse(measuredAt).isAfter(now.plusSeconds(5));
+        } catch (java.time.DateTimeException error) {
+            return false;
+        }
+    }
+
     private void saveFtSourceIncident(UserVmVO primary, JsonObject observation) {
         String kind = getJsonString(observation, "fault");
         String guest = getJsonString(observation, "guest");
+        String generation = getJsonString(observation, "generation");
+        String measured = getJsonString(observation, "measuredAt");
         JsonObject previous = parseJsonObject(getDetailValue(primary.getId(), DETAIL_FT_SOURCE_INCIDENT));
-        if (StringUtils.equals(getJsonString(observation, "generation"), getJsonString(previous, "generation")) &&
-                StringUtils.equals(kind, getJsonString(previous, "kind")) && StringUtils.equals(guest, getJsonString(previous, "guest"))) {
-            return;
+        boolean same = StringUtils.equals(generation, getJsonString(previous, "generation"));
+        String last = same ? getJsonString(previous, "measuredAt") : null;
+        Instant now = Instant.now();
+        if (!"qemu_crashed".equals(kind)) {
+            if (!freshMeasurement(measured, now)) {
+                if (measured != null) {
+                    return;
+                }
+                guest = "legacy";
+                kind = "none";
+            } else if (freshMeasurement(last, now) && !Instant.parse(measured).isAfter(Instant.parse(last))) {
+                return;
+            } else if ("guest_unresponsive".equals(kind) && (!"primary".equals(getJsonString(observation, "colo_role"))
+                    || !"unresponsive".equals(guest))) {
+                guest = "checking";
+                kind = "none";
+            }
         }
+        boolean changed = !same || !StringUtils.equals(kind, getJsonString(previous, "kind"))
+                || !StringUtils.equals(guest, getJsonString(previous, "guest"));
         JsonObject incident = new JsonObject();
         incident.addProperty("kind", kind);
         incident.addProperty("guest", guest);
-        incident.addProperty("generation", getJsonString(observation, "generation"));
-        incident.addProperty("observedAt", Instant.now().toString());
-        putVmDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT, incident.toString());
-        if (Set.of("qemu_crashed", "guest_panicked", "guest_unresponsive", "vm_stop_unconfirmed").contains(StringUtils.trimToEmpty(kind))) {
+        incident.addProperty("generation", generation);
+        incident.addProperty("observedAt", changed ? now.toString() : getJsonString(previous, "observedAt"));
+        incident.addProperty("measuredAt", measured);
+        incident.addProperty("lastSuccess", "responsive".equals(guest) ? measured :
+                (same ? getJsonString(previous, "lastSuccess") : null));
+        // Readers must not see a missing sample between a DELETE and INSERT.
+        VMInstanceDetailVO existing = vmInstanceDetailsDao.findDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT);
+        if (existing == null) {
+            vmInstanceDetailsDao.addDetail(primary.getId(), DETAIL_FT_SOURCE_INCIDENT, incident.toString(), false);
+        } else {
+            VMInstanceDetailVO update = vmInstanceDetailsDao.createForUpdate(existing.getId());
+            update.setValue(incident.toString());
+            if (!vmInstanceDetailsDao.update(existing.getId(), update)) {
+                return;
+            }
+        }
+        if (changed && Set.of("qemu_crashed", "guest_panicked", "guest_unresponsive", "vm_stop_unconfirmed").contains(StringUtils.trimToEmpty(kind))) {
             publishFtctlEvent(primary, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
                     String.format("FT source incident %s for VM %s", kind, primary.getUuid()));
         }
@@ -5493,6 +6451,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     StringUtils.defaultIfBlank(getJsonString(reply, "reason"), FT_FENCE_UNCONFIRMED));
             return false;
         }
+        logger.info("FT promotion confirmed for VM {} generation {}, active side secondary", primary.getId(), generation);
         putVmDetail(primary.getId(), DETAIL_FT_PROMOTED_GENERATION, generation);
         putVmDetail(primary.getId(), DETAIL_FENCING_RESULT, vmFenced ? "vm-stopped-fenced" : FENCING_RESULT_IPMI_CONFIRMED);
         putVmDetail(primary.getId(), DETAIL_FENCING_REASON, vmFenced ? "source_qemu_crashed" : "source_power_confirmed_off");
@@ -6709,6 +7668,19 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                 response.setSecondaryServiceOfferingId(offering.getUuid());
             }
         }
+        if (isCloudManagedFtRuntime(protection)) {
+            JsonObject watch = parseJsonObject(getDetailValue(sourceVmId, MIRROR));
+            if (watch != null) {
+                response.setMirrorEvidence(getJsonLong(watch, "bytes"), getJsonString(watch, "reason"));
+                response.setMirror(getJsonString(watch, "state"), Math.max(0L, System.currentTimeMillis() - getJsonLong(watch, "started")) / 1000);
+            }
+            JsonObject plan = powerPlan(sourceVmId);
+            if (plan != null && plan.has("host")) {
+                response.setPowerHostName(resolveHostName(plan.get("host").getAsLong()));
+            }
+            response.setPower(getJsonString(plan, "phase"), plan == null ? getDetailValue(sourceVmId, DETAIL_FT_PROTECTED_GENERATION)
+                    : getJsonString(plan, "generation"));
+        }
         response.setPlannedStandbyMaintenance(isCloudManagedFtRuntime(protection)
                 && StringUtils.isNotBlank(getDetailValue(sourceVmId, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL)));
         response.setMode(getDetailValue(sourceVmId, DETAIL_MODE));
@@ -6750,8 +7722,13 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         JsonObject incident = parseJsonObject(getDetailValue(sourceVmId, DETAIL_FT_SOURCE_INCIDENT));
         if (isCloudManagedFtRuntime(protection) && isFtProtectionGeneration(userVmDao.findById(sourceVmId),
                 getJsonString(incident, "generation"))) {
-            response.setIncident(getJsonString(incident, "kind"), getJsonString(incident, "guest"),
-                    getJsonString(incident, "observedAt"));
+            String measured = getJsonString(incident, "measuredAt");
+            boolean current = freshMeasurement(measured, Instant.now()) && "primary".equals(protection.getActiveSide())
+                    && "active".equals(protection.getAdminState()) && "clear".equals(protection.getFencingState());
+            String guest = getJsonString(incident, "guest");
+            response.setIncident(current ? getJsonString(incident, "kind") : "none",
+                    current || "legacy".equals(guest) ? guest : "checking", getJsonString(incident, "observedAt"));
+            response.setGuestTimes(measured, getJsonString(incident, "lastSuccess"));
         }
         purgeLegacyProgressDetails(sourceVmId);
         return response;
@@ -7233,6 +8210,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         response.setFtMachineCompatibilityMessage(compatibility.message);
     }
 
+    static boolean isFtMachineType(String name) {
+        String value = StringUtils.trimToEmpty(name).toLowerCase(Locale.ROOT);
+        return value.matches("[a-z0-9][a-z0-9_.+-]*") && value.contains("i440fx") && !value.contains("q35");
+    }
+
     private FtMachineTypeCompatibility resolveFtMachineTypeCompatibility(Long virtualMachineId) {
         String machineType = StringUtils.trimToNull(getDetailValue(virtualMachineId, VmDetailConstants.KVM_GUEST_OS_MACHINE_TYPE));
         if (StringUtils.isBlank(machineType)) {
@@ -7240,13 +8222,12 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     String.format("FT requires an explicit source VM machine type contract. Create the VM with FT compatibility (%s).",
                             FTCTL_DEFAULT_XCOLO_MACHINE_TYPE));
         }
-        String normalizedMachineType = StringUtils.lowerCase(machineType, Locale.ROOT);
-        if (StringUtils.startsWith(normalizedMachineType, "pc-i440fx-")) {
+        if (isFtMachineType(machineType)) {
             return new FtMachineTypeCompatibility(machineType, true,
                     String.format("FT-compatible machine type: %s", machineType));
         }
         return new FtMachineTypeCompatibility(machineType, false,
-                String.format("FT supports only pc-i440fx machine types for this QEMU version. Current configured machine type: %s.",
+                String.format("FT supports only i440fx machine types for this QEMU version. Current configured machine type: %s.",
                         machineType));
     }
 
@@ -7396,6 +8377,26 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         }
     }
 
+    // A late ACPI shutdown or management restart can leave a completed stop awaiting
+    // confirmation. This path must never issue a power command, even if a VM reappears.
+    private void reconcilePlannedShutdown(UserVmVO source, FtctlProtectionVO pair) {
+        if (source.getState() != VirtualMachine.State.Stopped || !isCloudManagedFtRuntime(pair)
+                || !"primary".equals(pair.getActiveSide()) || !"paused".equals(pair.getAdminState())
+                || !"standby_maintenance".equals(pair.getTransportState()) || pair.getSecondaryVmId() == null) {
+            return;
+        }
+        try {
+            JsonObject plan = powerPlan(source.getId());
+            String phase = getJsonString(plan, "phase");
+            if (("shutdown".equals(phase) || "timeout".equals(phase))
+                    && validateVirtualMachineExists(pair.getSecondaryVmId()).getState() == VirtualMachine.State.Stopped) {
+                plannedPower(source.getId(), "verify", getJsonString(plan, "generation"), false);
+            }
+        } catch (CloudRuntimeException pending) {
+            logger.debug("FT planned shutdown is not yet confirmed for {}", source.getUuid(), pending);
+        }
+    }
+
     private void syncProtectionRuntimeState(FtctlProtectionVO protection) {
         if (protection == null) {
             return;
@@ -7404,8 +8405,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         if (primaryVm == null) {
             return;
         }
+        reconcilePlannedShutdown(primaryVm, protection);
         FtctlStatusAnswer statusAnswer = fetchRuntimeStatus(primaryVm);
         if (statusAnswer == null) {
+            reconcileMirror(primaryVm, protection, null);
             if (isCloudManagedFtRuntime(protection)) {
                 removeVmDetail(primaryVm.getId(), DETAIL_FT_RUNTIME_OBSERVATION);
             }
@@ -7413,7 +8416,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
                     primaryVm.getUuid()));
             return;
         }
+        resumeCutbackReceipt(primaryVm, protection, statusAnswer);
+        // The return value means changed. Stable observations must also advance the watch.
         persistRuntimeState(primaryVm, statusAnswer);
+        reconcileMirror(primaryVm, protection, statusAnswer);
         try {
             FtctlProtectionVO latestProtection = refreshProtection(primaryVm);
             if (isCloudManagedFailbackReverseReady(latestProtection)) {
@@ -7438,6 +8444,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
             String stage = getJsonString(runtime, "xcolo_failback_stage");
             String promotedGeneration = getDetailValue(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
             String failbackGeneration = getJsonString(runtime, "xcolo_failback_from_generation");
+            String adopted = getDetailValue(virtualMachineId, LIVE_ADOPTED);
+            if (StringUtils.isNotBlank(adopted) && isFtProtectionGeneration(userVm, generation)
+                    && generation.compareTo(adopted) < 0 && StringUtils.isBlank(promotedGeneration)) {
+                return false;
+            }
             boolean recordedPromotion = Set.of("ipmi-fenced", "vm-fenced").contains(StringUtils.trimToEmpty(statusAnswer.getFencingState())) &&
                     "secondary".equals(statusAnswer.getActiveSide()) && "failed_over".equals(statusAnswer.getProtectionState()) &&
                     "not-found".equals(getJsonString(runtime, "xcolo_observed_primary_domain_state"));
@@ -8380,6 +9391,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService {
         cmdList.add(PrepareFtctlDrRemoteSshAccessCmd.class);
         cmdList.add(InstallFtctlDrRemoteSshKeyCmd.class);
         cmdList.add(GetFtctlCheckCmd.class);
+        cmdList.add(CheckFtCpuCmd.class);
         cmdList.add(GetFtctlEventsCmd.class);
         cmdList.add(GetFtctlHealthCmd.class);
         cmdList.add(ExecuteFtctlDrSiteAgentCommandCmd.class);

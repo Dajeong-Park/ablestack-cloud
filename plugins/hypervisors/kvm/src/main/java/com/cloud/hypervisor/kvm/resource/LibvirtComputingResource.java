@@ -851,6 +851,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             // Load real versions before applying incremental-backup capability checks.
             hypervisorLibvirtVersion = connection.getLibVirVersion();
             hypervisorQemuVersion = connection.getVersion();
+            // Detached restores attach disks without building a VM definition first.
+            LibvirtVMDef.setGlobalLibvirtVersion(hypervisorLibvirtVersion);
+            LibvirtVMDef.setGlobalQemuVersion(hypervisorQemuVersion);
         } catch (LibvirtException e) {
             final ConfigurationException configurationException =
                     new ConfigurationException("Unable to resolve the KVM emulator or hypervisor versions for detached backup job");
@@ -4078,7 +4081,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         String cpuModel = MapUtils.isNotEmpty(details) && details.get(VmDetailConstants.GUEST_CPU_MODEL) != null ? details.get(VmDetailConstants.GUEST_CPU_MODEL) : guestCpuModel;
         cmd.setMode(cpuMode);
         cmd.setModel(cpuModel);
-        cmd.setFeatures(cpuFeatures);
+        if (details != null && "true".equals(details.get("ftctl.cpu.hypervisor")) && "custom".equals(cpuMode)) {
+            if (cpuModel == null || !cpuModel.matches("[a-zA-Z0-9._+-]+")) {
+                throw new IllegalArgumentException("Invalid FT CPU model");
+            }
+            cmd.requireExactFtModel();
+            cmd.setFeatures(java.util.Collections.singletonList("hypervisor"));
+        } else {
+            cmd.setFeatures(cpuFeatures);
+        }
         int vCpusInDef = vmTO.getVcpuMaxLimit() == null ? vcpus : vmTO.getVcpuMaxLimit();
         setCpuTopology(cmd, vCpusInDef, vmTO.getDetails());
         return cmd;

@@ -1,4 +1,20 @@
-// Licensed under the Apache License, Version 2.0. See NOTICE.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 import { mount, flushPromises } from '@vue/test-utils'
 import { h } from 'vue'
 import { Pagination } from 'ant-design-vue'
@@ -34,6 +50,7 @@ test('VM pager text, size, options and jumper are shared without forcing a contr
   expect(pagination.showTotal(23, [11, 20])).toBe('23 / 11 / 20')
   expect(pagination.buildOptionText({ value: 20 })).toBe('20 / label.page')
   expect(sharedfsTablePagination(false, translate)).toBe(false)
+  expect(sharedfsTablePagination({ hideOnSinglePage: true }, translate).hideOnSinglePage).toBe(true)
 })
 
 test('actual AntD table preserves custom links/action handlers, fallback cells, stable rows, paging and fixed edge classes', async () => {

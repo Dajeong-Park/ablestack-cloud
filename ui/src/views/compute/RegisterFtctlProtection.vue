@@ -82,6 +82,10 @@ allow-clear
             </a-select-option>
           </a-select>
         </a-form-item>
+        <a-alert
+v-if="showFtFields && form.peerhostid"
+:type="cpuAssessment === null ? 'info' : cpuAssessment ? 'success' : 'warning'"
+          :message="$t(cpuAssessment === null ? 'message.ftctl.guesthealth.checking' : cpuAssessment ? 'message.ft.cpu.ok' : 'message.ft.cpu.unknown')" />
         <a-form-item
 v-if="showFtFields && offeringChoices.length > 1"
 name="secondaryserviceofferingid"
@@ -396,6 +400,7 @@ export default {
   data () {
     return {
       loading: false,
+      cpuAssessment: null,
       hostsLoading: false,
       hosts: [],
       relocationPools: [],
@@ -425,7 +430,7 @@ export default {
       return String(this.resource?.state || '').toLowerCase() === 'running'
     },
     submitDisabled () {
-      return !this.vmRunningForProtection || (this.showFtFields && this.hasFtMachineCompatibilityEvidence && !this.ftMachineCompatible)
+      return (this.showFtFields && this.cpuAssessment !== true) || !this.vmRunningForProtection || (this.showFtFields && this.hasFtMachineCompatibilityEvidence && !this.ftMachineCompatible)
     },
     hasFtMachineCompatibilityEvidence () {
       return this.protection && Object.prototype.hasOwnProperty.call(this.protection, 'ftmachinecompatible')
@@ -1040,7 +1045,7 @@ export default {
       if (!(this.form?.mode === 'dr' && !this.isDrRemoteMold)) {
         params.zoneid = this.resource.zoneid
       }
-      if (this.resource.clusterid && !(this.form?.mode === 'dr' && !this.isDrRemoteMold)) {
+      if (!this.showFtFields && this.resource.clusterid && !(this.form?.mode === 'dr' && !this.isDrRemoteMold)) {
         params.clusterid = this.resource.clusterid
       }
       getAPI('listHosts', params).then((json) => {
@@ -1057,6 +1062,15 @@ export default {
     },
     handlePeerHostChange (peerHostId) {
       this.form.peerhostid = peerHostId
+      this.cpuAssessment = null
+      if (this.showFtFields && peerHostId) {
+        getAPI('checkFtCpu', { virtualmachineid: this.resource.id, peerhostid: peerHostId }).then(json => {
+          const result = json.checkftcpuresponse.ftcpu || json.checkftcpuresponse
+          if (this.form.peerhostid === peerHostId) this.cpuAssessment = result.compatible === true
+        }).catch(() => {
+          if (this.form.peerhostid === peerHostId) this.cpuAssessment = false
+        })
+      }
       this.form.networkids = []
       this.applyPeerHostDefaults(peerHostId)
       this.refreshSecondaryVmNameSuggestion()

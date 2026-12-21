@@ -40,9 +40,11 @@ sync() { :; }
 source "$TEST_SAFETY_SCRIPT"
 trap - EXIT
 """ + body
-            return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
-                                  env=dict(os.environ, TEST_JOB_DIR=directory,
-                                           TEST_SAFETY_SCRIPT=str(Path(__file__).with_name("ablestack_backup_safety.sh"))))
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
+                                    env=dict(os.environ, TEST_JOB_DIR=directory,
+                                             TEST_SAFETY_SCRIPT=str(Path(__file__).with_name("ablestack_backup_safety.sh"))))
+            result.thaw_attempted = Path(directory, "thaw-attempted").is_file()
+            return result
 
     def test_abort_accepted_but_job_active_retains_payload_and_ownership(self):
         result = self.run_shell(r"""
@@ -188,14 +190,15 @@ printf '%s\n' "$VM" > "$ABLESTACK_BACKUP_JOB_DIR/guest-freeze.pending"
 virsh() {
   case "$*" in
     *guest-fsfreeze-status*) if [[ -f "$ABLESTACK_BACKUP_JOB_DIR/thaw-attempted" ]]; then echo '{"return":"thawed"}'; else echo '{"return":"frozen"}'; fi ;;
-    *guest-fsfreeze-thaw*) touch "$ABLESTACK_BACKUP_JOB_DIR/thaw-attempted"; echo thaw-attempted ;;
+    *guest-fsfreeze-thaw*) touch "$ABLESTACK_BACKUP_JOB_DIR/thaw-attempted"; echo thaw-attempted >&2 ;;
   esac
 }
 trap ablestack_backup_exit EXIT
 kill -TERM $$
 """)
         self.assertEqual(143, result.returncode, result.stderr)
-        self.assertIn("thaw-attempted", result.stdout)
+        self.assertTrue(result.thaw_attempted)
+        self.assertNotIn("thaw-attempted", result.stdout)
 
     def test_missing_completed_stats_while_backup_active_does_not_abort(self):
         result = self.run_shell(r"""

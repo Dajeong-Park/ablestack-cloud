@@ -19,6 +19,17 @@ package com.cloud.agent.api;
 public class FtctlStatusCommand extends Command {
 
     private String vmName;
+    private String seedPlan;
+
+    /** Peer-only observation. A missing worker is not a terminal result. */
+    public FtctlStatusCommand(String vmName, String seedPlan) {
+        this(vmName);
+        this.seedPlan = seedPlan;
+    }
+
+    public String getSeedPlan() {
+        return seedPlan;
+    }
 
     public FtctlStatusCommand() {
     }

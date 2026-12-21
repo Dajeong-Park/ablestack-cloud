@@ -23,9 +23,14 @@ import com.cloud.vm.VirtualMachine;
 import org.apache.cloudstack.api.response.BackupStagingInfoResponse;
 
 public interface BackupProvider {
-    /** Ensure the external parent Job will poll due Mold VM schedules. */
-    default void ensureVmScheduleParentJob(com.cloud.host.Host host, BackupOffering offering, int minute) {
+    /** Keep the external parent Job available for Mold-triggered VM schedules without its own timer. */
+    default void ensureVmScheduleParentJob(com.cloud.host.Host host, BackupOffering offering) {
         throw new UnsupportedOperationException("VM schedule parent Job configuration is not supported by provider " + getName());
+    }
+
+    /** Start the parent Job for due Mold VM schedules; return false if it is already active or recently started. */
+    default boolean startVmScheduleParentJob(com.cloud.host.Host host, BackupOffering offering) {
+        throw new UnsupportedOperationException("VM schedule parent Job start is not supported by provider " + getName());
     }
 
     /** Read-only validation of configured parent policies and external jobs before a global mode change. */
@@ -130,6 +135,11 @@ public interface BackupProvider {
 
     default Pair<Boolean, Backup> takeBackup(VirtualMachine vm, Boolean quiesceVM, Long backupScheduleId, String veeamJobName) {
         return takeBackup(vm, quiesceVM, backupScheduleId);
+    }
+
+    default Pair<Boolean, Backup> takeBackup(VirtualMachine vm, Boolean quiesceVM, Long backupScheduleId,
+            String veeamJobName, int retryAttempt) {
+        return takeBackup(vm, quiesceVM, backupScheduleId, veeamJobName);
     }
 
     default Pair<Boolean, Backup> takeNetBackup(VirtualMachine vm, String policyName) {

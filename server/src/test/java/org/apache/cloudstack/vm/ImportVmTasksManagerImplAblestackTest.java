@@ -17,18 +17,23 @@
 package org.apache.cloudstack.vm;
 
 import com.cloud.agent.api.AblestackN2KStatusAnswer;
+import com.cloud.agent.api.AblestackV2KStatusAnswer;
+import com.cloud.utils.db.Transaction;
+import com.cloud.utils.db.TransactionCallback;
 import com.cloud.vm.ImportVMTaskEventVO;
 import com.cloud.vm.ImportVMTaskVO;
 import com.cloud.vm.UserVmVO;
 import com.cloud.vm.dao.ImportVMTaskDao;
 import com.cloud.vm.dao.ImportVMTaskEventDao;
 import com.cloud.vm.dao.UserVmDao;
+import org.apache.cloudstack.api.response.ImportVMTaskResponse;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -106,6 +111,35 @@ public class ImportVmTasksManagerImplAblestackTest {
     }
 
     @Test
+    public void n2kCutoverDoesNotShowCompletionFromWorkerOrStoredProgressWhileRunning() {
+        ImportVMTaskVO task = new ImportVMTaskVO();
+        task.setMigrationTool(ImportVmTask.MigrationTool.AblestackN2K.getValue());
+        task.setState(ImportVmTask.TaskState.Running);
+        task.setCurrentPhase("phase2");
+        task.setV2kStep(ImportVmTask.V2KStep.Phase2_In_Progress.name());
+        task.setStatusJson("{\"displaystep\":\"Migration Completed\"}");
+        AblestackN2KStatusAnswer status = new AblestackN2KStatusAnswer(null, true, "OK", "phase1", "completed",
+                "cleanup", "100%", "/workdir", "{}", "ablestack-cloud", null);
+        status.setDisplayStep("MIGRATION_COMPLETED");
+
+        ImportVmTaskStatus running = ReflectionTestUtils.invokeMethod(manager, "normalizeN2KStatusForTask", task, status);
+        Assert.assertEquals("running", running.getMigrationState());
+        Assert.assertEquals("Cutover in progress", running.getDisplayStep());
+
+        ImportVMTaskResponse response = new ImportVMTaskResponse();
+        ImportTaskDisplay.applyStoredSyncProgress(response, task);
+        Assert.assertEquals("Cutover in progress", response.getDisplayStep());
+
+        status.setDisplayStep("FINAL_SYNC");
+        ImportVmTaskStatus syncing = ReflectionTestUtils.invokeMethod(manager, "normalizeN2KStatusForTask", task, status);
+        Assert.assertEquals("Final Sync", syncing.getDisplayStep());
+
+        task.setState(ImportVmTask.TaskState.Completed);
+        ImportVmTaskStatus completed = ReflectionTestUtils.invokeMethod(manager, "normalizeN2KStatusForTask", task, status);
+        Assert.assertEquals("Migration Completed", completed.getDisplayStep());
+    }
+
+    @Test
     public void reconcileCompletedN2KCloudTaskLinksOnlyTheExpectedVm() {
         ImportVMTaskVO task = Mockito.mock(ImportVMTaskVO.class);
         Mockito.when(task.getVmId()).thenReturn(null);
@@ -126,5 +160,94 @@ public class ImportVmTasksManagerImplAblestackTest {
         Mockito.verify(task).setVmId(52L);
         Mockito.verify(task).setState(ImportVmTask.TaskState.Completed);
         Mockito.verify(task).setV2kStep(ImportVmTask.V2KStep.Completed.name());
+    }
+
+    @Test
+    public void reconcilesFailedV2KPhase2WithTheExistingVmOnlyOnce() {
+        ImportVMTaskVO task = failedV2KTask();
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getAccountId()).thenReturn(42L);
+        Mockito.when(vm.getDataCenterId()).thenReturn(17L);
+        Mockito.when(vm.getDisplayName()).thenReturn("import-target");
+        Mockito.when(vm.getId()).thenReturn(52L);
+        Mockito.when(userVmDao.findByUuid("registered-vm")).thenReturn(vm);
+        Mockito.when(importVMTaskDao.lockRow(42L, true)).thenReturn(task);
+
+        try (MockedStatic<Transaction> transactions = Mockito.mockStatic(Transaction.class)) {
+            transactions.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<ImportVMTaskVO> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+            AblestackV2KStatusAnswer status = v2kCompletion("/v2k/current", true);
+            Assert.assertSame(task, ReflectionTestUtils.invokeMethod(manager, "reconcileV2KCloudTask", task, status));
+            Assert.assertEquals(Long.valueOf(52L), task.getVmId());
+            Assert.assertEquals(ImportVmTask.TaskState.Completed, task.getState());
+            Assert.assertEquals(ImportVmTask.V2KStep.Completed.name(), task.getV2kStep());
+            Assert.assertEquals("completed", task.getCurrentPhase());
+            Assert.assertEquals("completed", task.getMigrationState());
+            Assert.assertNull(task.getErrorCode());
+
+            Assert.assertNull(ReflectionTestUtils.invokeMethod(manager, "reconcileV2KCloudTask", task, status));
+        }
+        Mockito.verify(importVMTaskDao).update(42L, task);
+        Mockito.verify(importVMTaskEventDao).persist(Mockito.any(ImportVMTaskEventVO.class));
+    }
+
+    @Test
+    public void ignoresUnverifiedV2KCompletionAndStatusFromAnotherWorkdir() {
+        ImportVMTaskVO task = failedV2KTask();
+        Assert.assertNull(ReflectionTestUtils.invokeMethod(manager, "reconcileV2KCloudTask",
+                task, v2kCompletion("/v2k/old", true)));
+        Assert.assertNull(ReflectionTestUtils.invokeMethod(manager, "reconcileV2KCloudTask",
+                task, v2kCompletion("/v2k/current", false)));
+        Assert.assertEquals(ImportVmTask.TaskState.Failed, task.getState());
+        Mockito.verifyNoInteractions(userVmDao, importVMTaskDao);
+    }
+
+    @Test
+    public void rejectsRecoveryWhenTheReturnedVmBelongsToAnotherZone() {
+        ImportVMTaskVO task = failedV2KTask();
+        UserVmVO vm = Mockito.mock(UserVmVO.class);
+        Mockito.when(vm.getAccountId()).thenReturn(42L);
+        Mockito.when(vm.getDataCenterId()).thenReturn(18L);
+        Mockito.when(userVmDao.findByUuid("registered-vm")).thenReturn(vm);
+        Mockito.when(importVMTaskDao.lockRow(42L, true)).thenReturn(task);
+
+        try (MockedStatic<Transaction> transactions = Mockito.mockStatic(Transaction.class)) {
+            transactions.when(() -> Transaction.execute(Mockito.any(TransactionCallback.class))).thenAnswer(invocation -> {
+                TransactionCallback<ImportVMTaskVO> callback = invocation.getArgument(0);
+                return callback.doInTransaction(null);
+            });
+            Assert.assertNull(ReflectionTestUtils.invokeMethod(manager, "reconcileV2KCloudTask",
+                    task, v2kCompletion("/v2k/current", true)));
+        }
+        Assert.assertNull(task.getVmId());
+        Assert.assertEquals(ImportVmTask.TaskState.Failed, task.getState());
+        Mockito.verify(importVMTaskDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(ImportVMTaskVO.class));
+    }
+
+    private ImportVMTaskVO failedV2KTask() {
+        ImportVMTaskVO task = new ImportVMTaskVO();
+        task.setId(42L);
+        task.setAccountId(42L);
+        task.setZoneId(17L);
+        task.setConvertHostId(9L);
+        task.setTargetVMName("import-target");
+        task.setTargetContextJson("{\"guestConfigurationMode\":\"registeronly\"}");
+        task.setWorkdir("/v2k/current");
+        task.setMigrationTool(ImportVmTask.MigrationTool.AblestackV2K.getValue());
+        task.setTargetProvider(ImportVmTask.TargetProvider.Cloud.getValue());
+        task.setV2kStep(ImportVmTask.V2KStep.Phase2_In_Progress.name());
+        task.setState(ImportVmTask.TaskState.Failed);
+        task.setErrorCode("FAILED");
+        return task;
+    }
+
+    private AblestackV2KStatusAnswer v2kCompletion(String workdir, boolean verified) {
+        AblestackV2KStatusAnswer status = new AblestackV2KStatusAnswer(null, true, "OK", "phase2", "done",
+                "DONE", "100%", workdir, "ablestack-cloud", "registered-vm");
+        status.setCloudCompletionVerified(verified);
+        status.setRegistrationOnlyComplete(verified);
+        return status;
     }
 }

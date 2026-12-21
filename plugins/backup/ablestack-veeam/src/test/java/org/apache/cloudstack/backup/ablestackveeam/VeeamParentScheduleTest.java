@@ -30,7 +30,7 @@ import com.cloud.utils.exception.CloudRuntimeException;
 public class VeeamParentScheduleTest {
     private static class StubClient extends AblestackVeeamSshClient {
         private final List<String> commands = new ArrayList<>();
-        private Pair<Boolean, String> result = new Pair<>(true, "SCHEDULE_ENABLED");
+        private Pair<Boolean, String> result = new Pair<>(true, "SCHEDULE_DISABLED");
 
         StubClient() {
             super("veeam.example", "test", "test");
@@ -44,25 +44,16 @@ public class VeeamParentScheduleTest {
     }
 
     @Test
-    public void enablesOnlyTheExactParentJobAtOrAfterTheRequestedMinute() {
+    public void disablesOnlyTheExactParentJobAutomaticSchedule() {
         StubClient client = new StubClient();
 
-        client.ensureHourlyParentJobSchedule("veeam-ablecube1", 19);
+        client.ensureParentJobScheduleDisabled("veeam-ablecube1");
 
         String script = String.join("\n", client.commands);
         assertTrue(script.contains("$name='veeam-ablecube1'"));
         assertTrue(script.contains("$_.Name -ceq $name"));
-        assertTrue(script.contains("-HourlyOffset 19"));
-        assertTrue(script.contains("$current.PeriodicallyOptions.HourlyOffset -ge 19"));
-        assertTrue(script.contains("if (-not $currentValid) {"));
-        assertTrue(script.contains("Set-VBRServerScheduleOptions -Options $job.ScheduleOptions"));
-        assertTrue(script.contains("-ScheduleOptions $schedule -EnableSchedule"));
-        assertTrue(script.contains("Veeam parent Job is active"));
-        assertTrue(script.contains("ScheduleEnabled -ne $true"));
-        assertTrue(script.contains("$actual=$verified[0].ScheduleOptions"));
-        assertTrue(script.contains("$actual.PeriodicallyOptions.HourlyOffset -lt 19"));
-        assertTrue(script.contains("$actual.PeriodicallyOptions.HourlyOffset -gt 59"));
-        assertTrue(script.contains("Veeam parent Job must run after"));
+        assertTrue(script.contains("Set-VBRComputerBackupJob -Job $job -EnableSchedule:$false"));
+        assertTrue(script.contains("ScheduleEnabled -ne $false"));
     }
 
     @Test
@@ -70,7 +61,29 @@ public class VeeamParentScheduleTest {
         StubClient client = new StubClient();
         client.result = new Pair<>(true, "NO_CONFIRMATION");
 
-        assertThrows(CloudRuntimeException.class, () -> client.ensureHourlyParentJobSchedule("veeam-ablecube1", 19));
-        assertThrows(CloudRuntimeException.class, () -> client.ensureHourlyParentJobSchedule("veeam-ablecube1", 0));
+        assertThrows(CloudRuntimeException.class, () -> client.ensureParentJobScheduleDisabled("veeam-ablecube1"));
+        assertThrows(CloudRuntimeException.class, () -> client.ensureParentJobScheduleDisabled(""));
+    }
+
+    @Test
+    public void startsOnlyWhenTheExactParentIsIdleAndNotRecent() {
+        StubClient client = new StubClient();
+        client.result = new Pair<>(true, "PARENT_STARTED");
+
+        assertTrue(client.startParentJobIfIdle("veeam-ablecube1"));
+
+        String script = String.join("\n", client.commands);
+        assertTrue(script.contains("$_.Name -ceq $name"));
+        assertTrue(script.contains("$_.JobId -eq [string]$job.Id"));
+        assertTrue(script.contains("PARENT_ACTIVE"));
+        assertTrue(script.contains("PARENT_RECENT"));
+        assertTrue(script.contains("CreationTime.ToUniversalTime() -gt [DateTime]::UtcNow.AddSeconds(-45)"));
+        assertTrue(script.contains("Start-VBRComputerBackupJob -Job $job -RunAsync"));
+        client.result = new Pair<>(true, "PARENT_ACTIVE");
+        org.junit.Assert.assertFalse(client.startParentJobIfIdle("veeam-ablecube1"));
+        client.result = new Pair<>(true, "PARENT_RECENT");
+        org.junit.Assert.assertFalse(client.startParentJobIfIdle("veeam-ablecube1"));
+        client.result = new Pair<>(true, "UNCONFIRMED");
+        assertThrows(CloudRuntimeException.class, () -> client.startParentJobIfIdle("veeam-ablecube1"));
     }
 }

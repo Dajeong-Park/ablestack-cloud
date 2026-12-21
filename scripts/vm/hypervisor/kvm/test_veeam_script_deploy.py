@@ -360,7 +360,7 @@ class VeeamDeploymentConfigurationTest(unittest.TestCase):
             status, output = self.run_config(options=options)
         self.assertEqual(0, status, output)
         configure.assert_called_once()
-        self.assertIn("enabled and verified", output)
+        self.assertIn("SelectedFiles scope enabled and verified", output)
 
     def test_windows_configuration_failure_does_not_claim_success(self):
         options = self.options[:-1] + ["C:/ablestack/veeam/veeam-ablecube1"]
@@ -380,7 +380,8 @@ class VeeamAgentHookConfigTest(unittest.TestCase):
                                     veeam_ssh_user="administrator", veeam_ssh_key="", veeam_password="synthetic-password",
                                     job_name="veeam-ablecube1", admin_apikey="synthetic-api-key",
                                     admin_secretkey="synthetic-api-secret")
-        self.host = {"name": "ablecube1"}
+        self.host = {"name": "ablecube1", "ipaddress": "192.168.1.21"}
+        self.payload_path = "/mnt/staging/thirdparty/ablestack-veeam/bootstrap/ablecube1/veeam-ablecube1"
         self.files = [dict(path="C:\\ablestack\\veeam\\Job\\veeam-ablecube1-" + hook + "-notify.sh", changed=True)
                       for hook in ("pre", "post")]
 
@@ -393,14 +394,18 @@ class VeeamAgentHookConfigTest(unittest.TestCase):
             self.assertEqual(int(length), len(body))
             payload = json.loads(body)
             self.assertEqual(deploy.WINDOWS_JOB_PROGRAM, payload["program"])
+            self.assertEqual("192.168.1.21", payload["host_ip"])
             self.assertEqual(self.files[0]["path"], payload["pre"])
             self.assertEqual(self.files[1]["path"], payload["post"])
+            self.assertEqual(self.payload_path, payload["payload"])
             return subprocess.CompletedProcess(arguments, 0, deploy.JOB_RESULT_PREFIX + json.dumps(
-                dict(job=payload["job"], host=payload["host"], configured=True)), "")
+                dict(job=payload["job"], host=payload["host"], payload=payload["payload"], configured=True)), "")
         with patch.object(deploy.subprocess, "run", side_effect=transport):
-            self.assertTrue(deploy.configure_agent_hooks(self.args, self.host, self.files))
+            self.assertTrue(deploy.configure_agent_hooks(self.args, self.host, self.files, self.payload_path))
         self.assertIn("Set-VBRApplicationProcessingOptions", deploy.WINDOWS_JOB_PROGRAM)
+        self.assertIn("New-VBRApplicationProcessingOptions", deploy.WINDOWS_JOB_PROGRAM)
         self.assertIn("Set-VBRScriptProcessingOptions", deploy.WINDOWS_JOB_PROGRAM)
+        self.assertIn("Set-VBRSelectedFilesBackupOptions", deploy.WINDOWS_JOB_PROGRAM)
         self.assertNotIn("Set-VBRJobScriptOptions", deploy.WINDOWS_JOB_PROGRAM)
 
     def test_missing_or_false_receipt_cannot_confirm_configuration(self):
@@ -408,7 +413,7 @@ class VeeamAgentHookConfigTest(unittest.TestCase):
             with self.subTest(output=output), patch.object(deploy.subprocess, "run",
                                                       return_value=subprocess.CompletedProcess([], 0, output, "")):
                 with self.assertRaisesRegex(deploy.ScriptDeploymentError, "Cannot verify"):
-                    deploy.configure_agent_hooks(self.args, self.host, self.files)
+                    deploy.configure_agent_hooks(self.args, self.host, self.files, self.payload_path)
 
     @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is not installed")
     def test_guest_processing_replaces_previous_hooks_and_is_idempotent(self):
@@ -419,17 +424,37 @@ class VeeamAgentHookConfigTest(unittest.TestCase):
             harness = r'''
 function Import-Module { param($Name) }
 $script:updates = 0
+$script:created = 0
+$script:scopeUpdates = 0
 $script:job = [pscustomobject]@{
-  Name='veeam-ablecube1'; Id='job-id'; ApplicationProcessingEnabled=$false
+  Name='veeam-ablecube1'; Id='job-id'; OSPlatform='Linux'; BackupType='SelectedFiles'
+  SelectedFilesOptions=[pscustomobject]@{BackupSelectedFiles=$true; SelectedFiles=@('/mnt/staging/thirdparty/ablestack-veeam/bootstrap/ablecube1/old-job'); IncludeMask=@('keep-mask')}
+  ApplicationProcessingEnabled=$false
+  BackupObject=@([pscustomobject]@{Name='ablecube1'})
   ApplicationProcessingOptions=@([pscustomobject]@{
     BackupObject=[pscustomobject]@{Name='ablecube1'}; Enabled=$false; ScriptProcessingOptions=$null
   })
 }
 function Get-VBRComputerBackupJob { $script:job }
 function Get-VBRComputerBackupJobSession { @() }
+function Set-VBRSelectedFilesBackupOptions {
+  param($Options,[switch]$BackupSelectedFiles,$SelectedFiles)
+  $script:scopeUpdates++
+  $Options.BackupSelectedFiles=$true; $Options.SelectedFiles=@($SelectedFiles); $Options
+}
+function New-VBRSelectedFilesBackupOptions {
+  param($OSPlatform,[switch]$BackupSelectedFiles,$SelectedFiles)
+  [pscustomobject]@{BackupSelectedFiles=$true; SelectedFiles=@($SelectedFiles)}
+}
 function New-VBRScriptProcessingOptions {
   param($ProcessingAction,$ScriptPreJobCommand,$ScriptPostJobCommand)
   [pscustomobject]@{ProcessingAction=$ProcessingAction; ScriptPreJobCommand=$ScriptPreJobCommand; ScriptPostJobCommand=$ScriptPostJobCommand}
+}
+function New-VBRApplicationProcessingOptions {
+  param($BackupObject,$OSPlatform,$ScriptProcessingOptions,[switch]$Enable)
+  if ($OSPlatform -ne 'Linux') { throw 'Expected a Linux Agent processing option' }
+  $script:created++
+  [pscustomobject]@{BackupObject=$BackupObject; Enabled=$true; ScriptProcessingOptions=$ScriptProcessingOptions}
 }
 function Set-VBRScriptProcessingOptions {
   param($Options,$ProcessingAction,$ScriptPreJobCommand,$ScriptPostJobCommand)
@@ -443,17 +468,34 @@ function Set-VBRApplicationProcessingOptions {
   $Options.ScriptProcessingOptions=$ScriptProcessingOptions; $Options.Enabled=$true; $Options
 }
 function Set-VBRComputerBackupJob {
-  param($Job,$ApplicationProcessingOptions,[switch]$EnableApplicationProcessing)
-  $script:updates++; $Job.ApplicationProcessingOptions=@($ApplicationProcessingOptions); $Job.ApplicationProcessingEnabled=$true
+  param($Job,$ApplicationProcessingOptions,[switch]$EnableApplicationProcessing,$SelectedFilesOptions)
+  $script:updates++
+  if ($PSBoundParameters.ContainsKey('ApplicationProcessingOptions')) {
+    $Job.ApplicationProcessingOptions=@($ApplicationProcessingOptions); $Job.ApplicationProcessingEnabled=$true
+  }
+  if ($PSBoundParameters.ContainsKey('SelectedFilesOptions')) { $Job.SelectedFilesOptions=$SelectedFilesOptions }
 }
 '''
             previous = "[pscustomobject]@{ProcessingAction='IgnoreErrors'; ScriptPreJobCommand='old-pre'; ScriptPostJobCommand='old-post'; ScriptPrefreezeCommand='keep-freeze'}"
-            for old_scripts in ("$null", previous):
+            for old_scripts in ("$null", previous, "missing", "ip-address", "missing-ip"):
                 with self.subTest(old_scripts=old_scripts):
-                    setup = harness.replace("ScriptProcessingOptions=$null", "ScriptProcessingOptions=" + old_scripts)
+                    setup = harness if old_scripts in ("missing", "ip-address", "missing-ip") else harness.replace(
+                        "ScriptProcessingOptions=$null", "ScriptProcessingOptions=" + old_scripts)
+                    if old_scripts in ("ip-address", "missing-ip"):
+                        setup = setup.replace("BackupObject=@([pscustomobject]@{Name='ablecube1'})",
+                                              "BackupObject=@([pscustomobject]@{Name='192.168.1.21'})")
+                        setup = setup.replace("BackupObject=[pscustomobject]@{Name='ablecube1'}",
+                                              "BackupObject=[pscustomobject]@{Name='192.168.1.21'}")
+                    if old_scripts in ("missing", "missing-ip"):
+                        setup += "\n$script:job.ApplicationProcessingOptions=@()\n"
                     payload = dict(job=self.args.job_name, host=self.host["name"], pre=paths[0], post=paths[1],
+                                   host_ip=self.host["ipaddress"], payload=self.payload_path,
                                    program=setup + deploy.WINDOWS_JOB_PROGRAM + deploy.WINDOWS_JOB_PROGRAM +
                                    "[Console]::Out.WriteLine('UPDATES=' + $script:updates);" +
+                                   "[Console]::Out.WriteLine('SCOPE_UPDATES=' + $script:scopeUpdates);" +
+                                   "[Console]::Out.WriteLine('SCOPE=' + $script:job.SelectedFilesOptions.SelectedFiles[0]);" +
+                                   "[Console]::Out.WriteLine('MASK=' + $script:job.SelectedFilesOptions.IncludeMask[0]);" +
+                                   "[Console]::Out.WriteLine('CREATED=' + $script:created);" +
                                    "[Console]::Out.WriteLine('FREEZE=' + $script:job.ApplicationProcessingOptions[0].ScriptProcessingOptions.ScriptPrefreezeCommand)")
                     result = RUN([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-EncodedCommand",
                                   base64.b64encode(deploy.windows_bootstrap().encode("utf-16-le")).decode()],
@@ -461,8 +503,109 @@ function Set-VBRComputerBackupJob {
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertEqual(2, result.stdout.count(deploy.JOB_RESULT_PREFIX))
                     self.assertIn("UPDATES=1", result.stdout)
-                    if old_scripts != "$null":
+                    self.assertIn("SCOPE_UPDATES=1", result.stdout)
+                    self.assertIn("SCOPE=" + self.payload_path, result.stdout)
+                    self.assertIn("MASK=keep-mask", result.stdout)
+                    self.assertIn("CREATED=" + ("1" if old_scripts in ("missing", "missing-ip") else "0"), result.stdout)
+                    if old_scripts == previous:
                         self.assertIn("FREEZE=keep-freeze", result.stdout)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is not installed")
+    def test_missing_options_refuses_a_different_backup_object(self):
+        program = r'''
+function Import-Module { param($Name) }
+function Get-VBRComputerBackupJob {
+  [pscustomobject]@{Name='veeam-ablecube1'; Id='job-id'; BackupObject=@([pscustomobject]@{Name='192.168.1.22'});
+    OSPlatform='Linux'; BackupType='SelectedFiles'; SelectedFilesOptions=$null;
+    ApplicationProcessingOptions=@(); ApplicationProcessingEnabled=$false}
+}
+''' + deploy.WINDOWS_JOB_PROGRAM
+        payload = dict(job=self.args.job_name, host=self.host["name"], pre="unused-pre", post="unused-post",
+                       host_ip=self.host["ipaddress"], payload=self.payload_path, program=program)
+        result = RUN([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                      base64.b64encode(deploy.windows_bootstrap().encode("utf-16-le")).decode()],
+                     input=deploy.windows_payload(payload), text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("must back up exactly this host", result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is not installed")
+    def test_custom_scope_and_active_job_are_not_changed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = [str(Path(temporary) / ("hook-" + hook + ".sh")) for hook in ("pre", "post")]
+            for path in paths:
+                Path(path).write_text("hook")
+            harness = r'''
+function Import-Module { param($Name) }
+$script:job = [pscustomobject]@{
+  Name='veeam-ablecube1'; Id='job-id'; OSPlatform='Linux'; BackupType='SelectedFiles'
+  SelectedFilesOptions=[pscustomobject]@{BackupSelectedFiles=$true; SelectedFiles=@('SCOPE_PATH')}
+  ApplicationProcessingEnabled=$true
+  ApplicationProcessingOptions=@([pscustomobject]@{
+    BackupObject=[pscustomobject]@{Name='ablecube1'}; Enabled=$true
+    ScriptProcessingOptions=[pscustomobject]@{
+      ProcessingAction='RequireSuccess'; ScriptPreJobCommand='PRE_PATH'; ScriptPostJobCommand='POST_PATH'
+    }
+  })
+}
+function Get-VBRComputerBackupJob { $script:job }
+function Get-VBRComputerBackupJobSession { [pscustomobject]@{JobId='job-id'; State='Running'} }
+function Set-VBRComputerBackupJob { throw 'Job must not be changed' }
+'''
+            for scope, expected in (("/srv/custom-data", "custom SelectedFiles scope"),
+                                    (self.payload_path.rsplit("/", 1)[0] + "/old-job", "parent Job is active")):
+                with self.subTest(scope=scope):
+                    setup = harness.replace("SCOPE_PATH", scope).replace("PRE_PATH", paths[0]).replace("POST_PATH", paths[1])
+                    payload = dict(job=self.args.job_name, host=self.host["name"], host_ip=self.host["ipaddress"],
+                                   pre=paths[0], post=paths[1], payload=self.payload_path,
+                                   program=setup + deploy.WINDOWS_JOB_PROGRAM)
+                    result = RUN([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                  base64.b64encode(deploy.windows_bootstrap().encode("utf-16-le")).decode()],
+                                 input=deploy.windows_payload(payload), text=True, capture_output=True, timeout=30)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(expected, result.stderr)
+                    self.assertNotIn("Job must not be changed", result.stderr)
+
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell is not installed")
+    def test_missing_scope_is_created_without_changing_ready_hooks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = [str(Path(temporary) / ("hook-" + hook + ".sh")) for hook in ("pre", "post")]
+            for path in paths:
+                Path(path).write_text("hook")
+            harness = r'''
+function Import-Module { param($Name) }
+$script:updates = 0
+$script:job = [pscustomobject]@{
+  Name='veeam-ablecube1'; Id='job-id'; OSPlatform='Linux'; BackupType='SelectedFiles'
+  SelectedFilesOptions=$null; ApplicationProcessingEnabled=$true
+  ApplicationProcessingOptions=@([pscustomobject]@{
+    BackupObject=[pscustomobject]@{Name='ablecube1'}; Enabled=$true
+    ScriptProcessingOptions=[pscustomobject]@{
+      ProcessingAction='RequireSuccess'; ScriptPreJobCommand='PRE_PATH'; ScriptPostJobCommand='POST_PATH'
+    }
+  })
+}
+function Get-VBRComputerBackupJob { $script:job }
+function Get-VBRComputerBackupJobSession { @() }
+function New-VBRSelectedFilesBackupOptions {
+  param($OSPlatform,[switch]$BackupSelectedFiles,$SelectedFiles)
+  if ($OSPlatform -ne 'Linux') { throw 'Wrong platform' }
+  [pscustomobject]@{BackupSelectedFiles=$true; SelectedFiles=@($SelectedFiles)}
+}
+function Set-VBRComputerBackupJob {
+  param($Job,$SelectedFilesOptions)
+  $script:updates++; $Job.SelectedFilesOptions=$SelectedFilesOptions
+}
+'''.replace("PRE_PATH", paths[0]).replace("POST_PATH", paths[1])
+            payload = dict(job=self.args.job_name, host=self.host["name"], host_ip=self.host["ipaddress"],
+                           pre=paths[0], post=paths[1], payload=self.payload_path,
+                           program=harness + deploy.WINDOWS_JOB_PROGRAM +
+                           "[Console]::Out.WriteLine('UPDATES=' + $script:updates)")
+            result = RUN([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                          base64.b64encode(deploy.windows_bootstrap().encode("utf-16-le")).decode()],
+                         input=deploy.windows_payload(payload), text=True, capture_output=True, timeout=30)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("UPDATES=1", result.stdout)
+            self.assertIn('"payload":"' + self.payload_path + '"', result.stdout)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@ import org.apache.cloudstack.backup.Backup;
 import org.apache.cloudstack.backup.BackupManagerImpl;
 import org.apache.cloudstack.backup.BackupProvider;
 import org.apache.cloudstack.backup.AblestackBackupRestoreDeviceIds;
+import org.apache.cloudstack.backup.BackupProviderNameUtils;
 import org.apache.cloudstack.framework.config.ConfigKey;
 import org.apache.cloudstack.storage.command.CopyCommand;
 import org.apache.cloudstack.storage.command.StorageSubSystemCommand;
@@ -472,7 +473,13 @@ public class KVMGuru extends HypervisorGuruBase implements HypervisorGuru {
         }
         if (restoredVolume != null) {
             try {
-                _volumeDao.attachVolume(restoredVolume.getId(), vm.getId(), getNextAvailableDeviceId(vmVolumes));
+                Long deviceId = BackupProviderNameUtils.isNasFamily(backupProvider.getName())
+                        || org.apache.cloudstack.backup.ThirdPartyBackupStagingService.isStagingProvider(backupProvider.getName())
+                        ? restoredVolume.getDeviceId() : null;
+                if (deviceId != null && vmVolumes.stream().anyMatch(attached -> deviceId.equals(attached.getDeviceId()))) {
+                    throw new IllegalStateException("The restored volume's planned device slot is already in use");
+                }
+                _volumeDao.attachVolume(restoredVolume.getId(), vm.getId(), deviceId != null ? deviceId : getNextAvailableDeviceId(vmVolumes));
                 restoredVolume.setState(Volume.State.Ready);
                 _volumeDao.update(restoredVolume.getId(), restoredVolume);
                 UsageEventUtils.publishUsageEvent(EventTypes.EVENT_VOLUME_ATTACH, restoredVolume.getAccountId(), restoredVolume.getDataCenterId(), restoredVolume.getId(), restoredVolume.getName(),

@@ -84,6 +84,7 @@ public class AblestackV2KConvertInstanceCommand extends Command {
     private String cloudName;
     private String cloudDisplayName;
     private String cloudCpuSpeed;
+    private String cloudGuestOsId;
     private boolean resume;
 
     public AblestackV2KConvertInstanceCommand() {
@@ -313,6 +314,14 @@ public class AblestackV2KConvertInstanceCommand extends Command {
 
     public void setCloudDisplayName(String cloudDisplayName) {
         this.cloudDisplayName = cloudDisplayName;
+    }
+
+    public String getCloudGuestOsId() {
+        return cloudGuestOsId;
+    }
+
+    public void setCloudGuestOsId(String cloudGuestOsId) {
+        this.cloudGuestOsId = cloudGuestOsId;
     }
 
     public String getCloudCpuSpeed() {

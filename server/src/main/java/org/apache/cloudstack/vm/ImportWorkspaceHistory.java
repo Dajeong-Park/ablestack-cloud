@@ -178,7 +178,11 @@ public class ImportWorkspaceHistory {
             ImportVMTaskVO snapshot = new ImportVMTaskVO();
             if (records.getBoolean("snapshot_completed")) {
                 snapshot.setState(ImportVmTask.TaskState.Completed);
+            } else if (records.getBoolean("snapshot_failed")) {
+                snapshot.setState(ImportVmTask.TaskState.Failed);
             }
+            snapshot.setMigrationTool(records.getString("snapshot_migration_tool"));
+            snapshot.setCurrentPhase(records.getString("snapshot_phase"));
             snapshot.setMigrationStep(records.getString("snapshot_step"));
             snapshot.setV2kStep(records.getString("snapshot_v2k_step"));
             snapshot.setStatusJson(records.getString("snapshot_status_json"));
@@ -380,7 +384,9 @@ public class ImportWorkspaceHistory {
     private Pair<List<Row>, Integer> listByStoredStatus(String from, List<Object> args, long offset, long limit, Sort sort) {
         // Only the persisted display data is collected for ordering. Full responses are assembled for the requested page.
         String select = "SELECT work.*, snapshot.status_json AS snapshot_status_json, snapshot.description AS snapshot_description, "
-                + "snapshot.state='Completed' AS snapshot_completed, snapshot.migration_step AS snapshot_step, snapshot.v2k_step AS snapshot_v2k_step";
+                + "snapshot.state='Completed' AS snapshot_completed, snapshot.state='Failed' AS snapshot_failed, "
+                + "snapshot.migration_tool AS snapshot_migration_tool, snapshot.current_phase AS snapshot_phase, "
+                + "snapshot.migration_step AS snapshot_step, snapshot.v2k_step AS snapshot_v2k_step";
         try (TransactionLegacy txn = TransactionLegacy.open("listImportWorkspaceByStoredStatus");
              PreparedStatement list = txn.prepareAutoCloseStatement(select + from)) {
             bind(list, args.toArray());

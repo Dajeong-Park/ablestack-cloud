@@ -18,8 +18,10 @@
 import { getAPI } from '@/api'
 import { getDrVmProtectionView } from '@/api/dr'
 
-export const isFtMachineCompatible = details =>
-  String(details?.['kvm.guest.os.machine.type'] || '').trim().toLowerCase().startsWith('pc-i440fx-')
+export const isFtMachineCompatible = details => {
+  const machine = String(details?.['kvm.guest.os.machine.type'] || '').trim().toLowerCase()
+  return /^[a-z0-9][a-z0-9_.+-]*$/.test(machine) && machine.includes('i440fx') && !machine.includes('q35')
+}
 
 export const hasDrRelationship = view => Array.isArray(view?.association) && view.association.length > 0
 

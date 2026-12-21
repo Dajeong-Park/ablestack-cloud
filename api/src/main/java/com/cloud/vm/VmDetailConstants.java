@@ -17,6 +17,7 @@
 package com.cloud.vm;
 
 public interface VmDetailConstants {
+    String KVM_UNMANAGED_SOURCE = "kvm.unmanaged.source";
     String KVM_CLOCK_OS_FAMILY = "kvm.clock.os.family";
     String KVM_WINDOWS_RTC = "kvm.windows.rtc";
     String KEYBOARD = "keyboard";
@@ -151,6 +152,7 @@ public interface VmDetailConstants {
     String CLOUDSTACK_VM_DETAILS = "cloudstack.vm.details";
     String CLOUDSTACK_VLAN = "cloudstack.vlan";
     String KVM_GUEST_OS_MACHINE_TYPE = "kvm.guest.os.machine.type";
+    String BACKUP_RESTORE_MACHINE_TYPE_CHECK = "backup.restore.machine.type.check";
 
     // KVM Checkpoints related
     String ACTIVE_CHECKPOINT_ID = "active.checkpoint.id";

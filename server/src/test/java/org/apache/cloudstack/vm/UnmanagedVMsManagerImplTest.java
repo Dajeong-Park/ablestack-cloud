@@ -40,8 +40,10 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.cloud.offering.DiskOffering;
+import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.Snapshot;
 import com.cloud.storage.SnapshotVO;
+import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.SnapshotDao;
 import com.cloud.vm.ImportVMTaskVO;
 import org.apache.cloudstack.api.ApiConstants;
@@ -81,6 +83,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
 import org.mockito.Spy;
@@ -182,6 +185,7 @@ import com.cloud.vm.VMInstanceDetailVO;
 import com.cloud.vm.VMInstanceVO;
 import com.cloud.vm.VirtualMachine;
 import com.cloud.vm.VmDetailConstants;
+import com.cloud.vm.dao.ImportVMTaskDao;
 import com.cloud.vm.dao.NicDao;
 import com.cloud.vm.dao.UserVmDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -189,6 +193,9 @@ import com.cloud.vm.dao.VMInstanceDetailsDao;
 
 @RunWith(MockitoJUnitRunner.class)
 public class UnmanagedVMsManagerImplTest {
+
+    @Mock
+    private GuestOSDao guestOSDao;
 
     @Spy
     @InjectMocks
@@ -256,6 +263,8 @@ public class UnmanagedVMsManagerImplTest {
     private StoragePoolHostDao storagePoolHostDao;
     @Mock
     private ImportVmTasksManager importVmTasksManager;
+    @Mock
+    private ImportVMTaskDao importVMTaskDao;
     @Mock
     private SnapshotDao snapshotDao;
     @Mock
@@ -507,6 +516,44 @@ public class UnmanagedVMsManagerImplTest {
         when(agentManager.send(1L, command)).thenReturn(new Answer(command, false, "worker failed"));
 
         unmanagedVMsManager.startAblestackN2KConversionProcess(command, host, "source-vm");
+    }
+
+    @Test
+    public void nutanixPrelaunchFailureIsRecordedAgainstPhase2() {
+        ImportVMTaskVO task = new ImportVMTaskVO();
+        task.setMigrationTool(ImportVmTask.MigrationTool.AblestackN2K.getValue());
+        task.setV2kStep(ImportVmTask.V2KStep.Phase1_Completed.name());
+        task.setUuid("nutanix-task");
+        task.setConvertHostId(17L);
+        task.setV2kTargetStoragePoolId(19L);
+        task.setNicNetworkMap("{\"source-nic\":{\"network\":\"target-network\"}}");
+        when(networkDao.findByUuid("target-network")).thenReturn(mock(NetworkVO.class));
+
+        ImportUnmanagedInstanceForAblestackN2KCmd cmd = mock(ImportUnmanagedInstanceForAblestackN2KCmd.class);
+        when(cmd.getImportVmTaskId()).thenReturn("nutanix-task");
+        when(cmd.getHost()).thenReturn("prism.example");
+        when(cmd.getUsername()).thenReturn("review");
+        when(cmd.getPassword()).thenReturn("test-credential");
+        when(cmd.getRequestedRetentionSeconds()).thenReturn(86400L);
+        when(importVMTaskDao.findByUuid("nutanix-task")).thenReturn(task);
+
+        HostVO host = mock(HostVO.class);
+        when(host.getStatus()).thenReturn(Status.Up);
+        when(hostDao.findById(17L)).thenReturn(host);
+        StoragePoolVO pool = mock(StoragePoolVO.class);
+        when(pool.getId()).thenReturn(19L);
+        when(primaryDataStoreDao.findById(19L)).thenReturn(pool);
+        when(dataStoreManager.getPrimaryDataStore(19L)).thenThrow(new CloudRuntimeException("Target datastore unavailable"));
+
+        CloudRuntimeException error = Assert.assertThrows(CloudRuntimeException.class,
+                () -> unmanagedVMsManager.continueAblestackN2KVmImport(cmd));
+        Assert.assertEquals("Target datastore unavailable", error.getMessage());
+
+        InOrder calls = Mockito.inOrder(importVmTasksManager, dataStoreManager);
+        calls.verify(importVmTasksManager).updateImportVMTaskV2KStep(task, ImportVmTask.V2KStep.Phase2_In_Progress);
+        calls.verify(dataStoreManager).getPrimaryDataStore(19L);
+        calls.verify(importVmTasksManager).updateImportVMTaskErrorState(task, ImportVmTask.TaskState.Failed, "Target datastore unavailable");
+        Assert.assertEquals("phase2_failed", task.getMigrationStep());
     }
 
     @Test
@@ -1817,4 +1864,39 @@ public class UnmanagedVMsManagerImplTest {
         details.put("key", "not-a-number");
         unmanagedVMsManager.getDetailAsInteger("key", details);
     }
+
+    @Test
+    public void cloudImportKeepsGuestOsWhenRebuildingTargetContext() {
+        AblestackV2KTargetStoragePlan target = new AblestackV2KTargetStoragePlan(
+                "ablestack-cloud", "kvm-rbd", "rbd", "raw", null, null, null, null);
+        String beforeResume = "{\"guestOsId\":\"9912f8f7-a8bf-4b15-b4b3-000000002272\"}";
+        String resumed = unmanagedVMsManager.importTargetContext(target, "registeronly", true,
+                null, null, new UnmanagedInstanceTO(), beforeResume);
+        Assert.assertEquals(AblestackV2KTargetStoragePlan.guestOsId(beforeResume), AblestackV2KTargetStoragePlan.guestOsId(resumed));
+        Assert.assertTrue(AblestackV2KTargetStoragePlan.keepSourceVmRunning(resumed));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesExplicitTypeOverSourceAndTemplate() {
+        GuestOSVO selected = mock(GuestOSVO.class);
+        when(guestOSDao.findById(42L)).thenReturn(selected);
+        Assert.assertSame(selected, unmanagedVMsManager.resolveImportGuestOs(42L, 100L, null, new UnmanagedInstanceTO()));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesSourceDescription() {
+        UnmanagedInstanceTO source = new UnmanagedInstanceTO();
+        source.setOperatingSystem("Ubuntu 24.04 (64-bit)");
+        GuestOSVO ubuntu = mock(GuestOSVO.class);
+        when(guestOSDao.findOneByDisplayName(source.getOperatingSystem())).thenReturn(ubuntu);
+        Assert.assertSame(ubuntu, unmanagedVMsManager.resolveImportGuestOs(null, null, null, source));
+    }
+
+    @Test
+    public void cloudImportGuestOsUsesGenericTypeForUnknownSource() {
+        GuestOSVO fallback = mock(GuestOSVO.class);
+        when(guestOSDao.findOneByDisplayName("Other (64-bit)")).thenReturn(fallback);
+        Assert.assertSame(fallback, unmanagedVMsManager.resolveImportGuestOs(null, null, null, new UnmanagedInstanceTO()));
+    }
+
 }

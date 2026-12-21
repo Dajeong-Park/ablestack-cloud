@@ -1438,15 +1438,65 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
     @Inject
     private StorageCapacityAdmission storageCapacityAdmission;
 
+    private static final class KvmUnmanagedSource {
+        private final String uuid;
+        private final long hostId;
+
+        private KvmUnmanagedSource(String uuid, long hostId) {
+            this.uuid = uuid;
+            this.hostId = hostId;
+        }
+    }
+
+    private KvmUnmanagedSource getKvmUnmanagedSource(VMInstanceVO vm) {
+        if (vm.getHypervisorType() != HypervisorType.KVM || vm.getType() != VirtualMachine.Type.User) {
+            return null;
+        }
+        VMInstanceDetailVO detail = vmInstanceDetailsDao.findDetail(vm.getId(), VmDetailConstants.KVM_UNMANAGED_SOURCE);
+        if (detail == null) {
+            return null;
+        }
+        String[] source = detail.getValue().split(":", -1);
+        if (source.length != 2 || !source[1].matches("[1-9][0-9]{0,17}")) {
+            throw new InvalidParameterValueException("Invalid original KVM instance information");
+        }
+        VMInstanceVO original = _vmDao.findByUuidIncludingRemoved(source[0]);
+        if (original == null || original.getRemoved() == null || original.getHypervisorType() != HypervisorType.KVM
+                || !original.getInstanceName().equals(vm.getInstanceName()) || original.getAccountId() != vm.getAccountId()
+                || original.getDataCenterId() != vm.getDataCenterId()) {
+            throw new InvalidParameterValueException("The original KVM instance does not match the re-registered instance");
+        }
+        return new KvmUnmanagedSource(source[0], Long.parseLong(source[1]));
+    }
+
+    private DeploymentPlan planKvmUnmanagedStart(VMInstanceVO vm, DeploymentPlan requested, KvmUnmanagedSource source) {
+        HostVO host = _hostDao.findById(source.hostId);
+        if (host == null || host.getDataCenterId() != vm.getDataCenterId() || host.getHypervisorType() != HypervisorType.KVM) {
+            throw new InvalidParameterValueException("The original KVM host is unavailable");
+        }
+        if (requested != null && ((requested.getHostId() != null && requested.getHostId() != source.hostId)
+                || (requested.getClusterId() != null && !requested.getClusterId().equals(host.getClusterId())))) {
+            throw new InvalidParameterValueException("First start of a re-registered KVM instance requires its original host");
+        }
+        DataCenterDeployment plan = new DataCenterDeployment(host.getDataCenterId(), host.getPodId(), host.getClusterId(),
+                host.getId(), requested == null ? null : requested.getPoolId(), requested == null ? null : requested.getPhysicalNetworkId());
+        if (requested != null) {
+            plan.setAvoids(requested.getAvoids());
+        }
+        return plan;
+    }
+
     private void orchestrateStartAfterClonePause(final String vmUuid, final Map<VirtualMachineProfile.Param, Object> params,
-            final DeploymentPlan planToDeploy, final DeploymentPlanner planner)
+            final DeploymentPlan requestedPlan, final DeploymentPlanner planner)
             throws InsufficientCapacityException, ConcurrentOperationException, ResourceUnavailableException {
 
-        logger.debug(() -> LogUtils.logGsonWithoutException("Trying to start VM [%s] using plan [%s] and planner [%s].", vmUuid, planToDeploy, planner));
         final CallContext cctxt = CallContext.current();
         final Account account = cctxt.getCallingAccount();
         final User caller = cctxt.getCallingUser();
         VMInstanceVO vm = _vmDao.findByUuid(vmUuid);
+        KvmUnmanagedSource source = getKvmUnmanagedSource(vm);
+        final DeploymentPlan planToDeploy = source == null ? requestedPlan : planKvmUnmanagedStart(vm, requestedPlan, source);
+        logger.debug(() -> LogUtils.logGsonWithoutException("Trying to start VM [%s] using plan [%s] and planner [%s].", vmUuid, planToDeploy, planner));
 
         final boolean firstStart = vm.getUpdated() == 0;
         checkFastCloneSourcePowerOperation(vm);
@@ -1743,6 +1793,12 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                         if(guestCommand.getContractVersion()==2&&!java.util.List.of(com.cloud.storage.MigrationWindowsNetworkPolicy.FEATURE).stream().allMatch(((java.util.Collection<?>)((com.cloud.agent.api.MigrationGuestConfigurationAnswer)guestCapability).getObservation().getOrDefault("features",java.util.List.of()))::contains))throw new CloudRuntimeException("GUEST_CONFIG_SELECTED_AGENT_UNQUALIFIED");
                     }
                     StartCommand command = new StartCommand(vmTO, dest.getHost(), getExecuteInSequence(vm.getHypervisorType()));
+                    if (source != null) {
+                        if (destHostId != source.hostId) {
+                            throw new InvalidParameterValueException("First start of a re-registered KVM instance requires its original host");
+                        }
+                        command.setStoppedKvmSourceUuid(source.uuid);
+                    }
                     updateStartCommandWithExternalDetails(dest.getHost(), vmTO, command);
                     cmds.addCommand(command);
 
@@ -1774,6 +1830,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
                     startAnswer = cmds.getAnswer(StartAnswer.class);
                     if (startAnswer != null && startAnswer.getResult()) {
+                        if (source != null) {
+                            vmInstanceDetailsDao.removeDetail(vm.getId(), VmDetailConstants.KVM_UNMANAGED_SOURCE);
+                        }
                         handlePath(vmTO.getDisks(), startAnswer.getIqnToData());
 
                         final String host_guid = startAnswer.getHost_guid();

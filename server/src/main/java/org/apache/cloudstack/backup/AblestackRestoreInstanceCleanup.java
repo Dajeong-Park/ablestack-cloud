@@ -81,6 +81,15 @@ public class AblestackRestoreInstanceCleanup extends ManagerBase {
     public void prepare(long backupId, long vmId) {
         BackupVO backup = backupDao.findById(backupId);
         if (!supports(backup)) { return; }
+        Resources previous = read(backupId);
+        if (previous != null && previous.vmId != vmId) {
+            UserVmVO previousVm = vmDao.findByIdIncludingRemoved(previous.vmId);
+            if (previousVm == null || previousVm.getRemoved() != null) {
+                // Use normal ownership and physical deletion checks before admitting another instance.
+                // Run outside prepare's lock: cleanup acquires that same lock itself.
+                cleanup(backupId, previous.vmId);
+            }
+        }
         withLock(backupId, () -> {
             if (isPending(backupId)) {
                 throw new CloudRuntimeException("Previous instance cleanup is still pending for backup " + backupId);

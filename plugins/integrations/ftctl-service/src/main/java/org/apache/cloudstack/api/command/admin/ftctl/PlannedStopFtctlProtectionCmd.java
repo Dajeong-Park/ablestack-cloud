@@ -30,6 +30,26 @@ import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
 public class PlannedStopFtctlProtectionCmd extends AbstractFtctlVmActionCmd {
     public static final String APINAME = "plannedStopFtctlProtection";
 
+    @org.apache.cloudstack.api.Parameter(name = "poweroperation", type = CommandType.STRING, description = "stop, force or start with retained protection")
+    private String operation;
+
+    @org.apache.cloudstack.api.Parameter(name = "powergeneration", type = CommandType.STRING, description = "Expected FT generation")
+    private String generation;
+
+    @org.apache.cloudstack.api.Parameter(name = "confirmedloss", type = CommandType.BOOLEAN, description = "Confirm forced shutdown data loss risk")
+    private Boolean confirmed;
+
+    @Override
+    public void execute() {
+        if (operation == null && generation == null && confirmed == null) {
+            super.execute();
+            return;
+        }
+        FtctlActionResponse result = ftctlService.plannedPower(getVirtualMachineId(), operation, generation, Boolean.TRUE.equals(confirmed));
+        result.setResponseName(getCommandName());
+        setResponseObject(result);
+    }
+
     @Override
     protected FtctlActionCommand.Action getAction() {
         return FtctlActionCommand.Action.PLANNED_STOP;
