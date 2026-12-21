@@ -19,6 +19,8 @@ under the License.
 
 # Mold FT 원본 VM의 정지와 재보호
 
+[실제 Mold 적용 화면과 라이트·다크 비교](validation.md)
+
 [Cloud #2310](https://github.com/ablecloud-team/ablestack-cloud/issues/2310) 설계안이다. [목업 파일](mockup.html)을 저장하고 브라우저로 열면 외부 연결 없이 동작한다. 화면의 VM과 처리 결과는 예시다. 실제 정지나 배포는 수행하지 않는다.
 
 ## 필수 UI 설계 및 검수 기준
