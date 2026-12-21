@@ -92,6 +92,9 @@ public class FtctlServiceAgentIntegrationTest {
     @Mock
     private EventDao eventDao;
 
+    @Mock
+    private FtctlLifecyclePolicy ftctlLifecyclePolicy;
+
     @InjectMocks
     private FtctlServiceImpl ftctlService;
 

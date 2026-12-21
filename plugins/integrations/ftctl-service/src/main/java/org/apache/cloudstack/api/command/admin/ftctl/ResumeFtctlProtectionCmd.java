@@ -30,6 +30,21 @@ import org.apache.cloudstack.api.response.ftctl.FtctlActionResponse;
 public class ResumeFtctlProtectionCmd extends AbstractFtctlVmActionCmd {
     public static final String APINAME = "resumeFtctlProtection";
 
+    @org.apache.cloudstack.api.Parameter(name = "reconcilelive", type = CommandType.BOOLEAN,
+            description = "Verify and adopt a completed live reprotection after a failed cutback health check")
+    private Boolean reconcileLive;
+
+    @Override
+    public void execute() throws org.apache.cloudstack.api.ServerApiException {
+        if (!Boolean.TRUE.equals(reconcileLive)) {
+            super.execute();
+            return;
+        }
+        FtctlActionResponse response = ftctlService.reconcileLiveProtection(getVirtualMachineId());
+        response.setResponseName(getCommandName());
+        setResponseObject(response);
+    }
+
     @Override
     protected FtctlActionCommand.Action getAction() {
         return FtctlActionCommand.Action.RESUME_PROTECTION;

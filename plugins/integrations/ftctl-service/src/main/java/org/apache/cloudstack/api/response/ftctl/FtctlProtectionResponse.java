@@ -257,6 +257,17 @@ public class FtctlProtectionResponse extends BaseResponse {
     @SerializedName("faultobservedat")
     private String faultObservedAt;
 
+    @SerializedName("guestmeasuredat")
+    private String guestMeasuredAt;
+
+    @SerializedName("guestlastsuccess")
+    private String guestLastSuccess;
+
+    public void setGuestTimes(String measured, String lastSuccess) {
+        guestMeasuredAt = measured;
+        guestLastSuccess = lastSuccess;
+    }
+
     public void setIncident(String faultKind, String guestHealth, String observedAt) {
         this.faultKind = faultKind;
         this.guestHealth = guestHealth;

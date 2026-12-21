@@ -137,11 +137,15 @@ public interface FtctlService extends PluggableService, Configurable {
 
     FtctlActionResponse installFtctlDrRemoteSshKey(InstallFtctlDrRemoteSshKeyCmd cmd) throws CloudRuntimeException;
 
+    org.apache.cloudstack.api.response.ftctl.FtCpuResponse checkFtCpu(Long vmId, Long peerId, String model, boolean apply);
+
     FtctlCheckResponse getFtctlCheck(GetFtctlCheckCmd cmd) throws CloudRuntimeException;
 
     FtctlEventsResponse getFtctlEvents(GetFtctlEventsCmd cmd) throws CloudRuntimeException;
 
     FtctlHealthResponse getFtctlHealth(GetFtctlHealthCmd cmd) throws CloudRuntimeException;
+
+    FtctlActionResponse reconcileLiveProtection(Long virtualMachineId);
 
     FtctlActionResponse executeFtctlAction(Long virtualMachineId, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException;
 
