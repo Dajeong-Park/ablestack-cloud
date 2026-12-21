@@ -1484,7 +1484,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         }
     }
 
-    private JsonObject cpuProbe(Long host, UserVmVO vm, JsonObject query) {
+    private JsonObject runtimeProbe(Long host, UserVmVO vm, JsonObject query) {
         FtctlActionCommand command = new FtctlActionCommand(FtctlActionCommand.Action.INCIDENT_OBSERVE, vm.getInstanceName());
         command.setMode("ft");
         command.setWait(25);
@@ -1493,12 +1493,15 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             Answer answer = agentManager.send(host, command);
             if (answer instanceof FtctlActionAnswer && answer.getResult()) {
                 JsonObject probe = parseJsonObject(((FtctlActionAnswer) answer).getOutput());
-                if (probe != null && (probe.has("models") || probe.has("compatible"))) {
+                if (probe != null && (probe.has("models") || probe.has("compatible") || probe.has("verified"))) {
                     return probe;
                 }
             }
         } catch (OperationTimedoutException | AgentUnavailableException e) {
-            logger.warn("FT CPU probe unavailable on host {}", host, e);
+            logger.warn("FT runtime probe unavailable on host {}", host, e);
+        }
+        if ("live_pair".equals(getJsonString(query, "op"))) {
+            throw new CloudRuntimeException("FT live evidence unavailable on host " + host + ". Check event history, QMP disks, roles and guest response.");
         }
         throw new CloudRuntimeException("FT CPU compatibility unknown. Verify KVM agent and libvirt on both hosts.");
     }
@@ -1524,9 +1527,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         input.addProperty("uuid", vm.getUuid());
         input.addProperty("machine", machine.machineType);
         input.addProperty("running", running);
-        JsonObject source = cpuProbe(sourceId, vm, input);
+        JsonObject source = runtimeProbe(sourceId, vm, input);
         input.addProperty("running", false);
-        JsonObject target = cpuProbe(peerId, vm, input);
+        JsonObject target = runtimeProbe(peerId, vm, input);
         List<String> common = new ArrayList<>();
         for (JsonElement model : source.getAsJsonArray("models")) {
             if (target.getAsJsonArray("models").contains(model) && model.getAsString().matches("[a-zA-Z0-9._+-]+")) {
@@ -1540,10 +1543,10 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         input.addProperty("hosts", getJsonString(source, "host") + getJsonString(target, "host"));
         input.addProperty("effective", getJsonString(source, "effective"));
         input.addProperty("model", selected);
-        JsonObject left = cpuProbe(sourceId, vm, input);
+        JsonObject left = runtimeProbe(sourceId, vm, input);
         String model = getJsonString(left, "model");
         input.addProperty("model", model);
-        JsonObject right = cpuProbe(peerId, vm, input);
+        JsonObject right = runtimeProbe(peerId, vm, input);
         boolean candidate = common.contains(model) && left.get("candidate").getAsBoolean() && right.get("candidate").getAsBoolean();
         boolean compatible = running && left.get("compatible").getAsBoolean() && right.get("compatible").getAsBoolean();
         if (apply) {
@@ -2614,6 +2617,151 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
         response.setRc(latestHealth != null && latestHealth.getRc() != null
                 ? latestHealth.getRc() : parseIntegerDetail(getDetailValue(sourceVmId, DETAIL_HEALTH_RC)));
         return response;
+    }
+
+    private static final String LIVE_ADOPTED = "ftctl.live.adopted.generation";
+
+    private void checkRecoveryPair(UserVmVO source, UserVmVO peer, FtctlProtectionVO pair, String previous) {
+        long id = source.getId();
+        if (!isCloudManagedFtRuntime(pair) || pair.getPrimaryVmId() != id || peer == null ||
+                !Objects.equals(pair.getSecondaryVmId(), peer.getId()) || !peer.getInstanceName().equals(pair.getSecondaryVmName()) ||
+                !Objects.equals(peer.getHostId(), pair.getPeerHostId()) || peer.getHostId() == null ||
+                source.getHostId() == null || source.getHostId().equals(peer.getHostId()) ||
+                !source.getHostId().toString().equals(getDetailValue(id, DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID)) ||
+                source.getState() != VirtualMachine.State.Running || peer.getState() != VirtualMachine.State.Running ||
+                !"error".equals(pair.getProtectionState()) || !"failed".equals(pair.getTransportState()) ||
+                !"vm-fenced".equals(pair.getFencingState()) || !"active".equals(pair.getAdminState()) ||
+                !"primary".equals(pair.getActiveSide()) || StringUtils.isBlank(pair.getLastError()) ||
+                !isFtProtectionGeneration(source, previous) || !previous.equals(getDetailValue(id, DETAIL_FT_PROMOTED_GENERATION)) ||
+                !previous.equals(getDetailValue(id, DETAIL_FT_PROTECTED_GENERATION)) ||
+                !"reprotect".equals(getDetailValue(id, DETAIL_FT_FAILBACK_STAGE)) ||
+                StringUtils.isNotBlank(getDetailValue(id, CUTBACK_RECEIPT)) ||
+                StringUtils.isNotBlank(getDetailValue(id, FtctlLifecyclePolicy.PLANNED_STANDBY_DETAIL))) {
+            throw new CloudRuntimeException("Expected a failed FT reprotection with the original running pair and no pending operation");
+        }
+        ensureNoActiveChangePlan(id);
+    }
+
+    static boolean liveCandidate(JsonObject data, String source, String uuid, String peer, String previous, String next) {
+        if (data == null || next == null || !next.startsWith("protect-" + source + "-") || next.equals(previous)) {
+            return false;
+        }
+        Map<String, String> required = Map.ofEntries(
+                Map.entry("vm", source), Map.entry("profile", uuid), Map.entry("secondary_vm_name", peer),
+                Map.entry("mode", "ft"), Map.entry("admin_state", "active"), Map.entry("active_side", "primary"),
+                Map.entry("protection_state", "colo_running"), Map.entry("transport_state", "mirroring"),
+                Map.entry("fencing_state", "clear"), Map.entry("xcolo_primary_guest_health_gate", "ok"),
+                Map.entry("xcolo_live_reprotect", "yes"), Map.entry("protect_job_id", next),
+                Map.entry("protect_job_state", "done"), Map.entry("xcolo_overlay_generation", next));
+        return required.entrySet().stream().allMatch(e -> data.has(e.getKey()) && data.get(e.getKey()).isJsonPrimitive()
+                && e.getValue().equals(data.get(e.getKey()).getAsString()));
+    }
+
+    private String liveGeneration(UserVmVO source, UserVmVO peer, FtctlStatusAnswer status, String previous) {
+        JsonObject data = status == null ? null : parseJsonObject(status.getDetails());
+        String next = getJsonString(data, "xcolo_overlay_generation");
+        if (!isFtProtectionGeneration(source, next) || !liveCandidate(data, source.getInstanceName(), source.getUuid(),
+                peer.getInstanceName(), previous, next) || StringUtils.isNotBlank(status.getLastError())) {
+            throw new CloudRuntimeException("The original FT profile has no verified completed live protection job");
+        }
+        return next;
+    }
+
+    private JsonObject liveDisks(FtctlProtectionVO pair, boolean original) {
+        long owner = original ? pair.getPrimaryVmId() : pair.getSecondaryVmId();
+        JsonObject disks = new JsonObject();
+        for (FtctlProtectionVolumeVO mapping : ftctlProtectionVolumeDao.listActiveByProtectionId(pair.getId())) {
+            Long id = original ? mapping.getPrimaryVolumeId() : mapping.getSecondaryVolumeId();
+            VolumeVO volume = id == null ? null : volumeDao.findById(id);
+            String target = resolveKvmDiskTarget(pair.getPrimaryVmId(), mapping.getPrimaryVolumeId());
+            if (volume == null || !Objects.equals(volume.getInstanceId(), owner) || StringUtils.isBlank(volume.getPath())
+                    || StringUtils.isBlank(target) || disks.has(target)) {
+                throw new CloudRuntimeException("Invalid FT volume mapping");
+            }
+            disks.addProperty(target, volume.getPath());
+        }
+        if (disks.entrySet().isEmpty() || disks.entrySet().size() != volumeDao.findByInstance(owner).size()) {
+            throw new CloudRuntimeException("Incomplete FT volume mapping");
+        }
+        return disks;
+    }
+
+    private void verifyLiveSide(UserVmVO source, UserVmVO vm, FtctlProtectionVO pair, String previous, String next, JsonObject disks) {
+        String role = source.getId() == vm.getId() ? "primary" : "secondary";
+        JsonObject request = new JsonObject();
+        request.addProperty("op", "live_pair");
+        request.addProperty("role", role);
+        request.addProperty("vm", vm.getInstanceName());
+        request.addProperty("source", source.getInstanceName());
+        // Both QEMU processes use the source domain UUID during COLO.
+        request.addProperty("uuid", source.getUuid());
+        request.addProperty("previous", previous);
+        request.addProperty("generation", next);
+        request.addProperty("failure", pair.getLastError());
+        request.add("disks", disks);
+        JsonObject reply = runtimeProbe(vm.getHostId(), vm, request);
+        if (!next.equals(getJsonString(reply, "verified")) || !role.equals(getJsonString(reply, "role"))) {
+            throw new CloudRuntimeException("Unable to verify FT history, guest, role and live disks on " + role);
+        }
+    }
+
+    @Override
+    public FtctlActionResponse reconcileLiveProtection(Long vmId) {
+        UserVmVO source = validateVirtualMachineExists(vmId);
+        validatePrimaryProtectionTarget(source);
+        FtctlProtectionVO pair = ftctlProtectionDao.findActiveByPrimaryVmId(vmId);
+        if (!isCloudManagedFtRuntime(pair) || pair.getSecondaryVmId() == null) {
+            throw new CloudRuntimeException("A registered FT pair is required");
+        }
+        Object lock = new Object();
+        if (cloudManagedFailoverLocks.putIfAbsent(pair.getId(), lock) != null) {
+            throw new CloudRuntimeException(FT_OPERATION_IN_PROGRESS);
+        }
+        try {
+            UserVmVO peer = validateVirtualMachineExists(pair.getSecondaryVmId());
+            String previous = getDetailValue(vmId, DETAIL_FT_PROMOTED_GENERATION);
+            checkRecoveryPair(source, peer, pair, previous);
+            String next = liveGeneration(source, peer, fetchRuntimeStatus(source), previous);
+            JsonObject primaryDisks = liveDisks(pair, true);
+            JsonObject peerDisks = liveDisks(pair, false);
+            verifyLiveSide(source, peer, pair, previous, next, peerDisks);
+            verifyLiveSide(source, source, pair, previous, next, primaryDisks);
+            FtctlStatusAnswer status = fetchRuntimeStatus(source);
+            if (!next.equals(liveGeneration(source, peer, status, previous))) {
+                throw new CloudRuntimeException("FT generation changed during verification");
+            }
+            com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Void>) txn -> {
+                UserVmVO locked = userVmDao.lockRow(vmId, true);
+                FtctlProtectionVO current = ftctlProtectionDao.lockRow(pair.getId(), true);
+                UserVmVO standby = userVmDao.findById(peer.getId());
+                checkRecoveryPair(locked, standby, current, previous);
+                if (current.getRemoved() != null || !Objects.equals(current.getLastError(), pair.getLastError()) ||
+                        !Objects.equals(source.getHostId(), locked.getHostId()) || !Objects.equals(peer.getHostId(), standby.getHostId())
+                        || !primaryDisks.equals(liveDisks(current, true)) || !peerDisks.equals(liveDisks(current, false))) {
+                    throw new CloudRuntimeException("FT pair changed during verification");
+                }
+                removeVmDetail(vmId, DETAIL_FT_PROMOTED_GENERATION);
+                removeVmDetail(vmId, DETAIL_LAST_ERROR);
+                putVmDetail(vmId, LIVE_ADOPTED, next);
+                if (!persistRuntimeState(locked, status) || !next.equals(getDetailValue(vmId, DETAIL_FT_PROTECTED_GENERATION))) {
+                    throw new CloudRuntimeException("Unable to reconcile live FT protection");
+                }
+                return null;
+            });
+            publishFtctlEvent(source, EventTypes.EVENT_FTCTL_PROTECTION_STATE_UPDATE,
+                    "Reconciled live FT protection for " + source.getUuid() + " from " + previous + " to " + next);
+            FtctlActionResponse response = new FtctlActionResponse();
+            response.setObjectName("ftctlaction");
+            response.setVirtualMachineId(vmId);
+            response.setVmName(source.getInstanceName());
+            response.setAction("resumeFtctlProtection");
+            response.setResult("ok");
+            response.setExitCode(0);
+            response.setOutput("Reconciled live FT protection " + next);
+            return response;
+        } finally {
+            cloudManagedFailoverLocks.remove(pair.getId(), lock);
+        }
     }
 
     @Override
@@ -7599,6 +7747,11 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             String stage = getJsonString(runtime, "xcolo_failback_stage");
             String promotedGeneration = getDetailValue(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
             String failbackGeneration = getJsonString(runtime, "xcolo_failback_from_generation");
+            String adopted = getDetailValue(virtualMachineId, LIVE_ADOPTED);
+            if (StringUtils.isNotBlank(adopted) && isFtProtectionGeneration(userVm, generation)
+                    && generation.compareTo(adopted) < 0 && StringUtils.isBlank(promotedGeneration)) {
+                return false;
+            }
             boolean recordedPromotion = Set.of("ipmi-fenced", "vm-fenced").contains(StringUtils.trimToEmpty(statusAnswer.getFencingState())) &&
                     "secondary".equals(statusAnswer.getActiveSide()) && "failed_over".equals(statusAnswer.getProtectionState()) &&
                     "not-found".equals(getJsonString(runtime, "xcolo_observed_primary_domain_state"));

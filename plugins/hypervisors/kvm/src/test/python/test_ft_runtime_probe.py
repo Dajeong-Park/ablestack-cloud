@@ -72,3 +72,25 @@ class ProbeTest(unittest.TestCase):
             result = probe.compare(req)
             self.assertTrue(result["candidate"])
             self.assertFalse(result["compatible"])
+
+    def test_live_chain(self):
+        import json
+        req = dict(source="vm1", previous="old", generation="new", failure="timeout")
+        def event(name, **details):
+            return json.dumps(dict(vm="vm1", event=name, details=details, result="fail" if "reason" in details else "ok"))
+        chain = [event("xcolo.live_cutback", generation="old"), event("reprotect.overlay_generation", previous="old"),
+                 event("xcolo.live_reprotect", reason="timeout"), event("protect.job.running", job_id="new"),
+                 event("protect.job.done", job_id="new")]
+        self.assertTrue(probe.live_history(chain, req))
+        for i in range(len(chain)):
+            self.assertFalse(probe.live_history(chain[:i] + chain[i+1:], req))
+        self.assertFalse(probe.live_history(chain, dict(req, previous="stale")))
+        self.assertFalse(probe.live_history(chain + [event("protect.job.running", job_id="other")], req))
+
+    def test_live_disk_identity(self):
+        req = dict(source="vm1", generation="new", role="primary", disks={"sda": "vol"})
+        nodes = [dict(drv="file", file="/var/lib/ablestack-vm-ftctl/blockcopy/vm1/xcolo/new/primary-active-sda.qcow2"),
+                 dict(drv="file", file="/mnt/store/vol")]
+        self.assertTrue(probe.live_graph(nodes, req))
+        for change in [dict(role="secondary"), dict(generation="old"), dict(disks={"sda": "other"})]:
+            self.assertFalse(probe.live_graph(nodes, dict(req, **change)))

@@ -8704,6 +8704,8 @@
   "label.ftctl.remote.target.networks": "Remote Target Networks",
   "label.ftctl.remote.target.storage.pool": "Remote Target Storage",
   "label.ftctl.result": "Result",
+  "label.ftctl.reconcile.live": "Reconcile live protection",
+  "message.ftctl.reconcile.live": "Verify both running VMs and disks. Adopt only a completed live reprotection. Previous failures remain in the history.",
   "label.ftctl.resume": "Resume",
   "label.ftctl.release.protection": "Release Protection",
   "label.ftctl.force.release": "Force release protection",

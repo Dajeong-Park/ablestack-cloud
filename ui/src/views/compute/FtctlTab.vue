@@ -1295,7 +1295,9 @@ export default {
         },
         {
           api: 'resumeFtctlProtection',
-          label: this.$t('label.ftctl.resume'),
+          label: this.$t(this.isLiveRecovery() ? 'label.ftctl.reconcile.live' : 'label.ftctl.resume'),
+          confirm: this.isLiveRecovery(),
+          confirmMessage: this.$t('message.ftctl.reconcile.live'),
           icon: 'PlayCircleOutlined',
           disabled: this.isActionDisabled('resumeFtctlProtection'),
           reason: this.actionDisabledReason('resumeFtctlProtection')
@@ -1417,6 +1419,12 @@ export default {
     },
     isFenceClearState (state = this.ftctlActionState.fencing) {
       return !state || ['clear', 'cleared'].includes(state)
+    },
+    isLiveRecovery () {
+      const state = this.ftctlActionState
+      return this.isCloudManagedFtProtection() && state.protection === 'error' && state.transport === 'failed' &&
+        state.activeSide === 'primary' && state.fencing === 'vm-fenced' && state.admin === 'active' &&
+        !this.protection.plannedstandbymaintenance
     },
     isStablePrimaryProtected () {
       const state = this.ftctlActionState
@@ -1568,7 +1576,7 @@ export default {
           }
           return null
         case 'resumeFtctlProtection':
-          return state.admin === 'paused' || this.protection.plannedstandbymaintenance
+          return this.isLiveRecovery() || state.admin === 'paused' || this.protection.plannedstandbymaintenance
             ? null : 'Resume is available only while protection is paused.'
         case 'failoverFtctlProtection':
           return this.isForwardFailoverReady() ? null : 'Failover requires primary active side, clear fencing, and ready mirroring.'
@@ -1623,7 +1631,9 @@ export default {
     async confirmProtectionAction () {
       const apiName = this.confirmationApi
       if (!this.confirmationAction || this.actionDisabledReason(apiName, { ignoreRefreshLoading: true })) return
-      await this.runAction(apiName, {}, { ignoreRefreshLoading: true })
+      const reconcile = apiName === 'resumeFtctlProtection'
+      if (reconcile && !this.isLiveRecovery()) return
+      await this.runAction(apiName, reconcile ? { reconcilelive: true } : {}, { ignoreRefreshLoading: true })
       if (this.confirmationApi === apiName) this.confirmationApi = null
     },
     openProtectionModal () {

@@ -145,6 +145,8 @@ public interface FtctlService extends PluggableService, Configurable {
 
     FtctlHealthResponse getFtctlHealth(GetFtctlHealthCmd cmd) throws CloudRuntimeException;
 
+    FtctlActionResponse reconcileLiveProtection(Long virtualMachineId);
+
     FtctlActionResponse executeFtctlAction(Long virtualMachineId, FtctlActionCommand.Action action, boolean force) throws CloudRuntimeException;
 
     FtctlActionResponse failbackFtctlProtection(Long virtualMachineId, boolean force, String failbackTargetMoldType,

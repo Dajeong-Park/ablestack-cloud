@@ -2861,4 +2861,22 @@ public class FtctlServiceImplTest {
         Mockito.verifyNoInteractions(agentManager);
         Assert.assertNull(vmDetails.get("101:ftctl.cutback.receipt"));
     }
+
+    @Test
+    public void liveAdoptionRequiresCompleteNewJobAndOriginalPair() {
+        com.google.gson.JsonObject data = new com.google.gson.JsonObject();
+        for (String field : ("vm=v profile=u secondary_vm_name=p mode=ft admin_state=active active_side=primary "
+                + "protection_state=colo_running transport_state=mirroring fencing_state=clear xcolo_primary_guest_health_gate=ok "
+                + "xcolo_live_reprotect=yes protect_job_id=protect-v-new protect_job_state=done xcolo_overlay_generation=protect-v-new").split(" ")) {
+            String[] kv = field.split("=");
+            data.addProperty(kv[0], kv[1]);
+        }
+        Assert.assertTrue(FtctlServiceImpl.liveCandidate(data, "v", "u", "p", "old", "protect-v-new"));
+        Assert.assertFalse(FtctlServiceImpl.liveCandidate(data, "v", "u", "p", "protect-v-new", "protect-v-new"));
+        for (String key : new java.util.ArrayList<>(data.keySet())) {
+            com.google.gson.JsonElement value = data.remove(key);
+            Assert.assertFalse(key, FtctlServiceImpl.liveCandidate(data, "v", "u", "p", "old", "protect-v-new"));
+            data.add(key, value);
+        }
+    }
 }

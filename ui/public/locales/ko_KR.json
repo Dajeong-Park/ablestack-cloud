@@ -8737,6 +8737,8 @@
   "label.ftctl.remote.target.networks": "원격 대상 네트워크",
   "label.ftctl.remote.target.storage.pool": "원격 대상 스토리지",
   "label.ftctl.result": "결과",
+  "label.ftctl.reconcile.live": "보호 세대 재인식",
+  "message.ftctl.reconcile.live": "원본과 보조 VM의 실행 상태와 디스크를 확인합니다. 라이브 재보호가 완료된 경우에만 현재 보호 상태를 갱신합니다. 이전 실패 이력은 유지됩니다.",
   "label.ftctl.resume": "재개",
   "label.ftctl.release.protection": "보호 해제",
   "label.ftctl.release.replica.protection": "복제본 보호 해제",
