@@ -231,7 +231,11 @@ public class Gfs2VolumeAllocation {
         }
         if (!allowCreate) throw new CloudRuntimeException("GFS2_ALLOCATION_TARGET_MISSING: verification cannot create or repair an image");
         String options = "preallocation=" + policy;
-        if (blankGfsData && "qcow2".equals(format) && "falloc".equals(policy)) {
+        boolean sparseRoot = source != null && volume.getVolumeType() == Volume.Type.ROOT && "GFS2".equals(backend())
+                && "qcow2".equals(format) && "qcow2".equals(sourceFormat) && "falloc".equals(policy)
+                && context.run("qemu-img", "convert", "--help").contains("--target-is-zero")
+                && context.run("qemu-img", "create", "-f", "qcow2", "-o", "help").contains("extended_l2");
+        if (sparseRoot || (blankGfsData && "qcow2".equals(format) && "falloc".equals(policy))) {
             // Unwritten subclusters must read as zero without reading the file's old contents.
             options += ",compat=1.1,cluster_size=65536,extended_l2=on";
         }
@@ -249,7 +253,12 @@ public class Gfs2VolumeAllocation {
             RuntimeException pending = null;
             try {
                 context.run("qemu-img", "create", "-f", format, "-o", options, stage.toString(), volume.getSize().toString());
-                if (source != null) {
+                if (sparseRoot && freshZeroTarget(context, stage, volume.getSize())) {
+                    // The private, newly created image has no backing and its entire logical map reads zero.
+                    // Omitting --target-is-zero would discard preallocated clusters on sparse writes.
+                    context.run("qemu-img", "convert", "-n", "--target-is-zero", "-S", "4096",
+                            "-f", sourceFormat, "-O", format, original.toString(), stage.toString());
+                } else if (source != null) {
                     // Preserve fully allocated targets. Falloc copy may write zero data; only Full promises eager initialization.
                     context.run("qemu-img", "convert", "-n", "-S", List.of("falloc", "full").contains(policy) ? "0" : "4096",
                             "-f", sourceFormat, "-O", format, original.toString(), stage.toString());
@@ -299,6 +308,30 @@ public class Gfs2VolumeAllocation {
     }
 
     protected long available(Path directory) throws IOException { return Files.getFileStore(directory).getUsableSpace(); }
+
+    private boolean freshZeroTarget(Context context, Path stage, long size) {
+        JsonObject target = info(context, stage, "qcow2");
+        requireStandalone(target, "qcow2");
+        if (target.get("virtual-size").getAsLong() != size || !target.has("format-specific")) {
+            return false;
+        }
+        JsonObject data = target.getAsJsonObject("format-specific").getAsJsonObject("data");
+        if (data == null || !data.has("extended-l2") || !data.get("extended-l2").getAsBoolean()) {
+            return false;
+        }
+        // Inspect only allocation metadata, never scan the payload for zeroes.
+        long next = 0;
+        String map = context.run("qemu-img", "map", "--output=json", "-f", "qcow2", stage.toString());
+        for (var entry : new JsonParser().parse(map).getAsJsonArray()) {
+            JsonObject extent = entry.getAsJsonObject();
+            if (extent.get("start").getAsLong() != next || !extent.get("zero").getAsBoolean()
+                    || extent.get("data").getAsBoolean() || extent.get("length").getAsLong() <= 0) {
+                return false;
+            }
+            next = Math.addExact(next, extent.get("length").getAsLong());
+        }
+        return next == size;
+    }
 
     private long verifyImageProperties(Context context, Path image, String format, String policy, long expected) throws IOException {
         if (!Files.isRegularFile(image, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(image)) {
