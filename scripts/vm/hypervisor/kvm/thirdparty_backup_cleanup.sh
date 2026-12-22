@@ -114,11 +114,46 @@ has_child_backup() {
 }
 
 
+rbd_image_absent() {
+  local scope="${RBD_IMAGE%/*}"
+  local image="${RBD_IMAGE##*/}"
+  local pool namespace="" images present
+  [[ "$scope" != "$RBD_IMAGE" && -n "$scope" && -n "$image" && "$image" != *@* ]] || return "$EXIT_CLEANUP_FAILED"
+  pool="${scope%%/*}"
+  if [[ "$scope" == */* ]]; then
+    namespace="${scope#*/}"
+    [[ -n "$namespace" && "$namespace" != */* ]] || return "$EXIT_CLEANUP_FAILED"
+  fi
+  [[ -n "$pool" ]] || return "$EXIT_CLEANUP_FAILED"
+  local inventory=("${RBD_CMD[@]}" ls --pool "$pool")
+  [[ -z "$namespace" ]] || inventory+=(--namespace "$namespace")
+  inventory+=(--format json)
+  if ! images="$(timeout 30s "${inventory[@]}" 2>>"$logFile")"; then
+    return "$EXIT_CLEANUP_FAILED"
+  fi
+  if ! present="$(python3 -c '
+import json, sys
+images = json.load(sys.stdin)
+if not isinstance(images, list) or any(not isinstance(item, str) for item in images):
+    raise ValueError("Invalid RBD image inventory")
+print("true" if sys.argv[1] in images else "false")
+' "$image" <<< "$images")"; then
+    return "$EXIT_CLEANUP_FAILED"
+  fi
+  [[ "$present" == false ]]
+}
+
+
 rbd_snapshot_exists() {
   local checkpoint_name="$1"
   local snapshots present
   if ! snapshots="$(timeout 30s "${RBD_CMD[@]}" snap ls "$RBD_IMAGE" --format json 2>>"$logFile")"; then
+    if rbd_image_absent; then
+      log -ne "RBD image [$RBD_IMAGE] is absent from its pool inventory; source checkpoint is already absent"
+      return 1
+    fi
     log -ne "Failed to query RBD snapshots [$RBD_IMAGE]; cleanup remains pending"
+    echo "Cannot confirm RBD snapshot inventory [$RBD_IMAGE]; backup cleanup remains pending"
     return "$EXIT_CLEANUP_FAILED"
   fi
   if ! present="$(python3 -c '

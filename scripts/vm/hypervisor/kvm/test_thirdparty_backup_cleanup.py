@@ -27,7 +27,7 @@ import unittest
 def cleanup_functions():
     source = Path(__file__).with_name("thirdparty_backup_cleanup.sh").read_text()
     return "\n".join(name + "() {" + source.split("\n" + name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}"
-                     for name in ("rbd_snapshot_exists", "delete_rbd_snapshot_if_unreferenced"))
+                     for name in ("rbd_image_absent", "rbd_snapshot_exists", "delete_rbd_snapshot_if_unreferenced"))
 
 
 class ThirdPartyRbdCleanupTest(unittest.TestCase):
@@ -42,7 +42,7 @@ class ThirdPartyRbdCleanupTest(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertEqual("original", sentinel.read_text())
 
-    def cleanup(self, mode):
+    def cleanup(self, mode, image="pool/image"):
         script = r'''
 set -euo pipefail
 EXIT_CLEANUP_FAILED=20
@@ -55,8 +55,18 @@ parse_rbd_uri() { RBD_IMAGE="$1"; }
 build_rbd_cmd() { RBD_CMD=(mock_rbd); }
 mock_rbd() {
   printf '%s\n' "$*" >> "$ROOT/calls"
-  if [[ "$2" == ls ]]; then
+  if [[ "$1" == ls ]]; then
+    case "$MODE" in
+      image_missing) echo '["keep-other-image"]' ;;
+      image_list_failure) return 5 ;;
+      image_list_malformed) echo 'not-json' ;;
+      image_list_object) echo '{"images":[]}' ;;
+      image_list_invalid_item) echo '[{"name":"image"}]' ;;
+      *) echo '["image","keep-other-image"]' ;;
+    esac
+  elif [[ "$2" == ls ]]; then
     [[ "$MODE" != list_failure ]] || return 5
+    [[ "$MODE" != image_* ]] || return 2
     if [[ "$MODE" == malformed ]]; then
       echo 'not-json'
     elif [[ "$MODE" == absent || -f "$ROOT/removed" ]]; then
@@ -70,11 +80,11 @@ mock_rbd() {
   fi
 }
 ''' + cleanup_functions() + r'''
-delete_rbd_snapshot_if_unreferenced "pool/image" "cp"
+delete_rbd_snapshot_if_unreferenced "$IMAGE" "cp"
 echo CLEANUP_CONFIRMED
 '''
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(["bash", "-c", script], env=dict(os.environ, ROOT=directory, MODE=mode),
+            result = subprocess.run(["bash", "-c", script], env=dict(os.environ, ROOT=directory, MODE=mode, IMAGE=image),
                                     capture_output=True, text=True, timeout=10)
             calls = Path(directory, "calls")
             return result, calls.read_text() if calls.exists() else ""
@@ -91,6 +101,36 @@ echo CLEANUP_CONFIRMED
         result, calls = self.cleanup("absent")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertNotIn("snap rm", calls)
+
+    def test_deleted_source_image_is_confirmed_from_exact_pool_inventory(self):
+        result, calls = self.cleanup("image_missing")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("CLEANUP_CONFIRMED", result.stdout)
+        self.assertIn("ls --pool pool --format json", calls)
+        self.assertNotIn("snap rm", calls)
+
+    def test_deleted_namespaced_source_uses_its_own_namespace_inventory(self):
+        result, calls = self.cleanup("image_missing", "pool/namespace/image")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("ls --pool pool --namespace namespace --format json", calls)
+        self.assertNotIn("snap rm", calls)
+
+    def test_an_existing_image_or_unconfirmed_inventory_cannot_authorize_cleanup(self):
+        for mode in ("image_present", "image_list_failure", "image_list_malformed",
+                     "image_list_object", "image_list_invalid_item"):
+            with self.subTest(mode=mode):
+                result, calls = self.cleanup(mode)
+                self.assertEqual(20, result.returncode, result.stderr)
+                self.assertNotIn("CLEANUP_CONFIRMED", result.stdout)
+                self.assertNotIn("snap rm", calls)
+
+    def test_ambiguous_source_scope_does_not_query_a_different_pool(self):
+        for image in ("image", "pool/namespace/extra/image", "/image", "pool/", "pool/image@cp"):
+            with self.subTest(image=image):
+                result, calls = self.cleanup("image_missing", image)
+                self.assertEqual(20, result.returncode, result.stderr)
+                self.assertNotIn("CLEANUP_CONFIRMED", result.stdout)
+                self.assertNotIn("ls --pool", calls)
 
     def test_query_or_removal_failure_never_reports_completed_cleanup(self):
         for mode in ("list_failure", "malformed", "remove_failure", "still_present", "child"):

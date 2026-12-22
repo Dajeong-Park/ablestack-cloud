@@ -27,6 +27,7 @@ import com.google.gson.Gson;
 import org.apache.cloudstack.backup.AblestackVolumeStagingCommand;
 import org.apache.cloudstack.backup.ThirdPartyBackupRestore;
 import org.apache.cloudstack.backup.ThirdPartyBackupSubmissionException;
+import org.apache.cloudstack.backup.ThirdPartyBackupTransferBusyException;
 import org.apache.cloudstack.backup.ThirdPartyBackupVolumeService;
 import org.apache.commons.lang3.StringUtils;
 
@@ -69,6 +70,11 @@ public final class AblestackNetBackupRestoreTransfer implements ThirdPartyBackup
             }
             try { beforeSubmit.run(); }
             catch (RuntimeException e) {
+                if (retentionTemporarilyUnavailable(e)) {
+                    // Only this fresh preflight can prove that no REST POST was sent.
+                    // Let the coordinator retain the Host request and retry its preflight.
+                    throw new ThirdPartyBackupTransferBusyException("NetBackup restore retention preflight is waiting: " + e.getMessage());
+                }
                 // No restore POST has been issued, so the coordinator can safely close this request.
                 throw new ThirdPartyBackupSubmissionException("NetBackup restore retention preflight failed: " + e.getMessage(), e);
             }
@@ -78,6 +84,15 @@ public final class AblestackNetBackupRestoreTransfer implements ThirdPartyBackup
             throw new CloudRuntimeException("NetBackup restore submission protocol is missing or unsupported");
         }
         return recoverClientReceipt(request, client);
+    }
+
+    private static boolean retentionTemporarilyUnavailable(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (current instanceof NetBackupChainRetention.Busy || current instanceof AblestackNetBackupClient.RetentionUpdateDeferred) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ThirdPartyBackupRestore.Result recoverClientReceipt(ThirdPartyBackupRestore.Request request,

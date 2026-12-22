@@ -65,6 +65,7 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 public class NetBackupChainRetentionTest {
@@ -118,6 +119,15 @@ public class NetBackupChainRetentionTest {
     }
 
     @After public void closeLocks() { locks.close(); }
+
+    @Test
+    public void busyVmRetentionLockHasATypedRetryableOutcomeWithoutChangingProtection() {
+        when(lock.lock(1)).thenReturn(false);
+        assertThrows(NetBackupChainRetention.Busy.class, () -> NetBackupChainRetention.acquire(10L));
+        verify(lock).releaseRef();
+        verify(lock, never()).unlock();
+        verifyNoInteractions(client, backups, details);
+    }
 
     @Test public void fullPreparationDoesNotReadOrExtendAnyPreviousChain() {
         point(1, null, early);
