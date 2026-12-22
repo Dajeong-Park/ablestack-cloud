@@ -21,6 +21,7 @@
 # DISABLE the post-percentinstall java repacking and line number stripping
 # we need to find a way to just disable the java repacking and line number stripping, but not the autodeps
 
+# Keep the source name for the archive and installed paths; rename only binary RPMs.
 Name:      cloudstack
 Summary:   CloudStack IaaS Platform
 #http://fedoraproject.org/wiki/PackageNamingGuidelines#Pre-Release_packages
@@ -50,7 +51,9 @@ BuildRequires: nodejs
 CloudStack is a highly-scalable elastic, open source,
 intelligent IaaS cloud implementation.
 
-%package management
+%package -n mold-management
+Provides: cloudstack-management = %{version}-%{release}
+Obsoletes: cloudstack-management <= %{version}-%{release}
 Requires: sshpass
 Summary:   CloudStack management server UI
 Requires: java-17-openjdk
@@ -76,7 +79,7 @@ Requires: /sbin/chkconfig
 Requires: /usr/bin/ssh-keygen
 Requires: (genisoimage or mkisofs)
 Requires: ipmitool
-Requires: %{name}-common = %{_ver}
+Requires: mold-common = %{version}-%{release}
 Requires: (iptables-services or iptables)
 Requires: rng-tools
 Requires: (qemu-img or qemu-tools)
@@ -84,25 +87,29 @@ Requires: python3-pip
 Requires: python3-setuptools
 Requires: (libgcrypt > 1.8.3 or libgcrypt20)
 Group:     System Environment/Libraries
-%description management
+%description -n mold-management
 The CloudStack management server is the central point of coordination,
 management, and intelligence in CloudStack.
 
-%package common
+%package -n mold-common
+Provides: cloudstack-common = %{version}-%{release}
+Obsoletes: cloudstack-common <= %{version}-%{release}
 Summary: Apache CloudStack common files and scripts
 Requires: python3
 Group:   System Environment/Libraries
-%description common
+%description -n mold-common
 The Apache CloudStack files shared between agent and management server
 %global __requires_exclude ^(libuuid\\.so\\.1|/usr/bin/python)$
 
-%package agent
+%package -n mold-agent
+Provides: cloudstack-agent = %{version}-%{release}
+Obsoletes: cloudstack-agent <= %{version}-%{release}
 Requires: cloudstack-network-runtime >= 1.0.0
 Summary: CloudStack Agent for KVM hypervisors
 Requires: (openssh-clients or openssh)
 Requires: java-17-openjdk
 Requires: tzdata-java
-Requires: %{name}-common = %{_ver}
+Requires: mold-common = %{version}-%{release}
 Requires: libvirt
 Requires: ebtables
 Requires: iptables
@@ -123,7 +130,7 @@ Requires: python3-cryptography
 Requires: socat
 Provides: cloud-agent
 Group: System Environment/Libraries
-%description agent
+%description -n mold-agent
 The CloudStack agent for KVM hypervisors
 
 %package baremetal-agent
@@ -138,18 +145,22 @@ Group:     System Environment/Libraries
 %description baremetal-agent
 The CloudStack baremetal agent
 
-%package usage
+%package -n mold-usage
+Provides: cloudstack-usage = %{version}-%{release}
+Obsoletes: cloudstack-usage <= %{version}-%{release}
 Summary: CloudStack Usage calculation server
 Requires: java-17-openjdk
 Requires: tzdata-java
 Group: System Environment/Libraries
-%description usage
+%description -n mold-usage
 The CloudStack usage calculation service
 
-%package ui
+%package -n mold-ui
+Provides: cloudstack-ui = %{version}-%{release}
+Obsoletes: cloudstack-ui <= %{version}-%{release}
 Summary: CloudStack UI
 Group: System Environment/Libraries
-%description ui
+%description -n mold-ui
 The CloudStack UI
 
 %if 0%{?_localfast} == 0
@@ -455,7 +466,7 @@ install -D tools/whisker/LICENSE ${RPM_BUILD_ROOT}%{_defaultdocdir}/%{name}-inte
 %clean
 [ ${RPM_BUILD_ROOT} != "/" ] && rm -rf ${RPM_BUILD_ROOT}
 
-%posttrans common
+%posttrans -n mold-common
 
 unalias cp
 python_dir=$(python3 -c "from distutils.sysconfig import get_python_lib; print(get_python_lib(1))")
@@ -463,20 +474,20 @@ if [ ! -z $python_dir ];then
   cp -f -r /usr/share/cloudstack-common/python-site/* $python_dir/
 fi
 
-%preun management
+%preun -n mold-management
 if [ "$1" == "0" ] ; then
     /usr/bin/systemctl stop mold || true
     /usr/bin/systemctl disable mold || true
 fi
 
-%pre management
+%pre -n mold-management
 id cloud > /dev/null 2>&1 || /usr/sbin/useradd -M -U -c "CloudStack unprivileged user" \
      -r -s /bin/sh -d %{_localstatedir}/cloudstack/management cloud || true
 
 rm -rf %{_localstatedir}/cache/cloudstack
 
 # in case of upgrade to 4.9+ copy commands.properties if not exists in /etc/cloudstack/management/
-if [ "$1" == "2" ] ; then
+if [ "$1" -gt 1 ] || [ -d "%{_datadir}/%{name}-management" ] ; then
     if [ -f "%{_datadir}/%{name}-management/webapps/client/WEB-INF/classes/commands.properties" ] && [ ! -f "%{_sysconfdir}/%{name}/management/commands.properties" ] ; then
         cp -p %{_datadir}/%{name}-management/webapps/client/WEB-INF/classes/commands.properties %{_sysconfdir}/%{name}/management/commands.properties
     fi
@@ -492,7 +503,7 @@ then
     rm -f %{_sysconfdir}/default/%{name}-management
 fi
 
-%post management
+%post -n mold-management
 # Install mysql-connector-python
 pip3 install %{_datadir}/%{name}-management/setup/wheel/six-1.15.0-py2.py3-none-any.whl %{_datadir}/%{name}-management/setup/wheel/setuptools-47.3.1-py3-none-any.whl %{_datadir}/%{name}-management/setup/wheel/protobuf-3.19.6-py2.py3-none-any.whl %{_datadir}/%{name}-management/setup/wheel/mysql_connector_python-8.0.31-py2.py3-none-any.whl
 
@@ -533,7 +544,7 @@ fi
 
 systemctl daemon-reload
 
-%posttrans management
+%posttrans -n mold-management
 # Print help message
 if [ -f "/usr/share/cloudstack-common/scripts/installer/cloudstack-help-text" ];then
     sed -i "s,^ACS_VERSION=.*,ACS_VERSION=%{_maventag},g" /usr/share/cloudstack-common/scripts/installer/cloudstack-help-text
@@ -547,7 +558,7 @@ else
     /usr/bin/systemctl start mold || true
 fi
 
-%preun agent
+%preun -n mold-agent
 if [ "$1" == "0" ] ; then
     /sbin/service mold-agent stop || true
     /sbin/chkconfig --del mold-agent > /dev/null 2>&1 || true
@@ -555,7 +566,7 @@ if [ "$1" == "0" ] ; then
     /usr/bin/systemctl disable cleanup-rbd.timer > /dev/null 2>&1 || true
 fi
 
-%pre agent
+%pre -n mold-agent
 
 # save old configs if they exist (for upgrade). Otherwise we may lose them
 # when the old packages are erased. There are a lot of properties files here.
@@ -563,7 +574,7 @@ if [ -d "%{_sysconfdir}/cloud" ] ; then
     mv %{_sysconfdir}/cloud %{_sysconfdir}/cloud.rpmsave
 fi
 
-%posttrans agent
+%posttrans -n mold-agent
 
 if [ "$1" == "2" ] ; then
     echo "Running %{_bindir}/%{name}-agent-upgrade to update bridge name for upgrade from CloudStack 4.0.x (and before) to CloudStack 4.1 (and later)"
@@ -616,17 +627,17 @@ if [ -f "/usr/share/cloudstack-common/scripts/installer/cloudstack-help-text" ];
     /usr/share/cloudstack-common/scripts/installer/cloudstack-help-text agent
 fi
 
-%pre usage
+%pre -n mold-usage
 id cloud > /dev/null 2>&1 || /usr/sbin/useradd -M -U -c "CloudStack unprivileged user" \
      -r -s /bin/sh -d %{_localstatedir}/cloudstack/management cloud|| true
 
-%preun usage
+%preun -n mold-usage
 if [ "$1" == "0" ] ; then
     /sbin/service mold-usage stop || true
     /sbin/chkconfig --del mold-usage > /dev/null 2>&1 || true
 fi
 
-%post usage
+%post -n mold-usage
 if [ -f "%{_sysconfdir}/%{name}/management/db.properties" ]; then
     echo "Replacing usage server's db.properties with a link to the management server's db.properties"
     rm -f %{_sysconfdir}/%{name}/usage/db.properties
@@ -650,7 +661,7 @@ if [ ! -f "/usr/local/libexec/sanity-check-last-id" ]; then
 fi
 chown cloud:cloud /usr/local/libexec/sanity-check-last-id
 
-%posttrans usage
+%posttrans -n mold-usage
 # Print help message
 if [ -f "/usr/share/cloudstack-common/scripts/installer/cloudstack-help-text" ];then
     sed -i "s,^ACS_VERSION=.*,ACS_VERSION=%{_maventag},g" /usr/share/cloudstack-common/scripts/installer/cloudstack-help-text
@@ -673,7 +684,7 @@ pip3 install --upgrade /usr/share/cloudstack-marvin/[Mm]arvin-*.tar.gz
 %endif
 
 #No default permission as the permission setup is complex
-%files management
+%files -n mold-management
 %defattr(-,root,root,-)
 %dir %{_datadir}/%{name}-management
 %dir %attr(0770,root,cloud) %{_localstatedir}/%{name}/mnt
@@ -726,7 +737,7 @@ pip3 install --upgrade /usr/share/cloudstack-marvin/[Mm]arvin-*.tar.gz
 %attr(0755,cloud,cloud) %{_sysconfdir}/%{name}/extensions/*
 %exclude %{_sysconfdir}/%{name}/extensions/network-namespace/network-namespace-wrapper.sh
 
-%files agent
+%files -n mold-agent
 %attr(0755,root,root) %{_bindir}/%{name}-setup-agent
 %attr(0755,root,root) %{_bindir}/%{name}-agent-upgrade
 %attr(0755,root,root) %{_bindir}/%{name}-guest-tool
@@ -751,7 +762,7 @@ pip3 install --upgrade /usr/share/cloudstack-marvin/[Mm]arvin-*.tar.gz
 %{_defaultdocdir}/%{name}-agent-%{version}/LICENSE
 %{_defaultdocdir}/%{name}-agent-%{version}/NOTICE
 
-%files common
+%files -n mold-common
 %dir %attr(0755,root,root) %{_datadir}/%{name}-common/python-site/cloudutils
 %dir %attr(0755,root,root) %{_datadir}/%{name}-common/vms
 %attr(0755,root,root) %{_datadir}/%{name}-common/scripts
@@ -766,13 +777,13 @@ pip3 install --upgrade /usr/share/cloudstack-marvin/[Mm]arvin-*.tar.gz
 %{_defaultdocdir}/%{name}-common-%{version}/LICENSE
 %{_defaultdocdir}/%{name}-common-%{version}/NOTICE
 
-%files ui
+%files -n mold-ui
 %config(noreplace) %attr(0640,root,cloud) %{_sysconfdir}/%{name}/ui/config.json
 %{_datadir}/%{name}-ui/*
 %{_defaultdocdir}/%{name}-ui-%{version}/LICENSE
 %{_defaultdocdir}/%{name}-ui-%{version}/NOTICE
 
-%files usage
+%files -n mold-usage
 %attr(0644,root,root) %{_unitdir}/mold-usage.service
 %config(noreplace) %{_sysconfdir}/default/%{name}-usage
 %config(noreplace) %attr(0644,root,root) %{_sysconfdir}/logrotate.d/%{name}-usage
