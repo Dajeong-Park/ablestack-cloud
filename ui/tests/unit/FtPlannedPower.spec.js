@@ -88,3 +88,13 @@ test('a stopped primary never offers shutdown or force, even with an expired shu
     if (!phase) expect(model.available).toBe(false)
   }
 })
+
+test.each(['pending', 'stalled', 'unknown', 'review', 'mismatch', 'confirming', 'paused'])('does not resubmit protection while %s', async state => {
+  const model = setup('reprotecting')
+  model.pair.mirrorstate = state
+  model.choice = 'retry'
+  postAPI.mockClear()
+  expect(model.available).toBe(false)
+  await Power.methods.submit.call(model)
+  expect(postAPI).not.toHaveBeenCalled()
+})

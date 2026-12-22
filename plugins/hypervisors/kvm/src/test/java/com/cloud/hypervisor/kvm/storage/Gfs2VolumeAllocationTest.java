@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.apache.cloudstack.storage.to.VolumeObjectTO;
 import org.apache.cloudstack.utils.qemu.QemuImg.PhysicalDiskFormat;
 import com.cloud.storage.Storage;
+import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeAllocationPolicy;
 import com.cloud.utils.exception.CloudRuntimeException;
 import org.junit.Before;
@@ -67,6 +68,102 @@ public class Gfs2VolumeAllocationTest {
         runner.register(path, "raw", 65536, 65536);
         KVMPhysicalDisk disk = mock(KVMPhysicalDisk.class); when(disk.getPath()).thenReturn(path.toString()); when(disk.getFormat()).thenReturn(PhysicalDiskFormat.RAW); return disk;
     }
+    @Test public void allNewGfsDataPoliciesKeepStructuralChecksWithoutComparingContents() throws Exception {
+        volume.setVolumeType(Volume.Type.DATADISK);
+        runner.failCompare = true;
+        for (String format : List.of("qcow2", "raw")) {
+            boolean qcow = "qcow2".equals(format);
+            for (String policy : List.of(qcow ? "metadata" : "off", "falloc", "full")) {
+                volume.setUuid(java.util.UUID.randomUUID().toString());
+                volume.setAllocation(VolumeAllocationPolicy.request(policy, format, null));
+                runner.calls.clear();
+                VolumeObjectTO result = adapter.create(volume, pool, null, 60000);
+                String options = "preallocation=" + policy
+                        + (qcow && "falloc".equals(policy) ? ",compat=1.1,cluster_size=65536,extended_l2=on" : "");
+                assertEquals(qcow ? 5 : 4, runner.calls.size());
+                for (int i = 0; i < 2; i++) {
+                    List<String> cmd = runner.calls.get(i);
+                    assertEquals(i == 0 ? "measure" : "create", cmd.get(1));
+                    assertTrue(cmd.contains(format));
+                    assertEquals(options, cmd.get(cmd.indexOf("-o") + 1));
+                }
+                assertEquals("info", runner.calls.get(2).get(1));
+                assertEquals("stat", runner.calls.get(3).get(0));
+                if (qcow) {
+                    List<String> check = runner.calls.get(4);
+                    assertEquals("check", check.get(1));
+                    assertTrue(check.contains("qcow2"));
+                    assertFalse(check.contains("-r"));
+                }
+                assertFalse(runner.calls.stream().anyMatch(cmd -> cmd.contains("compare")));
+                assertEquals(policy, result.getAllocation().get(VolumeAllocationPolicy.FIXED_POLICY));
+                assertEquals(Long.toString(qcow ? SIZE + 4096 : SIZE), result.getAllocation().get(VolumeAllocationPolicy.OBSERVED_BYTES));
+                assertTrue(Files.isRegularFile(target()));
+                cleanStage();
+            }
+        }
+    }
+
+    @Test public void qcowCheckFailureCannotPublishOrRetry() throws Exception {
+        volume.setVolumeType(Volume.Type.DATADISK);
+        volume.setAllocation(VolumeAllocationPolicy.request("falloc", "qcow2", null));
+        runner.failCheck = true;
+        reject(() -> adapter.create(volume, pool, null, 60000), "exit=2");
+        assertEquals(1, runner.createCount);
+        assertFalse(Files.exists(target()));
+        cleanStage();
+    }
+
+    @Test public void rawDoesNotCallUnsupportedCheckerButStillChecksFormat() throws Exception {
+        volume.setVolumeType(Volume.Type.DATADISK);
+        volume.setAllocation(VolumeAllocationPolicy.request("falloc", "raw", null));
+        runner.wrongFormat = true;
+        reject(() -> adapter.create(volume, pool, null, 60000), "VERIFICATION_FAILED");
+        assertFalse(Files.exists(target()));
+        cleanStage();
+    }
+
+    @Test public void sameBlankDataReceiptNeverTriggersZeroComparison() throws Exception {
+        volume.setVolumeType(Volume.Type.DATADISK);
+        runner.failCompare = true;
+        for (String format : List.of("raw", "qcow2")) {
+            volume.setUuid(java.util.UUID.randomUUID().toString());
+            volume.setAllocation(VolumeAllocationPolicy.request("full", format, null));
+            adapter.create(volume, pool, null, 60000);
+            int count = runner.createCount;
+            runner.calls.clear();
+            adapter.create(volume, pool, null, 60000);
+            assertEquals(count, runner.createCount);
+            assertTrue(runner.calls.stream().anyMatch(cmd -> cmd.contains("info")));
+            assertEquals("qcow2".equals(format), runner.calls.stream().anyMatch(cmd -> cmd.contains("check")));
+            assertFalse(runner.calls.stream().anyMatch(cmd -> cmd.contains("compare")));
+            cleanStage();
+        }
+    }
+
+    @Test public void newRawCreateFailureMustNotFallBackOrPublish() throws Exception {
+        volume.setVolumeType(Volume.Type.DATADISK);
+        volume.setAllocation(VolumeAllocationPolicy.request("falloc", "raw", null));
+        runner.failCreate = true;
+        reject(() -> adapter.create(volume, pool, null, 60000), "create failure");
+        assertEquals(1, runner.createCount);
+        assertFalse(Files.exists(target()));
+        cleanStage();
+    }
+
+    @Test public void bothFormatsKeepIndependentCopyVerification() throws Exception {
+        volume.setVolumeType(Volume.Type.DATADISK);
+        runner.failCompare = true;
+        KVMPhysicalDisk disk = source();
+        for (String format : List.of("raw", "qcow2")) {
+            volume.setUuid(java.util.UUID.randomUUID().toString());
+            volume.setAllocation(VolumeAllocationPolicy.request("falloc", format, null));
+            reject(() -> adapter.create(volume, pool, disk, 60000), "compare failed");
+            assertFalse(Files.exists(target()));
+            cleanStage();
+        }
+    }
+
     @Test public void exactSupportedMatrixKeepsRawMetadataAndQcowOffOut() {
         assertEquals(3, Gfs2VolumeAllocation.methods("qcow2", "create").size());
         assertEquals(3, Gfs2VolumeAllocation.methods("raw", "copy").size());
@@ -87,6 +184,32 @@ public class Gfs2VolumeAllocationTest {
             }
         }
     }
+    @Test public void sparseRootRequiresZeroMapAndSupportedTools() throws Exception {
+        KVMPhysicalDisk template = source();
+        when(template.getFormat()).thenReturn(PhysicalDiskFormat.QCOW2);
+        runner.register(Path.of(template.getPath()), "qcow2", 65536, 65536);
+        volume.setVolumeType(Volume.Type.ROOT);
+        for (String mode : List.of("safe", "unsupported", "unknown", "full", "incomplete")) {
+            volume.setUuid(java.util.UUID.randomUUID().toString());
+            volume.setAllocation(VolumeAllocationPolicy.request("full".equals(mode) ? "full" : "falloc", "qcow2", null));
+            runner.supported = !"unsupported".equals(mode);
+            runner.zero = !"unknown".equals(mode);
+            runner.length = "incomplete".equals(mode) ? SIZE / 2 : SIZE;
+            runner.calls.clear();
+            adapter.create(volume, pool, template, 60000);
+            List<String> copy = runner.calls.stream().filter(c -> c.contains("convert") && c.contains("-n")).findFirst().get();
+            assertEquals("safe".equals(mode), copy.contains("--target-is-zero"));
+            assertEquals("safe".equals(mode) ? "4096" : "0", copy.get(copy.indexOf("-S") + 1));
+            assertTrue(runner.calls.stream().anyMatch(c -> c.contains("compare")));
+            if ("safe".equals(mode)) {
+                assertTrue(runner.calls.stream().anyMatch(c -> c.toString().contains("extended_l2=on")));
+                adapter.create(volume, pool, template, 60000);
+                assertEquals(1, runner.calls.stream().filter(c -> c.contains("--target-is-zero")).count());
+            }
+            cleanStage();
+        }
+    }
+
     @Test public void fullAndFallocCopiesDisableSparseConversion() throws Exception {
         KVMPhysicalDisk source = source();
         for (String policy : List.of("full", "falloc")) {
@@ -307,7 +430,7 @@ public class Gfs2VolumeAllocationTest {
     private static final class Fake implements Gfs2VolumeAllocation.Runner {
         private final List<List<String>> calls = new ArrayList<>();
         private final Map<Object, Image> images = new ConcurrentHashMap<>();
-        boolean failCreate, failCopy, failCompare, falseUsage, wrongFormat, backing, failTimeout;
+        boolean failCheck, failCreate, failCopy, failCompare, falseUsage, wrongFormat, backing, failTimeout;
         int mismatches, compareExit, createCount;
         final List<Path> createdPaths = new ArrayList<>();
         final List<Long> timeouts = new ArrayList<>();
@@ -316,12 +439,19 @@ public class Gfs2VolumeAllocationTest {
             private final String format; private final long size; private final long used;
             Image(String format, long size, long used) { this.format = format; this.size = size; this.used = used; }
         }
+        boolean supported, zero;
+        long length;
         void register(Path p, String format, long size, long used) throws Exception { images.put(Files.getAttribute(p, "unix:ino"), new Image(format, size, used)); }
         @Override public String run(List<String> a, long timeout) {
             calls.add(a); timeouts.add(timeout);
             try {
                 if (failTimeout) { throw new CloudRuntimeException("GFS2_ALLOCATION_TIMEOUT"); }
                 String op = a.get(0).equals("stat") ? "stat" : a.get(1);
+                if (a.contains("--help")) { return supported ? "--target-is-zero" : ""; }
+                if (a.contains("help")) { return "extended_l2"; }
+                if (op.equals("map")) {
+                    return "[{\"start\":0,\"length\":" + length + ",\"zero\":" + zero + ",\"data\":false}]";
+                }
                 if (op.equals("measure")) {
                     long size = Long.parseLong(a.get(a.indexOf("--size")+1)); long full = size + (a.contains("qcow2") ? 4096 : 0);
                     return "{\"required\":4096,\"fully-allocated\":"+full+"}";
@@ -334,6 +464,10 @@ public class Gfs2VolumeAllocationTest {
                     register(p, format, size, length); if (failCreate) { throw new CloudRuntimeException("injected create failure"); } return "";
                 }
                 if (op.equals("convert")) { if (failCopy) { throw new CloudRuntimeException("injected copy failure"); } return ""; }
+                if (op.equals("check")) {
+                    if (failCheck) { throw new Gfs2AllocationCommandRunner.CommandFailure(2, "corrupt"); }
+                    return "{}";
+                }
                 if (op.equals("compare")) {
                     if (changeSource != null) { Files.setLastModifiedTime(changeSource, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()+10000)); }
                     if (mismatches-- > 0) { throw new Gfs2AllocationCommandRunner.CommandFailure(1, "Content mismatch at offset 4096!"); }
@@ -342,7 +476,7 @@ public class Gfs2VolumeAllocationTest {
                 }
                 Path p = Path.of(a.get(a.size()-1)); Image i = images.get(Files.getAttribute(p, "unix:ino")); long used = falseUsage ? 0 : i.used;
                 if (op.equals("stat")) { return (used/512)+":"+Files.size(p); }
-                if (op.equals("info")) { return "{\"format\":\""+(wrongFormat?"qcow2":i.format)+"\",\"virtual-size\":"+i.size+",\"actual-size\":"+used+(backing?",\"backing-filename\":\"other\"":"")+"}"; }
+                if (op.equals("info")) { return "{\"format\":\""+(wrongFormat?"qcow2":i.format)+"\",\"virtual-size\":"+i.size+",\"actual-size\":"+used+(supported?",\"format-specific\":{\"data\":{\"extended-l2\":true}}":"")+(backing?",\"backing-filename\":\"other\"":"")+"}"; }
                 throw new AssertionError(a);
             } catch (CloudRuntimeException e) { throw e; }
             catch (Exception e) { throw new CloudRuntimeException(e.toString(), e); }

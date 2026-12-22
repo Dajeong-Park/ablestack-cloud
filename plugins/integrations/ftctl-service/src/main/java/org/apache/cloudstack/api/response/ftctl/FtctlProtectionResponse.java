@@ -236,6 +236,22 @@ public class FtctlProtectionResponse extends BaseResponse {
     @Param(description = "the current FTCTL admin state")
     private String adminState;
 
+    @SerializedName("fenceoutcome")
+    @Param(description = "Outcome of reconciling FT fence confirmation with automatic promotion")
+    private String fenceOutcome;
+
+    @SerializedName("fencegeneration")
+    @Param(description = "Protection generation used to reconcile FT fence actions")
+    private String fenceGeneration;
+
+    @SerializedName("fenceoperationid")
+    @Param(description = "Identity of the correlated automatic FT promotion")
+    private String fenceOperationId;
+
+    @SerializedName("fencereason")
+    @Param(description = "Reason the FT fence or promotion needs verification")
+    private String fenceReason;
+
     @SerializedName("fencingstate")
     @Param(description = "the current FTCTL fencing state")
     private String fencingState;
@@ -486,6 +502,22 @@ public class FtctlProtectionResponse extends BaseResponse {
         this.adminState = adminState;
     }
 
+    public void setFenceOutcome(String fenceOutcome) {
+        this.fenceOutcome = fenceOutcome;
+    }
+
+    public void setFenceGeneration(String fenceGeneration) {
+        this.fenceGeneration = fenceGeneration;
+    }
+
+    public void setFenceOperationId(String fenceOperationId) {
+        this.fenceOperationId = fenceOperationId;
+    }
+
+    public void setFenceReason(String fenceReason) {
+        this.fenceReason = fenceReason;
+    }
+
     public void setFencingState(String fencingState) {
         this.fencingState = fencingState;
     }
@@ -557,5 +589,31 @@ public class FtctlProtectionResponse extends BaseResponse {
     public void setPower(String phase, String generation) {
         powerPhase = phase;
         powerGeneration = generation;
+    }
+
+    @SerializedName("mirrorstate")
+    @Param(description = "Pending FT mirror verification state")
+    private String mirrorState;
+
+    @SerializedName("mirrorelapsed")
+    @Param(description = "Seconds since FT mirror verification started")
+    private Long mirrorElapsed;
+
+    @SerializedName("mirrorreason")
+    @Param(description = "Failure confirmed for the watched reprotection job")
+    private String mirrorReason;
+
+    @SerializedName("mirrorbytes")
+    @Param(description = "Last reported byte count for this job, absent if unavailable")
+    private Long mirrorBytes;
+
+    public void setMirrorEvidence(Long bytes, String reason) {
+        mirrorBytes = bytes;
+        mirrorReason = reason;
+    }
+
+    public void setMirror(String state, long elapsed) {
+        mirrorState = state;
+        mirrorElapsed = elapsed;
     }
 }

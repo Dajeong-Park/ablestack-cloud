@@ -828,6 +828,45 @@ describe('Views > compute > FtctlTab.vue', () => {
     expect(wrapper.vm.lastAction.message).toContain('job-1')
   })
 
+  it('shows automatic fence progress and completion for the same operation', async () => {
+    const generation = 'protect-vm-1-generation'
+    let current = {
+      enabled: true,
+      mode: 'ft',
+      provisioningbackend: 'cloud-managed',
+      activeside: 'primary',
+      protectionstate: 'failover_required',
+      transportstate: 'mirroring',
+      adminstate: 'active',
+      primaryvirtualmachinestate: 'Stopped',
+      fencingstate: 'required',
+      fencegeneration: generation
+    }
+    getAPI.mockImplementation(async command => command === 'getFtctlProtection'
+      ? { getftctlprotectionresponse: current } : {})
+    postAPI.mockResolvedValue({ confirmftctlfenceresponse: { jobid: 'confirm-job' } })
+    const wrapper = createWrapper({ confirmFtctlFence: true, clearFtctlFence: true, failbackFtctlProtection: true })
+    await flushPromises()
+    await wrapper.vm.runAction('confirmFtctlFence')
+    const poll = wrapper.vm.$pollJob.mock.calls[0][0]
+    expect(poll.showSuccessMessage).toBe(false)
+
+    const pending = { fencegeneration: generation, fenceoperationid: 'operation-1', fenceoutcome: 'automatic_in_progress' }
+    current = { ...current, ...pending }
+    await poll.successMethod({ jobresult: { ftctlaction: pending } })
+    expect(wrapper.text()).toContain('message.ftctl.fence.automatic.progress')
+    expect(wrapper.vm.lastAction.success).toBe(false)
+    expect(wrapper.vm.actionDisabledReason('confirmFtctlFence')).toBe('message.ftctl.fence.automatic.progress')
+
+    current = { ...current, fenceoutcome: 'automatic_completed', activeside: 'secondary', fencingstate: 'vm-fenced' }
+    await wrapper.vm.fetchProtection()
+    expect(wrapper.text()).toContain('message.ftctl.fence.automatic.completed')
+    expect(wrapper.vm.lastAction.success).toBe(true)
+    expect(wrapper.vm.applyFenceFeedback({ ...pending, fencegeneration: 'previous-generation' })).toBe(false)
+    expect(eventBus.emit).toHaveBeenCalledWith('vm-refresh-data')
+    wrapper.unmount()
+  })
+
   it('continues DR remote Mold failback with one-time Mold credentials', async () => {
     getAPI.mockImplementation((command) => {
       if (command === 'getFtctlProtection') {
@@ -1155,4 +1194,18 @@ test('a confirmed planned stop explains absent domains without masking other fai
   model.events.pop()
   model.protection.powerphase = 'reprotecting'
   expect(FtctlTab.computed.operationalSummary.call(model).type).toBe('error')
+})
+
+it('keeps reprotection and event severity in a single operational ribbon', () => {
+  const model = { protection: { mirrorstate: 'pending', mirrorelapsed: 278 }, operationalSummary: { type: 'warning', message: 'check' }, $t: key => key }
+  const ribbon = () => FtctlTab.computed.statusRibbon.call(model)
+  expect(ribbon()).toEqual({ type: 'warning', message: 'ft.power.watch.pending · check' })
+  expect(FtctlTab.computed.mirrorDescription.call(model)).toContain('ft.power.watch.noMetrics')
+  model.protection.mirrorstate = 'failed'
+  expect(ribbon().type).toBe('error')
+  model.operationalSummary = { type: null, message: null }
+  model.protection.mirrorstate = 'pending'
+  expect(ribbon()).toEqual({ type: 'info', message: 'ft.power.watch.pending' })
+  delete model.protection.mirrorstate
+  expect(ribbon().message).toBeFalsy()
 })
