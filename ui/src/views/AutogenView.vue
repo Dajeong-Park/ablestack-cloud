@@ -1349,6 +1349,7 @@ export default {
           key: key,
           title: this.$t('label.' + String(title).toLowerCase()),
           dataIndex: key,
+          required: columnKey.required === true,
           sorter: sorter
         })
         this.selectedColumns.push(key)
@@ -1369,11 +1370,10 @@ export default {
       }
 
       this.chosenColumns = this.columns.filter(column => {
-        return ![this.$t('label.state'), this.$t('label.hostname'), this.$t('label.hostid'), this.$t('label.zonename'),
+        return column.key !== 'qemuagentversion' && ![this.$t('label.state'), this.$t('label.hostname'), this.$t('label.hostid'), this.$t('label.zonename'),
           this.$t('label.zone'), this.$t('label.zoneid'), this.$t('label.ip'), this.$t('label.ipaddress'), this.$t('label.privateip'),
           this.$t('label.linklocalip'), this.$t('label.size'), this.$t('label.sizegb'), this.$t('label.current'),
-          this.$t('label.created'), this.$t('label.order'), this.$t('label.networkname'), this.$t('label.kvdoenable'),
-          this.$t('label.usedfsbytes'), this.$t('label.qemuagentversion')].includes(column.title)
+          this.$t('label.created'), this.$t('label.order'), this.$t('label.networkname'), this.$t('label.kvdoenable')].includes(column.title)
       })
       this.chosenColumns.splice(this.chosenColumns.length - 1, 1)
 
@@ -2172,7 +2172,7 @@ export default {
         }
       }
 
-      this.columns = this.allColumns.filter(x => this.selectedColumns.includes(x.dataIndex))
+      this.columns = this.allColumns.filter(column => column.required || this.selectedColumns.includes(column.dataIndex))
       const filterColumn = {
         key: 'filtercolumn',
         dataIndex: 'filtercolumn',

@@ -16,6 +16,7 @@
 // under the License.
 
 import { shallowRef, defineAsyncComponent } from 'vue'
+import { i18n } from '@/locales'
 import store from '@/store'
 
 const activeFastCloneFlattenStatuses = ['pending', 'running']
@@ -74,12 +75,11 @@ export default {
           fields.push('project')
         }
         fields.push('zonename')
-        fields.push('usedfsbytes')
         fields.push('kvdoenable')
 
         return fields
       },
-      details: ['name', 'id', 'type', 'storagetype', 'diskofferingdisplaytext', 'deviceid', 'sizegb', 'physicalsize', 'provisioningtype', 'cachemode', 'utilization', 'usedfsbytes', 'kvdoenable', 'compress', 'dedup', 'savingrate', 'diskkbsread', 'diskkbswrite', 'diskioread', 'diskiowrite', 'diskiopstotal', 'miniops', 'maxiops', 'path', 'deleteprotection'],
+      details: ['name', 'id', 'type', 'storagetype', 'diskofferingdisplaytext', 'deviceid', 'sizegb', 'physicalsize', 'provisioningtype', 'cachemode', 'utilization', 'kvdoenable', 'compress', 'dedup', 'diskkbsread', 'diskkbswrite', 'diskioread', 'diskiowrite', 'diskiopstotal', 'miniops', 'maxiops', 'path', 'deleteprotection'],
       related: [{
         name: 'snapshot',
         title: 'label.snapshots',
@@ -651,7 +651,18 @@ export default {
       permission: ['listSharedFileSystems'],
       resourceType: 'SharedFS',
       columns: () => {
-        const fields = ['name', 'state', 'sizegb']
+        const fields = ['name', {
+          field: 'sharedfsversion',
+          customTitle: 'version',
+          required: true,
+          sharedfsversion: ({ legacynfs }) => {
+            if (typeof legacynfs !== 'boolean') return '-'
+            const key = legacynfs ? 'label.sharedfs.version.legacy' : 'label.sharedfs.version.current'
+            if (i18n.global.te(key)) return i18n.global.t(key)
+            if (i18n.global.locale === 'ko_KR') return legacynfs ? '구버전' : '신규 버전'
+            return legacynfs ? 'Legacy' : 'New'
+          }
+        }, 'state', 'sizegb']
         const metricsFields = ['diskkbsread', 'diskkbswrite', 'utilization', 'physicalsize']
 
         if (store.getters.metrics) {
@@ -732,6 +743,17 @@ export default {
           popup: true,
           args: ['cleanup'],
           show: (record) => { return ['Stopped', 'Ready', 'Detached'].includes(record.state) }
+        },
+        {
+          api: 'changeSharedFileSystemDiskOffering',
+          icon: 'swap-outlined',
+          docHelp: 'adminguide/storage.html#lifecycle-operations',
+          label: 'label.change.disk.offering',
+          dataView: true,
+          popup: true,
+          component: shallowRef(defineAsyncComponent(() => import('@/views/storage/ChangeSharedFSDiskOffering.vue'))),
+          show: (record) => record.legacynfs === true && ['Stopped', 'Ready'].includes(record.state) &&
+            'listDiskOfferings' in store.getters.apis
         },
         {
           api: 'changeSharedFileSystemServiceOffering',
