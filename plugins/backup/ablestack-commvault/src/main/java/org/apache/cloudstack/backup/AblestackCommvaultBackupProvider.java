@@ -2160,12 +2160,29 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
         return backupDeletionService.delete(backup, forced, expectedPlan, point -> deleteOwnedBackup(point, false));
     }
 
+    boolean isUnsubmittedVolumePreparationFailure(Backup backup) {
+        // executeBackup records this phase only when persistBackupPlan did not return.
+        // No Host command can be dispatched before that initial plan is persisted.
+        // Missing legacy Job metadata alone is never evidence of non-submission.
+        return Backup.Status.Failed.equals(backup.getStatus())
+                && "backup-plan".equals(getBackupDetail(backup, DETAIL_FAILURE_PHASE))
+                && StringUtils.isBlank(getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))
+                && StringUtils.isBlank(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY))
+                && StringUtils.isBlank(getBackupDetail(backup, ThirdPartyBackupAdmission.BACKUP_KEY))
+                && StringUtils.startsWith(backup.getExternalId(), "/")
+                && !backup.getExternalId().contains(",");
+    }
+
     private boolean deleteOwnedBackup(Backup backup, boolean forced) {
         loadBackupDetailsIfNeeded(backup);
         if (ThirdPartyBackupManifest.VOLUME_MODE.equals(getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))) {
             return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, (artifact, metadata, ticket, policyExpiration) ->
                     new ThirdPartyBackupVolumeService.DeleteResult(getClient(backup.getZoneId()).deleteVolumeArtifact(artifact,
                             ThirdPartyBackupManifest.fromJson(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY)).getVmName()), null));
+        }
+        if (isUnsubmittedVolumePreparationFailure(backup)) {
+            LOG.info("Commvault backup [{}] failed before its initial volume plan was persisted; no Host or external Job was submitted", backup.getUuid());
+            return true;
         }
         final VirtualMachine vm = vmInstanceDao.findByIdIncludingRemoved(backup.getVmId());
         if (!forced && hasDependentBackups(backup)) {
