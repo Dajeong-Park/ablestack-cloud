@@ -135,7 +135,7 @@
                     {{ $t('label.apikey') }}
                     <tooltip-button
                       tooltipPlacement="right"
-                      :tooltip="$t('label.copy') + ' ' + $t('label.apikey')"
+                      :tooltip="$t('label.copy.api.key')"
                       icon="CopyOutlined"
                       type="dashed"
                       size="small"
@@ -151,7 +151,7 @@
                     {{ $t('label.secretkey') }}
                     <tooltip-button
                       tooltipPlacement="right"
-                      :tooltip="$t('label.copy') + ' ' + $t('label.secretkey')"
+                      :tooltip="$t('label.copy.secret.key')"
                       icon="CopyOutlined"
                       type="dashed"
                       size="small"

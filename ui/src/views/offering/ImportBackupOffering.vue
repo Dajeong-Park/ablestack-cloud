@@ -388,7 +388,7 @@ export default {
           title,
           description: values.name,
           successMessage: `${title} ${params.name}`,
-          loadingMessage: `${title} ${this.$t('label.in.progress')} ${this.$t('label.for')} ${params.name}`,
+          loadingMessage: this.$t('message.backup.offering.import.running', { name: params.name }),
           catchMessage: this.$t('error.fetching.async.job.result')
         })
         this.closeAction()

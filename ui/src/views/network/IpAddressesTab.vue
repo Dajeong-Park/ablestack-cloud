@@ -539,7 +539,7 @@ export default {
             }
             this.fetchData()
           },
-          loadingMessage: `${this.$t('label.releasing.ip')} ${this.$t('label.for')} ${this.resource.name} ${this.$t('label.is.in.progress')}`,
+          loadingMessage: this.$t('message.ip.release.running', { name: this.resource.name }),
           catchMessage: this.$t('error.fetching.async.job.result'),
           bulkAction: `${this.selectedItems.length > 0}` && this.showGroupActionModal
         })

@@ -477,7 +477,7 @@ display-text />
           <strong>{{ $t('label.secretkey') }}</strong>
           <tooltip-button
             tooltipPlacement="right"
-            :tooltip="$t('label.copy') + ' ' + $t('label.secretkey')"
+            :tooltip="$t('label.copy.secret.key')"
             icon="CopyOutlined"
             type="dashed"
             size="small"

@@ -445,7 +445,7 @@ export default {
     },
     {
       name: 'snapshot',
-      title: 'label.snapshots',
+      title: 'label.storage.volume.snapshots',
       icon: 'build-outlined',
       docHelp: 'adminguide/storage.html#working-with-volume-snapshots',
       permission: ['listSnapshots'],

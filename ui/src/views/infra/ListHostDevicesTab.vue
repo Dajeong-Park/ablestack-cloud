@@ -464,7 +464,7 @@
 
     <a-modal
       v-model:visible="showPciDeleteModal"
-      :title="`${selectedPciDevice?.vmName || ''} ${$t('message.delete.device.allocation1')}`"
+      :title="$t('message.delete.device.allocation1', { name: selectedPciDevice?.vmName || '' })"
       @ok="handlePciDeviceDelete"
       @cancel="closePciDeleteModal"
     >
@@ -2002,7 +2002,7 @@ export default {
           targetVmId = allocations[0].vmId
         } else {
           this.$confirm({
-            title: '할당 해제할 VM 선택',
+            title: this.$t('label.host.device.select.the.instance.to.release'),
             content: '이 HBA 디바이스는 여러 VM에 할당되어 있습니다. 해제할 VM을 선택해주세요.',
             onOk: () => {
               targetVmId = allocations[0].vmId

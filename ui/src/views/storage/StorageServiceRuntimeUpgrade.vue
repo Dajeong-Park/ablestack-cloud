@@ -8,13 +8,13 @@
         <CloudUploadOutlined />{{ canObserve ? '기존 작업 계속' : '업그레이드 준비' }}
       </a-button>
       <a-button :loading="loading" :disabled="submitting" @click="fetchData"><template #icon><ReloadOutlined /></template>{{ $t('label.refresh') }}</a-button>
-      <a-button :disabled="!canRollback" @click="rollbackDialog = true"><RollbackOutlined />이전 런타임 복구</a-button>
+      <a-button :disabled="!canRollback" @click="rollbackDialog = true"><RollbackOutlined />{{ $t('label.storage.runtime.restore.previous.runtime') }}</a-button>
     </a-space>
     <a-alert
 type="info"
 show-icon
 message="Storage Service 관리 코드만 갱신합니다."
-      description="OS·커널·공용 라이브러리와 DATA 볼륨은 갱신 대상이 아닙니다. 닫기 또는 접속 유실은 실행 취소가 아닙니다." />
+      :description="$t('label.storage.runtime.the.os.kernel.shared.libraries')" />
     <a-alert v-if="readError" type="error" show-icon :message="readError" />
     <a-alert
 v-if="!capability.available && readComplete"
@@ -27,20 +27,20 @@ v-else-if="bundles.length === 0 && readComplete"
 type="warning"
 show-icon
       :message="$t('message.runtime.catalog.no.published')"
-description="업그레이드 준비에서 승인된 서명 번들 정보를 등록한 뒤 검증할 수 있습니다." />
+      :description="$t('label.storage.runtime.register.the.approved.signed.bundle')" />
     <a-alert
 v-if="canObserve"
 type="warning"
 show-icon
 message="같은 작업의 결과 확인 또는 복구가 필요합니다."
-      description="현재 상태를 조회한 뒤 같은 작업의 확인·복구를 계속합니다. 새 활성화는 전송하지 않으며 설정 변경 보호를 유지합니다." />
+      :description="$t('label.storage.runtime.check.the.current.status.before')" />
     <a-descriptions bordered size="small" :column="1">
-      <a-descriptions-item label="템플릿">{{ resource.templatename || '-' }}</a-descriptions-item>
-      <a-descriptions-item label="현재 런타임">{{ capability.currentversion || '-' }}</a-descriptions-item>
-      <a-descriptions-item label="이전 런타임">{{ capability.previousversion || '-' }}</a-descriptions-item>
-      <a-descriptions-item label="지원 상태">{{ supportDescription }}</a-descriptions-item>
-      <a-descriptions-item label="실행 파일 검증">{{ integrity.verified ? '일치' : (integrity.reason || '준비 단계에서 승인 기준 확인 필요') }}</a-descriptions-item>
-      <a-descriptions-item label="ABI / 설정 스키마">{{ capability.runtimeabiversion || '-' }} / {{ capability.desiredstateschemaversion || '-' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.storage.runtime.template')">{{ resource.templatename || '-' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.storage.runtime.current.runtime')">{{ capability.currentversion || '-' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.storage.runtime.previous.runtime')">{{ capability.previousversion || '-' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.storage.runtime.support.status')">{{ supportDescription }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.storage.runtime.executable.verification')">{{ integrity.verified ? '일치' : (integrity.reason || '준비 단계에서 승인 기준 확인 필요') }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.storage.runtime.abi.configuration.schema')">{{ capability.runtimeabiversion || '-' }} / {{ capability.desiredstateschemaversion || '-' }}</a-descriptions-item>
     </a-descriptions>
     <a-collapse v-if="integrity.files && integrity.files.length">
       <a-collapse-panel key="files" header="실제 적용 파일 · SHA-256">
@@ -50,10 +50,10 @@ message="같은 작업의 결과 확인 또는 복구가 필요합니다."
     <a-table :columns="historyColumns" :data-source="upgrades" :pagination="false" :scroll="{ x: 760 }" size="small" row-key="id">
       <template #bodyCell="{ column, record }">
         <template v-if="column.key === 'state'"><a-tag :color="stateColor(record.state)">{{ record.state }}</a-tag></template>
-        <template v-else-if="column.key === 'view'"><a-button size="small" @click="detail = record">상세</a-button></template>
+        <template v-else-if="column.key === 'view'"><a-button size="small" @click="detail = record">{{ $t('label.storage.runtime.details') }}</a-button></template>
       </template>
     </a-table>
-    <MoldDialog class="sharedfs-standard-dialog" v-if="dialog" :visible="dialog" title="Storage Service 런타임 업그레이드" size="lg" form-actions @cancel="dialog = false">
+    <MoldDialog class="sharedfs-standard-dialog" v-if="dialog" :visible="dialog" :title="$t('label.storage.runtime.storage.service.runtime.upgrade')" size="lg" form-actions @cancel="dialog = false">
       <a-alert type="info" show-icon message="전송·스테이징·서명 검증 후 명시적으로 적용합니다." />
       <router-link to="/runtimebundle">{{ $t('label.runtime.catalog') }}</router-link>
       <a-form layout="vertical">
@@ -66,10 +66,10 @@ message="같은 작업의 결과 확인 또는 복구가 필요합니다."
         </a-form-item>
       </a-form>
       <a-descriptions bordered size="small" :column="1">
-        <a-descriptions-item label="현재 버전">{{ capability.currentversion || '-' }}</a-descriptions-item>
-        <a-descriptions-item label="대상 버전">{{ selectedBundle && selectedBundle.version }}</a-descriptions-item>
-        <a-descriptions-item label="서비스 영향">{{ selectedBundle && selectedBundle.serviceimpact }}</a-descriptions-item>
-        <a-descriptions-item label="서명키 ID">{{ selectedBundle && selectedBundle.signingkeyid }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.storage.runtime.current.version')">{{ capability.currentversion || '-' }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.storage.runtime.target.version')">{{ selectedBundle && selectedBundle.version }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.storage.runtime.service.impact')">{{ selectedBundle && selectedBundle.serviceimpact }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('label.storage.runtime.signing.key.id')">{{ selectedBundle && selectedBundle.signingkeyid }}</a-descriptions-item>
       </a-descriptions>
       <a-alert
 v-if="latestUpgrade"
@@ -81,27 +81,27 @@ show-icon
         <a-descriptions-item v-for="(value, key) in preflightDetails" :key="key" :label="key">{{ value }}</a-descriptions-item>
       </a-descriptions>
       <a-table v-if="preparedFiles.length" :columns="fileColumns" :data-source="preparedFiles" :pagination="false" :scroll="{ x: 800 }" size="small" row-key="path" />
-      <a-checkbox v-if="prepared" v-model:checked="acknowledged">현재 버전과 검증 결과를 확인했으며 해당 코드 적용을 진행합니다.</a-checkbox>
+      <a-checkbox v-if="prepared" v-model:checked="acknowledged">{{ $t('label.storage.runtime.i.have.checked.the.version') }}</a-checkbox>
       <MoldDialogActions :busy="submitting">
-        <a-button @click="dialog = false">취소</a-button>
+        <a-button @click="dialog = false">{{ $t('label.storage.runtime.cancel') }}</a-button>
         <a-button :loading="loading" :disabled="submitting || loading" @click="fetchData"><template #icon><ReloadOutlined /></template>{{ $t('label.refresh') }}</a-button>
-        <a-button v-if="prepared" type="primary" :disabled="!acknowledged" :loading="submitting" @click="runUpgrade">적용</a-button>
-        <a-button v-else type="primary" :disabled="!canPreflight" :loading="submitting" @click="runPreflight">다운로드·검증</a-button>
+        <a-button v-if="prepared" type="primary" :disabled="!acknowledged" :loading="submitting" @click="runUpgrade">{{ $t('label.storage.runtime.apply') }}</a-button>
+        <a-button v-else type="primary" :disabled="!canPreflight" :loading="submitting" @click="runPreflight">{{ $t('label.storage.runtime.download.and.verify') }}</a-button>
       </MoldDialogActions>
     </MoldDialog>
-    <MoldDialog class="sharedfs-standard-dialog" v-if="rollbackDialog" :visible="true" title="이전 런타임 복구" size="md" form-actions @cancel="rollbackDialog = false">
+    <MoldDialog class="sharedfs-standard-dialog" v-if="rollbackDialog" :visible="true" :title="$t('label.storage.runtime.restore.previous.runtime')" size="md" form-actions @cancel="rollbackDialog = false">
       <a-alert
 type="warning"
 show-icon
 message="검증된 이전 코드로 복구합니다."
-        description="현재 공유 설정과 DATA를 유지합니다. 이후 적용된 작업이 있으면 과거 작업의 원복은 거부됩니다." />
+        :description="$t('label.storage.runtime.current.shares.and.data.are')" />
       <p>{{ capability.currentversion }} → {{ capability.previousversion }}</p>
       <MoldDialogActions :busy="submitting">
-        <a-button @click="rollbackDialog = false">취소</a-button>
-        <a-button type="primary" :disabled="!canRollback" :loading="submitting" @click="runRollback">복구</a-button>
+        <a-button @click="rollbackDialog = false">{{ $t('label.storage.runtime.cancel') }}</a-button>
+        <a-button type="primary" :disabled="!canRollback" :loading="submitting" @click="runRollback">{{ $t('label.storage.runtime.restore') }}</a-button>
       </MoldDialogActions>
     </MoldDialog>
-    <MoldDialog class="sharedfs-standard-dialog" v-if="detail" :visible="true" title="런타임 작업 상세" size="lg" @cancel="detail = null">
+    <MoldDialog class="sharedfs-standard-dialog" v-if="detail" :visible="true" :title="$t('label.storage.runtime.runtime.operation.details')" size="lg" @cancel="detail = null">
       <a-descriptions bordered size="small" :column="1">
         <a-descriptions-item v-for="key in ['transactionid','bundleversion','state','phase','errorcode','errormessage']" :key="key" :label="key">{{ detail[key] || '-' }}</a-descriptions-item>
       </a-descriptions>
@@ -164,14 +164,14 @@ export default {
     },
     historyColumns () {
       return [
-        { title: '시작 시각', dataIndex: 'started', width: 180 },
-        { title: '대상 버전', dataIndex: 'bundleversion', width: 180 },
-        { title: '단계', dataIndex: 'phase', width: 160 },
-        { title: '상태', key: 'state', width: 160 }, { title: '작업', key: 'view', width: 70 }
+        { title: this.$t('label.storage.runtime.start.time'), dataIndex: 'started', width: 180 },
+        { title: this.$t('label.storage.runtime.target.version'), dataIndex: 'bundleversion', width: 180 },
+        { title: this.$t('label.storage.runtime.phase'), dataIndex: 'phase', width: 160 },
+        { title: this.$t('label.storage.runtime.state'), key: 'state', width: 160 }, { title: this.$t('label.storage.runtime.actions'), key: 'view', width: 70 }
       ]
     },
     fileColumns () {
-      return [{ title: '파일', dataIndex: 'path', width: 310 }, { title: '실제 SHA-256', dataIndex: 'sha256', width: 490 }]
+      return [{ title: this.$t('label.storage.runtime.file'), dataIndex: 'path', width: 310 }, { title: this.$t('label.storage.runtime.actual.sha.256'), dataIndex: 'sha256', width: 490 }]
     }
   },
   watch: {
@@ -245,7 +245,7 @@ export default {
         if (!root.jobid) { finish(); return }
         this.$pollJob({
           jobId: root.jobid,
-          title: 'Storage Service 런타임',
+          title: this.$t('label.storage.runtime.storage.service.runtime'),
           description: this.resource.name,
           showLoading: false,
           resourceId: this.resource.id,

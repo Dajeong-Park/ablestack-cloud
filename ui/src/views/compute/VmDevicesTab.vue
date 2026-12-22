@@ -51,12 +51,12 @@ wrap-class-name="vm-device-dialog"
 :closable="!submitting"
 :keyboard="!submitting"
 @cancel="close">
-      <a-descriptions :column="2" size="small" bordered><a-descriptions-item :label="$t('label.virtualmachine')">{{ vm.displayname || vm.name }}</a-descriptions-item><a-descriptions-item :label="$t('label.state')">{{ vm.state }}</a-descriptions-item><a-descriptions-item :label="$t('label.host')">{{ vm.hostname || hostId || d('unknown') }}</a-descriptions-item><a-descriptions-item :label="$t('label.account')">{{ vm.account }}</a-descriptions-item></a-descriptions>
+      <a-descriptions :column="2" size="small" bordered><a-descriptions-item :label="$t('label.virtualmachine')">{{ vm.displayname || vm.name }}</a-descriptions-item><a-descriptions-item :label="$t('label.state')">{{ vm.state }}</a-descriptions-item><a-descriptions-item :label="$t('label.hostname')">{{ vm.hostname || hostId || d('unknown') }}</a-descriptions-item><a-descriptions-item :label="$t('label.account')">{{ vm.account }}</a-descriptions-item></a-descriptions>
       <a-alert v-if="dialogError" type="error" show-icon :message="dialogError" />
       <template v-if="dialog === 'allocate'">
         <a-form layout="vertical">
           <a-form-item :label="d('mode')"><a-select v-model:value="mode" :disabled="submitting" @change="changeMode"><a-select-option value="existing">{{ d('existing') }}</a-select-option><a-select-option v-if="api('createVhbaDevice') && allowed('vhba')" value="create">{{ d('createVhba') }}</a-select-option></a-select></a-form-item>
-          <a-form-item v-if="!vm.hostid" :label="$t('label.host')"><a-select v-model:value="hostId" :disabled="submitting" @change="fetchCandidates"><a-select-option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }}</a-select-option></a-select><p class="device-help">{{ d('hostHelp') }}</p></a-form-item>
+          <a-form-item v-if="!vm.hostid" :label="$t('label.hostname')"><a-select v-model:value="hostId" :disabled="submitting" @change="fetchCandidates"><a-select-option v-for="host in hosts" :key="host.id" :value="host.id">{{ host.name }}</a-select-option></a-select><p class="device-help">{{ d('hostHelp') }}</p></a-form-item>
           <a-form-item v-if="mode === 'existing'" :label="d('type')"><a-select v-model:value="type" :disabled="submitting" @change="fetchCandidates"><a-select-option v-for="t in types.filter(allowed)" :key="t" :value="t">{{ typeLabel(t) }}</a-select-option></a-select></a-form-item>
           <a-form-item v-if="type === 'lun' && mode === 'existing'" :label="d('pathMode')"><a-select v-model:value="pathMode" :disabled="submitting" @change="fetchCandidates"><a-select-option value="single">{{ d('single') }}</a-select-option><a-select-option value="multipath">{{ d('multipath') }}</a-select-option></a-select></a-form-item>
           <a-alert v-if="operationReason" type="warning" show-icon :message="operationReason" />
@@ -81,7 +81,7 @@ wrap-class-name="vm-device-dialog"
         </a-form>
       </template>
       <template v-else-if="selected">
-        <a-descriptions :column="1" size="small" bordered><a-descriptions-item :label="d('type')">{{ typeLabel(selected.devicetype) }}</a-descriptions-item><a-descriptions-item :label="d('device')">{{ selected.hostdevicesname }}</a-descriptions-item><a-descriptions-item :label="$t('label.details')">{{ selected.hostdevicestext || '—' }}</a-descriptions-item><a-descriptions-item :label="$t('label.host')">{{ selected.hostname }}</a-descriptions-item><a-descriptions-item :label="d('state')">{{ d('unverified') }}</a-descriptions-item></a-descriptions>
+        <a-descriptions :column="1" size="small" bordered><a-descriptions-item :label="d('type')">{{ typeLabel(selected.devicetype) }}</a-descriptions-item><a-descriptions-item :label="d('device')">{{ selected.hostdevicesname }}</a-descriptions-item><a-descriptions-item :label="$t('label.details')">{{ selected.hostdevicestext || '—' }}</a-descriptions-item><a-descriptions-item :label="$t('label.hostname')">{{ selected.hostname }}</a-descriptions-item><a-descriptions-item :label="d('state')">{{ d('unverified') }}</a-descriptions-item></a-descriptions>
         <template v-if="dialog === 'release'"><a-alert type="warning" show-icon :message="d(selected.devicetype === 'pci' ? 'pciWarning' : 'releaseWarning')" /><a-checkbox v-model:checked="ack" :disabled="submitting">{{ d('ackRelease') }}</a-checkbox></template>
         <a-alert v-if="dialog === 'inspect'" type="warning" show-icon :message="d('cleanupBlocked')" />
       </template>
@@ -122,7 +122,7 @@ export default {
       return ''
     },
     operationReason () { return this.reason(this.mode === 'create' ? 'vhba' : this.type) },
-    columns () { return [{ key: 'type', title: this.d('type'), width: 160 }, { key: 'name', title: this.d('device') }, { key: 'host', dataIndex: 'hostname', title: this.$t('label.host'), width: 120 }, { key: 'state', title: this.d('state'), width: 170 }, { key: 'actions', title: this.$t('label.actions'), width: 170 }] },
+    columns () { return [{ key: 'type', title: this.d('type'), width: 160 }, { key: 'name', title: this.d('device') }, { key: 'host', dataIndex: 'hostname', title: this.$t('label.hostname'), width: 120 }, { key: 'state', title: this.d('state'), width: 170 }, { key: 'actions', title: this.$t('label.actions'), width: 170 }] },
     filteredRows () { const q = this.search.toLowerCase(); return this.rows.filter(r => (!this.filter || r.devicetype === this.filter) && [r.hostdevicesname, r.hostdevicestext, r.hostname].join(' ').toLowerCase().includes(q)) },
     visibleRows () { return this.filteredRows.slice((this.page - 1) * this.pageSize, this.page * this.pageSize) },
     dialogTitle () { return this.dialog === 'details' ? this.d('details') : this.d({ allocate: this.mode === 'create' ? 'createVhba' : 'allocate', release: this.selected?.devicetype === 'pci' ? 'releasePci' : 'release', inspect: 'inspect', result: 'result', deleteVhba: 'deleteVhba' }[this.dialog] || 'device') },

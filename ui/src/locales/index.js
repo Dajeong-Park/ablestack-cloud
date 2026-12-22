@@ -16,6 +16,7 @@
 // under the License.
 
 import { createI18n } from 'vue-i18n'
+import { setDocumentTitle } from '@/utils/domUtil'
 import { vueProps } from '@/vue-app'
 
 const FALLBACK_LANG = 'ko_KR'
@@ -68,4 +69,10 @@ export function loadLanguageAsync (lang) {
   return ensureTarget.then(() => {
     i18n.global.locale = lang
   })
+}
+
+export function updateRouteTitle (route) {
+  if (route?.meta?.title !== undefined) {
+    setDocumentTitle(i18n.global.t(route.meta.title) + ' - ' + vueProps.$config.appTitle)
+  }
 }

@@ -31,13 +31,13 @@
                       <a-menu-item>
                         <router-link :to="{ path: '/project/' + project.id }">
                           <project-outlined/>
-                            {{ $t('label.view') }} {{  $t('label.project') }}
+                            {{ $t('label.dashboard.view.project') }}
                         </router-link>
                       </a-menu-item>
                       <a-menu-item v-if="showProject && ['Admin'].includes($store.getters.userInfo.roletype)">
                         <router-link :to="{ path: '/project/' + project.id, query: { tab: 'limits.configure' } }">
                           <setting-outlined/>
-                          {{ $t('label.configure') }} {{ $t('label.project') }} {{ $t('label.limits') }}
+                          {{ $t('label.dashboard.configure.limits') }}
                         </router-link>
                       </a-menu-item>
                     </a-menu>
@@ -189,7 +189,7 @@
           <a-col :span="12">
             <router-link :to="{ path: '/vm', query: { state: 'stopped', filter: 'stopped' } }">
               <a-statistic
-                :title="$t('label.stopped') + ' ' + $t('label.instances')"
+                :title="$t('label.dashboard.stopped.instances')"
                 :value="data.stopped"
                 :value-style="{ color: $config.theme['@primary-color'] }">
                 <template #prefix>
@@ -358,7 +358,7 @@
         </a-timeline>
         <router-link :to="{ path: '/event' }">
           <a-button>
-            {{ $t('label.view') }} {{ $t('label.events') }}
+            {{ $t('label.dashboard.view.events') }}
           </a-button>
         </router-link>
       </chart-card>

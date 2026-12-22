@@ -2122,14 +2122,14 @@ export default {
       if (!this.values.diskpath) {
         this.$notification.error({
           message: this.$t('message.request.failed'),
-          description: this.$t('message.please.enter.valid.value') + ': ' + this.$t('label.disk.path')
+          description: this.$t('message.import.require.disk.path')
         })
         return
       }
       if (this.showPool && !this.values.poolid) {
         this.$notification.error({
           message: this.$t('message.request.failed'),
-          description: this.$t('message.please.enter.valid.value') + ': ' + this.$t('label.storagepool')
+          description: this.$t('message.import.require.pool')
         })
         return
       }
