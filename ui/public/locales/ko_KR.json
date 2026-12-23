@@ -10659,7 +10659,7 @@
   "message.backup.image.no.artifacts": "이 작업에 기록된 볼륨·메타데이터별 이미지 연결 정보가 없습니다.",
   "message.backup.image.saved.references": "Mold에 저장된 볼륨·메타데이터별 이미지 연결 정보입니다. 이번 백업이 생성한 이미지와 복원에 필요한 부모 체인 이미지를 함께 표시합니다. 이미지 ID가 기록되어 있어도 현재 카탈로그에 존재한다는 뜻은 아닙니다. 카탈로그 상태와 마지막 확인 시각을 함께 확인하세요.",
   "message.backup.staging.delete.pending.title": "백업 삭제를 기다리고 있습니다",
-  "message.backup.staging.delete.pending": "작업 호스트와 남은 정리 항목을 조회할 수 있습니다. 삭제를 재시도하려면 백업의 삭제 메뉴를 사용하세요.",
+  "message.backup.staging.delete.pending": "작업 호스트와 남은 정리 항목을 조회할 수 있습니다. 백업 작업의 외부 접수가 미확인 상태라면 재조회하거나 검증할 작업 번호를 연결하세요. 이후 백업의 삭제 메뉴에서 기존 삭제를 재시도하세요.",
   "message.backup.staging.management": "백업·복원에 관리자 확인이 필요할 때 사용하는 화면입니다. 대기 사유와 외부 작업 상태를 확인하거나 남은 임시 파일 정리를 재시도할 수 있습니다.",
   "label.backup.staging.worker.host": "작업 호스트",
   "label.backup.staging.current.attempt": "현재 복원",

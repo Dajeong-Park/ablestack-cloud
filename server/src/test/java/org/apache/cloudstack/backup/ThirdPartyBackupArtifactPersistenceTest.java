@@ -1343,4 +1343,127 @@ public class ThirdPartyBackupArtifactPersistenceTest {
         verify(transfer, never()).backup(any(), Mockito.anyBoolean());
         assertEquals("COMPLETED", persisted.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
     }
+
+    private void preparePendingDeletion(String provider) throws Exception {
+        prepare(provider);
+        manifest.getCurrentArtifacts().get(0).submissionPending = true;
+        manifest.getCurrentArtifacts().get(0).submittedAt = 1;
+        loaded.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+        loaded.put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+        loaded.put(BackupDeletionService.REQUEST_KEY, "{\"state\":\"WAITING\"}");
+        loaded.put(ThirdPartyBackupManifest.DELETE_PROGRESS_KEY, "{\"completed\":[]}");
+        persisted.putAll(loaded);
+    }
+
+    private org.apache.cloudstack.api.response.BackupStagingInfoResponse managePendingDeletion(
+            String operation, String attempt, String action, Integer index, String externalJobId,
+            ThirdPartyBackupVolumeService.Transfer transfer) {
+        GlobalLock lock = mock(GlobalLock.class);
+        when(lock.lock(Mockito.anyInt())).thenReturn(true);
+        try (MockedStatic<GlobalLock> locks = Mockito.mockStatic(GlobalLock.class)) {
+            locks.when(() -> GlobalLock.getInternLock(anyString())).thenReturn(lock);
+            return service.manage(backup, host, operation, attempt, action, index, externalJobId, transfer,
+                    null, artifact -> true);
+        }
+    }
+
+    private void assertDeletionOwnershipUnchanged(Map<String, String> before) throws Exception {
+        for (String key : Arrays.asList(BackupDeletionService.REQUEST_KEY, ThirdPartyBackupManifest.DELETE_PROGRESS_KEY,
+                ThirdPartyBackupManifest.CLEANUP_STATE_KEY, ThirdPartyBackupAdmission.BACKUP_KEY)) {
+            assertEquals(key, before.get(key), persisted.get(key));
+        }
+        verify(backup, never()).setStatus(any());
+        verify(agentManager, never()).send(anyLong(), Mockito.<Command>argThat(command ->
+                !(command instanceof AblestackBackupJobStatusCommand)
+                && (!(command instanceof AblestackVolumeStagingCommand)
+                    || !"ADMISSION_INSPECT".equals(((AblestackVolumeStagingCommand) command).getAction()))));
+    }
+
+    @Test
+    public void deletingBackupCanRecoverAcceptanceWithoutFinalizingOrCleaningItsSource() throws Exception {
+        for (String provider : Arrays.asList("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            preparePendingDeletion(provider);
+            ThirdPartyBackupAdmission.Entry admission = new Gson().fromJson(
+                    persisted.get(ThirdPartyBackupAdmission.BACKUP_KEY), ThirdPartyBackupAdmission.Entry.class);
+            admission.state = "ADMITTING";
+            persisted.put(ThirdPartyBackupAdmission.BACKUP_KEY, new Gson().toJson(admission));
+            loaded.put(ThirdPartyBackupAdmission.BACKUP_KEY, new Gson().toJson(admission));
+            when(agentManager.send(eq(HOST_ID), any(AblestackVolumeStagingCommand.class)))
+                    .thenAnswer(invocation -> new Answer(invocation.getArgument(1), true, "{\"state\":\"RESERVED\",\"reservedBytes\":1073741824}"));
+            Map<String, String> before = new HashMap<>(persisted);
+            ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+            when(transfer.recover(any(), eq(false))).thenAnswer(invocation -> {
+                ThirdPartyBackupManifest.Artifact artifact = invocation.getArgument(0);
+                artifact.jobId = "789";
+                artifact.externalId = "point-789";
+                artifact.completed = true;
+                return artifact;
+            });
+            var info = managePendingDeletion("BACKUP", JOB_ID, "RECHECK", null, null, transfer);
+            assertTrue(info.deletionpending);
+            assertNull(info.reconciliationerror);
+            ThirdPartyBackupManifest.Artifact saved = ThirdPartyBackupManifest.fromJson(persisted.get(ThirdPartyBackupManifest.DETAIL_KEY))
+                    .getCurrentArtifacts().get(0);
+            assertEquals("789", saved.jobId);
+            assertTrue(saved.completed);
+            assertFalse(saved.submissionPending);
+            verify(transfer, never()).backup(any(), Mockito.anyBoolean());
+            verify(transfer, never()).completed(any());
+            assertDeletionOwnershipUnchanged(before);
+        }
+    }
+
+    @Test
+    public void deletingBackupRetainsUnconfirmedAcceptanceWhenDiscoveryFindsNoJobOrFails() throws Exception {
+        for (boolean queryFails : new boolean[] {false, true}) {
+            preparePendingDeletion("ablestack-commvault");
+            Map<String, String> before = new HashMap<>(persisted);
+            ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+            if (queryFails) { when(transfer.recover(any(), eq(false))).thenThrow(new CloudRuntimeException("Catalog query unavailable")); }
+            var info = managePendingDeletion("BACKUP", JOB_ID, "RECHECK", null, null, transfer);
+            assertTrue(info.deletionpending);
+            assertTrue(info.reconciliationerror.contains(queryFails ? "Catalog query unavailable" : "External submission remains unconfirmed"));
+            assertEquals(before.get(ThirdPartyBackupManifest.DETAIL_KEY), persisted.get(ThirdPartyBackupManifest.DETAIL_KEY));
+            verify(transfer, never()).backup(any(), Mockito.anyBoolean());
+            assertDeletionOwnershipUnchanged(before);
+        }
+    }
+
+    @Test
+    public void deletingBackupCanLinkOnlyAProviderVerifiedExternalJob() throws Exception {
+        preparePendingDeletion("ablestack-commvault");
+        Map<String, String> before = new HashMap<>(persisted);
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        when(transfer.link(any(), eq(false), eq("789"))).thenThrow(new CloudRuntimeException("External job belongs to another artifact"));
+        assertEquals("External job belongs to another artifact", assertThrows(CloudRuntimeException.class,
+                () -> managePendingDeletion("BACKUP", JOB_ID, "LINK_JOB", 0, "789", transfer)).getMessage());
+        assertEquals(before.get(ThirdPartyBackupManifest.DETAIL_KEY), persisted.get(ThirdPartyBackupManifest.DETAIL_KEY));
+        when(transfer.link(any(), eq(false), eq("789"))).thenAnswer(invocation -> {
+            ThirdPartyBackupManifest.Artifact artifact = invocation.getArgument(0);
+            artifact.jobId = "789";
+            return artifact;
+        });
+        assertTrue(managePendingDeletion("BACKUP", JOB_ID, "LINK_JOB", 0, "789", transfer).deletionpending);
+        assertEquals("789", ThirdPartyBackupManifest.fromJson(persisted.get(ThirdPartyBackupManifest.DETAIL_KEY))
+                .getCurrentArtifacts().get(0).jobId);
+        assertDeletionOwnershipUnchanged(before);
+    }
+
+    @Test
+    public void deletingBackupStillRejectsStaleAttemptsCleanupAndRestoreChanges() throws Exception {
+        preparePendingDeletion("ablestack-commvault");
+        Map<String, String> before = new HashMap<>(persisted);
+        ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+        assertEquals("Stale staging attempt; refresh its details", assertThrows(CloudRuntimeException.class,
+                () -> managePendingDeletion("BACKUP", "older-attempt", "RECHECK", null, null, transfer)).getMessage());
+        assertEquals("This backup is being deleted; resume its existing deletion instead", assertThrows(CloudRuntimeException.class,
+                () -> managePendingDeletion("BACKUP", JOB_ID, "RETRY_CLEANUP", null, null, transfer)).getMessage());
+        ThirdPartyBackupRestore.Plan plan = new ThirdPartyBackupRestore.Plan();
+        plan.jobId = "restore-attempt";
+        loaded.put(ThirdPartyBackupRestore.PLAN_KEY, new Gson().toJson(plan));
+        assertEquals("This backup is being deleted; resume its existing deletion instead", assertThrows(CloudRuntimeException.class,
+                () -> managePendingDeletion("RESTORE", plan.jobId, "RECHECK", null, null, transfer)).getMessage());
+        Mockito.verifyNoInteractions(transfer);
+        assertDeletionOwnershipUnchanged(before);
+    }
 }

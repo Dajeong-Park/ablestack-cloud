@@ -291,7 +291,7 @@ export default {
     },
     canManage () { return !this.readOnly && 'reconcileBackupStagingJob' in this.$store.getters.apis },
     deletionPending () { return this.resource.deletionpending === true || this.info?.deletionpending === true },
-    canMutate () { return this.canManage && !this.deletionPending && typeof this.info?.stagingjobid === 'string' && !!this.info.stagingjobid.trim() && !this.info.historical },
+    canMutate () { return this.canManage && (!this.deletionPending || this.operation === 'BACKUP') && typeof this.info?.stagingjobid === 'string' && !!this.info.stagingjobid.trim() && !this.info.historical },
     unresolvedArtifacts () {
       return (this.info?.artifact || []).filter(row => row.index != null && !row.completed && !row.terminal &&
         (row.submissionpending || row.externaljobid) && (this.operation !== 'BACKUP' || row.owned) &&
@@ -340,7 +340,7 @@ export default {
       return { type, title: 'message.backup.staging.' + key + '.title', description: 'message.backup.staging.' + key }
     },
     canCleanup () {
-      if (!this.canMutate) return false
+      if (!this.canMutate || this.deletionPending) return false
       const failedBackup = ['Failed', 'Canceled', 'Error'].includes(this.resource.status)
       if (this.info.cleanupstate === 'COMPLETED') {
         // Finished staging removal is durable proof for retrying the remaining records/slot release.

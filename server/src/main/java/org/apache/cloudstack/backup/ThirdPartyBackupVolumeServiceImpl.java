@@ -919,13 +919,14 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             try (Lease lease = acquireLifecycle(backup.getVmId())) {
                 BackupVO current = stagingBackup(backup.getId());
                 if (!jobId.equals(stagingAttempt(current, operation))) { throw new CloudRuntimeException("Stale staging attempt; refresh its details"); }
+                boolean deleting = ThirdPartyBackupVolumeService.isDeletionPending(current);
+                if (deleting && !("BACKUP".equals(operation) && java.util.Set.of("RECHECK", "LINK_JOB").contains(action))) {
+                    throw new CloudRuntimeException("This backup is being deleted; resume its existing deletion instead");
+                }
                 if ("RETRY_CLEANUP".equals(action) && ("BACKUP".equals(operation)
                         ? !ThirdPartyBackupVolumeService.needsBackupCleanup(current)
                         : "COMPLETED".equals(current.getDetail(ThirdPartyBackupRestore.CLEANUP_STATE_KEY)))) {
                     return inspectLocked(current, operation);
-                }
-                if (ThirdPartyBackupVolumeService.isDeletionPending(current)) {
-                    throw new CloudRuntimeException("This backup is being deleted; resume its existing deletion instead");
                 }
                 Host host = getWorkerHost(current, operation);
                 if (host == null && !"RECHECK".equals(action)) { throw new CloudRuntimeException("Worker Host is no longer registered"); }
@@ -954,7 +955,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 info.reconciliationerror = requeryError;
                 if ("RECHECK".equals(action)) {
                     ThirdPartyBackupAdmission.Entry entry = readAdmission(current.getId(), operation);
-                    if (entry != null && jobId.equals(entry.jobId) && "ADMITTING".equals(entry.state)
+                    if (!deleting && entry != null && jobId.equals(entry.jobId) && "ADMITTING".equals(entry.state)
                             && "RESERVED".equals(info.reservationstate)) {
                         observeAdmitted(current.getId(), host, jobId, operation);
                         info.stagingqueue = new org.apache.cloudstack.api.response.BackupStagingQueueResponse(readAdmission(current.getId(), operation));
@@ -1012,6 +1013,12 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
 
     private void manageBackup(BackupVO backup, Host host, String action, Integer index, String jobId, Transfer transfer) throws Exception {
         ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.fromJson(backup.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+        if (ThirdPartyBackupVolumeService.isDeletionPending(backup)) {
+            // Resolve external acceptance only. The deletion coordinator retains ownership of
+            // cancellation, finalization, staging cleanup and capacity release.
+            reconcileBackupArtifacts(backup, manifest, action, index, jobId, transfer);
+            return;
+        }
         if ("RECHECK".equals(action) && backup.getStatus() == Backup.Status.BackingUp
                 && localFinalizationCompleted(backup) && ThirdPartyBackupManifest.hasCompletedTransfers(backup)) {
             finalizeBackup(backup, host, manifest, transfer);
@@ -1029,9 +1036,33 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 && (backup.getStatus() == Backup.Status.BackingUp || isFailedPipeline(backup))
                 && reconcileBackupStart(backup, host, manifest)) { return; }
         if ("RECHECK".equals(action) && host != null && requestPendingBackupCancellation(backup, host)) { return; }
+        if ("LINK_JOB".equals(action) || "RECHECK".equals(action)) {
+            reconcileBackupArtifacts(backup, manifest, action, index, jobId, transfer);
+            if ("RECHECK".equals(action) && host != null && ThirdPartyBackupManifest.hasCompletedTransfers(backup)
+                    && java.util.Set.of(Backup.Status.BackingUp, Backup.Status.BackedUp).contains(backup.getStatus())
+                    && !"COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.CLEANUP_STATE_KEY))) {
+                if (!hostTerminal(host, "BACKUP", backup.getUuid())) {
+                    throw new CloudRuntimeException("Host engine termination is unconfirmed; completed staging cleanup remains pending");
+                }
+                // manage already owns the pipeline/lifecycle locks; do not acquire
+                // reconcile's pipeline lock again while repairing an older completion.
+                finalizeBackup(backup, host, manifest, transfer);
+            }
+        } else {
+            if (!isFailedPipeline(backup)) { throw new CloudRuntimeException("Only a failed or canceled source pipeline permits staging cleanup retry"); }
+            if (!"COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.CLEANUP_STATE_KEY))
+                    && !hostTerminal(host, "BACKUP", backup.getUuid())) {
+                throw new CloudRuntimeException("Host engine termination is unconfirmed; staging reservation is retained");
+            }
+            reconcileFailedBackup(backup, host, manifest, transfer);
+        }
+    }
+
+    private void reconcileBackupArtifacts(BackupVO backup, ThirdPartyBackupManifest manifest,
+            String action, Integer index, String jobId, Transfer transfer) {
         java.util.List<ThirdPartyBackupManifest.Artifact> owned = manifest.getOwnedArtifacts();
         if ("LINK_JOB".equals(action)) {
-            if (index < 0 || index >= owned.size()) { throw new CloudRuntimeException("Selected owned artifact is unavailable"); }
+            if (index == null || index < 0 || index >= owned.size()) { throw new CloudRuntimeException("Selected owned artifact is unavailable"); }
             ThirdPartyBackupManifest.Artifact artifact = owned.get(index);
             if (artifact.completed || artifact.externalTerminal || artifact.submittedAt <= 0
                     || (!artifact.submissionPending && StringUtils.isBlank(artifact.jobId))) {
@@ -1054,23 +1085,8 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 } catch (RuntimeException e) { errors.add(artifact.path + ": " + e.getMessage()); }
             }
             if (!errors.isEmpty()) { throw new CloudRuntimeException(String.join("; ", errors)); }
-            if (host != null && ThirdPartyBackupManifest.hasCompletedTransfers(backup)
-                    && java.util.Set.of(Backup.Status.BackingUp, Backup.Status.BackedUp).contains(backup.getStatus())
-                    && !"COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.CLEANUP_STATE_KEY))) {
-                if (!hostTerminal(host, "BACKUP", backup.getUuid())) {
-                    throw new CloudRuntimeException("Host engine termination is unconfirmed; completed staging cleanup remains pending");
-                }
-                // manage already owns the pipeline/lifecycle locks; do not acquire
-                // reconcile's pipeline lock again while repairing an older completion.
-                finalizeBackup(backup, host, manifest, transfer);
-            }
         } else {
-            if (!isFailedPipeline(backup)) { throw new CloudRuntimeException("Only a failed or canceled source pipeline permits staging cleanup retry"); }
-            if (!"COMPLETED".equals(backup.getDetail(ThirdPartyBackupManifest.CLEANUP_STATE_KEY))
-                    && !hostTerminal(host, "BACKUP", backup.getUuid())) {
-                throw new CloudRuntimeException("Host engine termination is unconfirmed; staging reservation is retained");
-            }
-            reconcileFailedBackup(backup, host, manifest, transfer);
+            throw new CloudRuntimeException("This backup is being deleted; resume its existing deletion instead");
         }
     }
 
