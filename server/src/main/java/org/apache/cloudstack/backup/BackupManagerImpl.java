@@ -4366,6 +4366,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
 
         if (isAblestackHostSideRestoreProvider(offering)) {
             ablestackBackupOperationGuard.checkRestore(vm.getId(), offering.getProvider(), true);
+            cleanupPreviousFailedRestoreAttachment(backup);
         }
 
         if (!isLiveRestoreVolumeAttachSupported(offering) && !VirtualMachine.PowerState.PowerOff.equals(vm.getPowerState())) {
@@ -4873,19 +4874,77 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     }
 
     private void cleanupRestoredVolumeAfterAttachFailure(String restoredVolumeLocation) {
-        if (StringUtils.isBlank(restoredVolumeLocation)) {
+        cleanupRestoredVolumeAfterAttachFailure(restoredVolumeLocation, null);
+    }
+
+    private void cleanupPreviousFailedRestoreAttachment(BackupVO backup) {
+        backupDao.loadDetails(backup);
+        if (!AblestackBackupFrameworkUtils.RESTORE_OPERATION_VOLUME_ATTACH.equals(
+                backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_OPERATION_TYPE_DETAIL))
+                || !Set.of("FAILED", "ERROR", "INTERRUPTED", "CANCELED").contains(StringUtils.upperCase(
+                        StringUtils.defaultString(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL))))) {
             return;
+        }
+        String previous = backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_TARGET_VOLUME_UUID_DETAIL);
+        VolumeVO volume = StringUtils.isBlank(previous) ? null : volumeDao.findByUuid(previous);
+        if (volume != null && Volume.State.Copying.equals(volume.getState())
+                && !cleanupRestoredVolumeAfterAttachFailure(previous, backup)) {
+            throw new CloudRuntimeException("Previous failed restore volume cleanup is not confirmed; retry after cleanup completes");
+        }
+    }
+
+    private boolean cleanupRestoredVolumeAfterAttachFailure(String restoredVolumeLocation, BackupVO backup) {
+        if (StringUtils.isBlank(restoredVolumeLocation)) {
+            return true;
         }
         VolumeVO restoredVolume = volumeDao.findByUuid(restoredVolumeLocation);
         if (restoredVolume == null) {
-            return;
+            return true;
         }
         try {
+            if (Volume.State.Copying.equals(restoredVolume.getState())) {
+                if (!isRolledBackRestoreCopy(backup, restoredVolume)) {
+                    logger.warn("Retaining copying restore volume {} until its owned rollback and cleanup are confirmed", restoredVolumeLocation);
+                    return false;
+                }
+                // Copying has no DestroyRequested transition. Only a confirmed failed,
+                // unattached restore copy may enter Uploaded through OperationFailed.
+                tryToUpdateStateOfSpecifiedVolume(restoredVolume, Volume.Event.OperationFailed, Volume.State.Uploaded);
+            }
             Account caller = CallContext.current() != null ? CallContext.current().getCallingAccount() : accountDao.findById(restoredVolume.getAccountId());
-            volumeApiService.deleteVolume(restoredVolume.getId(), caller);
+            return volumeApiService.deleteVolume(restoredVolume.getId(), caller);
         } catch (Exception e) {
             logger.warn("Failed to cleanup restored volume {} after attach failure", restoredVolumeLocation, e);
+            return false;
         }
+    }
+
+    private boolean isRolledBackRestoreCopy(BackupVO backup, VolumeVO volume) {
+        if (backup == null || volume.getInstanceId() != null || volume.getVolumeType() != Volume.Type.DATADISK
+                || volume.getAccountId() != backup.getAccountId() || volume.getDomainId() != backup.getDomainId()
+                || volume.getDataCenterId() != backup.getZoneId()
+                || !volume.getUuid().equals(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_TARGET_VOLUME_UUID_DETAIL))
+                || !"COMPLETED".equals(backup.getDetail(ThirdPartyBackupRestore.CLEANUP_STATE_KEY))) {
+            return false;
+        }
+        String json = backup.getDetail(ThirdPartyBackupRestore.PLAN_KEY);
+        if (StringUtils.isBlank(json)) { return false; }
+        ThirdPartyBackupRestore.Plan plan = new Gson().fromJson(json, ThirdPartyBackupRestore.Plan.class);
+        if (plan == null || plan.manifest == null || !backup.getUuid().equals(plan.manifest.getBackupUuid())
+                || StringUtils.isBlank(plan.jobId) || plan.volumeUuids == null || plan.volumeUuids.size() != 1) { return false; }
+        BackupDetailVO receipt = backupDetailsDao.findDetail(backup.getId(), ThirdPartyBackupRestore.operationKey(plan.jobId));
+        if (receipt == null) { return false; }
+        ThirdPartyBackupRestore.Operation operation = new Gson().fromJson(receipt.getValue(), ThirdPartyBackupRestore.Operation.class);
+        if (operation == null || operation.version != ThirdPartyBackupRestore.HISTORY_VERSION || operation.plan == null
+                || !new Gson().toJson(plan).equals(new Gson().toJson(operation.plan)) || operation.vmResult == null) { return false; }
+        ThirdPartyBackupRestore.VmResult result = operation.vmResult;
+        result.validate(plan);
+        if (!"ROLLED_BACK".equals(result.outcome) || !"COMPLETED".equals(result.primaryCleanupState)
+                || result.primaryCleanupCompletedAt <= 0) { return false; }
+        ThirdPartyBackupRestore.VmVolumeResult copy = result.volumes.get(0);
+        return Boolean.FALSE.equals(copy.hadOriginal) && "COMPLETED".equals(copy.cleanupState)
+                && copy.cleanedAt > 0 && StringUtils.isNotBlank(copy.destination)
+                && volume.getUuid().equals(java.nio.file.Path.of(copy.destination).getFileName().toString());
     }
 
     private void checkAndGenerateUsageForLastBackupDeletedAfterOfferingRemove(VirtualMachine vm, Backup backup) {
@@ -5928,8 +5987,11 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
                     failInterruptedRestoreStates(vm);
                     cleanupFailedDetachedCreateInstance(backup, vm, operationType);
                 } else {
-                    cleanupRestoredVolumeAfterAttachFailure(
-                            backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_TARGET_VOLUME_UUID_DETAIL));
+                    if (!cleanupRestoredVolumeAfterAttachFailure(
+                            backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_TARGET_VOLUME_UUID_DETAIL), backup)) {
+                        // Retain the attempt ID so the next reconciliation retries cleanup.
+                        return;
+                    }
                 }
                 reconcileExternalRestoreTracking(offering, backup, vm, false,
                         StringUtils.defaultIfBlank(restoreAnswer.getDetails(), restoreState));

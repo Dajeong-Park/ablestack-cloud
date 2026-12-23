@@ -91,6 +91,14 @@ public final class AblestackNetBackupRestoreTransfer implements ThirdPartyBackup
             if (current instanceof NetBackupChainRetention.Busy || current instanceof AblestackNetBackupClient.RetentionUpdateDeferred) {
                 return true;
             }
+            if (current instanceof java.sql.SQLException) {
+                java.sql.SQLException sql = (java.sql.SQLException) current;
+                // The preflight has not posted a restore. A rolled-back retention receipt
+                // can be reconciled on the next pass without accepting a second REST job.
+                if ("40001".equals(sql.getSQLState()) || sql.getErrorCode() == 1213 || sql.getErrorCode() == 1205) {
+                    return true;
+                }
+            }
         }
         return false;
     }

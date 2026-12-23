@@ -124,6 +124,48 @@ public class AblestackNetBackupRestoreTransferTest {
     }
 
     @Test
+    public void retentionDatabaseDeadlockDefersBeforePostAndSubmitsOnceAfterRecovery() {
+        for (java.sql.SQLException sql : new java.sql.SQLException[] {
+                new java.sql.SQLTransactionRollbackException("deadlock", "40001", 1213),
+                new java.sql.SQLException("lock wait timeout", "HY000", 1205)}) {
+            AblestackNetBackupClient isolatedClient = mock(AblestackNetBackupClient.class);
+            Runnable protection = mock(Runnable.class);
+            doThrow(new CloudRuntimeException("NETBACKUP_RETENTION_UNCONFIRMED",
+                    new CloudRuntimeException("Unable to expunge on DB", sql))).doNothing().when(protection).run();
+            AblestackNetBackupRestoreTransfer guarded = new AblestackNetBackupRestoreTransfer(() -> isolatedClient,
+                    agent, 1L, "ablecube1", protection);
+            assertThrows(ThirdPartyBackupTransferBusyException.class, () -> guarded.restore(request, intent()));
+            verifyNoInteractions(isolatedClient, agent);
+            when(isolatedClient.submitVolumeRestore(request, "ablecube1"))
+                    .thenReturn(new ThirdPartyBackupRestore.Result("392", false));
+            assertEquals("392", guarded.restore(request, intent()).jobId);
+            verify(isolatedClient).submitVolumeRestore(request, "ablecube1");
+        }
+    }
+
+    @Test
+    public void permanentRetentionDatabaseFailureCannotSubmitOrWaitAsLockContention() {
+        Runnable protection = () -> { throw new CloudRuntimeException("retention persistence failed",
+                new java.sql.SQLException("invalid statement", "42000", 1064)); };
+        AblestackNetBackupRestoreTransfer guarded = new AblestackNetBackupRestoreTransfer(() -> client,
+                agent, 1L, "ablecube1", protection);
+        assertThrows(ThirdPartyBackupSubmissionException.class, () -> guarded.restore(request, intent()));
+        verifyNoInteractions(client, agent);
+    }
+
+    @Test
+    public void databaseDeadlockCannotReopenAnUnconfirmedRestoreSubmission() {
+        Runnable protection = mock(Runnable.class);
+        doThrow(new CloudRuntimeException("retention persistence failed",
+                new java.sql.SQLTransactionRollbackException("deadlock", "40001", 1213))).when(protection).run();
+        AblestackNetBackupRestoreTransfer guarded = new AblestackNetBackupRestoreTransfer(() -> client,
+                agent, 1L, "ablecube1", protection);
+        CloudRuntimeException failure = assertThrows(CloudRuntimeException.class, () -> guarded.recover(request, intent()));
+        assertFalse(failure instanceof ThirdPartyBackupTransferBusyException);
+        verifyNoInteractions(protection, client, agent);
+    }
+
+    @Test
     public void pendingRetentionCatalogUpdateWaitsWithoutSubmittingARestore() {
         Runnable protection = () -> { throw new CloudRuntimeException("catalog pending",
                 new AblestackNetBackupClient.RetentionUpdateDeferred("SLP copy inventory pending")); };
