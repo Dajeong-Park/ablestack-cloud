@@ -78,6 +78,48 @@ class NetBackupVolumeBackupTest(unittest.TestCase):
         self.assertNotIn("completed", json.loads(self.file.with_suffix(".receipt.json").read_text()))
         self.assertEqual(0o600, selection.stat().st_mode & 0o777)
 
+    def test_failed_deletion_fences_a_queued_worker_without_submitting_or_restarting_it(self):
+        with patch.object(backup.shutil, "which", return_value="/usr/bin/systemd-run"):
+            backup.dispatch(self.file, self.plan)
+        self.run.reset_mock()
+        proof = backup.fence_unsubmitted(self.file, self.plan)
+        self.assertIs(True, proof["notSubmitted"])
+        self.assertEqual(self.plan, proof["plan"])
+        self.assertTrue(self.file.with_suffix(".rejected.json").exists())
+        for action in ["--submit-worker", "--recover-only"]:
+            with patch.object(sys, "argv", ["backup", "--plan-file", str(self.file), action]):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    backup.main()
+                self.assertIn("ABLESTACK_NOT_SUBMITTED=", output.getvalue())
+        self.run.assert_not_called()
+        self.assertFalse(self.file.with_suffix(".intent.json").exists())
+
+    def test_deletion_cannot_fence_an_external_intent_or_an_accepted_receipt(self):
+        for suffix in [".intent.json", ".receipt.json"]:
+            receipt = self.file.with_suffix(suffix)
+            receipt.write_text(json.dumps({"plan": self.plan, "requestId": backup.request_id(self.plan)}))
+            with self.assertRaisesRegex(RuntimeError, "external intent exists"):
+                backup.fence_unsubmitted(self.file, self.plan)
+            self.assertFalse(self.file.with_suffix(".rejected.json").exists())
+            receipt.unlink()
+        self.run.assert_not_called()
+
+    def test_deletion_rejects_a_foreign_queued_plan_before_writing_a_fence(self):
+        altered = copy.deepcopy(self.plan)
+        altered["artifact"]["path"] += ".other"
+        self.file.with_suffix(".dispatch.json").write_text(json.dumps({"version": 1, "plan": altered,
+                    "requestId": backup.request_id(altered)}))
+        with self.assertRaisesRegex(RuntimeError, "another artifact"):
+            backup.fence_unsubmitted(self.file, self.plan)
+        self.assertFalse(self.file.with_suffix(".rejected.json").exists())
+        self.run.assert_not_called()
+
+    def test_deletion_fence_can_be_repeated_after_local_payload_removal(self):
+        first = backup.fence_unsubmitted(self.file, self.plan)
+        self.volume.unlink()
+        self.assertEqual(first, backup.fence_unsubmitted(self.file, self.plan))
+        self.run.assert_not_called()
+
     def test_response_loss_and_recovery_after_staging_cleanup_never_repeat_submission(self):
         first = backup.submit(self.file, self.plan)
         self.volume.unlink()

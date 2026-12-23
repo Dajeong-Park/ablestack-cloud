@@ -1376,9 +1376,19 @@ public class AblestackVeeamBackupProvider extends AdapterBase implements BackupP
         }
         loadBackupDetailsIfNeeded(backup);
         if (ThirdPartyBackupManifest.VOLUME_MODE.equals(getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))) {
-            return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, (artifact, metadata, ticket, policyExpiration) ->
-                    new ThirdPartyBackupVolumeService.DeleteResult(
-                            getSshClient(backup.getZoneId()).deleteVolumeArtifact(artifact, metadata, policyExpiration), null));
+            return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, new ThirdPartyBackupVolumeService.ArtifactCleanup() {
+                @Override
+                public ThirdPartyBackupVolumeService.DeleteResult delete(ThirdPartyBackupManifest.Artifact artifact,
+                        boolean metadata, String ticket, boolean policyExpiration) {
+                    return new ThirdPartyBackupVolumeService.DeleteResult(
+                            getSshClient(backup.getZoneId()).deleteVolumeArtifact(artifact, metadata, policyExpiration), null);
+                }
+
+                @Override
+                public String confirmAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+                    return getSshClient(backup.getZoneId()).confirmVolumeArtifactAbsent(artifact, metadata);
+                }
+            });
         }
         if (Backup.Status.Failed.equals(backup.getStatus()) || Backup.Status.Error.equals(backup.getStatus())) {
             return cleanupFailedOrErrorBackupArtifacts(backup, forced);

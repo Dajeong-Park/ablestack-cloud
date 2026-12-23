@@ -1725,6 +1725,128 @@ public class AblestackCommvaultClient {
         return backupVolumeArtifact(null, null, null, artifact);
     }
 
+    /** Called only for deletion after the source engine has failed and cannot submit more work. */
+    public String confirmArtifactAbsent(String vmName, ThirdPartyBackupManifest.Artifact artifact) {
+        if (!artifact.submissionPending || artifact.completed || artifact.externalTerminal || artifact.submittedAt <= 0
+                || artifact.submittedAt > System.currentTimeMillis() || StringUtils.isBlank(artifact.backupUuid)
+                || StringUtils.isBlank(artifact.path) || StringUtils.isBlank(artifact.sourceHost)
+                || StringUtils.isNotBlank(artifact.jobId) || StringUtils.isNotBlank(artifact.externalId)
+                || StringUtils.isNotBlank(artifact.externalBackupId) || StringUtils.isNotBlank(artifact.externalJobId)) { return null; }
+        String clientId = getClientId(artifact.sourceHost);
+        String subclient = StringUtils.isBlank(clientId) ? null : getSubclient(clientId, vmName);
+        if (StringUtils.isBlank(subclient)) { throw new CloudRuntimeException("Commvault artifact source cannot be verified"); }
+        try {
+            ObjectNode source = (ObjectNode) OBJECT_MAPPER.readTree(subclient);
+            source.put("clientId", clientId);
+            if (!vmName.equals(source.path("backupsetName").asText())) {
+                throw new CloudRuntimeException("Commvault artifact backup set does not match this VM");
+            }
+            for (String field : List.of("clientId", "applicationId", "backupsetId", "instanceId", "subclientId")) {
+                if (!source.path(field).asText().matches("[1-9][0-9]*")) {
+                    throw new CloudRuntimeException("Commvault artifact source identity is incomplete");
+                }
+            }
+            int history = jobsExcludingArtifact(source, artifact, false);
+            if (history < 0 || browseVolumeArtifact(artifact, source, true)) { return null; }
+            // Check active work last, including an untagged request or a restore in this backup set.
+            int active = jobsExcludingArtifact(source, artifact, true);
+            if (active < 0) { return null; }
+            ObjectNode proof = OBJECT_MAPPER.createObjectNode();
+            proof.put("checkedAt", System.currentTimeMillis()).put("backupUuid", artifact.backupUuid)
+                    .put("path", artifact.path).put("sourceHost", artifact.sourceHost).put("vmName", vmName)
+                    .put("clientId", clientId).put("subclientId", source.path("subclientId").asText())
+                    .put("historyJobsChecked", history).put("activeJobsChecked", active)
+                    .put("matchingActiveJobFound", false).put("artifactFound", false);
+            return proof.toString();
+        } catch (IOException e) {
+            throw new CloudRuntimeException("Unable to confirm Commvault artifact absence", e);
+        }
+    }
+
+    /** A missing correlation is insufficient: every relevant untagged job keeps acceptance unresolved. */
+    private int jobsExcludingArtifact(JsonNode source, ThirdPartyBackupManifest.Artifact artifact, boolean active) throws IOException {
+        String clientId = source.path("clientId").asText();
+        String correlation = backupCorrelation(artifact);
+        long lookup = Math.max(3600, (System.currentTimeMillis() - artifact.submittedAt) / 1000 + 3600);
+        int offset = 0;
+        Integer expectedTotal = null;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int page = 0; page < 100; page++) {
+            String path = "/Job?clientId=" + clientId + (active ? "&jobCategory=Active"
+                    : "&completedJobLookupTime=" + lookup + "&jobCategory=All&jobFilter=backup");
+            HttpResponse response = executeAuthenticatedRequest("GET", path,
+                    java.util.Map.of("limit", "100", "offset", String.valueOf(offset)));
+            checkResponseOK(response);
+            JsonNode root = OBJECT_MAPPER.readTree(EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8));
+            if (root == null || !root.isObject() || catalogBrowseHasError(root)
+                    || (root.has("errList") && !root.path("errList").isEmpty())
+                    || !root.path("totalRecordsWithoutPaging").canConvertToInt()) {
+                throw new CloudRuntimeException("Commvault artifact absence requires a complete job list");
+            }
+            int total = root.path("totalRecordsWithoutPaging").asInt();
+            JsonNode jobs = root.path("jobs");
+            if (total < 0 || (expectedTotal != null && expectedTotal != total)
+                    || (!jobs.isArray() && !(total == 0 && jobs.isMissingNode()))
+                    || offset + jobs.size() > total) {
+                throw new CloudRuntimeException("Commvault artifact job list changed or is incomplete; retry deletion");
+            }
+            expectedTotal = total;
+            for (JsonNode job : jobs) {
+                JsonNode summary = job.path("jobSummary");
+                String id = summary.path("jobId").asText();
+                if (!id.matches("[1-9][0-9]*") || !seen.add(id)) {
+                    throw new CloudRuntimeException("Commvault artifact absence query returned an invalid or duplicate job");
+                }
+                boolean listedMatch = job.findValuesAsText("description").contains(correlation)
+                        || job.findValuesAsText("jobDescription").contains(correlation);
+                JsonNode entity = summary.path("subclient");
+                if (!clientId.equals(entity.path("clientId").asText())
+                        || !entity.path("subclientId").asText().matches("[1-9][0-9]*")
+                        || StringUtils.isBlank(entity.path("backupsetName").asText())) {
+                    throw new CloudRuntimeException("Commvault job source identity is incomplete");
+                }
+                if (!source.path("subclientId").asText().equals(entity.path("subclientId").asText())
+                        && !source.path("backupsetName").asText().equals(entity.path("backupsetName").asText())) {
+                    if (listedMatch) { throw new CloudRuntimeException("Commvault artifact correlation belongs to another backup set"); }
+                    continue;
+                }
+                if (active) { return -1; }
+                String details = getJobDetails(id);
+                if (StringUtils.isBlank(details)) { throw new CloudRuntimeException("Commvault artifact job details are unavailable"); }
+                JsonNode detail = OBJECT_MAPPER.readTree(details).path("job").path("jobDetail");
+                JsonNode actual = detail.path("generalInfo").path("subclient");
+                if (!id.equals(detail.path("generalInfo").path("jobId").asText())
+                        || !clientId.equals(actual.path("clientId").asText())
+                        || !entity.path("subclientId").asText().equals(actual.path("subclientId").asText())) {
+                    throw new CloudRuntimeException("Commvault artifact job details do not match its listed identity");
+                }
+                JobStatusResult status = readJobStatus(detail);
+                if (!"Backup".equalsIgnoreCase(detail.path("generalInfo").path("jobType").asText())
+                        || !status.isTerminal() || "Unconfirmed".equals(status.getStatus())) { return -1; }
+                boolean matchingJob = listedMatch || detail.findValuesAsText("description").contains(correlation)
+                        || detail.findValuesAsText("jobDescription").contains(correlation);
+                if (matchingJob) {
+                    ThirdPartyBackupManifest.Artifact saved = new com.google.gson.Gson().fromJson(
+                            new com.google.gson.Gson().toJson(artifact), ThirdPartyBackupManifest.Artifact.class);
+                    saved.jobId = id;
+                    saved.backupTime = null;
+                    if (browseVolumeArtifact(saved, actual)) { return -1; }
+                }
+                List<String> descriptions = new ArrayList<>(detail.findValuesAsText("description"));
+                descriptions.addAll(detail.findValuesAsText("jobDescription"));
+                descriptions.addAll(job.findValuesAsText("description"));
+                descriptions.addAll(job.findValuesAsText("jobDescription"));
+                if (!matchingJob && descriptions.stream().noneMatch(value -> value.matches("ABLESTACK-BACKUP-[0-9a-fA-F-]{36}-[0-9a-fA-F-]{36}"))) {
+                    return -1;
+                }
+            }
+            offset += jobs.size();
+            if (offset == total) { return total; }
+            if (jobs.isEmpty()) { throw new CloudRuntimeException("Commvault artifact absence job paging is incomplete"); }
+        }
+        throw new CloudRuntimeException("Commvault artifact absence job query exceeded its paging limit");
+    }
+
     private String backupCorrelation(ThirdPartyBackupManifest.Artifact artifact) {
         return "ABLESTACK-BACKUP-" + artifact.backupUuid + "-"
                 + java.util.UUID.nameUUIDFromBytes(artifact.path.getBytes(StandardCharsets.UTF_8));
@@ -1859,6 +1981,8 @@ public class AblestackCommvaultClient {
             long count = -1;
             int rows = 0;
             boolean dataReceived = false;
+            boolean completionReceived = false;
+            boolean emptyCountComplete = false;
             boolean exists = false;
             String recoveredJob = null;
             for (JsonNode browse : responses) {
@@ -1870,12 +1994,14 @@ public class AblestackCommvaultClient {
                 }
                 // JSON browse responses also include a type 5 notification without query results.
                 // It does not replace the required data and count queries below.
-                if (responseType == 5) { continue; }
+                if (responseType == 5) { completionReceived = true; continue; }
                 if (!result.isObject() || result.path("hasMoreData").asBoolean(false)) {
                     throw catalogBrowseFailure(response, browse, "Commvault artifact browse results are incomplete");
                 }
                 if ("countQuery".equals(result.path("queryId").asText())) {
                     count = catalogArtifactCount(result.path("aggrResultSet"));
+                    emptyCountComplete = count == 0 && result.path("hasMoreData").isBoolean()
+                            && !result.path("hasMoreData").asBoolean();
                 } else if ("dataQuery".equals(result.path("queryId").asText())) {
                     dataReceived = true;
                     JsonNode data = result.path("dataResultSet");
@@ -1901,7 +2027,8 @@ public class AblestackCommvaultClient {
                     }
                 }
             }
-            if (!dataReceived || count < 0 || count != rows || count >= 1000) {
+            // Commvault omits dataQuery for an empty directory, returning a zero count and completion notification.
+            if ((!dataReceived && !(completionReceived && emptyCountComplete && rows == 0)) || count < 0 || count != rows || count >= 1000) {
                 throw new CloudRuntimeException("Commvault artifact catalog query is empty or truncated");
             }
             if (recover && exists) { artifact.jobId = recoveredJob; }

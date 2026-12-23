@@ -522,6 +522,32 @@ public class AblestackVeeamSshClient {
         return deleteVolumeArtifact(artifact, metadata, false);
     }
 
+    /** Confirm absence and retire only this artifact's unused submission configuration. */
+    public String confirmVolumeArtifactAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+        requireKnownVolumeProtocol(artifact);
+        if (VeeamHostJobTransfer.PROTOCOL.equals(artifact.transferProtocol)) {
+            JSONObject result = volumeResult(VeeamHostJobTransfer.commands("FENCE_UNSUBMITTED", null, null, artifact, metadata, false));
+            String binding = artifact.backupUuid + "|" + artifact.path + "|" + artifact.sourceHost + "|" + metadata + "|" + artifact.externalJobName;
+            if (!result.optBoolean("absent", false)) { return null; }
+            if (!binding.equals(result.optString("binding")) || !artifact.transferProtocol.equals(result.optString("protocol"))) {
+                throw new CloudRuntimeException("Veeam absence proof belongs to another artifact");
+            }
+            return result.toString();
+        }
+        JSONObject result = volumeResult(Arrays.asList(
+                "$ErrorActionPreference='Stop'",
+                "$names=" + volumeJobNames(artifact, metadata),
+                "$jobs=@(Get-VBRComputerBackupJob -ErrorAction Stop | Where-Object { $names -ccontains $_.Name })",
+                "if ($jobs.Count -gt 1) { throw 'Artifact job name is ambiguous' }",
+                "foreach ($job in $jobs) { if (@(" + volumeJobSessions("$job") + " | Where-Object { [string]$_.State -ne 'Stopped' }).Count -ne 0) { Write-Output 'ABLESTACK_JSON:{\"absent\":false}'; return } }",
+                "$backups=@(Get-VBRBackup -ErrorAction Stop | Where-Object { $names -ccontains $_.Name })",
+                "foreach ($backup in $backups) { if (@(Get-VBRRestorePoint -Backup $backup -ErrorAction Stop).Count -ne 0) { Write-Output 'ABLESTACK_JSON:{\"absent\":false}'; return } }",
+                "Write-Output 'ABLESTACK_JSON:{\"absent\":true}'"));
+        if (!result.getBoolean("absent") || !deleteVolumeArtifact(artifact, metadata, true)) { return null; }
+        return new JSONObject().put("artifactJobName", volumeJobName(artifact, metadata)).put("path", artifact.path)
+                .put("artifactFound", false).put("activeJobFound", false).put("checkedAt", System.currentTimeMillis()).toString();
+    }
+
     public boolean deleteVolumeArtifact(ThirdPartyBackupManifest.Artifact artifact, boolean metadata, boolean policyExpiration) {
         requireKnownVolumeProtocol(artifact);
         if (VeeamHostJobTransfer.PROTOCOL.equals(artifact.transferProtocol)) {

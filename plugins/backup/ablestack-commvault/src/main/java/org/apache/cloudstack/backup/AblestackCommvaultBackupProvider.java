@@ -2176,9 +2176,20 @@ public class AblestackCommvaultBackupProvider extends AdapterBase implements Bac
     private boolean deleteOwnedBackup(Backup backup, boolean forced) {
         loadBackupDetailsIfNeeded(backup);
         if (ThirdPartyBackupManifest.VOLUME_MODE.equals(getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))) {
-            return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, (artifact, metadata, ticket, policyExpiration) ->
-                    new ThirdPartyBackupVolumeService.DeleteResult(getClient(backup.getZoneId()).deleteVolumeArtifact(artifact,
-                            ThirdPartyBackupManifest.fromJson(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY)).getVmName()), null));
+            final String vmName = ThirdPartyBackupManifest.fromJson(getBackupDetail(backup, ThirdPartyBackupManifest.DETAIL_KEY)).getVmName();
+            return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, new ThirdPartyBackupVolumeService.ArtifactCleanup() {
+                @Override
+                public ThirdPartyBackupVolumeService.DeleteResult delete(ThirdPartyBackupManifest.Artifact artifact,
+                        boolean metadata, String ticket, boolean policyExpiration) {
+                    return new ThirdPartyBackupVolumeService.DeleteResult(
+                            getClient(backup.getZoneId()).deleteVolumeArtifact(artifact, vmName), null);
+                }
+
+                @Override
+                public String confirmAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+                    return getClient(backup.getZoneId()).confirmArtifactAbsent(vmName, artifact);
+                }
+            });
         }
         if (isUnsubmittedVolumePreparationFailure(backup)) {
             LOG.info("Commvault backup [{}] failed before its initial volume plan was persisted; no Host or external Job was submitted", backup.getUuid());

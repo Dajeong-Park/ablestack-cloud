@@ -30,6 +30,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
@@ -209,6 +210,42 @@ public class AblestackNetBackupClientTest {
         assertTrue(client().deleteVolumeArtifact(artifact, false, null, false).completed);
         server.verify(getRequestedFor(urlPathEqualTo("/netbackup/catalog/images"))
                 .withQueryParam(PAGE_LIMIT_PARAM, equalTo("99")));
+    }
+
+    @Test
+    public void unconfirmedArtifactCanProveAbsenceOnlyFromCompleteJobAndCatalogQueries() throws Exception {
+        ThirdPartyBackupManifest.Artifact artifact = artifactWithCompletedJob();
+        artifact.jobId = artifact.externalId = null;
+        artifact.submissionPending = true;
+        server.stubFor(get(urlPathEqualTo("/netbackup/admin/jobs/"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"data\":[]}")));
+        server.stubFor(get(urlPathEqualTo("/netbackup/catalog/images"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"data\":[]}")));
+        assertTrue(client().confirmVolumeArtifactAbsent(artifact, false).contains("\"catalogImages\":0"));
+        server.stubFor(get(urlPathEqualTo("/netbackup/catalog/images"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"data\":[],\"links\":{\"next\":\"more\"}}")));
+        assertThrows(CloudRuntimeException.class, () -> client().confirmVolumeArtifactAbsent(artifact, false));
+        server.verify(0, postRequestedFor(urlEqualTo("/netbackup/catalog/expire-images")));
+    }
+
+    @Test
+    public void aRetainedImageOrAnActiveJobCannotConfirmArtifactAbsence() throws Exception {
+        ThirdPartyBackupManifest.Artifact artifact = artifactWithCompletedJob();
+        artifact.jobId = artifact.externalId = null;
+        String policy = "ABLESTACK-" + artifact.backupUuid + "-" + java.util.UUID.nameUUIDFromBytes(
+                artifact.path.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        server.stubFor(get(urlPathEqualTo("/netbackup/admin/jobs/"))
+                .willReturn(aResponse().withStatus(200).withBody(new JSONObject().put("data", new JSONArray().put(new JSONObject()
+                        .put("attributes", new JSONObject().put("policyName", policy).put("state", "ACTIVE")))).toString())));
+        server.stubFor(get(urlPathEqualTo("/netbackup/catalog/images"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"data\":[]}")));
+        assertNull(client().confirmVolumeArtifactAbsent(artifact, false));
+        server.stubFor(get(urlPathEqualTo("/netbackup/admin/jobs/"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"data\":[]}")));
+        server.stubFor(get(urlPathEqualTo("/netbackup/catalog/images"))
+                .willReturn(aResponse().withStatus(200).withBody("{\"data\":[{\"id\":\"retained-image\"}]}")));
+        assertNull(client().confirmVolumeArtifactAbsent(artifact, false));
+        server.verify(0, postRequestedFor(urlEqualTo("/netbackup/catalog/expire-images")));
     }
 
     @Test

@@ -89,7 +89,7 @@ final class VeeamHostJobTransfer {
             plan.put("binding", identity);
             plan.put("key", UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
             plan.put("jobName", artifact.externalJobName);
-            if ("SUBMIT".equals(operation)) { plan.put("displayName", displayName(artifact, metadata)); }
+            if ("SUBMIT".equals(operation) || "FENCE_UNSUBMITTED".equals(operation)) { plan.put("displayName", displayName(artifact, metadata)); }
         }
         return List.of("$moldPlan='" + new Gson().toJson(plan).replace("'", "''") + "' | ConvertFrom-Json", SCRIPT);
     }

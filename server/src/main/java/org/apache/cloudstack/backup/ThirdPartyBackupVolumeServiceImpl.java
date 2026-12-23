@@ -27,6 +27,8 @@ import javax.inject.Inject;
 import com.cloud.agent.AgentManager;
 import com.cloud.agent.api.Answer;
 import com.cloud.agent.manager.Commands;
+import com.cloud.exception.AgentUnavailableException;
+import com.cloud.exception.OperationTimedoutException;
 import com.cloud.host.Host;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.db.GlobalLock;
@@ -1826,7 +1828,20 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                     continue;
                 }
                 if (artifact.submissionPending && StringUtils.isBlank(artifact.jobId)) {
-                    throw new CloudRuntimeException("An external artifact submission is unconfirmed; reconcile it before deleting this backup");
+                    if (progress.policyExpiration || !BackupDeletionService.isPending(tracked) || manifest.isComplete()
+                            || !java.util.Set.of(Backup.Status.Failed, Backup.Status.Error, Backup.Status.Canceled).contains(tracked.getStatus())
+                            || !failedBackupEngineStopped(tracked)) {
+                        throw new CloudRuntimeException("An external artifact submission is unconfirmed; reconcile it before deleting this backup");
+                    }
+                    String proof = cleanup.confirmAbsent(copyArtifact(artifact), artifact == manifest.getMetadata());
+                    if (StringUtils.isBlank(proof)) {
+                        throw new CloudRuntimeException("An external artifact submission is unconfirmed; reconcile it before deleting this backup");
+                    }
+                    ThirdPartyBackupManifest.Artifact absent = copyArtifact(artifact);
+                    absent.externalTerminal = true;
+                    absent.externalFailure = "EXTERNAL_ARTIFACT_ABSENCE_CONFIRMED: " + proof;
+                    applyRecoveredArtifact(tracked, manifest, artifact, absent);
+                    logger.info("Confirmed external artifact absence during deletion of backup [{}]: {}", tracked.getUuid(), proof);
                 }
                 if (StringUtils.isBlank(artifact.jobId) && StringUtils.isBlank(artifact.externalId)) {
                     // This volume never reached the external provider.
@@ -1856,6 +1871,19 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             saveDeleteProgress(tracked, progress);
             saveCleanupState(tracked.getId(), "WAITING", progress.failure);
             throw e;
+        }
+    }
+
+    private boolean failedBackupEngineStopped(Backup backup) {
+        Host worker = getWorkerHost(backup, "BACKUP");
+        if (worker == null) { return false; }
+        try {
+            Answer answer = agentManager.send(worker.getId(), new AblestackBackupJobStatusCommand(backup.getUuid()));
+            return answer instanceof BackupAnswer && answer.getResult()
+                    && java.util.Set.of("FAILED", "CANCELED", "INTERRUPTED").contains(
+                            StringUtils.defaultString(((BackupAnswer) answer).getState()));
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            throw new CloudRuntimeException("Failed backup source termination could not be confirmed", e);
         }
     }
 
@@ -2061,6 +2089,10 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             if (answer == null || !answer.getResult()) {
                 throw new CloudRuntimeException("Volume backup checkpoint and staging cleanup failed: "
                         + (answer == null ? "no Host response" : answer.getDetails()));
+            }
+            // Keep the exact offline ownership plan until source protection has been released.
+            if (manifest.getOfflineGuard() != null || backupDetailsDao.findDetail(backup.getId(), AblestackSharedRawBackup.BACKUP_KEY) != null) {
+                volumeAllocationService.releaseBackup(backup);
             }
             // All owned external artifacts and the local checkpoint/staging were deleted.
             // Record cleanup must not require finalization receipts for a retained recovery point.

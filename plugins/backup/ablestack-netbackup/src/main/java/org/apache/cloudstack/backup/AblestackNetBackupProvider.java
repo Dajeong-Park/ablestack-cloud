@@ -1240,11 +1240,24 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
         }
         loadBackupDetailsIfNeeded(backup);
         if (ThirdPartyBackupManifest.VOLUME_MODE.equals(getBackupDetail(backup, ThirdPartyBackupManifest.MODE_KEY))) {
-            return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, (artifact, metadata, ticket, policyExpiration) ->
-                    USER_BACKUP_TRANSFER.equals(getBackupDetail(backup, DETAIL_TRANSFER_MODE))
+            return thirdPartyBackupVolumeService.deleteOwnedArtifacts(backup, new ThirdPartyBackupVolumeService.ArtifactCleanup() {
+                @Override
+                public ThirdPartyBackupVolumeService.DeleteResult delete(ThirdPartyBackupManifest.Artifact artifact,
+                        boolean metadata, String ticket, boolean policyExpiration) {
+                    return USER_BACKUP_TRANSFER.equals(getBackupDetail(backup, DETAIL_TRANSFER_MODE))
                             ? getClient(backup.getZoneId()).deleteUserBackupArtifact(getBackupDetail(backup, DETAIL_POLICY_NAME),
                                     artifact, ticket, policyExpiration)
-                            : getClient(backup.getZoneId()).deleteVolumeArtifact(artifact, metadata, ticket, policyExpiration));
+                            : getClient(backup.getZoneId()).deleteVolumeArtifact(artifact, metadata, ticket, policyExpiration);
+                }
+
+                @Override
+                public String confirmAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+                    if (!USER_BACKUP_TRANSFER.equals(getBackupDetail(backup, DETAIL_TRANSFER_MODE))) {
+                        return getClient(backup.getZoneId()).confirmVolumeArtifactAbsent(artifact, metadata);
+                    }
+                    return fenceUnsubmittedUserBackupArtifact(backup, artifact, metadata);
+                }
+            });
         }
         if (Backup.Status.Failed.equals(backup.getStatus()) || Backup.Status.Error.equals(backup.getStatus())) {
             return cleanupFailedOrErrorBackupArtifacts(backup, forced);
@@ -2758,6 +2771,35 @@ public class AblestackNetBackupProvider extends AdapterBase implements BackupPro
             return artifact;
         } catch (AgentUnavailableException | OperationTimedoutException e) {
             throw new CloudRuntimeException("NetBackup Host submission outcome is unconfirmed; the request will not be repeated", e);
+        }
+    }
+
+    private String fenceUnsubmittedUserBackupArtifact(Backup backup, ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+        Host host = thirdPartyBackupVolumeService.getWorkerHost(backup, "BACKUP");
+        if (host == null) { return null; }
+        Map<String, Object> options = new java.util.LinkedHashMap<>();
+        options.put("artifact", Map.of("backupUuid", artifact.backupUuid, "path", artifact.path, "size", artifact.size));
+        options.put("metadata", metadata);
+        options.put("policy", getBackupDetail(backup, DETAIL_POLICY_NAME));
+        options.put("schedule", AblestackNetBackupClient.USER_BACKUP_SCHEDULE);
+        options.put("server", getClient(backup.getZoneId()).getPrimaryServerName());
+        try {
+            Answer answer = agentManager.send(host.getId(), new AblestackVolumeStagingCommand(backup.getUuid(),
+                    "BACKUP_NETBACKUP_FENCE", -1, new Gson().toJson(options)));
+            if (answer == null || answer.getResult() || !StringUtils.startsWith(answer.getDetails(), "ABLESTACK_NOT_SUBMITTED=")) { return null; }
+            String proof = answer.getDetails().substring("ABLESTACK_NOT_SUBMITTED=".length());
+            com.google.gson.JsonObject receipt = new Gson().fromJson(proof, com.google.gson.JsonObject.class);
+            com.google.gson.JsonObject plan = receipt.getAsJsonObject("plan");
+            com.google.gson.JsonObject saved = plan.getAsJsonObject("artifact");
+            if (!receipt.get("notSubmitted").getAsBoolean() || !artifact.backupUuid.equals(saved.get("backupUuid").getAsString())
+                    || !artifact.path.equals(saved.get("path").getAsString()) || artifact.size != saved.get("size").getAsLong()
+                    || !getBackupDetail(backup, DETAIL_POLICY_NAME).equals(plan.get("policy").getAsString())
+                    || metadata != plan.get("metadata").getAsBoolean()) {
+                throw new CloudRuntimeException("NetBackup absence receipt does not match the deleted artifact");
+            }
+            return proof;
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            throw new CloudRuntimeException("NetBackup deletion fence could not be confirmed", e);
         }
     }
 

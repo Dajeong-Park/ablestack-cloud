@@ -224,6 +224,13 @@ public interface ThirdPartyBackupVolumeService {
     interface ArtifactCleanup {
         /** Policy expiration permits orphan job cleanup only; operator deletion may erase retained artifacts. */
         DeleteResult delete(ThirdPartyBackupManifest.Artifact artifact, boolean metadata, String pendingTicket, boolean policyExpiration);
+
+        /**
+         * Explicit deletion only, after the failed source engine has stopped. Return an audit proof only
+         * when no external reader or retained artifact remains, fencing any unsubmitted deferred worker.
+         * Query failure, incomplete results and uncertain acceptance must throw or return null.
+         */
+        default String confirmAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) { return null; }
     }
 
     class DeleteResult {

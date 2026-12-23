@@ -182,21 +182,50 @@ def dispatch(file, plan, recover_only=False):
     return saved["requestId"]
 
 
+def fence_unsubmitted(file, plan):
+    """The caller holds the worker lock and has verified a failed source engine."""
+    validate(plan, file.parent)
+    if file.with_suffix(".intent.json").exists() or file.with_suffix(".receipt.json").exists():
+        raise RuntimeError("NetBackup external intent exists; reconcile its exact job before deletion")
+    queued = file.with_suffix(".dispatch.json")
+    if queued.exists():
+        saved = json.loads(queued.read_text())
+        if saved.get("version") != 1 or saved.get("plan") != plan or saved.get("requestId") != request_id(plan):
+            raise RuntimeError("NetBackup queued submission belongs to another artifact")
+    rejected = file.with_suffix(".rejected.json")
+    if rejected.exists():
+        saved = json.loads(rejected.read_text())
+        if saved.get("plan") != plan or saved.get("notSubmitted") is not True:
+            raise RuntimeError("NetBackup non-submission receipt belongs to another artifact")
+    else:
+        saved = {"plan": plan, "notSubmitted": True,
+                 "failure": "Failed source deletion fenced this artifact before external submission"}
+        # A queued worker must read this receipt under the same lock before it can call bpbackup.
+        atomic(rejected, saved)
+    return saved
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--plan-file", required=True)
     parser.add_argument("--recover-only", action="store_true")
     parser.add_argument("--submit-worker", action="store_true")
+    parser.add_argument("--fence-unsubmitted", action="store_true")
     args = parser.parse_args()
     file = Path(args.plan_file)
     plan = json.loads(file.read_text())
+    if args.fence_unsubmitted and (args.recover_only or args.submit_worker):
+        raise RuntimeError("Invalid NetBackup deletion fence operation")
     # Reading an already durable outcome never needs to wait for the detached
     # worker's client command to finish.
-    if not args.submit_worker and (file.with_suffix(".intent.json").exists() or file.with_suffix(".receipt.json").exists()):
+    if not args.fence_unsubmitted and not args.submit_worker and (file.with_suffix(".intent.json").exists() or file.with_suffix(".receipt.json").exists()):
         print("ABLESTACK_REQUEST_ID=" + submit(file, plan, recover_only=True))
         return
     with file.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | (0 if args.submit_worker else fcntl.LOCK_NB))
+        if args.fence_unsubmitted:
+            print("ABLESTACK_NOT_SUBMITTED=" + json.dumps(fence_unsubmitted(file, plan)))
+            return
         rejected = file.with_suffix(".rejected.json")
         if rejected.exists():
             saved = json.loads(rejected.read_text())
