@@ -292,7 +292,7 @@
         </a-timeline>
         <router-link :to="{ path: '/alert' }">
           <a-button>
-            {{ $t('label.view') }} {{ $t('label.alerts') }}
+            {{ $t('label.dashboard.view.alerts') }}
           </a-button>
         </router-link>
       </a-card>
@@ -323,7 +323,7 @@
         </a-timeline>
         <router-link :to="{ path: '/event' }">
           <a-button>
-            {{ $t('label.view') }} {{ $t('label.events') }}
+            {{ $t('label.dashboard.view.events') }}
           </a-button>
         </router-link>
       </a-card>

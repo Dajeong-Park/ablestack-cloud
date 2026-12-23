@@ -1488,12 +1488,44 @@
       {
         "enSource": "Use Mold per-VM schedules for all ABLESTACK Veeam host jobs. When false, use each host job's VM include/exclude filters. When true, an empty due schedule list skips backup without falling back to host filters.",
         "ko": "true이면 모든 ABLESTACK Veeam 호스트 작업에서 Mold의 가상머신별 백업 일정을 사용합니다. 실행할 일정이 없으면 호스트 작업의 필터를 사용하지 않고 백업을 건너뜁니다. false이면 각 호스트 작업에 설정된 가상머신 포함·제외 필터를 사용합니다."
+      },
+      {
+        "enSource": "Use Mold per-VM schedules for all ABLESTACK Veeam host jobs. When false, use each host job's VM include/exclude filters. When true, Mold starts the parent job for due VM schedules and disables its automatic Veeam schedule; an empty due schedule list skips backup without falling back to host filters.",
+        "ko": "true이면 Mold가 실행할 가상머신 일정에 맞춰 상위 Veeam 작업을 시작하고 그 작업의 Veeam 자동 일정을 비활성화합니다. 실행할 일정이 없으면 호스트 필터로 대체하지 않고 백업을 건너뜁니다. false이면 각 호스트 작업의 가상머신 포함·제외 필터를 사용합니다."
       }
     ],
     "displaytext": [
       {
         "enSource": "Backup plugin ablestack-veeam vm schedule enabled",
         "ko": "Veeam 가상머신별 백업 일정 사용"
+      }
+    ]
+  },
+  "backup.plugin.ablestack-veeam.vm.schedule.retry.delay": {
+    "displaytext": [
+      {
+        "enSource": "Backup plugin ablestack-veeam vm schedule retry delay",
+        "ko": "Veeam 예약 백업 재시도 대기 시간(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Minimum seconds before retrying a failed scheduled Veeam volume backup. The effective value is limited to 60 through 3600 seconds.",
+        "ko": "Veeam 예약 볼륨 백업에 실패한 뒤 다음 시도까지 기다리는 최소 시간입니다. 실제 적용 범위는 60~3,600초입니다."
+      }
+    ]
+  },
+  "backup.plugin.ablestack-veeam.vm.schedule.retry.max": {
+    "displaytext": [
+      {
+        "enSource": "Backup plugin ablestack-veeam vm schedule retry max",
+        "ko": "Veeam 예약 백업 최대 재시도 횟수"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Maximum new backup attempts after a scheduled Veeam volume backup fails and cleanup completes. Zero disables automatic retries; canceled backups are never retried.",
+        "ko": "Veeam 예약 볼륨 백업에 실패하고 정리가 끝난 뒤 새로 시도할 수 있는 최대 횟수입니다. 0이면 자동으로 재시도하지 않습니다. 취소된 백업은 재시도하지 않습니다."
       }
     ]
   },
@@ -3009,6 +3041,48 @@
       }
     ]
   },
+  "cloud.ftctl.mirror.review.seconds": {
+    "displaytext": [
+      {
+        "enSource": "Cloud ftctl mirror review seconds",
+        "ko": "FT 미러링 운영자 확인 요청 시간(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Request operator review after this many seconds without cancelling protection.",
+        "ko": "지정한 시간이 지나면 운영자에게 확인을 요청합니다. 보호는 해제되지 않습니다."
+      }
+    ]
+  },
+  "cloud.ftctl.mirror.stall.seconds": {
+    "displaytext": [
+      {
+        "enSource": "Cloud ftctl mirror stall seconds",
+        "ko": "FT 미러링 진행 정체 경고 시간(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Warn after no confirmed progress in seconds. Never cancels replication.",
+        "ko": "지정한 시간 동안 복제 진행이 확인되지 않으면 경고합니다. 복제는 취소되지 않습니다."
+      }
+    ]
+  },
+  "cloud.ftctl.mirror.unreachable.seconds": {
+    "displaytext": [
+      {
+        "enSource": "Cloud ftctl mirror unreachable seconds",
+        "ko": "FT 상태 조회 유예 시간(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Grace period for unavailable FT status in seconds.",
+        "ko": "FT 상태를 확인할 수 없을 때 적용할 유예 시간입니다."
+      }
+    ]
+  },
   "cloud.ftctl.runtime.state.sync.enabled": {
     "description": [
       {
@@ -3832,6 +3906,10 @@
       {
         "enSource": "Console proxy HTTP port",
         "ko": "콘솔 프록시 HTTP 포트"
+      },
+      {
+        "enSource": "Consoleproxy http port",
+        "ko": "콘솔 프록시 HTTP 포트"
       }
     ]
   },
@@ -3845,6 +3923,10 @@
     "displaytext": [
       {
         "enSource": "Console proxy HTTPS port",
+        "ko": "콘솔 프록시 HTTPS 포트"
+      },
+      {
+        "enSource": "Consoleproxy https port",
         "ko": "콘솔 프록시 HTTPS 포트"
       }
     ]
@@ -3986,6 +4068,10 @@
       {
         "enSource": "Console proxy WebSocket port",
         "ko": "콘솔 프록시 WebSocket 포트"
+      },
+      {
+        "enSource": "Consoleproxy ws port",
+        "ko": "콘솔 프록시 WebSocket(WS) 포트"
       }
     ]
   },
@@ -4000,6 +4086,10 @@
       {
         "enSource": "Console proxy WSS port",
         "ko": "콘솔 프록시 WSS 포트"
+      },
+      {
+        "enSource": "Consoleproxy wss port",
+        "ko": "콘솔 프록시 보안 WebSocket(WSS) 포트"
       }
     ]
   },
@@ -5995,6 +6085,20 @@
       }
     ]
   },
+  "gpu.kvm.live.migration.enabled": {
+    "displaytext": [
+      {
+        "enSource": "Gpu kvm live migration enabled",
+        "ko": "KVM vGPU 실시간 마이그레이션 허용"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Allow live migration between independently verified KVM vGPU hosts in this cluster",
+        "ko": "이 클러스터에서 개별 검증을 마친 KVM vGPU 호스트 사이의 실시간 마이그레이션을 허용합니다."
+      }
+    ]
+  },
   "gslb.service.provider.exclude": {
     "description": [
       {
@@ -7091,6 +7195,20 @@
       }
     ]
   },
+  "kubernetes.csi.sharedfs.approved.sources": {
+    "displaytext": [
+      {
+        "enSource": "Kubernetes csi sharedfs approved sources",
+        "ko": "Kubernetes CSI에 허용된 SharedFS 소스"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Approved existing SharedFS sources. Entries use cluster UUID/SharedFS UUID for new DATA, or cluster UUID/SharedFS UUID/DATA UUID for protocol-only activation.",
+        "ko": "승인된 기존 SharedFS 소스를 지정합니다. 새 DATA를 만들 때는 클러스터 UUID/SharedFS UUID를, 프로토콜만 활성화할 때는 클러스터 UUID/SharedFS UUID/DATA UUID를 사용합니다."
+      }
+    ]
+  },
   "kvm.auto.convergence": {
     "description": [
       {
@@ -7151,6 +7269,20 @@
       }
     ]
   },
+  "kvm.ha.activity.check.failure.threshold": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha activity check failure threshold",
+        "ko": "KVM HA 복구에 필요한 연속 DEAD 횟수"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Consecutive DEAD activity observations required to enter recovery. Must be positive. ALIVE or UNKNOWN resets the failure sequence; observation has no total attempt limit.",
+        "ko": "복구를 시작하려면 활동 상태가 몇 번 연속 DEAD여야 하는지 양의 정수로 지정합니다. ALIVE 또는 UNKNOWN이 관측되면 연속 횟수를 초기화합니다. 총 확인 횟수에는 제한이 없습니다."
+      }
+    ]
+  },
   "kvm.ha.activity.check.interval": {
     "displaytext": [
       {
@@ -7162,6 +7294,10 @@
       {
         "enSource": "The interval, in seconds, between activity checks.",
         "ko": "KVM 고가용성(HA)에서 활동 상태를 확인하는 간격(초)입니다."
+      },
+      {
+        "enSource": "Minimum seconds between activity checks. HA polling and alternating health checks can extend the actual interval.",
+        "ko": "활동 확인 사이의 최소 간격(초)입니다. HA 폴링 주기와 상태 점검을 번갈아 수행하는 방식에 따라 실제 간격이 길어질 수 있습니다."
       }
     ]
   },
@@ -7176,6 +7312,20 @@
       {
         "enSource": "Kvm ha activity check max attempts",
         "ko": "KVM HA 활동 확인 최대 시도 횟수"
+      }
+    ]
+  },
+  "kvm.ha.activity.check.success.threshold": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha activity check success threshold",
+        "ko": "KVM HA 성능 저하 상태 전환에 필요한 연속 ALIVE 횟수"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Consecutive ALIVE activity observations required to enter Degraded while host health remains abnormal. Must be positive. Activity checks continue in Degraded; only a healthy host check restores Available.",
+        "ko": "호스트 상태가 비정상인 동안 Degraded로 전환하려면 활동 상태가 몇 번 연속 ALIVE여야 하는지 양의 정수로 지정합니다. Degraded에서도 활동 확인을 계속합니다. 호스트 상태 점검이 정상이어야 Available로 복귀합니다."
       }
     ]
   },
@@ -7198,6 +7348,10 @@
       {
         "enSource": "The maximum length of time, in seconds, a resource can be in degraded state where only health checks are performed.",
         "ko": "건강 상태 확인만 수행하는 성능 저하 상태를 리소스가 유지할 수 있는 최대 시간(초)입니다."
+      },
+      {
+        "enSource": "Legacy degraded wait setting retained for compatibility. Continuous HA observation now resumes activity checks at the regular activity interval without this pause.",
+        "ko": "이전 버전과의 호환을 위해 유지하는 대기 설정입니다. 현재 연속 HA 관측에서는 이 시간 동안 대기하지 않고 정규 활동 확인 간격에 맞춰 점검을 재개합니다."
       }
     ],
     "displaytext": [
@@ -7218,6 +7372,20 @@
       {
         "enSource": "Kvm ha fence on storage heartbeat failure",
         "ko": "스토리지 하트비트 실패 시 KVM 호스트 펜싱"
+      }
+    ]
+  },
+  "kvm.ha.fence.power.off.confirmations": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha fence power off confirmations",
+        "ko": "펜싱 후 전원 꺼짐 확인 횟수"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Consecutive fresh OFF responses required after the fencing OFF command before scheduling VM recovery. Must be at least 3 and fit within the fence timeout.",
+        "ko": "펜싱 전원 끄기 명령 후 가상머신 복구를 예약하기 전에 연속으로 받아야 하는 새로운 OFF 응답 횟수입니다. 3회 이상이어야 하며 펜싱 제한 시간 내에 확인할 수 있어야 합니다."
       }
     ]
   },
@@ -7260,6 +7428,104 @@
       {
         "enSource": "Kvm ha on storage heartbeat",
         "ko": "스토리지 풀 KVM HA 하트비트 확인"
+      }
+    ]
+  },
+  "kvm.ha.pcs.fence.cluster": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha pcs fence cluster",
+        "ko": "Pacemaker 펜싱용 Corosync 클러스터 이름"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Corosync cluster name for opt-in Pacemaker power-off fencing. Requires tested fencing that remains available without the target BMC.",
+        "ko": "선택적으로 사용하는 Pacemaker 전원 차단 펜싱의 Corosync 클러스터 이름입니다. 대상 BMC 없이도 펜싱이 동작하는지 사전에 검증해야 합니다."
+      }
+    ]
+  },
+  "kvm.ha.pcs.fence.node.map": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha pcs fence node map",
+        "ko": "Pacemaker 펜싱 노드 매핑"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Comma-separated Mold host UUID=Pacemaker node name mappings. Both the target and the agent issuing the fence must be mapped.",
+        "ko": "Mold 호스트 UUID=Pacemaker 노드 이름 형식으로 입력하고 쉼표로 구분합니다. 펜싱 대상과 명령을 실행하는 에이전트의 호스트를 모두 등록해야 합니다."
+      }
+    ]
+  },
+  "kvm.ha.power.check.interval": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha power check interval",
+        "ko": "펜싱 검증용 BMC 전원 확인 간격(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Seconds to wait between BMC observations during fencing verification only. Early detection queries once per health task without this wait. Must be at least 1.",
+        "ko": "펜싱을 검증할 때 BMC 상태 조회 사이에 기다리는 시간입니다. 1초 이상이어야 합니다. 조기 감지는 이 대기 시간을 적용하지 않고 상태 점검 작업마다 한 번 조회합니다."
+      }
+    ]
+  },
+  "kvm.ha.power.check.timeout": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha power check timeout",
+        "ko": "BMC 전원 상태 조회 제한 시간(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Maximum seconds for each live BMC power-status query. One query must fit within the health timeout; repeated fencing queries must fit within the fence timeout.",
+        "ko": "BMC 전원 상태를 실시간으로 한 번 조회할 때의 최대 시간입니다. 단일 조회는 상태 점검 제한 시간 안에, 펜싱 확인을 위한 반복 조회는 펜싱 제한 시간 안에 끝나야 합니다."
+      }
+    ]
+  },
+  "kvm.ha.power.off.check.enabled": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha power off check enabled",
+        "ko": "KVM HA 전원 꺼짐 조기 감지 사용"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Query BMC power once per health task and count consecutive fresh OFF responses across HA polls. Failed or unknown responses reset the sequence.",
+        "ko": "상태 점검 작업마다 BMC 전원을 한 번 조회하고 HA 폴링에 걸쳐 연속으로 받은 새 OFF 응답을 셉니다. 조회에 실패하거나 상태를 알 수 없으면 연속 횟수를 초기화합니다."
+      }
+    ]
+  },
+  "kvm.ha.power.off.confirmations": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha power off confirmations",
+        "ko": "전원 꺼짐 조기 감지에 필요한 연속 확인 횟수"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Consecutive fresh OFF observations across separate health tasks required for early detection. Must be at least 3. Independent of fencing verification.",
+        "ko": "전원 꺼짐을 조기에 감지하려면 서로 다른 상태 점검 작업에서 연속으로 받아야 하는 새 OFF 응답의 횟수입니다. 3회 이상이어야 하며 펜싱 검증 횟수와 별도로 적용합니다."
+      }
+    ]
+  },
+  "kvm.ha.power.off.max.interval": {
+    "displaytext": [
+      {
+        "enSource": "Kvm ha power off max interval",
+        "ko": "조기 감지용 OFF 응답 간 최대 간격(초)"
+      }
+    ],
+    "description": [
+      {
+        "enSource": "Maximum seconds between consecutive OFF observations for early detection. A longer gap starts a new sequence; this is not a wait. Must be between 1 and 3600.",
+        "ko": "조기 감지에서 두 OFF 응답을 연속으로 인정할 최대 간격입니다. 이 간격을 넘으면 처음부터 다시 셉니다. 대기 시간으로 사용하지 않습니다. 1~3,600초로 지정합니다."
       }
     ]
   },
@@ -11704,6 +11970,10 @@
       {
         "enSource": "The maximum size limit for S3 single part upload API(in GB). If it is set to 0, then it means always use multi-part upload to upload object to S3. If it is set to -1, then it means always use single-part upload to upload object to S3.",
         "ko": "객체 크기가 이 값(GiB)보다 작으면 S3 단일 파트 업로드를 사용합니다. 0이면 항상 멀티파트를 사용하며, 음수이면 항상 단일 파트를 사용합니다."
+      },
+      {
+        "enSource": "S3 single-part upload threshold in GiB. A negative value always uses single-part upload. Zero always uses multipart upload. For a positive threshold, only objects smaller than the threshold use single-part upload.",
+        "ko": "S3 단일 파트 업로드 기준 크기(GiB)입니다. 음수이면 항상 단일 파트, 0이면 항상 멀티파트로 업로드합니다. 양수이면 기준보다 작은 객체만 단일 파트로 업로드합니다."
       }
     ],
     "displaytext": [
@@ -13065,6 +13335,10 @@
     "description": [
       {
         "enSource": "The maximum size for a uploaded volume(in GB).",
+        "ko": "업로드할 수 있는 볼륨의 최대 크기(GiB)입니다."
+      },
+      {
+        "enSource": "Maximum size of an uploaded volume in GiB.",
         "ko": "업로드할 수 있는 볼륨의 최대 크기(GiB)입니다."
       }
     ],
@@ -15194,6 +15468,10 @@
       {
         "enSource": "JSON array of registered ABLESTACK Tools ISO UUIDs. ISO family is read from the registered ISO name.",
         "ko": "등록된 ABLESTACK Tools ISO의 UUID를 JSON 배열로 지정합니다. ISO의 제품군은 등록된 ISO 이름으로 식별합니다."
+      },
+      {
+        "enSource": "Legacy Tools ISO UUIDs for migration. Manage active Tools ISOs in Images > ISO.",
+        "ko": "마이그레이션에 사용하는 기존 Tools ISO UUID 목록입니다. 현재 사용할 Tools ISO는 이미지 > ISO에서 관리합니다."
       }
     ],
     "displaytext": [

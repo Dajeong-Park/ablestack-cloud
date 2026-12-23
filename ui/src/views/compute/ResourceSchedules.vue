@@ -59,7 +59,7 @@ detail-tab
           @onClick="updateSchedule(record)"
         />
         <a-popconfirm
-          :title="$t('label.delete') + ' ' + $t('label.schedule') + '?'"
+          :title="$t('message.schedule.confirm.delete')"
           :okText="$t('label.yes')"
           :cancelText="$t('label.no')"
           @confirm="removeSchedule(record)"

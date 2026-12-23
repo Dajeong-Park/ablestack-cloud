@@ -303,7 +303,7 @@ export default {
                       }
                       this.parentFetchData()
                     },
-                    loadingMessage: `${this.$t(this.action.label)} ${this.$t('label.in.progress')} ${this.$t('label.for')} ${this.resource.name}`,
+                    loadingMessage: this.$t('message.domain.operation.running', { action: this.$t(this.action.label), name: this.resource.name }),
                     catchMessage: this.$t('error.fetching.async.job.result'),
                     action: this.action
                   })

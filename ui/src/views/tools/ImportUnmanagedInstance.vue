@@ -1964,7 +1964,7 @@ export default {
       if (!this.savedSource && (!this.exthost || !this.username || !this.password)) {
         this.$notification.error({
           message: this.$t('message.request.failed'),
-          description: this.$t('message.please.enter.valid.value') + ': ' + this.$t('label.nutanix.prism.endpoint')
+          description: this.$t('message.import.require.prism')
         })
         return
       }
@@ -2064,7 +2064,7 @@ export default {
             if (!values.networkid) {
               this.$notification.error({
                 message: this.$t('message.request.failed'),
-                description: this.$t('message.please.enter.valid.value') + ': ' + this.$t('label.network')
+                description: this.$t('message.import.require.network')
               })
               return
             }

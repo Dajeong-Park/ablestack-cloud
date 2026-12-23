@@ -852,7 +852,7 @@ export default {
     renderMarkdownSafe (text) {
       const src = (text || '').trim()
       if (!src) {
-        return '<div class="solution-empty">내용이 없습니다.</div>'
+        return `<div class="solution-empty">${this.$t('label.alert.no.content.available')}</div>`
       }
 
       const html = this.md.render(src)

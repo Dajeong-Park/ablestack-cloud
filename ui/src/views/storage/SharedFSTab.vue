@@ -2067,7 +2067,7 @@ class="storage-service-inline-alert"
             <a-col :xs="24" :md="24"><a-form-item required><template #label><tooltip-label :title="$t('label.share')" :tooltip="$t('message.storage.service.share.help')" /></template><a-select v-model:value="forms.smbAcl.shareid" show-search optionFilterProp="label"><a-select-option v-for="share in storageService.smbShares" :key="share.id" :value="share.id" :label="shareLabel(share)">{{ shareLabel(share) }}</a-select-option></a-select></a-form-item></a-col>
             <a-col :xs="24" :md="24"><a-form-item required><template #label><tooltip-label :title="$t('label.storage.service.principal')" :tooltip="$t('message.storage.service.smb.principal.help')" /></template><a-input v-model:value="forms.smbAcl.principal" /></a-form-item></a-col>
             <a-col :xs="24" :md="24"><a-form-item required><template #label><tooltip-label :title="$t('label.storage.service.principal.type')" :tooltip="$t('message.storage.service.principal.type.help')" /></template><a-select v-model:value="forms.smbAcl.principaltype"><a-select-option value="LOCAL_USER">{{ $t('label.storage.service.local.user') }}</a-select-option><a-select-option value="LOCAL_GROUP">{{ $t('label.storage.service.local.group') }}</a-select-option><a-select-option value="AD_USER">{{ $t('label.storage.service.ad.user') }}</a-select-option><a-select-option value="AD_GROUP">{{ $t('label.storage.service.ad.group') }}</a-select-option></a-select></a-form-item></a-col>
-            <a-col :xs="24" :md="24"><a-form-item required><template #label><tooltip-label :title="$t('label.storage.service.permission')" :tooltip="$t('message.storage.service.permission.help')" /></template><a-select v-model:value="forms.smbAcl.permission"><a-select-option value="READ_ONLY">{{ $t('label.storage.service.permission.readonly') }}</a-select-option><a-select-option value="READ_WRITE">{{ $t('label.storage.service.permission.readwrite') }}</a-select-option><a-select-option value="ADMIN">{{ $t('label.admin') }}</a-select-option></a-select></a-form-item></a-col>
+            <a-col :xs="24" :md="24"><a-form-item required><template #label><tooltip-label :title="$t('label.storage.service.permission')" :tooltip="$t('message.storage.service.permission.help')" /></template><a-select v-model:value="forms.smbAcl.permission"><a-select-option value="READ_ONLY">{{ $t('label.storage.service.permission.readonly') }}</a-select-option><a-select-option value="READ_WRITE">{{ $t('label.storage.service.permission.readwrite') }}</a-select-option><a-select-option value="ADMIN">{{ $t('label.smb.admin.permission') }}</a-select-option></a-select></a-form-item></a-col>
             <a-col :xs="24" :md="24"><a-form-item><template #label><tooltip-label :title="$t('label.storage.service.local.user.password')" :tooltip="$t('message.storage.service.smb.local.password.help')" /></template><a-input-password v-model:value="forms.smbAcl.password" autocomplete="new-password" /></a-form-item></a-col>
           </a-row>
         </div>
@@ -2084,10 +2084,10 @@ class="storage-service-inline-alert"
             <a-col :xs="24" :md="24"><a-form-item required><template #label><tooltip-label :title="$t('label.password')" :tooltip="$t('message.storage.service.ad.password.help')" /></template><a-input-password v-model:value="forms.adJoin.password" autocomplete="new-password" /></a-form-item></a-col>
             <a-col :xs="24" :md="24"><a-form-item><template #label><tooltip-label :title="$t('label.storage.service.dns.servers')" :tooltip="$t('message.storage.service.dns.servers.help')" /></template><a-input v-model:value="forms.adJoin.dnsservers" /></a-form-item></a-col>
           </a-row>
-          <a-form-item v-if="hasSmbServiceNamesApi" label="가입 후 등록할 서비스 별칭 (선택)" class="storage-service__alert">
+          <a-form-item v-if="hasSmbServiceNamesApi" :label="$t('label.smb.names.service.aliases.to.register.after')" class="storage-service__alert">
             <a-textarea v-model:value="forms.adJoin.namesinput" :rows="3" placeholder="files-a.example.local&#10;files-b.example.local" :disabled="adProgress.busy" />
           </a-form-item>
-          <a-checkbox v-if="forms.adJoin.namesinput?.trim()" v-model:checked="forms.adJoin.namesack" :disabled="adProgress.busy">가입·SMB 적용 후 별칭을 순차 점검·등록합니다. 이름 단계가 실패해도 성공한 가입과 공유는 유지되는 것을 확인했습니다.</a-checkbox>
+          <a-checkbox v-if="forms.adJoin.namesinput?.trim()" v-model:checked="forms.adJoin.namesack" :disabled="adProgress.busy">{{ $t('label.smb.names.aliases.are.checked.and.registered') }}</a-checkbox>
 
         </div>
         <div v-if="actionModal.type === 'adLeave'" class="storage-action-form storage-action-form--vertical">
@@ -6565,7 +6565,7 @@ export default {
         return this.$t('label.storage.service.permission.readwrite')
       }
       if (permission === 'ADMIN') {
-        return this.$t('label.admin')
+        return this.$t('label.smb.admin.permission')
       }
       return value || '-'
     },

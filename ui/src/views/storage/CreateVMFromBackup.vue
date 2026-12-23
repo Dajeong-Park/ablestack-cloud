@@ -307,7 +307,6 @@ export default {
 
       const title = this.$t('label.create.instance.from.backup')
       const description = ''
-      const password = this.$t('label.password')
       const trackCreation = isAblestackInstanceCreation(this.backupProvider)
 
       if (this.backupProvider === 'bx') {
@@ -353,7 +352,7 @@ export default {
               const name = vm.displayname || vm.name || vm.id
               if (vm.password) {
                 this.$notification.success({
-                  message: password + ` ${this.$t('label.for')} ` + name,
+                  message: this.$t('message.vm.generated.password', { name }),
                   description: vm.password,
                   btn: () => h(
                     Button,

@@ -1,26 +1,40 @@
-<!-- Licensed to the Apache Software Foundation (ASF) under one or more
-contributor license agreements. See NOTICE. Apache License, Version 2.0.
-http://www.apache.org/licenses/LICENSE-2.0 -->
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 <template>
   <div class="smb-service-names">
     <div class="toolbar">
-      <a-button type="primary" :disabled="guarded || !ready" @click="open(null)"><PlusOutlined />서비스 이름 추가</a-button>
-      <a-button :disabled="guarded || !ready || baseRegistered" @click="registerBase">기본 이름 등록</a-button>
+      <a-button type="primary" :disabled="guarded || !ready" @click="open(null)"><PlusOutlined />{{ $t('label.smb.names.add.service.name') }}</a-button>
+      <a-button :disabled="guarded || !ready || baseRegistered" @click="registerBase">{{ $t('label.smb.names.register.primary.name') }}</a-button>
       <a-button :loading="loading" @click="load"><template #icon><ReloadOutlined /></template>{{ $t('label.refresh') }}</a-button>
     </div>
-    <a-alert type="info" show-icon message="기존 AD 컴퓨터 계정 하나에 서비스 이름을 연결합니다." description="이름 작업은 SMB 공유·접근 권한·파일 데이터를 변경하거나 서비스를 재시작하지 않습니다. 기본 Windows UNC는 445 포트를 사용합니다." />
+    <a-alert type="info" show-icon message="기존 AD 컴퓨터 계정 하나에 서비스 이름을 연결합니다." :description="$t('label.smb.names.name.operations.do.not.change')" />
     <a-alert v-if="error" type="error" show-icon :message="error" />
     <a-alert v-if="context && !ready" type="warning" show-icon :message="message(context.code || 'SMB_NAME_OBSERVATION_UNAVAILABLE')">
-      <template v-if="context.code==='SMB_NAME_CAPABILITY_REQUIRED'" #action><a-button @click="$emit('runtime')">런타임 보기</a-button></template>
+      <template v-if="context.code==='SMB_NAME_CAPABILITY_REQUIRED'" #action><a-button @click="$emit('runtime')">{{ $t('label.smb.names.view.runtime') }}</a-button></template>
     </a-alert>
     <a-alert v-if="pendingEnrollment.length" type="warning" show-icon message="가입은 완료됐으며 등록할 이름이 남아 있습니다." :description="context.enrollment.namesFailureCode || context.enrollment.state">
       <template #action><a-space wrap><a-button v-for="name in pendingEnrollment" :key="name.fqdn" :disabled="guarded || !ready" @click="openPending(name)">{{ name.fqdn }} 등록</a-button></a-space></template>
     </a-alert>
     <a-descriptions v-if="context" bordered size="small" :column="2" class="spaced">
-      <a-descriptions-item label="AD 도메인">{{ context.zone || '-' }}</a-descriptions-item>
-      <a-descriptions-item label="기본 FQDN"><span class="break">{{ context.fqdn || '-' }}</span></a-descriptions-item>
-      <a-descriptions-item label="컴퓨터 계정">{{ context.account || context.fqdn || '-' }}</a-descriptions-item>
-      <a-descriptions-item label="이름 관측">{{ ready ? '관측 완료' : context.status || '알 수 없음' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.smb.names.ad.domain')">{{ context.zone || '-' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.smb.names.primary.fqdn')"><span class="break">{{ context.fqdn || '-' }}</span></a-descriptions-item>
+      <a-descriptions-item :label="$t('label.smb.names.computer.account')">{{ context.account || context.fqdn || '-' }}</a-descriptions-item>
+      <a-descriptions-item :label="$t('label.smb.names.name.status')">{{ ready ? '관측 완료' : context.status || '알 수 없음' }}</a-descriptions-item>
     </a-descriptions>
     <StorageConfigurationOperationPanel @refresh="$emit('refresh')" v-if="operation" class="spaced" :operation="operation" :refreshing="refreshing" @resume="openRecovery" />
     <a-table
@@ -33,7 +47,7 @@ http://www.apache.org/licenses/LICENSE-2.0 -->
       size="small"
       :scroll="{ x: 1060 }">
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key==='name'"><a-button type="link" size="small" @click="open(record, 'view')">{{ record.fqdn }}</a-button><a-tag v-if="record.kind==='BASE'">기본</a-tag></template>
+        <template v-if="column.key==='name'"><a-button type="link" size="small" @click="open(record, 'view')">{{ record.fqdn }}</a-button><a-tag v-if="record.kind==='BASE'">{{ $t('label.smb.names.default') }}</a-tag></template>
         <template v-else-if="column.key==='endpoint'">{{ record.ip }}:{{ record.port }}</template>
         <template v-else-if="column.key==='ownership'">
           <div>DNS A · {{ owned(record.ownership?.dns) }}</div><div>CIFS SPN · {{ owned(record.ownership?.spn) }}</div>
@@ -54,39 +68,39 @@ focus-guard
       <a-form layout="vertical">
         <a-alert v-if="mode==='recovery'" type="warning" show-icon message="새 요청을 만들지 않고 같은 작업을 재관측·복구합니다." :description="recovery?.id" />
         <a-descriptions v-if="mode==='view'" :column="1" bordered size="small">
-          <a-descriptions-item label="서비스 이름">{{ selected.fqdn }}</a-descriptions-item>
-          <a-descriptions-item label="엔드포인트">{{ selected.ip }}:{{ selected.port }}</a-descriptions-item>
-          <a-descriptions-item label="AD 컴퓨터 GUID"><span class="break">{{ selected.desired?.computerGuid }}</span></a-descriptions-item>
-          <a-descriptions-item label="DNS 객체 GUID"><span class="break">{{ selected.ownership?.nodeGuid }}</span></a-descriptions-item>
-          <a-descriptions-item label="DNS / SPN 소유권">{{ owned(selected.ownership?.dns) }} / {{ owned(selected.ownership?.spn) }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('label.smb.names.service.name')">{{ selected.fqdn }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('label.smb.names.endpoint')">{{ selected.ip }}:{{ selected.port }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('label.smb.names.ad.computer.guid')"><span class="break">{{ selected.desired?.computerGuid }}</span></a-descriptions-item>
+          <a-descriptions-item :label="$t('label.smb.names.dns.object.guid')"><span class="break">{{ selected.ownership?.nodeGuid }}</span></a-descriptions-item>
+          <a-descriptions-item :label="$t('label.smb.names.dns.spn.ownership')">{{ owned(selected.ownership?.dns) }} / {{ owned(selected.ownership?.spn) }}</a-descriptions-item>
         </a-descriptions>
         <template v-else>
           <template v-if="mode!=='recovery'">
-            <a-form-item label="이름 유형"><a-input :value="draft.kind==='BASE' ? '기본 FQDN' : '서비스 별칭'" disabled /></a-form-item>
+            <a-form-item :label="$t('label.smb.names.name.type')"><a-input :value="draft.kind==='BASE' ? '기본 FQDN' : '서비스 별칭'" disabled /></a-form-item>
             <a-form-item label="FQDN" required><a-input v-model:value="draft.fqdn" :disabled="locked || mode==='delete' || draft.kind==='BASE'" :placeholder="'files.' + (context?.zone || 'example.local')" /></a-form-item>
-            <a-form-item v-if="mode!=='delete'" label="SMB 엔드포인트">
+            <a-form-item v-if="mode!=='delete'" :label="$t('label.smb.names.smb.endpoint')">
               <a-select v-model:value="draft.endpointid" :disabled="locked">
-                <a-select-option value="">주 IP · 기본 리스너</a-select-option>
+                <a-select-option value="">{{ $t('label.smb.names.primary.ip.and.default.listener') }}</a-select-option>
                 <a-select-option v-for="endpoint in availableEndpoints" :key="endpoint.id" :value="endpoint.id">{{ endpoint.listenip }}:{{ endpoint.port || 445 }}</a-select-option>
               </a-select>
             </a-form-item>
             <a-alert v-if="mode==='delete'" class="spaced" type="warning" show-icon message="이 서비스가 생성한 항목만 정리합니다." :description="'DNS A: ' + owned(selected.ownership?.dns) + ' / CIFS SPN: ' + owned(selected.ownership?.spn) + '. 재사용 항목과 기본 HOST SPN·컴퓨터 계정은 보존합니다.'" />
-            <p v-if="mode==='delete'" class="secondary">이름 정리는 이미 발급된 Kerberos 티켓이나 기존 SMB 세션의 접근 철회를 대신하지 않습니다.</p>
+            <p v-if="mode==='delete'" class="secondary">{{ $t('label.smb.names.cleaning.up.names.does.not') }}</p>
           </template>
           <a-row :gutter="16" class="spaced">
-            <a-col :span="12"><a-form-item label="일회성 AD 사용자" required><a-input v-model:value="draft.username" :disabled="locked" autocomplete="off" /></a-form-item></a-col>
-            <a-col :span="12"><a-form-item label="일회성 AD 암호" required><a-input-password v-model:value="draft.password" :disabled="locked" autocomplete="new-password" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item :label="$t('label.smb.names.ad.username.for.this.operation')" required><a-input v-model:value="draft.username" :disabled="locked" autocomplete="off" /></a-form-item></a-col>
+            <a-col :span="12"><a-form-item :label="$t('label.smb.names.ad.password.for.this.operation')" required><a-input-password v-model:value="draft.password" :disabled="locked" autocomplete="new-password" /></a-form-item></a-col>
           </a-row>
-          <p class="secondary">등록·정리 권한이 위임된 계정을 사용합니다. 인증정보는 이번 실행에만 사용하고 저장하지 않습니다.</p>
+          <p class="secondary">{{ $t('label.smb.names.use.an.account.with.delegated') }}</p>
           <a-alert v-if="modalError" type="error" show-icon :message="modalError" />
           <template v-if="report && mode!=='recovery'">
             <a-alert v-if="report.status!=='READY'" class="spaced" type="error" show-icon :message="message(report.checks?.find(check=>check.blocking)?.code || 'SMB_NAME_OBSERVATION_UNAVAILABLE')" />
             <a-descriptions v-if="report.namespreview?.entry" :column="1" bordered size="small" class="spaced">
-              <a-descriptions-item label="대상 FQDN">{{ report.namespreview.entry.entry?.fqdn }}</a-descriptions-item>
-              <a-descriptions-item label="검증된 SMB 엔드포인트">{{ report.namespreview.entry.entry?.ip }}:{{ report.namespreview.entry.entry?.port }}</a-descriptions-item>
-              <a-descriptions-item label="DNS A 처리">{{ owned(report.namespreview.entry.ownership?.dns) }}</a-descriptions-item>
-              <a-descriptions-item label="CIFS SPN 처리">{{ owned(report.namespreview.entry.ownership?.spn) }}</a-descriptions-item>
-              <a-descriptions-item label="적용 영향">공유·ACL·DATA 보존 · 서비스 재시작 없음</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.smb.names.target.fqdn')">{{ report.namespreview.entry.entry?.fqdn }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.smb.names.verified.smb.endpoint')">{{ report.namespreview.entry.entry?.ip }}:{{ report.namespreview.entry.entry?.port }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.smb.names.dns.a.record.handling')">{{ owned(report.namespreview.entry.ownership?.dns) }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.smb.names.cifs.spn.handling')">{{ owned(report.namespreview.entry.ownership?.spn) }}</a-descriptions-item>
+              <a-descriptions-item :label="$t('label.smb.names.impact')">{{ $t('label.smb.names.shares.acls.and.data.are') }}</a-descriptions-item>
             </a-descriptions>
             <StorageConfigurationPreflightPanel class="spaced" :report="report" :loading="checking" :acknowledged="ack" @refresh="check" @acknowledge="ack=$event" />
           </template>
@@ -95,7 +109,7 @@ focus-guard
       <MoldDialogActions :busy="busy">
         <a-button @click="close">{{ $t(mode==='view' ? 'label.close' : 'label.cancel') }}</a-button>
         <template v-if="mode!=='view'">
-          <a-button v-if="mode!=='recovery'" :loading="checking" :disabled="locked || !draft.fqdn" @click="check">사전 점검</a-button>
+          <a-button v-if="mode!=='recovery'" :loading="checking" :disabled="locked || !draft.fqdn" @click="check">{{ $t('label.smb.names.preflight.check') }}</a-button>
           <a-button type="primary" :loading="busy" :disabled="!canSubmit" @click="submit">{{ mode==='recovery' ? '같은 작업 복구' : $t('label.ok') }}</a-button>
         </template>
       </MoldDialogActions>
@@ -127,7 +141,7 @@ export default {
     publicSignature () { return JSON.stringify(this.selected ? smbNameIntent(this.mode, this.selected, this.draft) : {}) },
     locked () { return this.busy || this.checking || (this.guarded && this.mode !== 'recovery') },
     canSubmit () { return !!this.selected && !!this.draft.username && !!this.draft.password && !this.locked && (this.mode === 'recovery' ? !!this.recovery?.canresume : this.ready && preflightApplicable(this.report, this.ack)) },
-    columns () { return [{ title: '서비스 이름', key: 'name', width: 280 }, { title: 'SMB 엔드포인트', key: 'endpoint', width: 170 }, { title: 'DNS / SPN 소유권', key: 'ownership', width: 180 }, { title: '관측', key: 'status', width: 200 }, { title: this.$t('label.actions'), key: 'action', width: 200 }] }
+    columns () { return [{ title: this.$t('label.smb.names.service.name'), key: 'name', width: 280 }, { title: this.$t('label.smb.names.smb.endpoint'), key: 'endpoint', width: 170 }, { title: this.$t('label.smb.names.dns.spn.ownership'), key: 'ownership', width: 180 }, { title: this.$t('label.smb.names.observation'), key: 'status', width: 200 }, { title: this.$t('label.actions'), key: 'action', width: 200 }] }
   },
   watch: {
     publicSignature () { this.invalidate() },

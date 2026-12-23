@@ -213,7 +213,7 @@
           <BucketUsageStatus :resource="resource" compact />
         </div>
         <div class="resource-detail-item" v-if="$route.meta.name === 'buckets' && bucketQuotaKB > 0">
-          <div class="resource-detail-item__label">사용량</div>
+          <div class="resource-detail-item__label">{{ $t('label.bucket.usage') }}</div>
           <div class="resource-detail-item__details">
             <hdd-outlined />
             {{ toSize(Number(resource.size || 0)) }} / {{ resource.quota }} GiB
@@ -224,7 +224,7 @@
               size="small"
               status="active"
               :percent="bucketUsagePercent"
-              :format="(percent, successPercent) => parseFloat(percent).toFixed(2) + '% 사용됨'" />
+              :format="(percent, successPercent) => $t('label.bucket.percent.used', { percent: parseFloat(percent).toFixed(2) })" />
           </div>
         </div>
         <div class="resource-detail-item" v-if="($route.meta.name === 'zone' && resource.id) || ($route.meta.name === 'cluster' && resource.resourcedetails)">
@@ -299,7 +299,7 @@
                   {{ $t('label.apikey') }}
                   <tooltip-button
                     tooltipPlacement="right"
-                    :tooltip="$t('label.copy') + ' ' + $t('label.apikey')"
+                    :tooltip="$t('label.copy.api.key')"
                     icon="CopyOutlined"
                     type="dashed"
                     size="small"
@@ -316,7 +316,7 @@
                   {{ $t('label.secretkey') }}
                   <tooltip-button
                     tooltipPlacement="right"
-                    :tooltip="$t('label.copy') + ' ' + $t('label.secretkey')"
+                    :tooltip="$t('label.copy.secret.key')"
                     icon="CopyOutlined"
                     type="dashed"
                     size="small"
