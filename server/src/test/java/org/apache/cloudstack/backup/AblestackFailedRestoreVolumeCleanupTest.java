@@ -29,9 +29,12 @@ import com.cloud.user.dao.AccountDao;
 import com.google.gson.Gson;
 import org.apache.cloudstack.backup.dao.BackupDao;
 import org.apache.cloudstack.backup.dao.BackupDetailsDao;
+import org.apache.cloudstack.context.CallContext;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.InOrder;
+import org.mockito.MockedStatic;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.Assert.assertFalse;
@@ -40,6 +43,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -55,8 +59,11 @@ public class AblestackFailedRestoreVolumeCleanupTest {
     private final Map<String, String> values = new HashMap<>();
     private final Gson gson = new Gson();
     private ThirdPartyBackupRestore.Operation operation;
+    private MockedStatic<CallContext> contexts;
 
     @Before public void setup() throws Exception {
+        contexts = mockStatic(CallContext.class);
+        contexts.when(CallContext::current).thenReturn(null);
         ReflectionTestUtils.setField(manager, "backupDao", mock(BackupDao.class));
         ReflectionTestUtils.setField(manager, "backupDetailsDao", details);
         ReflectionTestUtils.setField(manager, "volumeDao", volumes);
@@ -107,6 +114,8 @@ public class AblestackFailedRestoreVolumeCleanupTest {
         when(details.findDetail(6L, ThirdPartyBackupRestore.operationKey("attempt"))).thenAnswer(call ->
                 new BackupDetailVO(6L, ThirdPartyBackupRestore.operationKey("attempt"), gson.toJson(operation), false));
     }
+
+    @After public void closeContext() { contexts.close(); }
 
     private boolean cleanup() {
         return ReflectionTestUtils.invokeMethod(manager, "cleanupRestoredVolumeAfterAttachFailure", "owned-copy", backup);
