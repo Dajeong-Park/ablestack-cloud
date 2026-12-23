@@ -51,7 +51,7 @@
 <script>
 import moment from 'moment'
 import 'moment/locale/zh-cn'
-import { loadLanguageAsync } from '@/locales'
+import { loadLanguageAsync, updateRouteTitle } from '@/locales'
 import { vueProps } from '@/vue-app'
 
 moment.locale('ko_KR')
@@ -77,11 +77,16 @@ export default {
       this.setLocale(localeValue)
     },
     setLocale (localeValue) {
-      this.$i18n.locale = localeValue
       this.language = localeValue
       moment.locale(localeValue)
       this.$localStorage.set('LOCALE', localeValue)
-      loadLanguageAsync(localeValue)
+      return loadLanguageAsync(localeValue).then(() => {
+        if (this.language !== localeValue) {
+          this.$i18n.locale = this.language
+          return
+        }
+        updateRouteTitle(this.$route)
+      })
     }
   }
 }

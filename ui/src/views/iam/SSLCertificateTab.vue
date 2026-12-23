@@ -410,7 +410,7 @@ export default {
     onShowConfirm (row) {
       if (!this.canDelete) return
       const self = this
-      const title = `${this.$t('label.deleteconfirm')} ${this.$t('label.certificate')}`
+      const title = this.$t('message.ssl.confirm.delete')
 
       this.$confirm({
         title,

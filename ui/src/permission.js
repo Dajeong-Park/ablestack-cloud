@@ -17,7 +17,7 @@
 
 import { vueProps } from '@/vue-app'
 import Cookies from 'js-cookie'
-import { i18n } from './locales'
+import { i18n, updateRouteTitle } from './locales'
 import router, { pendingRouteName } from './router'
 import store from './store'
 
@@ -25,7 +25,6 @@ import NProgress from 'nprogress' // progress bar
 import 'nprogress/nprogress.css' // progress bar style
 import message from 'ant-design-vue/es/message'
 import notification from 'ant-design-vue/es/notification'
-import { setDocumentTitle } from '@/utils/domUtil'
 import { initialListLocation } from '@/utils/listNavigation'
 import { ACCESS_TOKEN, APIS, SERVER_MANAGER, CURRENT_PROJECT } from '@/store/mutation-types'
 
@@ -37,10 +36,7 @@ router.beforeEach((to, from, next) => {
   // start progress bar
   NProgress.start()
 
-  if (to.meta && typeof to.meta.title !== 'undefined') {
-    const title = i18n.global.t(to.meta.title) + ' - ' + vueProps.$config.appTitle
-    setDocumentTitle(title)
-  }
+  updateRouteTitle(to)
 
   if (vueProps.$config.multipleServer) {
     const servers = vueProps.$config.servers

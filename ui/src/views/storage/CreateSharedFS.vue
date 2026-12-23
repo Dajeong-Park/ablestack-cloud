@@ -689,7 +689,7 @@ show-icon
                     <a-select v-model:value="form.smblocalpermission">
                       <a-select-option value="READ_ONLY">{{ $t('label.storage.service.permission.readonly') }}</a-select-option>
                       <a-select-option value="READ_WRITE">{{ $t('label.storage.service.permission.readwrite') }}</a-select-option>
-                      <a-select-option value="ADMIN">{{ $t('label.admin') }}</a-select-option>
+                      <a-select-option value="ADMIN">{{ $t('label.smb.admin.permission') }}</a-select-option>
                     </a-select>
                   </a-form-item>
                 </a-col>
@@ -786,7 +786,7 @@ show-icon
                     <a-select v-model:value="form.smbadpermission">
                       <a-select-option value="READ_ONLY">{{ $t('label.storage.service.permission.readonly') }}</a-select-option>
                       <a-select-option value="READ_WRITE">{{ $t('label.storage.service.permission.readwrite') }}</a-select-option>
-                      <a-select-option value="ADMIN">{{ $t('label.admin') }}</a-select-option>
+                      <a-select-option value="ADMIN">{{ $t('label.smb.admin.permission') }}</a-select-option>
                     </a-select>
                   </a-form-item>
                 </a-col>
@@ -2944,7 +2944,7 @@ export default {
       const labels = {
         READ_WRITE: this.$t('label.storage.service.permission.readwrite'),
         READ_ONLY: this.$t('label.storage.service.permission.readonly'),
-        ADMIN: this.$t('label.admin')
+        ADMIN: this.$t('label.smb.admin.permission')
       }
       return labels[permission] || permission || '-'
     }

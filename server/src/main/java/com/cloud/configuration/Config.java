@@ -185,7 +185,7 @@ public enum Config {
             "86400",
             "time interval between cache replacement threads (in seconds).",
             null),
-    MaxUploadVolumeSize("Storage", ManagementServer.class, Integer.class, "storage.max.volume.upload.size", "500", "The maximum size for a uploaded volume(in GB).", null),
+    MaxUploadVolumeSize("Storage", ManagementServer.class, Integer.class, "storage.max.volume.upload.size", "500", "Maximum size of an uploaded volume in GiB.", null),
     TotalRetries(
             "Storage",
             AgentManager.class,
@@ -1725,8 +1725,8 @@ public enum Config {
             Integer.class,
             "s3.singleupload.max.size",
             "5",
-            "The maximum size limit for S3 single part upload API(in GB). If it is set to 0, then it means always use multi-part upload to upload object to S3. "
-                    + "If it is set to -1, then it means always use single-part upload to upload object to S3. ",
+            "S3 single-part upload threshold in GiB. A negative value always uses single-part upload. Zero always uses multipart upload. "
+                    + "For a positive threshold, only objects smaller than the threshold use single-part upload.",
                     null),
 
     // VMSnapshots

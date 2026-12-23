@@ -3489,7 +3489,6 @@ export default {
 
         const title = this.$t(values.startvm ? 'label.launch.vm' : 'label.create.vm')
         const description = values.name || ''
-        const password = this.$t('label.password')
 
         deployVmData = Object.fromEntries(
           Object.entries(deployVmData).filter(([key, value]) => value !== undefined))
@@ -3598,7 +3597,7 @@ export default {
                     const name = vm.displayname || vm.name || vm.id
                     if (vm.password) {
                       this.$notification.success({
-                        message: password + ` ${this.$t('label.for')} ` + name,
+                        message: this.$t('message.vm.generated.password', { name }),
                         description: vm.password,
                         btn: () => h(
                           Button,

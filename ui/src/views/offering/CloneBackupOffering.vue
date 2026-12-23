@@ -445,7 +445,7 @@ export default {
               this.$emit('refresh-data')
               this.closeAction()
             },
-            loadingMessage: `${title} ${this.$t('label.in.progress')} ${this.$t('label.for')} ${params.name}`,
+            loadingMessage: this.$t('message.backup.offering.clone.running', { name: params.name }),
             catchMessage: this.$t('error.fetching.async.job.result'),
             catchMethod: () => {
               this.closeAction()
