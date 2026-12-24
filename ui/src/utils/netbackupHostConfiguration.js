@@ -73,6 +73,14 @@ const completionMessages = new Set([
 
 const steps = new Set(['PREFLIGHT', 'CLIENT', 'POLICY', 'HOST', 'SCHEDULES', 'STAGING', 'SETTINGS', 'IDLE', 'OFFERING', 'HOST_FILES', 'HOST_DIRECTORIES', 'WATCHER_PAUSE', 'HOOKS_AND_CREDENTIALS', 'RESTORE_WATCHER_FILES', 'BOOTSTRAP', 'CLIENT_SERVICE', 'WATCHER_SERVICE', 'POLICY_PATH', 'FINISHED'])
 
+export function netBackupHostPreflightPassed (info = {}) {
+  if (info.state === 'CHECKED') return true
+  if (info.state !== 'RECONFIGURATION_REQUIRED' || info.action !== 'CHECK' || info.step !== 'FINISHED') return false
+  // Missing installed components require APPLY; they do not invalidate a fresh CHECK.
+  return ['CLIENT', 'POLICY', 'HOST', 'SCHEDULES', 'STAGING', 'SETTINGS', 'POLICY_PATH'].every(name =>
+    (info.check || []).some(check => check.name === name && (check.state === 'OK' || (name === 'POLICY_PATH' && check.state === 'MISMATCH'))))
+}
+
 // Translate existing Host receipts as well as new responses; retain unknown diagnostics.
 export function netBackupHostMessage (message, translate, info = {}) {
   if (typeof message !== 'string' || !message) return message || ''
