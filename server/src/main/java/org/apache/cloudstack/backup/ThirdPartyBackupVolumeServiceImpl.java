@@ -959,7 +959,9 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                     ThirdPartyBackupAdmission.Entry entry = readAdmission(current.getId(), operation);
                     if (!deleting && entry != null && jobId.equals(entry.jobId) && "ADMITTING".equals(entry.state)
                             && "RESERVED".equals(info.reservationstate)) {
-                        observeAdmitted(current.getId(), host, jobId, operation);
+                        if (!observeAdmitted(current.getId(), host, jobId, operation)) {
+                            info.reconciliationerror = "Staging admission receipt will be reconciled shortly";
+                        }
                         info.stagingqueue = new org.apache.cloudstack.api.response.BackupStagingQueueResponse(readAdmission(current.getId(), operation));
                     }
                     ThirdPartyBackupManifest manifest = "RESTORE".equals(operation) ? restorePlan(current).manifest
@@ -1233,12 +1235,14 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         }
     }
 
-    private void observeAdmitted(long backupId, Host host, String jobId, String operation) {
+    private boolean observeAdmitted(long backupId, Host host, String jobId, String operation) {
         GlobalLock lock = GlobalLock.getInternLock("backup.thirdparty.staging.admission");
         boolean acquired = false;
         try {
             acquired = lock.lock(5);
-            if (!acquired) { throw new CloudRuntimeException("Staging admission receipt will be reconciled shortly"); }
+            // Another admission observer is temporary contention, not proof that
+            // an accepted external backup/restore failed. Do not advance its IO.
+            if (!acquired) { return false; }
             ThirdPartyBackupAdmission.Entry entry = createAdmission(backupId, host, jobId, operation);
             // A normal artifact request proves the Host passed admission, even if its
             // grant response was lost before the controller saved ADMITTED.
@@ -1255,6 +1259,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 entry.reason = null;
                 saveAdmission(backupId, entry);
             }
+            return true;
         } finally {
             if (acquired) { lock.unlock(); }
             lock.releaseRef();
@@ -3544,7 +3549,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             }
             ThirdPartyBackupRestore.Request request = new Gson().fromJson(answer.getDetails(), ThirdPartyBackupRestore.Request.class);
             ThirdPartyBackupRestore.Record record = observeRestoreRequest(tracked, savedPlan, request);
-            observeAdmitted(backupId, host, plan.jobId, "RESTORE");
+            if (!observeAdmitted(backupId, host, plan.jobId, "RESTORE")) { return; }
             ThirdPartyBackupRestore.Result saved = record.result;
             if (!saved.completed && !saved.externalTerminal) {
                 boolean recover = externalRestoreStarted(saved) || terminal;
@@ -3982,7 +3987,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                 if (!tracked.getUuid().equals(request.get("backupUuid"))) {
                     throw new CloudRuntimeException("Source preparation belongs to another backup");
                 }
-                observeAdmitted(tracked.getId(), host, tracked.getUuid(), "BACKUP");
+                if (!observeAdmitted(tracked.getId(), host, tracked.getUuid(), "BACKUP")) { return true; }
                 try {
                     if (transfer.ready()) {
                         transfer.beforeSourceStart(tracked);
@@ -4012,7 +4017,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
                     || metadata != (index == manifest.getVolumes().size()) || index > manifest.getVolumes().size()) {
                 throw new CloudRuntimeException("Host requested an invalid logical backup artifact");
             }
-            observeAdmitted(tracked.getId(), host, tracked.getUuid(), "BACKUP");
+            if (!observeAdmitted(tracked.getId(), host, tracked.getUuid(), "BACKUP")) { return true; }
             ThirdPartyBackupManifest.Artifact requested = new Gson().fromJson(new Gson().toJson(request.get("artifact")),
                     ThirdPartyBackupManifest.Artifact.class);
             if (requested == null || requested.size < 0) {

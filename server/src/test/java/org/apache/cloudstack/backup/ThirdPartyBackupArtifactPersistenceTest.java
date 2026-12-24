@@ -184,6 +184,82 @@ public class ThirdPartyBackupArtifactPersistenceTest {
     }
 
     @Test
+    public void admissionContentionPreservesAcceptedArtifactAndRetriesTheSameJob() throws Exception {
+        for (String provider : Arrays.asList("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            setup();
+            prepare(provider);
+            manifest.getCurrentArtifacts().get(0).jobId = "accepted-native-job";
+            persisted.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+            loaded.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+            ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+            when(transfer.backup(any(), eq(false))).thenAnswer(call -> {
+                ThirdPartyBackupManifest.Artifact artifact = call.getArgument(0);
+                assertEquals("accepted-native-job", artifact.jobId);
+                artifact.externalId = "completed-native-point";
+                artifact.completed = true;
+                return artifact;
+            });
+            GlobalLock pipeline = mock(GlobalLock.class);
+            GlobalLock admission = mock(GlobalLock.class);
+            when(pipeline.lock(Mockito.anyInt())).thenReturn(true);
+            when(admission.lock(5)).thenReturn(false, true);
+            try (MockedStatic<GlobalLock> locks = Mockito.mockStatic(GlobalLock.class)) {
+                locks.when(() -> GlobalLock.getInternLock(anyString())).thenReturn(pipeline);
+                locks.when(() -> GlobalLock.getInternLock("backup.thirdparty.staging.admission")).thenReturn(admission);
+
+                assertTrue(service.reconcile(backup, host, transfer));
+                verify(transfer, never()).backup(any(), Mockito.anyBoolean());
+                verify(transfer, never()).failed(any());
+                verify(backup, never()).setStatus(Backup.Status.Failed);
+                verify(agentManager, never()).send(eq(HOST_ID), Mockito.<Command>argThat(command -> command instanceof AblestackVolumeStagingCommand
+                        && Arrays.asList("CANCEL", "ACK", "START").contains(((AblestackVolumeStagingCommand) command).getAction())));
+                assertEquals("accepted-native-job", ThirdPartyBackupManifest.fromJson(persisted.get(ThirdPartyBackupManifest.DETAIL_KEY))
+                        .getCurrentArtifacts().get(0).jobId);
+
+                assertTrue(service.reconcile(backup, host, transfer));
+            }
+            verify(transfer).backup(any(), eq(false));
+            verify(transfer, never()).failed(any());
+            verify(backup, never()).setStatus(Backup.Status.Failed);
+            verify(agentManager).send(eq(HOST_ID), Mockito.<Command>argThat(command -> command instanceof AblestackVolumeStagingCommand
+                    && "ACK".equals(((AblestackVolumeStagingCommand) command).getAction())));
+        }
+    }
+
+    @Test
+    public void preparationGateWaitsForAdmissionObservationBeforeStartingSource() throws Exception {
+        for (String provider : Arrays.asList("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            setup();
+            prepare(provider);
+            when(agentManager.send(eq(HOST_ID), any(AblestackVolumeStagingCommand.class))).thenAnswer(call -> {
+                AblestackVolumeStagingCommand command = call.getArgument(1);
+                return new Answer(command, true, "STATUS".equals(command.getAction())
+                        ? new Gson().toJson(Map.of("gate", true, "backupUuid", JOB_ID)) : "ok");
+            });
+            ThirdPartyBackupVolumeService.Transfer transfer = mock(ThirdPartyBackupVolumeService.Transfer.class);
+            when(transfer.ready()).thenReturn(true);
+            GlobalLock pipeline = mock(GlobalLock.class);
+            GlobalLock admission = mock(GlobalLock.class);
+            when(pipeline.lock(Mockito.anyInt())).thenReturn(true);
+            when(admission.lock(5)).thenReturn(false, true);
+            try (MockedStatic<GlobalLock> locks = Mockito.mockStatic(GlobalLock.class)) {
+                locks.when(() -> GlobalLock.getInternLock(anyString())).thenReturn(pipeline);
+                locks.when(() -> GlobalLock.getInternLock("backup.thirdparty.staging.admission")).thenReturn(admission);
+
+                assertTrue(service.reconcile(backup, host, transfer));
+                verify(transfer, never()).beforeSourceStart(any());
+                verify(transfer, never()).failed(any());
+                verify(backup, never()).setStatus(Backup.Status.Failed);
+                assertTrue(service.reconcile(backup, host, transfer));
+            }
+            verify(transfer).beforeSourceStart(any());
+            verify(agentManager).send(eq(HOST_ID), Mockito.<Command>argThat(command -> command instanceof AblestackVolumeStagingCommand
+                    && "START".equals(((AblestackVolumeStagingCommand) command).getAction())));
+            verify(backup, never()).setStatus(Backup.Status.Failed);
+        }
+    }
+
+    @Test
     public void backupPlanPersistsItsMountSnapshotBeforeHostDispatch() throws Exception {
         assertBackupPlanPersistence(com.cloud.vm.VirtualMachine.State.Running, "QCOW2");
     }

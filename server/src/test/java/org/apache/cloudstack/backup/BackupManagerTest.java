@@ -2418,6 +2418,15 @@ public class BackupManagerTest {
 
     @Test
     public void testFailedDetachedVolumeRestoreStopsTrackingAfterSingleCleanupAttempt() throws Exception {
+        assertFailedDetachedVolumeRestoreCleanup(false);
+    }
+
+    @Test
+    public void testFailedDetachedVolumeRestoreRetainsTrackingUntilCleanupSucceeds() throws Exception {
+        assertFailedDetachedVolumeRestoreCleanup(true);
+    }
+
+    private void assertFailedDetachedVolumeRestoreCleanup(boolean retryCleanup) throws Exception {
         final long backupId = 1L;
         final long vmId = 2L;
         final long hostId = 3L;
@@ -2467,15 +2476,21 @@ public class BackupManagerTest {
         when(vmInstanceDao.findByIdIncludingRemoved(vmId)).thenReturn(vm);
         when(hostDao.findById(hostId)).thenReturn(host);
         when(volumeDao.findByUuid(restoredVolumeUuid)).thenReturn(restoredVolume);
+        when(volumeApiService.deleteVolume(eq(restoredVolume.getId()), any()))
+                .thenReturn(!retryCleanup, true);
         when(agentManager.send(eq(hostId), any(AblestackRestoreJobStatusCommand.class))).thenReturn(restoreAnswer);
 
         final BackupManagerImpl.BackupSyncTask backupSyncTask = backupManager.new BackupSyncTask(backupManager);
         try (MockedStatic<ActionEventUtils> ignored = Mockito.mockStatic(ActionEventUtils.class)) {
             backupSyncTask.reconcileInterruptedRestoreJob(backupProvider, dataCenter, backupId);
+            if (retryCleanup) {
+                verify(backupDetailsDao, never()).removeDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL);
+                backupSyncTask.reconcileInterruptedRestoreJob(backupProvider, dataCenter, backupId);
+            }
         }
 
-        verify(volumeApiService, times(1)).deleteVolume(eq(restoredVolume.getId()), any());
-        verify(backupDetailsDao).addDetail(backupId,
+        verify(volumeApiService, times(retryCleanup ? 2 : 1)).deleteVolume(eq(restoredVolume.getId()), any());
+        verify(backupDetailsDao, atLeastOnce()).addDetail(backupId,
                 AblestackBackupFrameworkUtils.RESTORE_JOB_FAILURE_REASON_DETAIL, failureReason, false);
         verify(backupDetailsDao).removeDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL);
     }
