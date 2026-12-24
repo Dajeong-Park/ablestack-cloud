@@ -167,6 +167,64 @@ public class ThirdPartyBackupRestoreProtocolTest {
     private void reconcile() { ReflectionTestUtils.invokeMethod(service, "reconcileRestore", 1L, host, plan, transfer); }
 
     @Test
+    public void admissionContentionRetainsAcceptedRestoreAndResumesWithoutResubmissionForEveryProvider() throws Exception {
+        for (String provider : List.of("ablestack-netbackup", "ablestack-commvault", "ablestack-veeam")) {
+            Mockito.reset(transfer);
+            Mockito.clearInvocations(agents);
+            ThirdPartyBackupRestore.Plan selected = gson.fromJson(gson.toJson(plan), ThirdPartyBackupRestore.Plan.class);
+            selected.jobId = "restore-" + provider;
+            selected.destination = "/local/" + provider + "/restore/" + selected.jobId;
+            selected.manifest = ThirdPartyBackupManifest.create(provider, "backup-1", "source-vm", "point", "FULL",
+                    "ablecube4", "/local/" + provider + "/source-vm/point", "QCOW2",
+                    List.of(new Backup.VolumeInfo("volume-1", "root.qcow2", Volume.Type.ROOT, 1024L, 0L, null, null, null)), null, null);
+            selected.manifest.setMetadata(plan.manifest.getMetadata());
+            hostRequest = ReflectionTestUtils.invokeMethod(service, "restoreRequest", selected, 0, -1, -1, true,
+                    selected.manifest.getMetadata());
+            ThirdPartyBackupRestore.Operation operation = new ThirdPartyBackupRestore.Operation();
+            operation.plan = selected;
+            operation.latestSequence = 0;
+            ThirdPartyBackupRestore.Record accepted = new ThirdPartyBackupRestore.Record();
+            accepted.request = hostRequest;
+            accepted.result = new ThirdPartyBackupRestore.Result("accepted-" + provider, false);
+            accepted.result.submittedAt = System.currentTimeMillis();
+            String key = ThirdPartyBackupRestore.recordKey(selected.jobId, 0);
+            details.put(key, gson.toJson(accepted));
+            details.put(ThirdPartyBackupRestore.PLAN_KEY, gson.toJson(selected));
+            details.put(ThirdPartyBackupRestore.operationKey(selected.jobId), gson.toJson(operation));
+            details.put(AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL, selected.jobId);
+            ThirdPartyBackupAdmission.Entry admission = new ThirdPartyBackupAdmission.Entry();
+            admission.jobId = selected.jobId;
+            admission.hostId = selected.hostId;
+            admission.operation = "RESTORE";
+            admission.state = "ADMITTED";
+            details.put(ThirdPartyBackupAdmission.RESTORE_KEY, gson.toJson(admission));
+            GlobalLock admissionLock = mock(GlobalLock.class);
+            when(admissionLock.lock(5)).thenReturn(false, true);
+            locks.when(() -> GlobalLock.getInternLock("backup.thirdparty.staging.admission")).thenReturn(admissionLock);
+
+            ReflectionTestUtils.invokeMethod(service, "reconcileRestore", 1L, host, selected, transfer);
+            ThirdPartyBackupRestore.Record waiting = gson.fromJson(details.get(key), ThirdPartyBackupRestore.Record.class);
+            assertEquals(provider, accepted.result.jobId, waiting.result.jobId);
+            assertFalse(provider, waiting.result.completed);
+            verify(transfer, never()).restore(any(), any());
+            verify(transfer, never()).recover(any(), any());
+            verify(agents, never()).send(eq(1L), Mockito.<Command>argThat(command -> command instanceof AblestackVolumeStagingCommand
+                    && List.of("RESTORE_ACK", "RESTORE_CANCEL").contains(((AblestackVolumeStagingCommand) command).getAction())));
+            verify(admissionLock, never()).unlock();
+
+            when(transfer.recover(any(), any())).thenReturn(new ThirdPartyBackupRestore.Result(accepted.result.jobId, true));
+            ReflectionTestUtils.invokeMethod(service, "reconcileRestore", 1L, host, selected, transfer);
+            ThirdPartyBackupRestore.Record completed = gson.fromJson(details.get(key), ThirdPartyBackupRestore.Record.class);
+            assertEquals(provider, accepted.result.jobId, completed.result.jobId);
+            assertTrue(provider, completed.result.completed);
+            verify(transfer, never()).restore(any(), any());
+            verify(transfer).recover(any(), argThat(result -> accepted.result.jobId.equals(result.jobId)));
+            verify(admissionLock).unlock();
+            verify(admissionLock, times(2)).releaseRef();
+        }
+    }
+
+    @Test
     public void allocationIntentIsNotASequenceBeforeAnyExternalRestoreStarts() {
         String allocationKey = BackupVolumeAllocation.restoreKey(plan.jobId);
         String allocation = details.get(allocationKey);
