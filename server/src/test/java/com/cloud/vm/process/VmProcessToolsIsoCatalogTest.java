@@ -47,7 +47,7 @@ public class VmProcessToolsIsoCatalogTest {
     }
 
     private static Map<String, String> os(String id, String version, String product) {
-        return Map.of("family", "mswindows".equals(id) ? "windows" : "linux", "id", id,
+        return Map.of("family", "mswindows".equals(id) ? "windows" : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
                 "version", version, "productType", product, "arch", "x86_64");
     }
 
@@ -184,5 +184,158 @@ public class VmProcessToolsIsoCatalogTest {
         org.junit.Assert.assertTrue(VmProcessToolsIsoRegistry.matchesSha256(sha256, "{SHA-256}" + sha256));
         org.junit.Assert.assertFalse(VmProcessToolsIsoRegistry.matchesSha256(sha256, "{SHA-512}" + sha256));
         org.junit.Assert.assertFalse(VmProcessToolsIsoRegistry.matchesSha256(sha256, "{SHA-256}" + "b".repeat(64)));
+    }
+
+    @Test public void almaLinuxUsesItsOwnMediaAndMajorVersion() {
+        String alma = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + alma + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(alma, iso("ABLESTACK-Tools-almalinux-process-315-89806b1.iso", true));
+        for (String version : new String[]{"8.10", "9.9", "10.3"}) {
+            String label = "AlmaLinux " + version.split("\\.")[0];
+            assertEquals(alma, resolve(catalog, "almalinux", version, "none", label, entries).get("isoId"));
+            assertEquals(alma, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "almalinux", "10.3", "none", "Rocky Linux 10", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "almalinux", "10.3", "none", "AlmaLinux 9", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "AlmaLinux 9", entries));
+    }
+
+    @Test public void openbsdUsesItsOwnMediaAndExactVersion() {
+        String openbsd = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + openbsd + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(openbsd, iso("ABLESTACK-Tools-openbsd-process-315-89806b1.iso", true));
+        for (String version : new String[]{"8.0", "7.9"}) {
+            String label = "OpenBSD " + version + " (64-bit)";
+            assertEquals(openbsd, resolve(catalog, "openbsd", version, "none", label, entries).get("isoId"));
+            assertEquals(openbsd, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "openbsd", "8.0", "none", "OpenBSD 7.9 (64-bit)", entries));
+    }
+    @Test public void netbsdUsesItsOwnMediaAndExactVersion() {
+        String netbsd = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + netbsd + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(netbsd, iso("ABLESTACK-Tools-netbsd-process-315-89806b1.iso", true));
+        for (String version : new String[]{"11.1", "10.2"}) {
+            String label = "NetBSD " + version + " (64-bit)";
+            assertEquals(netbsd, resolve(catalog, "netbsd", version, "none", label, entries).get("isoId"));
+            assertEquals(netbsd, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "netbsd", "11.1", "none", "NetBSD 10.2 (64-bit)", entries));
+    }
+
+    @Test public void omniosUsesItsOwnMediaAndExactVersion() {
+        String omnios = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + omnios + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(omnios, iso("ABLESTACK-Tools-omnios-process-315-89806b1.iso", true));
+        for (String version : new String[]{"r151054r", "r151060", "r151058"}) {
+            String label = "OmniOS " + version + " (64-bit)";
+            assertEquals(omnios, resolve(catalog, "omnios", version, "none", label, entries).get("isoId"));
+            assertEquals(omnios, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "omnios", "r151054r", "none", "OmniOS r151060 (64-bit)", entries));
+    }
+    @Test public void solarisUsesItsOwnMediaAndExactVersion() {
+        String solaris = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + solaris + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(solaris, iso("ABLESTACK-Tools-solaris-process-315-89806b1.iso", true));
+        for (String version : new String[]{"11.4.90"}) {
+            String label = "Solaris " + version + " CBE (64-bit)";
+            assertEquals(solaris, resolve(catalog, "solaris", version, "none", label, entries).get("isoId"));
+            assertEquals(solaris, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "solaris", "11.4.90", "none", "Solaris 11.4.89 CBE (64-bit)", entries));
+    }
+
+    @Test public void freebsdUsesItsOwnMediaAndMajorVersion() {
+        String freebsd = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + freebsd + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(freebsd, iso("ABLESTACK-Tools-freebsd-process-315-89806b1.iso", true));
+        for (String version : new String[]{"14.5", "15.2"}) {
+            String label = "FreeBSD " + version.split("\\.")[0] + " (64-bit)";
+            assertEquals(freebsd, resolve(catalog, "freebsd", version, "none", label, entries).get("isoId"));
+            assertEquals(freebsd, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "freebsd", "15", "none", "Rocky Linux 10", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "freebsd", "15", "none", "FreeBSD 14 (64-bit)", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "FreeBSD 14 (64-bit)", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "freebsd", "15", "none", "FreeBSD 15 (preview)", entries));
+    }
+
+    @Test public void fedoraUsesItsOwnMediaAndMajorVersion() {
+        String fedora = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + fedora + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(fedora, iso("ABLESTACK-Tools-fedora-process-315-89806b1.iso", true));
+        for (String version : new String[]{"44", "45"}) {
+            String label = "Fedora Linux " + version.split("\\.")[0];
+            assertEquals(fedora, resolve(catalog, "fedora", version, "none", label, entries).get("isoId"));
+            assertEquals(fedora, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "fedora", "45", "none", "Rocky Linux 10", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "fedora", "45", "none", "Fedora Linux 44", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "Fedora Linux 44", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "fedora", "45", "none", "Fedora Linux 45 (preview)", entries));
+    }
+
+    @Test public void centosStreamUsesItsOwnMediaAndMajorVersion() {
+        String oracle = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + oracle + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(oracle, iso("ABLESTACK-Tools-centosstream-process-315-89806b1.iso", true));
+        for (String version : new String[]{"9", "10"}) {
+            String label = "CentOS Stream " + version.split("\\.")[0];
+            assertEquals(oracle, resolve(catalog, "centos", version, "none", label, entries).get("isoId"));
+            assertEquals(oracle, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "centos", "10", "none", "Rocky Linux 10", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "centos", "10", "none", "CentOS Stream 9", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "CentOS Stream 9", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "centos", "10", "none", "CentOS Stream 10 (preview)", entries));
+    }
+
+    @Test public void oracleLinuxUsesItsOwnMediaAndMajorVersion() {
+        String oracle = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + oracle + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(oracle, iso("ABLESTACK-Tools-oraclelinux-process-315-89806b1.iso", true));
+        for (String version : new String[]{"8.10", "9.9", "10.3"}) {
+            String label = "Oracle Linux " + version.split("\\.")[0];
+            assertEquals(oracle, resolve(catalog, "ol", version, "none", label, entries).get("isoId"));
+            assertEquals(oracle, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "ol", "10.3", "none", "Rocky Linux 10", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "ol", "10.3", "none", "Oracle Linux 9", entries));
+        assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "Oracle Linux 9", entries));
+    }
+
+    @Test public void omniOsManifestAcceptsOnlySupportedReleaseNames() {
+        String sha = "a".repeat(64);
+        String manifest = "{\"schemaVersion\":1,\"sourceCommit\":\"" + "c".repeat(40)
+                + "\",\"workflowRunId\":\"123\",\"artifacts\":[{\"family\":\"omnios\",\"arch\":\"x86_64\","
+                + "\"versions\":[\"r151054r\",\"r151060\",\"r151058\"],\"path\":\"test.iso\",\"sha256\":\"" + sha + "\",\"bytes\":42}]}";
+        String sums = sha + "  test.iso\n";
+        var release = VmProcessToolsIsoRegistry.fromManifest(ROCKY, "omnios", manifest, sums);
+        assertEquals(java.util.List.of("r151054r", "r151060", "r151058"), release.versions());
+        for (String invalid : java.util.List.of("r151054", "r151061", "10.x")) {
+            org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
+                    () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "omnios", manifest.replace("r151054r", invalid), sums));
+        }
+        org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
+                () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "rocky", manifest.replace("omnios", "rocky"), sums));
     }
 }

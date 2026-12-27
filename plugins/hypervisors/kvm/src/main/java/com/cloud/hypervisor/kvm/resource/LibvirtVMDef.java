@@ -1779,6 +1779,19 @@ public class LibvirtVMDef {
         private String _ipAddr;
         private String _scriptPath;
         private NicModel _model;
+        private boolean transitionalVirtio;
+        private boolean modernVirtio;
+
+        public void useModernVirtio() {
+            _model = NicModel.VIRTIO;
+            transitionalVirtio = false;
+            modernVirtio = true;
+        }
+
+        public void useTransitionalVirtio() {
+            modernVirtio = false;
+            transitionalVirtio = NicModel.VIRTIO.equals(_model);
+        }
         private int _networkRateKBps;
         private String _virtualPortType;
         private String _virtualPortInterfaceId;
@@ -2015,7 +2028,7 @@ public class LibvirtVMDef {
                 netBuilder.append("<mac address='" + _macAddr + "'/>\n");
             }
             if (_model != null) {
-                netBuilder.append("<model type='" + _model + "'/>\n");
+                netBuilder.append("<model type='" + (modernVirtio ? "virtio-non-transitional" : transitionalVirtio ? "virtio-transitional" : _model) + "'/>\n");
             }
             if (NicModel.VIRTIO.equals(_model)) {
                 boolean isMultiQueueNumberSpecified = _multiQueueNumber != null;
@@ -2263,7 +2276,7 @@ public class LibvirtVMDef {
             StringBuilder serialBuidler = new StringBuilder();
             serialBuidler.append("<serial type='" + _type + "'>\n");
             if (_source != null) {
-                serialBuidler.append("<source path='" + _source + "'/>\n");
+                serialBuidler.append("unix".equals(_type) ? "<source mode='bind' path='" + _source + "'/>\n" : "<source path='" + _source + "'/>\n");
             }
             if (_port != -1) {
                 serialBuidler.append("<target port='" + _port + "'/>\n");
@@ -2534,6 +2547,14 @@ public class LibvirtVMDef {
     }
 
     public static class USBDef {
+        private boolean disabled;
+
+        public static USBDef disabled() {
+            USBDef usb = new USBDef();
+            usb.disabled = true;
+            return usb;
+        }
+
         private short index = 0;
         private int domain = 0;
         private int bus = 0;
@@ -2555,6 +2576,9 @@ public class LibvirtVMDef {
 
         @Override
         public String toString() {
+            if (disabled) {
+                return "<controller type='usb' index='0' model='none'/>\n";
+            }
             StringBuilder scsiBuilder = new StringBuilder();
 
             scsiBuilder.append(String.format("<controller type='usb' index='%d' model='qemu-xhci'>\n", this.index));

@@ -558,6 +558,24 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 });
                 runEuropaPhase(conn, EuropaSchemaUpgrade.UBUNTU_2604_GUEST_OS,
                         () -> EuropaSchemaUpgrade.migrateUbuntu2604GuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.ALMALINUX_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateAlmaLinuxGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.ORACLELINUX_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateOracleLinuxGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.CENTOS_STREAM_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateCentosStreamGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.FEDORA_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateFedoraGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.FREEBSD_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateFreeBsdGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.OPENBSD_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateOpenBsdGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.NETBSD_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateNetBsdGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.OMNIOS_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateOmniOsGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.SOLARIS_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateSolarisGuestOs(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.S5A, () -> {
                     EuropaComputeSchemaUpgrade.migrate(conn);
                     executeViewScripts();

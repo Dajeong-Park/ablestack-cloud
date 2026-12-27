@@ -37,14 +37,16 @@ import com.google.gson.JsonParser;
 public final class VmProcessToolsIsoCatalog {
     private VmProcessToolsIsoCatalog() { }
 
-    static final List<String> FAMILIES = List.of("rocky", "ubuntu", "debian", "windows");
+    static final Set<String> OMNIOS_VERSIONS = Set.of("r151054r", "r151060", "r151058");
+    static final Set<String> SOLARIS_VERSIONS = Set.of("11.4.90");
+    static final List<String> FAMILIES = List.of("rocky", "ubuntu", "debian", "windows", "almalinux", "oraclelinux", "centosstream", "fedora", "freebsd", "openbsd", "netbsd", "omnios", "solaris");
     private static final Pattern REGISTERED_OS = Pattern.compile(
-            "^(Rocky Linux|Red Hat Enterprise Linux(?: Server)?|Ubuntu|Debian(?: GNU/Linux)?|Windows(?: Server)?)\\s+(8|9|10|11|12|13|2019|2022|2025|22\\.04|24\\.04|26\\.04)(?=\\D|$)",
+            "^(Solaris(?= 11\\.4\\.90 CBE \\(64-bit\\)$)|OmniOS(?= (?:r151054r|r151060|r151058) \\(64-bit\\)$)|NetBSD(?= (?:11\\.1|10\\.2) \\(64-bit\\)$)|OpenBSD(?= (?:8\\.0|7\\.9) \\(64-bit\\)$)|FreeBSD(?= (?:14|15) \\(64-bit\\)$)|Fedora Linux(?= (?:44|45)$)|CentOS Stream(?= (?:9|10)$)|Oracle Linux|AlmaLinux|Rocky Linux|Red Hat Enterprise Linux(?: Server)?|Ubuntu|Debian(?: GNU/Linux)?|Windows(?: Server)?)\\s+(11\\.4\\.90|r151054r|r151060|r151058|11\\.1|10\\.2|8\\.0|7\\.9|8|9|10|11|12|13|14|15|44|45|2019|2022|2025|22\\.04|24\\.04|26\\.04)(?=\\D|$)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern CLOUD_ISO_NAME = Pattern.compile(
-            "^ABLESTACK-Tools-Process-(rocky|ubuntu|debian|windows)-[0-9a-f]{7,40}$");
+            "^ABLESTACK-Tools-Process-(solaris|omnios|netbsd|openbsd|freebsd|fedora|centosstream|oraclelinux|almalinux|rocky|ubuntu|debian|windows)-[0-9a-f]{7,40}$");
     private static final Pattern ARTIFACT_ISO_NAME = Pattern.compile(
-            "^ABLESTACK-Tools-(rocky|ubuntu|debian|windows)-process-[0-9]+-[0-9a-f]{7,40}(?:\\.iso)?$");
+            "^ABLESTACK-Tools-(solaris|omnios|netbsd|openbsd|freebsd|fedora|centosstream|oraclelinux|almalinux|rocky|ubuntu|debian|windows)-process-[0-9]+-[0-9a-f]{7,40}(?:\\.iso)?$");
 
     public static final class IsoMetadata {
         public final String name;
@@ -82,7 +84,10 @@ public final class VmProcessToolsIsoCatalog {
     }
 
     private static String familyFor(String id) {
-        if ("rocky".equals(id)) return "rocky";
+        if ("fedora".equals(id) || "freebsd".equals(id) || "openbsd".equals(id) || "netbsd".equals(id) || "omnios".equals(id) || "solaris".equals(id)) return id;
+        if ("centos".equals(id)) return "centosstream";
+        if ("ol".equals(id)) return "oraclelinux";
+        if ("almalinux".equals(id) || "rocky".equals(id)) return id;
         if ("ubuntu".equals(id)) return "ubuntu";
         if ("debian".equals(id)) return "debian";
         if ("mswindows".equals(id)) return "windows";
@@ -91,7 +96,14 @@ public final class VmProcessToolsIsoCatalog {
 
     private static boolean supported(String id, String product, String version) {
         if (id == null || product == null || version == null) return false;
-        if ("rocky".equals(id))
+        if ("openbsd".equals(id)) return "none".equals(product) && Set.of("7.9", "8.0").contains(version);
+        if ("omnios".equals(id)) return "none".equals(product) && OMNIOS_VERSIONS.contains(version);
+        if ("solaris".equals(id)) return "none".equals(product) && SOLARIS_VERSIONS.contains(version);
+        if ("netbsd".equals(id)) return "none".equals(product) && Set.of("10.2", "11.1").contains(version);
+        if ("freebsd".equals(id)) return "none".equals(product) && Set.of("14", "15", "14.5", "15.2").contains(version);
+        if ("fedora".equals(id)) return "none".equals(product) && Set.of("44", "45").contains(version);
+        if ("centos".equals(id)) return "none".equals(product) && Set.of("9", "10").contains(version);
+        if ("almalinux".equals(id) || "rocky".equals(id) || "ol".equals(id))
             return "none".equals(product) && version.matches("(8|9|10)(\\.[0-9]+)*");
         if ("debian".equals(id))
             return "none".equals(product) && version.matches("(12|13)(\\.[0-9]+)*");
@@ -103,20 +115,29 @@ public final class VmProcessToolsIsoCatalog {
         return false;
     }
 
+    private static String registeredId(String label) {
+        return label.startsWith("solaris") ? "solaris" : label.startsWith("omnios") ? "omnios" : label.startsWith("netbsd") ? "netbsd" : label.startsWith("openbsd") ? "openbsd" : label.startsWith("freebsd") ? "freebsd"
+                : label.startsWith("fedora linux") ? "fedora"
+                : label.startsWith("centos stream") ? "centos"
+                : label.startsWith("oracle linux") ? "ol"
+                : label.startsWith("almalinux") ? "almalinux"
+                : label.startsWith("rocky") ? "rocky"
+                : label.startsWith("red hat") ? "rhel"
+                : label.startsWith("ubuntu") ? "ubuntu"
+                : label.startsWith("debian") ? "debian" : "mswindows";
+    }
+
     private static boolean registeredMatches(String name, String id, String product, String version) {
         if (name == null) return false;
         Matcher matcher = REGISTERED_OS.matcher(name);
         if (!matcher.find()) return false;
         String label = matcher.group(1).toLowerCase(Locale.ROOT);
-        String registeredId = label.startsWith("rocky") ? "rocky"
-                : label.startsWith("red hat") ? "rhel"
-                : label.startsWith("ubuntu") ? "ubuntu"
-                : label.startsWith("debian") ? "debian" : "mswindows";
+        String registeredId = registeredId(label);
         String registeredProduct = "mswindows".equals(registeredId)
                 ? label.contains("server") ? "server" : "client" : "none";
         String registeredVersion = matcher.group(2);
         return registeredId.equals(id) && registeredProduct.equals(product)
-                && (Set.of("rocky", "rhel", "debian").contains(id)
+                && (Set.of("rocky", "almalinux", "ol", "rhel", "debian", "freebsd").contains(id)
                         ? registeredVersion.equals(major(version)) : registeredVersion.equals(version));
     }
 
@@ -143,10 +164,13 @@ public final class VmProcessToolsIsoCatalog {
         Matcher registered = REGISTERED_OS.matcher(registeredOsName);
         if (!registered.find()) return observed;
         String label = registered.group(1).toLowerCase(Locale.ROOT);
-        String id = label.startsWith("rocky") ? "rocky" : label.startsWith("red hat") ? "rhel"
-                : label.startsWith("ubuntu") ? "ubuntu" : label.startsWith("debian") ? "debian" : "mswindows";
-        Map<String, String> declared = Map.of("id", id, "version", registered.group(2), "arch", templateArch,
-                "family", "mswindows".equals(id) ? "windows" : "linux",
+        String id = registeredId(label);
+        // Registration stores the major version. Use only the tested installation
+        // hint here. Live capability still requires an exact observed point release.
+        String version = registered.group(2);
+        if ("freebsd".equals(id)) version = "15".equals(version) ? "15.2" : "14.5";
+        Map<String, String> declared = Map.of("id", id, "version", version, "arch", templateArch,
+                "family", "mswindows".equals(id) ? "windows" : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux",
                 "productType", "mswindows".equals(id) ? label.contains("server") ? "server" : "client" : "none");
         Map<String, String> selected = new HashMap<>(resolve(raw, zoneId, declared, registeredOsName, isoLookup, managed));
         if ("MATCHED".equals(selected.get("status"))) {
@@ -169,7 +193,7 @@ public final class VmProcessToolsIsoCatalog {
         String arch = os.get("arch") instanceof String ? (String) os.get("arch") : null;
         String product = "mswindows".equals(id) && os.get("productType") instanceof String
                 ? (String) os.get("productType") : "mswindows".equals(id) ? null : "none";
-        String expectedFamily = "mswindows".equals(id) ? "windows" : "linux";
+        String expectedFamily = "mswindows".equals(id) ? "windows" : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux";
         if (id == null || version == null || "unknown".equals(version) || arch == null
                 || !expectedFamily.equals(os.get("family")) || product == null)
             return Map.of("status", "OS_UNKNOWN");
