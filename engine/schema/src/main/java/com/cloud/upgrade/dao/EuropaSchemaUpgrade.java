@@ -46,6 +46,7 @@ public final class EuropaSchemaUpgrade {
     public static final String CENTOS_STREAM_GUEST_OS = "europa-4.23-centosstream-guest-os-v1";
     public static final String FEDORA_GUEST_OS = "europa-4.23-fedora-guest-os-v1";
     public static final String FREEBSD_GUEST_OS = "europa-4.23-freebsd-guest-os-v1";
+    public static final String OPENBSD_GUEST_OS = "europa-4.23-openbsd-guest-os-v1";
     public static final String S5A = "europa-4.23-s5a-v1";
     public static final String S5B = "europa-4.23-s5b-v1";
     public static final String S5C = "europa-4.23-s5c-v1";
@@ -160,6 +161,13 @@ public final class EuropaSchemaUpgrade {
             runMigrationScript(conn, "schema-europa-4.23-freebsd-guest-os.sql");
         } catch (IOException | SQLException e) {
             throw new CloudRuntimeException("Unable to apply the FreeBSD guest OS migration", e);
+        }
+    }
+    public static void migrateOpenBsdGuestOs(Connection conn) {
+        try {
+            runMigrationScript(conn, "schema-europa-4.23-openbsd-guest-os.sql");
+        } catch (IOException | SQLException e) {
+            throw new CloudRuntimeException("Unable to apply the OpenBSD guest OS migration", e);
         }
     }
 

@@ -55,7 +55,7 @@ def exchange():
             file.unlink()
             (ROOT / (file.stem + '.json')).unlink(missing_ok=True)
     for key, mode in keys.items():
-        if str(uuid.UUID(key)) != key or mode not in ('windows-step','freebsd-step','observe','off'):
+        if str(uuid.UUID(key)) != key or mode not in ('windows-step','freebsd-step','openbsd-step','observe','off'):
             raise ValueError('invalid lease')
         tmp = POLICY / (key + '.tmp')
         tmp.write_text(json.dumps(dict(since=time.monotonic(),mode=mode)))
@@ -79,7 +79,7 @@ def decision(mode, offset, delay):
         return 'high-rtt'
     if abs(offset) <= 100:
         return 'in-sync'
-    if mode not in ('windows-step', 'freebsd-step'):
+    if mode not in ('windows-step', 'freebsd-step', 'openbsd-step'):
         return 'observe'
     if abs(offset) > 3000:
         return 'unsafe-step'
@@ -111,6 +111,15 @@ def recovery_allowed(previous, ident, now, offset):
 def inspect_vm(dom, mode, state, previous=None):
     import libvirt_qemu
     def call(name, **args):
+        if mode == 'openbsd-step':
+            import sys
+            sys.path.insert(0, '/usr/libexec/ablestack-qemu-exec-tools')
+            try:
+                import vm_exec
+            finally:
+                sys.path.pop(0)
+            return vm_exec.serial_rpc(vm_exec.openbsd_socket(dom.name()), dict(execute=name, arguments=args),
+                                      time.monotonic()+2, 65536)['return']
         request = json.dumps(dict(execute=name, arguments=args))
         return json.loads(libvirt_qemu.qemuAgentCommand(dom, request, 2, 0))['return']
 
@@ -144,13 +153,13 @@ def inspect_vm(dom, mode, state, previous=None):
     action = measure()
     if action != 'correct':
         return action
-    bsd = mode == 'freebsd-step'
+    bsd = mode in ('freebsd-step', 'openbsd-step')
     if 'guest-set-time' not in commands:
         return 'unsupported'
     osinfo = call('guest-get-osinfo')
-    if osinfo['id'] != ('freebsd' if bsd else 'mswindows'):
+    if osinfo['id'] != (mode.split('-')[0] if bsd else 'mswindows'):
         return 'unsupported'
-    if bsd and osinfo.get('version-id') not in ('14.5', '15.2'):
+    if bsd and osinfo.get('version-id') not in (('8.0','7.9') if mode == 'openbsd-step' else ('14.5', '15.2')):
         return 'unsupported'
     if not {'guest-exec','guest-exec-status'} <= commands:
         return 'unsupported'
@@ -201,7 +210,7 @@ def check(file):
     try:
         mode = permit(key)
         state['mode'] = mode
-        if mode not in ('windows-step','freebsd-step', 'observe'):
+        if mode not in ('windows-step','freebsd-step','openbsd-step', 'observe'):
             state['result'] = 'disabled'
         elif previous.get('mode') == mode and 0 < previous.get('retry_at', 0) - state['at'] <= 120:
             return

@@ -568,6 +568,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                         () -> EuropaSchemaUpgrade.migrateFedoraGuestOs(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.FREEBSD_GUEST_OS,
                         () -> EuropaSchemaUpgrade.migrateFreeBsdGuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.OPENBSD_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateOpenBsdGuestOs(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.S5A, () -> {
                     EuropaComputeSchemaUpgrade.migrate(conn);
                     executeViewScripts();

@@ -47,7 +47,7 @@ public class VmProcessToolsIsoCatalogTest {
     }
 
     private static Map<String, String> os(String id, String version, String product) {
-        return Map.of("family", "mswindows".equals(id) ? "windows" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
+        return Map.of("family", "mswindows".equals(id) ? "windows" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
                 "version", version, "productType", product, "arch", "x86_64");
     }
 
@@ -200,6 +200,20 @@ public class VmProcessToolsIsoCatalogTest {
         assertEquals("OS_MISMATCH", status(catalog, "almalinux", "10.3", "none", "Rocky Linux 10", entries));
         assertEquals("OS_MISMATCH", status(catalog, "almalinux", "10.3", "none", "AlmaLinux 9", entries));
         assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "AlmaLinux 9", entries));
+    }
+
+    @Test public void openbsdUsesItsOwnMediaAndExactVersion() {
+        String openbsd = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + openbsd + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(openbsd, iso("ABLESTACK-Tools-openbsd-process-315-89806b1.iso", true));
+        for (String version : new String[]{"8.0", "7.9"}) {
+            String label = "OpenBSD " + version + " (64-bit)";
+            assertEquals(openbsd, resolve(catalog, "openbsd", version, "none", label, entries).get("isoId"));
+            assertEquals(openbsd, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "openbsd", "8.0", "none", "OpenBSD 7.9 (64-bit)", entries));
     }
 
     @Test public void freebsdUsesItsOwnMediaAndMajorVersion() {

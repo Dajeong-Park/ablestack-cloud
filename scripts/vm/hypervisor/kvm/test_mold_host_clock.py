@@ -84,6 +84,20 @@ class AgentGuards(unittest.TestCase):
                 patch.object(clock,'permit',return_value=permit):
             return clock.inspect_vm(self.guest,mode,self.record)
 
+    def test_openbsd_serial(self):
+        from types import SimpleNamespace
+        def serial(path, request, deadline, limit):
+            self.assertEqual(path, 'i-2-273-VM')
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+        agent = SimpleNamespace(openbsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for version in ('8.0','7.9','7.8'):
+                self.offset = -2000000000
+                self.osinfo = {'id':'openbsd','version-id':version}
+                state = self.inspect(mode='openbsd-step',permit='openbsd-step')
+                self.assertEqual(state,'unsupported' if version=='7.8' else 'corrected')
+            self.assertEqual(self.writes, 2)
+
     def test_freebsd(self):
         for version in ('14.5', '15.2'):
             self.offset = 2000000000
