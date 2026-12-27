@@ -37,6 +37,7 @@ import com.google.gson.JsonParser;
 public final class VmProcessToolsIsoCatalog {
     private VmProcessToolsIsoCatalog() { }
 
+    static final Set<String> OMNIOS_VERSIONS = Set.of("r151054r", "r151060", "r151058");
     static final List<String> FAMILIES = List.of("rocky", "ubuntu", "debian", "windows", "almalinux", "oraclelinux", "centosstream", "fedora", "freebsd", "openbsd", "netbsd", "omnios");
     private static final Pattern REGISTERED_OS = Pattern.compile(
             "^(OmniOS(?= (?:r151054r|r151060|r151058) \\(64-bit\\)$)|NetBSD(?= (?:11\\.1|10\\.2) \\(64-bit\\)$)|OpenBSD(?= (?:8\\.0|7\\.9) \\(64-bit\\)$)|FreeBSD(?= (?:14|15) \\(64-bit\\)$)|Fedora Linux(?= (?:44|45)$)|CentOS Stream(?= (?:9|10)$)|Oracle Linux|AlmaLinux|Rocky Linux|Red Hat Enterprise Linux(?: Server)?|Ubuntu|Debian(?: GNU/Linux)?|Windows(?: Server)?)\\s+(r151054r|r151060|r151058|11\\.1|10\\.2|8\\.0|7\\.9|8|9|10|11|12|13|14|15|44|45|2019|2022|2025|22\\.04|24\\.04|26\\.04)(?=\\D|$)",
@@ -95,7 +96,7 @@ public final class VmProcessToolsIsoCatalog {
     private static boolean supported(String id, String product, String version) {
         if (id == null || product == null || version == null) return false;
         if ("openbsd".equals(id)) return "none".equals(product) && Set.of("7.9", "8.0").contains(version);
-        if ("omnios".equals(id)) return "none".equals(product) && Set.of("r151054r", "r151060", "r151058").contains(version);
+        if ("omnios".equals(id)) return "none".equals(product) && OMNIOS_VERSIONS.contains(version);
         if ("netbsd".equals(id)) return "none".equals(product) && Set.of("10.2", "11.1").contains(version);
         if ("freebsd".equals(id)) return "none".equals(product) && Set.of("14", "15", "14.5", "15.2").contains(version);
         if ("fedora".equals(id)) return "none".equals(product) && Set.of("44", "45").contains(version);

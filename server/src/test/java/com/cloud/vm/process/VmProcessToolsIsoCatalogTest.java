@@ -309,4 +309,20 @@ public class VmProcessToolsIsoCatalogTest {
         assertEquals("OS_MISMATCH", status(catalog, "ol", "10.3", "none", "Oracle Linux 9", entries));
         assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "Oracle Linux 9", entries));
     }
+
+    @Test public void omniOsManifestAcceptsOnlySupportedReleaseNames() {
+        String sha = "a".repeat(64);
+        String manifest = "{\"schemaVersion\":1,\"sourceCommit\":\"" + "c".repeat(40)
+                + "\",\"workflowRunId\":\"123\",\"artifacts\":[{\"family\":\"omnios\",\"arch\":\"x86_64\","
+                + "\"versions\":[\"r151054r\",\"r151060\",\"r151058\"],\"path\":\"test.iso\",\"sha256\":\"" + sha + "\",\"bytes\":42}]}";
+        String sums = sha + "  test.iso\n";
+        var release = VmProcessToolsIsoRegistry.fromManifest(ROCKY, "omnios", manifest, sums);
+        assertEquals(java.util.List.of("r151054r", "r151060", "r151058"), release.versions());
+        for (String invalid : java.util.List.of("r151054", "r151061", "10.x")) {
+            org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
+                    () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "omnios", manifest.replace("r151054r", invalid), sums));
+        }
+        org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
+                () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "rocky", manifest.replace("omnios", "rocky"), sums));
+    }
 }
