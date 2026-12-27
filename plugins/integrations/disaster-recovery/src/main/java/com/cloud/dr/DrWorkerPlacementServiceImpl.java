@@ -21,11 +21,16 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Predicate;
 
 import javax.inject.Inject;
 
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.apache.commons.lang3.StringUtils;
 
 import com.cloud.dc.DataCenterVO;
@@ -40,6 +45,7 @@ import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.storage.ScopeType;
 import com.cloud.utils.component.ManagerBase;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -53,6 +59,7 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
     @Inject private DrSiteDao drSiteDao;
     @Inject private DataCenterDao dataCenterDao;
     @Inject private HostDao hostDao;
+    @Inject private PrimaryDataStoreDao primaryDataStoreDao;
     @Inject private HostDetailsDao hostDetailsDao;
     @Inject private DrResourceLeaseDao drResourceLeaseDao;
     @Inject private DrRunDao drRunDao;
@@ -96,9 +103,10 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
         if (hosts == null || hosts.isEmpty()) {
             return Collections.emptyList();
         }
+        Predicate<HostVO> placement = vmwareTargetPlacement(plan, zoneId);
         List<HostVO> eligible = new ArrayList<HostVO>();
         for (HostVO host : hosts) {
-            if (host == null || host.getRemoved() != null || !eligibleForRole(host, role)) {
+            if (host == null || host.getRemoved() != null || !placement.test(host) || !eligibleForRole(host, role)) {
                 continue;
             }
             eligible.add(host);
@@ -127,7 +135,67 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
         }
         DrSiteVO site = siteFor(plan, role);
         Long zoneId = resolveExecutionZoneId(plan, role, site);
-        return zoneId != null && host.getDataCenterId() == zoneId.longValue();
+        return zoneId != null && host.getDataCenterId() == zoneId.longValue()
+                && vmwareTargetPlacement(plan, zoneId).test(host);
+    }
+
+    // VMware workers open the target RBD pool locally. Identical pool names in
+    // different clusters do not imply that the backing Ceph images are shared.
+    private Predicate<HostVO> vmwareTargetPlacement(DrPlanVO plan, long zoneId) {
+        if (plan == null || !DrConstants.DIRECTION_VMWARE_TO_KVM.equalsIgnoreCase(plan.getDirection())
+                || StringUtils.isBlank(plan.getMappingJson())) {
+            return host -> true;
+        }
+        JsonElement parsed;
+        try {
+            parsed = JsonParser.parseString(plan.getMappingJson());
+        } catch (JsonParseException e) {
+            return host -> false;
+        }
+        if (!parsed.isJsonObject()) {
+            return host -> false;
+        }
+        JsonObject mapping = parsed.getAsJsonObject();
+        String defaultPool = targetPoolRef(mapping);
+        Set<String> refs = new LinkedHashSet<>();
+        JsonElement disks = mapping.get("disks");
+        if (disks != null && disks.isJsonArray()) {
+            for (JsonElement disk : disks.getAsJsonArray()) {
+                if (disk.isJsonObject()) {
+                    refs.add(StringUtils.defaultIfBlank(targetPoolRef(disk.getAsJsonObject()), defaultPool));
+                }
+            }
+        }
+        if (refs.isEmpty()) {
+            refs.add(defaultPool);
+        }
+        refs.remove(null);
+        if (refs.isEmpty()) {
+            return host -> true;
+        }
+        List<StoragePoolVO> pools = primaryDataStoreDao.listByDataCenterId(zoneId);
+        Set<Long> clusters = new LinkedHashSet<>();
+        for (String ref : refs) {
+            StoragePoolVO pool = pools.stream().filter(candidate -> candidate.getRemoved() == null
+                    && (ref.equals(String.valueOf(candidate.getId())) || ref.equalsIgnoreCase(candidate.getUuid())))
+                    .findFirst().orElse(null);
+            if (pool == null) {
+                return host -> false;
+            }
+            if (pool.getScope() == ScopeType.CLUSTER) {
+                if (pool.getClusterId() == null) {
+                    return host -> false;
+                }
+                clusters.add(pool.getClusterId());
+            }
+        }
+        return host -> clusters.isEmpty() || (clusters.size() == 1 && clusters.contains(host.getClusterId()));
+    }
+
+    private String targetPoolRef(JsonObject mapping) {
+        JsonObject target = objectValue(mapping, "target");
+        return firstNonBlank(firstNonBlank(stringValue(mapping, "targetStorageLocalId"), stringValue(target, "storagePoolId")),
+                firstNonBlank(stringValue(mapping, "targetStorageRef"), stringValue(target, "storageRef")));
     }
 
     Long resolveExecutionZoneId(DrPlanVO plan, DrWorkerRole role, DrSiteVO site) {
