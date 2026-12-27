@@ -111,7 +111,7 @@ def recovery_allowed(previous, ident, now, offset):
     return (previous.get('paused', False) or restored) and 0 < elapsed <= 300 and -offset <= elapsed * 1000 + 500
 
 
-def inspect_vm(dom, mode, state, previous=None):
+def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
     import libvirt_qemu
     def call(name, **args):
         if mode == 'openbsd-step':
@@ -178,7 +178,7 @@ def inspect_vm(dom, mode, state, previous=None):
             # 14.5 QGA invokes Linux hwclock after settimeofday. Use the
             # installed guest helper and verify against the same host below.
             pid = call('guest-exec', path='/usr/local/libexec/ablestack-clock',
-                       arg=[str(time.time_ns())], **{'capture-output': False})['pid']
+                       arg=[str(time.time_ns() + serial_delay_ns)], **{'capture-output': False})['pid']
             for _ in range(12):
                 time.sleep(.05)
                 result = call('guest-exec-status', pid=pid)
@@ -193,7 +193,19 @@ def inspect_vm(dom, mode, state, previous=None):
     except Exception:
         measure()
         return 'set-failed-check-rtc'
-    return 'corrected' if measure() == 'in-sync' else 'verify-failed'
+    after = measure()
+    if after == 'in-sync':
+        return 'corrected'
+    # The OpenBSD helper checks for competing clock daemons before it
+    # sets the supplied timestamp. Its measured startup delay can exceed
+    # the tolerance. Allow one bounded retry, repeating all safety checks.
+    residual = state['offset_ms']
+    if (mode == 'openbsd-step' and not serial_delay_ns and after == 'correct'
+            and -250 <= residual < -100 and stable()):
+        state['initial_offset_ms'] = state['before_ms']
+        state['helper_delay_ms'] = -residual
+        return inspect_vm(dom, mode, state, previous, round(-residual * 1e6))
+    return 'verify-failed'
 
 
 def check(file):

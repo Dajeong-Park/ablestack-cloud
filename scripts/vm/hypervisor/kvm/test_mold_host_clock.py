@@ -104,6 +104,21 @@ class AgentGuards(unittest.TestCase):
                 self.assertEqual(state,'unsupported' if version=='7.8' else 'corrected')
             self.assertEqual(self.writes, 2)
 
+    def test_openbsd_helper_latency(self):
+        from types import SimpleNamespace
+        self.osinfo = {'id':'openbsd','version-id':'8.0'}
+        def serial(path, request, deadline, limit):
+            if request['execute'] == 'guest-exec':
+                self.writes += 1
+                self.offset = int(request['arguments']['arg'][0]) - clock.time.time_ns() - 140000000
+                return {'return':{'pid':42}}
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+        agent = SimpleNamespace(openbsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            self.assertEqual(self.inspect(mode='openbsd-step', permit='openbsd-step'), 'corrected')
+            self.assertEqual(self.writes, 2)
+            self.assertLess(abs(self.record['offset_ms']), 20)
+
     def test_freebsd(self):
         for version in ('14.5', '15.2'):
             self.offset = 2000000000
