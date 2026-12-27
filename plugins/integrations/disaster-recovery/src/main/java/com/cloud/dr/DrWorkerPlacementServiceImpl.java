@@ -103,7 +103,7 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
         if (hosts == null || hosts.isEmpty()) {
             return Collections.emptyList();
         }
-        Predicate<HostVO> placement = vmwareTargetPlacement(plan, zoneId);
+        Predicate<HostVO> placement = targetStoragePlacement(plan, role, zoneId);
         List<HostVO> eligible = new ArrayList<HostVO>();
         for (HostVO host : hosts) {
             if (host == null || host.getRemoved() != null || !placement.test(host) || !eligibleForRole(host, role)) {
@@ -136,14 +136,15 @@ public class DrWorkerPlacementServiceImpl extends ManagerBase implements DrWorke
         DrSiteVO site = siteFor(plan, role);
         Long zoneId = resolveExecutionZoneId(plan, role, site);
         return zoneId != null && host.getDataCenterId() == zoneId.longValue()
-                && vmwareTargetPlacement(plan, zoneId).test(host);
+                && targetStoragePlacement(plan, role, zoneId).test(host);
     }
 
-    // VMware workers open the target RBD pool locally. Identical pool names in
-    // different clusters do not imply that the backing Ceph images are shared.
-    private Predicate<HostVO> vmwareTargetPlacement(DrPlanVO plan, long zoneId) {
-        if (plan == null || !DrConstants.DIRECTION_VMWARE_TO_KVM.equalsIgnoreCase(plan.getDirection())
-                || StringUtils.isBlank(plan.getMappingJson())) {
+    // Target workers access storage locally. A matching pool name in a different
+    // cluster can refer to a completely separate Ceph deployment.
+    private Predicate<HostVO> targetStoragePlacement(DrPlanVO plan, DrWorkerRole role, long zoneId) {
+        if (plan == null || role == DrWorkerRole.SOURCE || StringUtils.isBlank(plan.getMappingJson())
+                || !StringUtils.equalsAnyIgnoreCase(plan.getDirection(), DrConstants.DIRECTION_VMWARE_TO_KVM,
+                        DrConstants.DIRECTION_KVM_TO_KVM, DrConstants.DIRECTION_NUTANIX_TO_KVM)) {
             return host -> true;
         }
         JsonElement parsed;
