@@ -6081,7 +6081,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     private DiskDef.DiskBus getGuestDiskModel(final String platformEmulator, boolean isUefiEnabled) {
         if (platformEmulator == null) {
             return DiskDef.DiskBus.IDE;
-        } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")) {
+        } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")
+                || "OpenBSD 8.0 (64-bit)".equals(platformEmulator) || "OpenBSD 7.9 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
             StringUtils.startsWithAny(platformEmulator,
