@@ -136,6 +136,22 @@ class AgentGuards(unittest.TestCase):
                 self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
             self.assertEqual(self.writes, 3)
 
+    def test_solaris_serial(self):
+        self.assertEqual(clock.decision("solaris-step", 500, 19), "correct")
+        self.assertEqual(clock.decision("solaris-step", 500, 21), "high-rtt")
+        from types import SimpleNamespace
+        def serial(path, request, deadline, limit):
+            self.assertEqual(path, 'i-2-273-VM')
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for version in ('11.4.90','10.1'):
+                self.offset = -2000000000
+                self.osinfo = {'id':'solaris','version-id':version}
+                state = self.inspect(mode='solaris-step',permit='solaris-step')
+                self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
+            self.assertEqual(self.writes, 1)
+
     def test_openbsd_busy_serial(self):
         from types import SimpleNamespace
         self.offset = -2000000000
@@ -224,3 +240,28 @@ class AgentGuards(unittest.TestCase):
         sample['paused'] = False
         self.assertFalse(clock.recovery_allowed(sample,7,130,-24000))
         self.assertTrue(clock.recovery_allowed(sample,8,130,-24000))
+
+
+class SolarisBootTests(unittest.TestCase):
+    def test_first_clock_probe_is_deferred_for_each_new_domain(self):
+        import tempfile
+        import json
+        import uuid
+        from unittest.mock import MagicMock
+        key = str(uuid.uuid4())
+        api = MagicMock()
+        dom = api.open.return_value.lookupByUUIDString.return_value
+        dom.ID.return_value = 17
+        with tempfile.TemporaryDirectory() as folder, patch.dict('sys.modules', {'libvirt': api}), \
+                patch.object(clock, 'ROOT', clock.Path(folder)), patch.object(clock, 'permit', return_value='solaris-step'), \
+                patch.object(clock, 'inspect_vm', return_value='in-sync') as probe:
+            target = clock.ROOT / (key + '.json')
+            clock.check(target)
+            data = json.loads(target.read_text())
+            self.assertEqual('booting', data['result'])
+            self.assertEqual(60, data['retry_at'] - data['at'])
+            clock.check(target)
+            probe.assert_not_called()
+            with patch.object(clock.time, 'time', return_value=data['at'] + 65):
+                clock.check(target)
+                probe.assert_called_once()
