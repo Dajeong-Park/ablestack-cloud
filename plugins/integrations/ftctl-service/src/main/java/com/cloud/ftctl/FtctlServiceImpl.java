@@ -401,6 +401,8 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     @Inject
     private DiskOfferingDao recoveryDiskOfferingDao;
     @Inject
+    private org.apache.cloudstack.resourcedetail.dao.DiskOfferingDetailsDao recoveryOfferingDetails;
+    @Inject
     private ServiceOfferingDao standbyOfferingDao;
     @Inject
     private SnapshotPolicyDao plannedSnapshotPolicyDao;
@@ -5478,6 +5480,15 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 throw new CloudRuntimeException("The project owning the recovery volume is unavailable");
             }
             String fileName = restoreId + ".qcow2";
+            String name = "FT recovery " + restoreId.substring(0, 8);
+            var importCommand = ImportVolumeCmd.forRecoveryCopy(fileName, name, poolId, offeringId,
+                    project == null ? owner.getAccountName() : null, project == null ? owner.getDomainId() : null,
+                    project == null ? null : project.getId())
+                    .withRecoveryAllocation(recoveryOfferingDetails.listDetailsKeyPairs(offeringId), restoreId);
+            String policy = importCommand.getAllocationPolicy();
+            if (policy != null && pool.getPoolType() != Storage.StoragePoolType.SharedMountPoint) {
+                throw new CloudRuntimeException("Explicit FT recovery allocation requires GFS2 storage");
+            }
             String requestKey = "ftctl.recovery.restore." + restoreId;
             String identity = copyId + "/" + target + "/" + poolId + "/" + offeringId;
             String previous = getDetailValue(vmId, requestKey);
@@ -5501,6 +5512,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 request.addProperty("id", copyId);
                 request.addProperty("action", "restore");
             }
+            if (policy != null) {
+                request.addProperty("allocation_policy", policy);
+            }
             request.addProperty("restore_id", restoreId);
             request.addProperty("source_vm_uuid", sourceVm.getUuid());
             request.addProperty("disk_target", target);
@@ -5522,10 +5536,13 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                     || !StringUtils.endsWith(changeField(result, "path"), "/" + fileName)) {
                 throw new CloudRuntimeException("The recovery host did not confirm the isolated volume");
             }
-            String name = "FT recovery " + restoreId.substring(0, 8);
-            var importCommand = ImportVolumeCmd.forRecoveryCopy(fileName, name, poolId, offeringId,
-                    project == null ? owner.getAccountName() : null, project == null ? owner.getDomainId() : null,
-                    project == null ? null : project.getId());
+            if (policy != null && (!policy.equals(changeField(result, "allocation_policy"))
+                    || !"true".equals(changeField(result, "content_verified"))
+                    || !copyId.equals(changeField(result, "snapshot_id"))
+                    || !target.equals(changeField(result, "disk_target"))
+                    || !"qcow2".equals(changeField(result, "format")))) {
+                throw new CloudRuntimeException("Missing verified FT recovery allocation receipt");
+            }
             return recoveryVolumes.importVolume(importCommand);
         }
     }
