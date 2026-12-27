@@ -245,7 +245,8 @@ public class LibvirtDomainXMLParser {
                 String dev = getAttrValue("target", "dev", nic);
                 String model = getAttrValue("model", "type", nic);
                 boolean transitionalVirtio = "virtio-transitional".equals(model);
-                if (transitionalVirtio) {
+                boolean modernVirtio = "virtio-non-transitional".equals(model);
+                if (transitionalVirtio || modernVirtio) {
                     model = "virtio";
                 }
                 String slot = StringUtils.removeStart(getAttrValue("address", "slot", nic), "0x");
@@ -281,6 +282,8 @@ public class LibvirtDomainXMLParser {
                 }
                 if (transitionalVirtio) {
                     def.useTransitionalVirtio();
+                } else if (modernVirtio) {
+                    def.useModernVirtio();
                 }
                 String multiQueueNumber = getAttrValue("driver", "queues", nic);
                 if (StringUtils.isNotBlank(multiQueueNumber)) {

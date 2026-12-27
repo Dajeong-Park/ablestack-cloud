@@ -1780,8 +1780,16 @@ public class LibvirtVMDef {
         private String _scriptPath;
         private NicModel _model;
         private boolean transitionalVirtio;
+        private boolean modernVirtio;
+
+        public void useModernVirtio() {
+            _model = NicModel.VIRTIO;
+            transitionalVirtio = false;
+            modernVirtio = true;
+        }
 
         public void useTransitionalVirtio() {
+            modernVirtio = false;
             transitionalVirtio = NicModel.VIRTIO.equals(_model);
         }
         private int _networkRateKBps;
@@ -2020,7 +2028,7 @@ public class LibvirtVMDef {
                 netBuilder.append("<mac address='" + _macAddr + "'/>\n");
             }
             if (_model != null) {
-                netBuilder.append("<model type='" + (transitionalVirtio ? "virtio-transitional" : _model) + "'/>\n");
+                netBuilder.append("<model type='" + (modernVirtio ? "virtio-non-transitional" : transitionalVirtio ? "virtio-transitional" : _model) + "'/>\n");
             }
             if (NicModel.VIRTIO.equals(_model)) {
                 boolean isMultiQueueNumberSpecified = _multiQueueNumber != null;

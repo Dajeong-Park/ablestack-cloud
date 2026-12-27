@@ -136,6 +136,22 @@ class AgentGuards(unittest.TestCase):
                 self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
             self.assertEqual(self.writes, 3)
 
+    def test_solaris_serial(self):
+        self.assertEqual(clock.decision("solaris-step", 500, 19), "correct")
+        self.assertEqual(clock.decision("solaris-step", 500, 21), "high-rtt")
+        from types import SimpleNamespace
+        def serial(path, request, deadline, limit):
+            self.assertEqual(path, 'i-2-273-VM')
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for version in ('11.4.90','10.1'):
+                self.offset = -2000000000
+                self.osinfo = {'id':'solaris','version-id':version}
+                state = self.inspect(mode='solaris-step',permit='solaris-step')
+                self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
+            self.assertEqual(self.writes, 1)
+
     def test_openbsd_busy_serial(self):
         from types import SimpleNamespace
         self.offset = -2000000000

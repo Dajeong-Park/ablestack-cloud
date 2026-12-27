@@ -47,7 +47,7 @@ public class VmProcessToolsIsoCatalogTest {
     }
 
     private static Map<String, String> os(String id, String version, String product) {
-        return Map.of("family", "mswindows".equals(id) ? "windows" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
+        return Map.of("family", "mswindows".equals(id) ? "windows" : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
                 "version", version, "productType", product, "arch", "x86_64");
     }
 
@@ -241,6 +241,19 @@ public class VmProcessToolsIsoCatalogTest {
                     "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
         }
         assertEquals("OS_MISMATCH", status(catalog, "omnios", "r151054r", "none", "OmniOS r151060 (64-bit)", entries));
+    }
+    @Test public void solarisUsesItsOwnMediaAndExactVersion() {
+        String solaris = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + solaris + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(solaris, iso("ABLESTACK-Tools-solaris-process-315-89806b1.iso", true));
+        for (String version : new String[]{"11.4.90"}) {
+            String label = "Solaris " + version + " CBE (64-bit)";
+            assertEquals(solaris, resolve(catalog, "solaris", version, "none", label, entries).get("isoId"));
+            assertEquals(solaris, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "solaris", "11.4.90", "none", "Solaris 11.4.89 CBE (64-bit)", entries));
     }
 
     @Test public void freebsdUsesItsOwnMediaAndMajorVersion() {

@@ -49,6 +49,7 @@ public final class EuropaSchemaUpgrade {
     public static final String OPENBSD_GUEST_OS = "europa-4.23-openbsd-guest-os-v1";
     public static final String NETBSD_GUEST_OS = "europa-4.23-netbsd-guest-os-v1";
     public static final String OMNIOS_GUEST_OS = "europa-4.23-omnios-guest-os-v1";
+    public static final String SOLARIS_GUEST_OS = "europa-4.23-solaris-guest-os-v1";
     public static final String S5A = "europa-4.23-s5a-v1";
     public static final String S5B = "europa-4.23-s5b-v1";
     public static final String S5C = "europa-4.23-s5c-v1";
@@ -185,6 +186,13 @@ public final class EuropaSchemaUpgrade {
             runMigrationScript(conn, "schema-europa-4.23-omnios-guest-os.sql");
         } catch (IOException | SQLException e) {
             throw new CloudRuntimeException("Unable to apply the OmniOS guest OS migration", e);
+        }
+    }
+    public static void migrateSolarisGuestOs(Connection conn) {
+        try {
+            runMigrationScript(conn, "schema-europa-4.23-solaris-guest-os.sql");
+        } catch (IOException | SQLException e) {
+            throw new CloudRuntimeException("Unable to apply the Solaris guest OS migration", e);
         }
     }
 

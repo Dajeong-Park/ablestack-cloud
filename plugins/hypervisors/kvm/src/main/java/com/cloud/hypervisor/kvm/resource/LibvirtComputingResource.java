@@ -3716,7 +3716,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             configureGuestIfUefiEnabled(isSecureBoot, bootMode, guest);
             // Some hosts point both modes at the Secure Boot firmware. Its boot
             // path resets illumos at kernel handoff even with unenrolled keys.
-            if (!isSecureBoot && LEGACY.equalsIgnoreCase(bootMode) && isOmniOsGuest(vmTO.getOs())
+            if (!isSecureBoot && LEGACY.equalsIgnoreCase(bootMode) && (isOmniOsGuest(vmTO.getOs()) || isSolarisGuest(vmTO.getOs()))
                     && isUefiPropertyNotNull(GuestDef.GUEST_LOADER_LEGACY)) {
                 java.nio.file.Path configured = java.nio.file.Path.of(uefiProperties.getProperty(GuestDef.GUEST_LOADER_LEGACY));
                 java.nio.file.Path plain = configured.resolveSibling("OVMF_CODE.fd");
@@ -3796,6 +3796,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. OmniOS locates COM2 at 0x2f8.
             devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".omnios-qga", (short) 1));
+        } else if (isSolarisGuest(vmTO.getOs())
+                && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
+            // COM1 stays available to the console. Solaris locates COM2 at 0x2f8.
+            devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".solaris-qga", (short) 1));
         } else {
             devices.addDevice(createChannelDef(vmTO));
         }
@@ -4138,6 +4142,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return new TpmDef(tpm.getModel(), tpm.getVersion());
     }
 
+    private static boolean isSolarisGuest(String os) {
+        return "Solaris 11.4.90 CBE (64-bit)".equals(os);
+    }
+
     private static boolean isOmniOsGuest(String os) {
         return "OmniOS r151054r (64-bit)".equals(os) || "OmniOS r151060 (64-bit)".equals(os)
                 || "OmniOS r151058 (64-bit)".equals(os);
@@ -4214,6 +4222,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         guest.setMachineType((isGuestAarch64() || isGuestS390x()) ? VIRT : PC);
         if (StringUtils.isNotBlank(machineTypeOverride)) {
             guest.setMachineType(machineTypeOverride);
+        }
+        if (isSolarisGuest(vmTO.getOs())) {
+            guest.setMachineType(Q35);
+            guest.setManufacturer("ABLECLOUD CO.LTD");
+            guest.setProduct("ABLESTACK CELL Hypervisor");
         }
         guest.setBootType(GuestDef.BootType.BIOS);
         if (MapUtils.isNotEmpty(customParams)) {
@@ -5069,6 +5082,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         // Older illumos vioif drivers require the legacy PCI register interface.
         if (isOmniOsGuest(vmSpec.getOs())) {
             interfaceDef.useTransitionalVirtio();
+        } else if (isSolarisGuest(vmSpec.getOs())) {
+            interfaceDef.useModernVirtio();
         }
 
         if (!nic.isSecurityGroupEnabled() && !(selectedVifDriver instanceof OvsVifDriver) && nic.getNwfilter()) {
@@ -6110,7 +6125,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             return DiskDef.DiskBus.IDE;
         } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")
                 || "OpenBSD 8.0 (64-bit)".equals(platformEmulator) || "OpenBSD 7.9 (64-bit)".equals(platformEmulator)
-                || "OmniOS r151054r (64-bit)".equals(platformEmulator) || "OmniOS r151060 (64-bit)".equals(platformEmulator)
+                || isSolarisGuest(platformEmulator) || "OmniOS r151054r (64-bit)".equals(platformEmulator) || "OmniOS r151060 (64-bit)".equals(platformEmulator)
                 || "OmniOS r151058 (64-bit)".equals(platformEmulator) || "NetBSD 11.1 (64-bit)".equals(platformEmulator) || "NetBSD 10.2 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
