@@ -120,6 +120,22 @@ class AgentGuards(unittest.TestCase):
                 self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
             self.assertEqual(self.writes, 2)
 
+    def test_omnios_serial(self):
+        self.assertEqual(clock.decision("omnios-step", 500, 19), "correct")
+        self.assertEqual(clock.decision("omnios-step", 500, 21), "high-rtt")
+        from types import SimpleNamespace
+        def serial(path, request, deadline, limit):
+            self.assertEqual(path, 'i-2-273-VM')
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for version in ('r151054r','r151060','r151058','10.1'):
+                self.offset = -2000000000
+                self.osinfo = {'id':'omnios','version-id':version}
+                state = self.inspect(mode='omnios-step',permit='omnios-step')
+                self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
+            self.assertEqual(self.writes, 3)
+
     def test_openbsd_busy_serial(self):
         from types import SimpleNamespace
         self.offset = -2000000000

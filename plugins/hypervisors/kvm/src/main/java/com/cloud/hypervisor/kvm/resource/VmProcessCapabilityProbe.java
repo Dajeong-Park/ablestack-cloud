@@ -65,7 +65,7 @@ public class VmProcessCapabilityProbe {
     private String query(GetVmProcessCapabilitiesCommand command, String operation) throws Exception {
         String name = command.getVmName();
         if (name != null && name.matches("i-[0-9]+-[0-9]+-VM")
-                && (Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".openbsd-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".netbsd-qga")))) {
+                && (Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".openbsd-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".omnios-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".netbsd-qga")))) {
             return KvmVmOperationGuard.probe(2000, "/usr/bin/python3", "-I", "-c",
                     "import sys,time,json;sys.path.insert(0,'/usr/libexec/ablestack-qemu-exec-tools');import vm_exec as v;"
                     + "print(json.dumps(v.serial_rpc(v.bsd_socket(sys.argv[1]),dict(execute=sys.argv[2]),time.monotonic()+1.5,65536)))",
@@ -143,7 +143,7 @@ public class VmProcessCapabilityProbe {
         if ("centos".equals(id) && (!data.has("name") || !"CentOS Stream".equals(text(data, "name")))) {
             id = "unknown";
         }
-        String family = "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "mswindows".equals(id) ? "windows"
+        String family = "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "mswindows".equals(id) ? "windows"
                 : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "ubuntu", "debian").contains(id) ? "linux" : "unknown";
         String productType = "windows".equals(family) && data.has("variant-id")
                 ? text(data, "variant-id").toLowerCase(java.util.Locale.ROOT) : "none";
@@ -157,6 +157,7 @@ public class VmProcessCapabilityProbe {
         return Set.of("rocky", "almalinux", "ol", "rhel").contains(os.get("id"))
                 && version.matches("(8|9|10)(\\.[0-9]+)*")
                 || "openbsd".equals(os.get("id")) && Set.of("8.0", "7.9").contains(version)
+                || "omnios".equals(os.get("id")) && Set.of("r151054r", "r151060", "r151058").contains(version)
                 || "netbsd".equals(os.get("id")) && Set.of("11.1", "10.2").contains(version)
                 || "freebsd".equals(os.get("id")) && Set.of("14.5", "15.2").contains(version)
                 || "fedora".equals(os.get("id")) && Set.of("44", "45").contains(version)

@@ -1779,6 +1779,11 @@ public class LibvirtVMDef {
         private String _ipAddr;
         private String _scriptPath;
         private NicModel _model;
+        private boolean transitionalVirtio;
+
+        public void useTransitionalVirtio() {
+            transitionalVirtio = NicModel.VIRTIO.equals(_model);
+        }
         private int _networkRateKBps;
         private String _virtualPortType;
         private String _virtualPortInterfaceId;
@@ -2015,7 +2020,7 @@ public class LibvirtVMDef {
                 netBuilder.append("<mac address='" + _macAddr + "'/>\n");
             }
             if (_model != null) {
-                netBuilder.append("<model type='" + _model + "'/>\n");
+                netBuilder.append("<model type='" + (transitionalVirtio ? "virtio-transitional" : _model) + "'/>\n");
             }
             if (NicModel.VIRTIO.equals(_model)) {
                 boolean isMultiQueueNumberSpecified = _multiQueueNumber != null;

@@ -47,8 +47,10 @@ public class VmProcessAdapterProbe {
             Map.entry("freebsd-read", List.of("process_list_freebsd.py")),
             Map.entry("openbsd-action", List.of("process_action_openbsd.py")),
             Map.entry("netbsd-action", List.of("process_action_netbsd.py")),
+            Map.entry("omnios-action", List.of("process_action_omnios.py")),
             Map.entry("openbsd-read", List.of("process_list_openbsd.py")),
             Map.entry("netbsd-read", List.of("process_list_netbsd.py")),
+            Map.entry("omnios-read", List.of("process_list_omnios.py")),
             Map.entry("ubuntu-read", List.of("process_list_linux.py")),
             Map.entry("linux-action", List.of("process_action_linux.py", "process-action-launcher")));
 
@@ -156,7 +158,8 @@ public class VmProcessAdapterProbe {
         boolean windows = "windows".equals(os.get("family"));
         boolean open = "openbsd".equals(os.get("id"));
         boolean net = "netbsd".equals(os.get("id"));
-        boolean bsd = net || open || "freebsd".equals(os.get("id"));
+        boolean omni = "omnios".equals(os.get("id"));
+        boolean bsd = omni || net || open || "freebsd".equals(os.get("id"));
         String read = bsd ? os.get("id") + "-read" : windows ? "windows-read" : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora").contains(os.get("id")) ? "rocky-read" : "ubuntu-read";
         String action = bsd ? os.get("id") + "-action" : windows ? "windows-action" : "linux-action";
         List<Map<String, Object>> entries;
@@ -171,7 +174,7 @@ public class VmProcessAdapterProbe {
         Map<String, Object> config = Map.of("requestId", command.getRequestId(), "readProfile", read, "actionProfile", action, "bundles", selected);
         String json = new Gson().toJson(config);
         String program;
-        try (java.io.InputStream input = getClass().getResourceAsStream(windows ? "/vm-process-readiness.ps1" : net ? "/vm-process-netbsd.py" : open ? "/vm-process-openbsd.py" : bsd ? "/vm-process-freebsd.py" : "/vm-process-readiness.py")) {
+        try (java.io.InputStream input = getClass().getResourceAsStream(windows ? "/vm-process-readiness.ps1" : omni ? "/vm-process-omnios.py" : net ? "/vm-process-netbsd.py" : open ? "/vm-process-openbsd.py" : bsd ? "/vm-process-freebsd.py" : "/vm-process-readiness.py")) {
             if (input == null) throw new IOException("Readiness program missing");
             program = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             if (windows) {
@@ -188,7 +191,7 @@ public class VmProcessAdapterProbe {
                 program = program.replace("__CONFIG_BASE64__", Base64.getEncoder().encodeToString(compressed.toByteArray()));
             }
         }
-        Map<String, Object> proof = executeProof(net || open ? command.getVmName() : command.getVmUuid(), windows, program);
+        Map<String, Object> proof = executeProof(omni || net || open ? command.getVmName() : command.getVmUuid(), windows, program);
         if (!proof.keySet().equals(Set.of("requestId", "readBundle", "actionBundle", "readRuntime", "actionRuntime", "code"))
                 || !command.getRequestId().equals(proof.get("requestId")) || !(proof.get("readRuntime") instanceof Boolean)
                 || !(proof.get("actionRuntime") instanceof Boolean)) throw new IOException("Guest readiness identity mismatch");
