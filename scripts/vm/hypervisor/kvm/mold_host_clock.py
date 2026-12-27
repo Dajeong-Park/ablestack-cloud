@@ -127,12 +127,17 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
         return json.loads(libvirt_qemu.qemuAgentCommand(dom, request, 2, 0))['return']
 
     def measure():
-        start = time.time_ns()
-        stamp = call('guest-get-time')
-        end = time.time_ns()
-        state.update(offset_ms=round((stamp - (start + end)//2)/1e6, 3),
-                     rtt_ms=round((end - start)/1e6, 3))
-        action = decision(mode, state['offset_ms'], state['rtt_ms'])
+        # Serial process inspection shares the QGA lock. Discard a delayed
+        # sample and measure again without relaxing the RTT bound.
+        for _ in range(3 if mode == 'openbsd-step' else 1):
+            start = time.time_ns()
+            stamp = call('guest-get-time')
+            end = time.time_ns()
+            state.update(offset_ms=round((stamp - (start + end)//2)/1e6, 3),
+                         rtt_ms=round((end - start)/1e6, 3))
+            action = decision(mode, state['offset_ms'], state['rtt_ms'])
+            if action != 'high-rtt':
+                break
         if action == 'unsafe-step' and recovery_allowed(previous or {}, ident, time.time(), state['offset_ms']):
             state['catch_up'] = True
             return 'correct'
@@ -244,6 +249,8 @@ def check(file):
     if state['result'] in ('unsupported', 'unavailable', 'set-failed-check-rtc', 'verify-failed'):
         state['failures'] = min(3, previous.get('failures', 0) + 1)
         delay = 15 if state['result'] == 'unavailable' else 15 * (2 ** state['failures'])
+        if mode == 'openbsd-step' and state['result'] == 'verify-failed':
+            delay = 15  # Boot-time QGA timeouts must not delay the next measurement.
         state['retry_at'] = state['at'] + delay
     data = json.dumps(state)
     temp = target.with_suffix('.tmp')
