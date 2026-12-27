@@ -75,7 +75,10 @@ def healthy():
 
 
 def decision(mode, offset, delay):
-    if delay < 0 or delay > 10:
+    # ISA includes a delimiter sync before every request. Limit midpoint
+    # uncertainty to 10 ms, one tenth of the 100 ms correction threshold.
+    limit_ms = 20 if mode == "openbsd-step" else 10
+    if delay < 0 or delay > limit_ms:
         return 'high-rtt'
     if abs(offset) <= 100:
         return 'in-sync'

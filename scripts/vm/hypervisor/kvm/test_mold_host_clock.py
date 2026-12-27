@@ -84,6 +84,12 @@ class AgentGuards(unittest.TestCase):
                 patch.object(clock,'permit',return_value=permit):
             return clock.inspect_vm(self.guest,mode,self.record)
 
+    def test_serial_latency_budget(self):
+        self.assertEqual(clock.decision("openbsd-step", 2000, 20), "correct")
+        self.assertEqual(clock.decision("openbsd-step", 2000, 21), "high-rtt")
+        self.assertEqual(clock.decision("freebsd-step", 2000, 11), "high-rtt")
+        self.assertEqual(clock.decision("windows-step", 2000, 11), "high-rtt")
+
     def test_openbsd_serial(self):
         from types import SimpleNamespace
         def serial(path, request, deadline, limit):
