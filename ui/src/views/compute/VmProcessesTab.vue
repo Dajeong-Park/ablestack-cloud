@@ -153,7 +153,7 @@ export default {
     apiSet () { return this.$store.getters.apis || {} },
     canAdminAction () { return this.$store.getters.userInfo?.roletype === 'Admin' && Object.values(actionApis).some(api => api in this.apiSet) },
     canManageProfiles () { return this.$store.getters.userInfo?.roletype === 'Admin' && 'manageVirtualMachineProcessProfile' in this.apiSet },
-    supportsTerminate () { return ['linux', 'freebsd'].includes(this.capability?.os?.family) },
+    supportsTerminate () { return ['linux', 'freebsd', 'openbsd'].includes(this.capability?.os?.family) },
     osLabel () { return processOsLabel(this.capability?.os) },
     diagnostic () { return this.initializing ? null : processDiagnostic(this.capability, this.snapshotId, this.snapshotFailure) },
     rpcsReady () { return this.capability?.rpcs && requiredRpcs.every(rpc => this.capability.rpcs[rpc] === 'ENABLED') },
@@ -318,6 +318,7 @@ export default {
       if (!row || !this.canAdminAction || !(actionApis[action] in this.apiSet) || this.actionBusy || this.disabled || !this.rpcsReady || this.resource.state !== 'Running') return false
       if (row.identity?.pid <= 1 || row.identity?.vmUuid !== this.resource.id) return false
       if (this.capability?.os?.family === 'freebsd' && !(row.services || []).some(item => item.manager === 'procdesc')) return false
+      if (this.capability?.os?.family === 'openbsd' && !(row.services || []).some(item => item.manager === 'child')) return false
       if (action === 'process.restart') return this.capability?.allowedActions?.some(item => ['process.kill', 'service.restart'].includes(item)) && this.profilesAvailable && !!service && this.rowProfiles(row).some(item => item.id === service.id && item.version === service.version && item.definitionHash === service.definitionHash)
       if (!this.capability?.allowedActions?.includes(action)) return false
       if (action === 'process.terminate' && !this.supportsTerminate) return false

@@ -2263,7 +2263,7 @@ public class LibvirtVMDef {
             StringBuilder serialBuidler = new StringBuilder();
             serialBuidler.append("<serial type='" + _type + "'>\n");
             if (_source != null) {
-                serialBuidler.append("<source path='" + _source + "'/>\n");
+                serialBuidler.append("unix".equals(_type) ? "<source mode='bind' path='" + _source + "'/>\n" : "<source path='" + _source + "'/>\n");
             }
             if (_port != -1) {
                 serialBuidler.append("<target port='" + _port + "'/>\n");

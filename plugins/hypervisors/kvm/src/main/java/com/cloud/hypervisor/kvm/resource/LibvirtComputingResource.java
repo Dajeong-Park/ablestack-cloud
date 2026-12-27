@@ -3774,7 +3774,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             devices.addDevice(createRngDef());
         }
 
-        devices.addDevice(createChannelDef(vmTO));
+        if (("OpenBSD 8.0 (64-bit)".equals(vmTO.getOs()) || "OpenBSD 7.9 (64-bit)".equals(vmTO.getOs()))
+                && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
+            // COM1 stays available to the console. OpenBSD qemu_ga uses /dev/cua01.
+            devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".openbsd-qga", (short) 1));
+        } else {
+            devices.addDevice(createChannelDef(vmTO));
+        }
         devices.addDevice(createWatchDogDef());
 
         // Add multiple video devices if configured
@@ -6075,7 +6081,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
     private DiskDef.DiskBus getGuestDiskModel(final String platformEmulator, boolean isUefiEnabled) {
         if (platformEmulator == null) {
             return DiskDef.DiskBus.IDE;
-        } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")) {
+        } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")
+                || "OpenBSD 8.0 (64-bit)".equals(platformEmulator) || "OpenBSD 7.9 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
             StringUtils.startsWithAny(platformEmulator,

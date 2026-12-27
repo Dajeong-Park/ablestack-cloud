@@ -55,7 +55,7 @@ def exchange():
             file.unlink()
             (ROOT / (file.stem + '.json')).unlink(missing_ok=True)
     for key, mode in keys.items():
-        if str(uuid.UUID(key)) != key or mode not in ('windows-step','freebsd-step','observe','off'):
+        if str(uuid.UUID(key)) != key or mode not in ('windows-step','freebsd-step','openbsd-step','observe','off'):
             raise ValueError('invalid lease')
         tmp = POLICY / (key + '.tmp')
         tmp.write_text(json.dumps(dict(since=time.monotonic(),mode=mode)))
@@ -75,11 +75,14 @@ def healthy():
 
 
 def decision(mode, offset, delay):
-    if delay < 0 or delay > 10:
+    # ISA includes a delimiter sync before every request. Limit midpoint
+    # uncertainty to 10 ms, one tenth of the 100 ms correction threshold.
+    limit_ms = 20 if mode == "openbsd-step" else 10
+    if delay < 0 or delay > limit_ms:
         return 'high-rtt'
     if abs(offset) <= 100:
         return 'in-sync'
-    if mode not in ('windows-step', 'freebsd-step'):
+    if mode not in ('windows-step', 'freebsd-step', 'openbsd-step'):
         return 'observe'
     if abs(offset) > 3000:
         return 'unsafe-step'
@@ -108,19 +111,33 @@ def recovery_allowed(previous, ident, now, offset):
     return (previous.get('paused', False) or restored) and 0 < elapsed <= 300 and -offset <= elapsed * 1000 + 500
 
 
-def inspect_vm(dom, mode, state, previous=None):
+def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
     import libvirt_qemu
     def call(name, **args):
+        if mode == 'openbsd-step':
+            import sys
+            sys.path.insert(0, '/usr/libexec/ablestack-qemu-exec-tools')
+            try:
+                import vm_exec
+            finally:
+                sys.path.pop(0)
+            return vm_exec.serial_rpc(vm_exec.openbsd_socket(dom.name()), dict(execute=name, arguments=args),
+                                      time.monotonic()+2, 65536)['return']
         request = json.dumps(dict(execute=name, arguments=args))
         return json.loads(libvirt_qemu.qemuAgentCommand(dom, request, 2, 0))['return']
 
     def measure():
-        start = time.time_ns()
-        stamp = call('guest-get-time')
-        end = time.time_ns()
-        state.update(offset_ms=round((stamp - (start + end)//2)/1e6, 3),
-                     rtt_ms=round((end - start)/1e6, 3))
-        action = decision(mode, state['offset_ms'], state['rtt_ms'])
+        # Serial process inspection shares the QGA lock. Discard a delayed
+        # sample and measure again without relaxing the RTT bound.
+        for _ in range(3 if mode == 'openbsd-step' else 1):
+            start = time.time_ns()
+            stamp = call('guest-get-time')
+            end = time.time_ns()
+            state.update(offset_ms=round((stamp - (start + end)//2)/1e6, 3),
+                         rtt_ms=round((end - start)/1e6, 3))
+            action = decision(mode, state['offset_ms'], state['rtt_ms'])
+            if action != 'high-rtt':
+                break
         if action == 'unsafe-step' and recovery_allowed(previous or {}, ident, time.time(), state['offset_ms']):
             state['catch_up'] = True
             return 'correct'
@@ -144,13 +161,13 @@ def inspect_vm(dom, mode, state, previous=None):
     action = measure()
     if action != 'correct':
         return action
-    bsd = mode == 'freebsd-step'
+    bsd = mode in ('freebsd-step', 'openbsd-step')
     if 'guest-set-time' not in commands:
         return 'unsupported'
     osinfo = call('guest-get-osinfo')
-    if osinfo['id'] != ('freebsd' if bsd else 'mswindows'):
+    if osinfo['id'] != (mode.split('-')[0] if bsd else 'mswindows'):
         return 'unsupported'
-    if bsd and osinfo.get('version-id') not in ('14.5', '15.2'):
+    if bsd and osinfo.get('version-id') not in (('8.0','7.9') if mode == 'openbsd-step' else ('14.5', '15.2')):
         return 'unsupported'
     if not {'guest-exec','guest-exec-status'} <= commands:
         return 'unsupported'
@@ -166,7 +183,7 @@ def inspect_vm(dom, mode, state, previous=None):
             # 14.5 QGA invokes Linux hwclock after settimeofday. Use the
             # installed guest helper and verify against the same host below.
             pid = call('guest-exec', path='/usr/local/libexec/ablestack-clock',
-                       arg=[str(time.time_ns())], **{'capture-output': False})['pid']
+                       arg=[str(time.time_ns() + serial_delay_ns)], **{'capture-output': False})['pid']
             for _ in range(12):
                 time.sleep(.05)
                 result = call('guest-exec-status', pid=pid)
@@ -181,7 +198,19 @@ def inspect_vm(dom, mode, state, previous=None):
     except Exception:
         measure()
         return 'set-failed-check-rtc'
-    return 'corrected' if measure() == 'in-sync' else 'verify-failed'
+    after = measure()
+    if after == 'in-sync':
+        return 'corrected'
+    # The OpenBSD helper checks for competing clock daemons before it
+    # sets the supplied timestamp. Its measured startup delay can exceed
+    # the tolerance. Allow one bounded retry, repeating all safety checks.
+    residual = state['offset_ms']
+    if (mode == 'openbsd-step' and not serial_delay_ns and after == 'correct'
+            and -250 <= residual < -100 and stable()):
+        state['initial_offset_ms'] = state['before_ms']
+        state['helper_delay_ms'] = -residual
+        return inspect_vm(dom, mode, state, previous, round(-residual * 1e6))
+    return 'verify-failed'
 
 
 def check(file):
@@ -201,7 +230,7 @@ def check(file):
     try:
         mode = permit(key)
         state['mode'] = mode
-        if mode not in ('windows-step','freebsd-step', 'observe'):
+        if mode not in ('windows-step','freebsd-step','openbsd-step', 'observe'):
             state['result'] = 'disabled'
         elif previous.get('mode') == mode and 0 < previous.get('retry_at', 0) - state['at'] <= 120:
             return
@@ -220,6 +249,8 @@ def check(file):
     if state['result'] in ('unsupported', 'unavailable', 'set-failed-check-rtc', 'verify-failed'):
         state['failures'] = min(3, previous.get('failures', 0) + 1)
         delay = 15 if state['result'] == 'unavailable' else 15 * (2 ** state['failures'])
+        if mode == 'openbsd-step' and state['result'] == 'verify-failed':
+            delay = 15  # Boot-time QGA timeouts must not delay the next measurement.
         state['retry_at'] = state['at'] + delay
     data = json.dumps(state)
     temp = target.with_suffix('.tmp')
