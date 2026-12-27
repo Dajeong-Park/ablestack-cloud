@@ -143,6 +143,28 @@ public class ImportVolumeCmd extends ImportWorkspaceCommand {
         return command;
     }
 
+    /** Only adopt the verified recovery file. A second, unapproved copy would lose its identity. */
+    public ImportVolumeCmd withRecoveryAllocation(java.util.Map<String, String> offeringDetails, String requestId) {
+        var intent = com.cloud.storage.VolumeAllocationPolicy.validateStored(offeringDetails);
+        if (intent.isEmpty()) {
+            return this;
+        }
+        String policy = intent.get(com.cloud.storage.VolumeAllocationPolicy.POLICY);
+        String format = intent.get(com.cloud.storage.VolumeAllocationPolicy.FORMAT);
+        String id = java.util.UUID.fromString(requestId).toString();
+        if (!(id + ".qcow2").equals(path) || !"qcow2".equals(format)
+                || !java.util.Set.of("off", "falloc").contains(policy)) {
+            throw new com.cloud.exception.InvalidParameterValueException(
+                    "FT recovery requires an adoptable QCOW2 offering (off or falloc) and matching restore ID");
+        }
+        allocationContractVersion = 1;
+        allocationRequestId = id;
+        allocationPolicy = policy;
+        allocationFormat = format;
+        allocationAllowCopy = false;
+        return this;
+    }
+
     public String getPath() {
         return path;
     }
