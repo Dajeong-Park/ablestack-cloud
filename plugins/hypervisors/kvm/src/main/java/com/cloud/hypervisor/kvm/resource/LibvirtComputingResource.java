@@ -3818,11 +3818,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             attachGpuDevices(vmTO, devices);
         }
 
-        if (!isGuestS390x()) {
+        if (!isGuestS390x() && !isSolarisGuest(vmTO.getOs())) {
             devices.addDevice(createTabletInputDef());
         }
         devices.addDevice(createSoundDef(vmTO));
-        devices.addDevice(new LibvirtVMDef.USBDef());
+        // Solaris CBE reports PCIEX-8000-0A on QEMU xHCI. Keep the PS/2 console.
+        devices.addDevice(isSolarisGuest(vmTO.getOs()) ? LibvirtVMDef.USBDef.disabled() : new LibvirtVMDef.USBDef());
 
         TpmDef tpmDef = createTpmDef(vmTO);
         if (tpmDef != null) {

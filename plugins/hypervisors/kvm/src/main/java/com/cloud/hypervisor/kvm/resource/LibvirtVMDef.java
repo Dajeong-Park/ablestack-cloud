@@ -2547,6 +2547,14 @@ public class LibvirtVMDef {
     }
 
     public static class USBDef {
+        private boolean disabled;
+
+        public static USBDef disabled() {
+            USBDef usb = new USBDef();
+            usb.disabled = true;
+            return usb;
+        }
+
         private short index = 0;
         private int domain = 0;
         private int bus = 0;
@@ -2568,6 +2576,9 @@ public class LibvirtVMDef {
 
         @Override
         public String toString() {
+            if (disabled) {
+                return "<controller type='usb' index='0' model='none'/>\n";
+            }
             StringBuilder scsiBuilder = new StringBuilder();
 
             scsiBuilder.append(String.format("<controller type='usb' index='%d' model='qemu-xhci'>\n", this.index));

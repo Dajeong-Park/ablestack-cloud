@@ -238,7 +238,12 @@ def check(file):
             conn = libvirt.open('qemu:///system')
             try:
                 dom = conn.lookupByUUIDString(key)
-                state['result'] = inspect_vm(dom, mode, state, previous)
+                # OVMF can route COM2 input to GRUB before Solaris takes over.
+                # Delay only the first probe of a new domain, never recurring corrections.
+                if mode == 'solaris-step' and previous.get('domain_id') != dom.ID():
+                    state.update(domain_id=dom.ID(), result='booting', retry_at=state['at'] + 60)
+                else:
+                    state['result'] = inspect_vm(dom, mode, state, previous)
             finally:
                 conn.close()
     except Exception as exc:
