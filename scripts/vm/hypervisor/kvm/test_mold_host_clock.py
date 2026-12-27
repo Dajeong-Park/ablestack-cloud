@@ -87,6 +87,8 @@ class AgentGuards(unittest.TestCase):
     def test_serial_latency_budget(self):
         self.assertEqual(clock.decision("openbsd-step", 2000, 20), "correct")
         self.assertEqual(clock.decision("openbsd-step", 2000, 21), "high-rtt")
+        self.assertEqual(clock.decision("netbsd-step", 2000, 20), "correct")
+        self.assertEqual(clock.decision("netbsd-step", 2000, 21), "high-rtt")
         self.assertEqual(clock.decision("freebsd-step", 2000, 11), "high-rtt")
         self.assertEqual(clock.decision("windows-step", 2000, 11), "high-rtt")
 
@@ -95,13 +97,27 @@ class AgentGuards(unittest.TestCase):
         def serial(path, request, deadline, limit):
             self.assertEqual(path, 'i-2-273-VM')
             return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
-        agent = SimpleNamespace(openbsd_socket=lambda name: name, serial_rpc=serial)
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
         with patch.dict('sys.modules', {'vm_exec':agent}):
             for version in ('8.0','7.9','7.8'):
                 self.offset = -2000000000
                 self.osinfo = {'id':'openbsd','version-id':version}
                 state = self.inspect(mode='openbsd-step',permit='openbsd-step')
                 self.assertEqual(state,'unsupported' if version=='7.8' else 'corrected')
+            self.assertEqual(self.writes, 2)
+
+    def test_netbsd_serial(self):
+        from types import SimpleNamespace
+        def serial(path, request, deadline, limit):
+            self.assertEqual(path, 'i-2-273-VM')
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for version in ('11.1','10.2','10.1'):
+                self.offset = -2000000000
+                self.osinfo = {'id':'netbsd','version-id':version}
+                state = self.inspect(mode='netbsd-step',permit='netbsd-step')
+                self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
             self.assertEqual(self.writes, 2)
 
     def test_openbsd_busy_serial(self):
@@ -115,7 +131,7 @@ class AgentGuards(unittest.TestCase):
                 if len(samples) <= 2:
                     clock.time.sleep(.025)
             return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
-        agent = SimpleNamespace(openbsd_socket=lambda name: name, serial_rpc=serial)
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
         with patch.dict('sys.modules', {'vm_exec':agent}):
             self.assertEqual(self.inspect(mode='openbsd-step', permit='openbsd-step'), 'corrected')
             self.assertEqual(self.writes, 1)
@@ -129,7 +145,7 @@ class AgentGuards(unittest.TestCase):
                 self.offset = int(request['arguments']['arg'][0]) - clock.time.time_ns() - 140000000
                 return {'return':{'pid':42}}
             return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
-        agent = SimpleNamespace(openbsd_socket=lambda name: name, serial_rpc=serial)
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
         with patch.dict('sys.modules', {'vm_exec':agent}):
             self.assertEqual(self.inspect(mode='openbsd-step', permit='openbsd-step'), 'corrected')
             self.assertEqual(self.writes, 2)

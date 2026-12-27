@@ -46,7 +46,9 @@ public class VmProcessAdapterProbe {
             Map.entry("freebsd-action", List.of("process_action_freebsd.py")),
             Map.entry("freebsd-read", List.of("process_list_freebsd.py")),
             Map.entry("openbsd-action", List.of("process_action_openbsd.py")),
+            Map.entry("netbsd-action", List.of("process_action_netbsd.py")),
             Map.entry("openbsd-read", List.of("process_list_openbsd.py")),
+            Map.entry("netbsd-read", List.of("process_list_netbsd.py")),
             Map.entry("ubuntu-read", List.of("process_list_linux.py")),
             Map.entry("linux-action", List.of("process_action_linux.py", "process-action-launcher")));
 
@@ -102,7 +104,7 @@ public class VmProcessAdapterProbe {
         if (windows) argv.addAll(List.of("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
                 Base64.getEncoder().encodeToString(program.getBytes(StandardCharsets.UTF_16LE))));
-        else argv.addAll(List.of(program.startsWith("# OpenBSD\n") ? "/usr/local/bin/python3" : program.startsWith("# FreeBSD\n") ? "/usr/local/bin/python3.12" : "/usr/bin/python3", "-I", "-B", "-c", program));
+        else argv.addAll(List.of(program.startsWith("# NetBSD\n") ? "/usr/pkg/bin/python3.13" : program.startsWith("# OpenBSD\n") ? "/usr/local/bin/python3" : program.startsWith("# FreeBSD\n") ? "/usr/local/bin/python3.12" : "/usr/bin/python3", "-I", "-B", "-c", program));
         if (windows && argv.get(argv.size() - 1).length() > 31000) throw new IOException("Windows readiness argument limit");
         return KvmVmOperationGuard.probe(7000, argv.toArray(new String[0]));
     }
@@ -153,7 +155,8 @@ public class VmProcessAdapterProbe {
     public Map<String, Object> observe(GetVmProcessCapabilitiesCommand command, Map<String, String> os) throws IOException, InterruptedException {
         boolean windows = "windows".equals(os.get("family"));
         boolean open = "openbsd".equals(os.get("id"));
-        boolean bsd = open || "freebsd".equals(os.get("id"));
+        boolean net = "netbsd".equals(os.get("id"));
+        boolean bsd = net || open || "freebsd".equals(os.get("id"));
         String read = bsd ? os.get("id") + "-read" : windows ? "windows-read" : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora").contains(os.get("id")) ? "rocky-read" : "ubuntu-read";
         String action = bsd ? os.get("id") + "-action" : windows ? "windows-action" : "linux-action";
         List<Map<String, Object>> entries;
@@ -168,7 +171,7 @@ public class VmProcessAdapterProbe {
         Map<String, Object> config = Map.of("requestId", command.getRequestId(), "readProfile", read, "actionProfile", action, "bundles", selected);
         String json = new Gson().toJson(config);
         String program;
-        try (java.io.InputStream input = getClass().getResourceAsStream(windows ? "/vm-process-readiness.ps1" : open ? "/vm-process-openbsd.py" : bsd ? "/vm-process-freebsd.py" : "/vm-process-readiness.py")) {
+        try (java.io.InputStream input = getClass().getResourceAsStream(windows ? "/vm-process-readiness.ps1" : net ? "/vm-process-netbsd.py" : open ? "/vm-process-openbsd.py" : bsd ? "/vm-process-freebsd.py" : "/vm-process-readiness.py")) {
             if (input == null) throw new IOException("Readiness program missing");
             program = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             if (windows) {
@@ -185,7 +188,7 @@ public class VmProcessAdapterProbe {
                 program = program.replace("__CONFIG_BASE64__", Base64.getEncoder().encodeToString(compressed.toByteArray()));
             }
         }
-        Map<String, Object> proof = executeProof(open ? command.getVmName() : command.getVmUuid(), windows, program);
+        Map<String, Object> proof = executeProof(net || open ? command.getVmName() : command.getVmUuid(), windows, program);
         if (!proof.keySet().equals(Set.of("requestId", "readBundle", "actionBundle", "readRuntime", "actionRuntime", "code"))
                 || !command.getRequestId().equals(proof.get("requestId")) || !(proof.get("readRuntime") instanceof Boolean)
                 || !(proof.get("actionRuntime") instanceof Boolean)) throw new IOException("Guest readiness identity mismatch");

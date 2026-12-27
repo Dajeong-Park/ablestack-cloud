@@ -3778,6 +3778,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. OpenBSD qemu_ga uses /dev/cua01.
             devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".openbsd-qga", (short) 1));
+        } else if (("NetBSD 11.1 (64-bit)".equals(vmTO.getOs()) || "NetBSD 10.2 (64-bit)".equals(vmTO.getOs()))
+                && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
+            // COM1 stays available to the console. NetBSD locates COM2 at 0x2f8.
+            devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".netbsd-qga", (short) 1));
         } else {
             devices.addDevice(createChannelDef(vmTO));
         }
@@ -6082,7 +6086,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (platformEmulator == null) {
             return DiskDef.DiskBus.IDE;
         } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")
-                || "OpenBSD 8.0 (64-bit)".equals(platformEmulator) || "OpenBSD 7.9 (64-bit)".equals(platformEmulator)) {
+                || "OpenBSD 8.0 (64-bit)".equals(platformEmulator) || "OpenBSD 7.9 (64-bit)".equals(platformEmulator)
+                || "NetBSD 11.1 (64-bit)".equals(platformEmulator) || "NetBSD 10.2 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
             StringUtils.startsWithAny(platformEmulator,
