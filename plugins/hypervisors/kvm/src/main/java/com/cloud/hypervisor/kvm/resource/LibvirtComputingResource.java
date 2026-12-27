@@ -3714,6 +3714,16 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         GuestDef guest = createGuestFromSpec(vmTO, vm, uuid, customParams);
         if (isUefiEnabled) {
             configureGuestIfUefiEnabled(isSecureBoot, bootMode, guest);
+            // Some hosts point both modes at the Secure Boot firmware. Its boot
+            // path resets illumos at kernel handoff even with unenrolled keys.
+            if (!isSecureBoot && LEGACY.equalsIgnoreCase(bootMode) && isOmniOsGuest(vmTO.getOs())
+                    && isUefiPropertyNotNull(GuestDef.GUEST_LOADER_LEGACY)) {
+                java.nio.file.Path configured = java.nio.file.Path.of(uefiProperties.getProperty(GuestDef.GUEST_LOADER_LEGACY));
+                java.nio.file.Path plain = configured.resolveSibling("OVMF_CODE.fd");
+                if (configured.endsWith("OVMF_CODE.secboot.fd") && java.nio.file.Files.isRegularFile(plain)) {
+                    guest.setLoader(plain.toString());
+                }
+            }
         }
 
         vm.addComp(guest);
@@ -3782,6 +3792,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. NetBSD locates COM2 at 0x2f8.
             devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".netbsd-qga", (short) 1));
+        } else if (isOmniOsGuest(vmTO.getOs())
+                && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
+            // COM1 stays available to the console. OmniOS locates COM2 at 0x2f8.
+            devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".omnios-qga", (short) 1));
         } else {
             devices.addDevice(createChannelDef(vmTO));
         }
@@ -4122,6 +4136,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     + tpm.getModel() + "/" + tpm.getVersion());
         }
         return new TpmDef(tpm.getModel(), tpm.getVersion());
+    }
+
+    private static boolean isOmniOsGuest(String os) {
+        return "OmniOS r151054r (64-bit)".equals(os) || "OmniOS r151060 (64-bit)".equals(os)
+                || "OmniOS r151058 (64-bit)".equals(os);
     }
 
     private void configureGuestIfUefiEnabled(boolean isSecureBoot, String bootMode, GuestDef guest) {
@@ -5047,6 +5066,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         }
         final VifDriver selectedVifDriver = getVifDriver(nic.getType(), nic.getName());
         final InterfaceDef interfaceDef = selectedVifDriver.plug(nic, vm.getPlatformEmulator(), nicAdapter, extraConfig);
+        // Older illumos vioif drivers require the legacy PCI register interface.
+        if (isOmniOsGuest(vmSpec.getOs())) {
+            interfaceDef.useTransitionalVirtio();
+        }
 
         if (!nic.isSecurityGroupEnabled() && !(selectedVifDriver instanceof OvsVifDriver) && nic.getNwfilter()) {
             interfaceDef.setFilterrefFilterTag();
@@ -6087,7 +6110,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             return DiskDef.DiskBus.IDE;
         } else if (platformEmulator.startsWith("Other PV Virtio-SCSI")
                 || "OpenBSD 8.0 (64-bit)".equals(platformEmulator) || "OpenBSD 7.9 (64-bit)".equals(platformEmulator)
-                || "NetBSD 11.1 (64-bit)".equals(platformEmulator) || "NetBSD 10.2 (64-bit)".equals(platformEmulator)) {
+                || "OmniOS r151054r (64-bit)".equals(platformEmulator) || "OmniOS r151060 (64-bit)".equals(platformEmulator)
+                || "OmniOS r151058 (64-bit)".equals(platformEmulator) || "NetBSD 11.1 (64-bit)".equals(platformEmulator) || "NetBSD 10.2 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
             StringUtils.startsWithAny(platformEmulator,

@@ -47,7 +47,7 @@ public class VmProcessToolsIsoCatalogTest {
     }
 
     private static Map<String, String> os(String id, String version, String product) {
-        return Map.of("family", "mswindows".equals(id) ? "windows" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
+        return Map.of("family", "mswindows".equals(id) ? "windows" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
                 "version", version, "productType", product, "arch", "x86_64");
     }
 
@@ -229,6 +229,20 @@ public class VmProcessToolsIsoCatalogTest {
         assertEquals("OS_MISMATCH", status(catalog, "netbsd", "11.1", "none", "NetBSD 10.2 (64-bit)", entries));
     }
 
+    @Test public void omniosUsesItsOwnMediaAndExactVersion() {
+        String omnios = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + omnios + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(omnios, iso("ABLESTACK-Tools-omnios-process-315-89806b1.iso", true));
+        for (String version : new String[]{"r151054r", "r151060", "r151058"}) {
+            String label = "OmniOS " + version + " (64-bit)";
+            assertEquals(omnios, resolve(catalog, "omnios", version, "none", label, entries).get("isoId"));
+            assertEquals(omnios, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "omnios", "r151054r", "none", "OmniOS r151060 (64-bit)", entries));
+    }
+
     @Test public void freebsdUsesItsOwnMediaAndMajorVersion() {
         String freebsd = "77777777-7777-4777-8777-777777777777";
         String catalog = "[\"" + freebsd + "\",\"" + ROCKY + "\"]";
@@ -294,5 +308,21 @@ public class VmProcessToolsIsoCatalogTest {
         assertEquals("OS_MISMATCH", status(catalog, "ol", "10.3", "none", "Rocky Linux 10", entries));
         assertEquals("OS_MISMATCH", status(catalog, "ol", "10.3", "none", "Oracle Linux 9", entries));
         assertEquals("OS_MISMATCH", status(catalog, "rocky", "9.9", "none", "Oracle Linux 9", entries));
+    }
+
+    @Test public void omniOsManifestAcceptsOnlySupportedReleaseNames() {
+        String sha = "a".repeat(64);
+        String manifest = "{\"schemaVersion\":1,\"sourceCommit\":\"" + "c".repeat(40)
+                + "\",\"workflowRunId\":\"123\",\"artifacts\":[{\"family\":\"omnios\",\"arch\":\"x86_64\","
+                + "\"versions\":[\"r151054r\",\"r151060\",\"r151058\"],\"path\":\"test.iso\",\"sha256\":\"" + sha + "\",\"bytes\":42}]}";
+        String sums = sha + "  test.iso\n";
+        var release = VmProcessToolsIsoRegistry.fromManifest(ROCKY, "omnios", manifest, sums);
+        assertEquals(java.util.List.of("r151054r", "r151060", "r151058"), release.versions());
+        for (String invalid : java.util.List.of("r151054", "r151061", "10.x")) {
+            org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
+                    () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "omnios", manifest.replace("r151054r", invalid), sums));
+        }
+        org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
+                () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "rocky", manifest.replace("omnios", "rocky"), sums));
     }
 }
