@@ -47,7 +47,7 @@ public class VmProcessToolsIsoCatalogTest {
     }
 
     private static Map<String, String> os(String id, String version, String product) {
-        return Map.of("family", "mswindows".equals(id) ? "windows" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
+        return Map.of("family", "mswindows".equals(id) ? "windows" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
                 "version", version, "productType", product, "arch", "x86_64");
     }
 
@@ -214,6 +214,19 @@ public class VmProcessToolsIsoCatalogTest {
                     "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
         }
         assertEquals("OS_MISMATCH", status(catalog, "openbsd", "8.0", "none", "OpenBSD 7.9 (64-bit)", entries));
+    }
+    @Test public void netbsdUsesItsOwnMediaAndExactVersion() {
+        String netbsd = "77777777-7777-4777-8777-777777777777";
+        String catalog = "[\"" + netbsd + "\",\"" + ROCKY + "\"]";
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(netbsd, iso("ABLESTACK-Tools-netbsd-process-315-89806b1.iso", true));
+        for (String version : new String[]{"11.1", "10.2"}) {
+            String label = "NetBSD " + version + " (64-bit)";
+            assertEquals(netbsd, resolve(catalog, "netbsd", version, "none", label, entries).get("isoId"));
+            assertEquals(netbsd, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+        }
+        assertEquals("OS_MISMATCH", status(catalog, "netbsd", "11.1", "none", "NetBSD 10.2 (64-bit)", entries));
     }
 
     @Test public void freebsdUsesItsOwnMediaAndMajorVersion() {
