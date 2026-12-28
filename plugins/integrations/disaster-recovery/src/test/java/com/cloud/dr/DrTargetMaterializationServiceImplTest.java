@@ -323,8 +323,10 @@ public class DrTargetMaterializationServiceImplTest {
 
         Assert.assertTrue(service.cleanupTestTarget(planId, cleanupRunId));
 
-        InOrder order = Mockito.inOrder(userVmService, userVmManager, volumeApiService);
+        InOrder order = Mockito.inOrder(userVmService, drVmOperationPolicy, userVmManager, volumeApiService);
         order.verify(userVmService).destroyVm(254L, true);
+        order.verify(drVmOperationPolicy).targetGrant(plan, cleanupRunId, 254L,
+                com.cloud.dr.cluster.DrVmOperationGuard.Operation.EXPUNGE, com.cloud.dr.cluster.DrVmOperationGuard.Operation.STOP);
         order.verify(userVmManager).expunge(testVm);
         order.verify(volumeApiService).destroyVolume(483L, owner, true, true);
         Mockito.verify(volume).setPath("test-clone");

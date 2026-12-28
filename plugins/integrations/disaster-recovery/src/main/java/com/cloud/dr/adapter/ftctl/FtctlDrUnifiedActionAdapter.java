@@ -282,7 +282,8 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
             return isolationValidation;
         }
 
-        DrAdapterResult capabilityResult = validateCapabilities(context, action, coordinatorHostId);
+        java.util.concurrent.atomic.AtomicBoolean liveTest = new java.util.concurrent.atomic.AtomicBoolean();
+        DrAdapterResult capabilityResult = validateCapabilities(context, action, coordinatorHostId, liveTest);
         if (capabilityResult != null) {
             return capabilityResult;
         }
@@ -321,8 +322,10 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         try {
             command = buildActionCommand(context, action, sourceHardware);
             applyPlannedFileSourceQuiesceContract(context, action, command);
-            preparePlanOwnedTransport(context, action, command);
-            testCheckpointBarrierAcquired = testCheckpointBarrier;
+            if (!configureLiveTest(context, action, command, liveTest.get())) {
+                preparePlanOwnedTransport(context, action, command);
+                testCheckpointBarrierAcquired = testCheckpointBarrier;
+            }
             if (plannedRemoteKvmIsolationRequired) {
                 DrAdapterResult isolationFailure = preparePlannedRemoteKvmIsolation(context, command);
                 if (isolationFailure != null) {
@@ -620,6 +623,67 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         return agentManager.send(localHostId, command);
     }
 
+    static boolean isolatedRbdCheckpoint(JsonObject request, JsonObject spec, String planUuid, String runUuid) {
+        if (!request.has("networkMode") || !request.get("networkMode").isJsonPrimitive()
+                || !StringUtils.equalsAny(request.get("networkMode").getAsString(), "ISOLATED_NETWORK", "ISOLATED", "NIC_DISABLED")
+                || !spec.has("checkpointSequence") || spec.get("checkpointSequence").getAsLong() <= 0
+                || !planUuid.equals(spec.get("planUuid").getAsString()) || !runUuid.equals(spec.get("runUuid").getAsString())
+                || !"READY".equals(spec.get("checkpointState").getAsString())
+                || !spec.get("checkpointRef").getAsString().startsWith("ftctl:" + planUuid + ":")) {
+            return false;
+        }
+        JsonArray disks = spec.getAsJsonArray("disks");
+        if (disks == null || disks.size() == 0) {
+            return false;
+        }
+        for (JsonElement disk : disks) {
+            if (!"RBD".equals(disk.getAsJsonObject().get("provider").getAsString())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean configureLiveTest(DrExecutionContext context, FtctlDrActionCommand.Action action,
+            FtctlDrActionCommand command, boolean supported) {
+        boolean prepare = action == FtctlDrActionCommand.Action.TEST_PREPARE;
+        if (testCleanupRecovery == null || drTestSessionDao == null || (!prepare && action != FtctlDrActionCommand.Action.TEST_ARTIFACT_CLEANUP)) {
+            return false;
+        }
+        DrPlanVO plan = context.getPlan();
+        DrRunVO run = context.getRun();
+        JsonObject request = parseObject(command.getRequestJson());
+        if (prepare) {
+            if (!supported || !isolatedRbdCheckpoint(request, parseObject(command.getArtifactSpecJson()), plan.getUuid(), run.getUuid())) {
+                return false;
+            }
+            testCleanupRecovery.capture(plan.getId(), run.getId(), "UNCHANGED");
+            var intent = testCleanupRecovery.find(run.getId());
+            if (intent == null || intent.planId != plan.getId() || !"UNCHANGED".equals(intent.desiredState)) {
+                throw new CloudRuntimeException("DR test scheduler ownership changed before dispatch");
+            }
+        } else {
+            DrTestSessionVO session = drTestSessionDao.findActiveByPlanId(plan.getId());
+            var intent = session == null ? null : testCleanupRecovery.find(session.getRunId());
+            if (intent == null || !"UNCHANGED".equals(intent.desiredState)) {
+                return false;
+            }
+            if (!supported || intent.planId != plan.getId() || !request.has("testOwnerRunUuid")) {
+                throw new CloudRuntimeException("Live DR test cleanup requires the original session and a compatible worker");
+            }
+        }
+        JsonObject profile = parseObject(command.getProfileJson());
+        for (JsonObject data : java.util.Arrays.asList(request, objectAt(profile, "request"))) {
+            data.addProperty("liveSealedTest", true);
+            if (prepare) {
+                data.addProperty("checkpointExistingSealRequired", true);
+            }
+        }
+        command.setRequestJson(GSON.toJson(request));
+        command.setProfileJson(GSON.toJson(profile));
+        return true;
+    }
+
     private void preparePlanOwnedTransport(DrExecutionContext context, FtctlDrActionCommand.Action action,
             FtctlDrActionCommand sourceCommand) {
         DrPlanVO plan = context.getPlan();
@@ -914,6 +978,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
         DrRunVO run = context.getRun();
         JsonObject request = requestJson(run);
         JsonObject redactedRequest = redactJson(request).getAsJsonObject();
+        redactedRequest.remove("liveSealedTest");
         if (action == FtctlDrActionCommand.Action.RELEASE) {
             redactedRequest.addProperty("releaseAuthoritySide",
                     StringUtils.equalsIgnoreCase(plan.getActiveSide(), DrConstants.AUTHORITY_SIDE_TARGET)
@@ -1292,7 +1357,8 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                 "Disaster failover requires source isolation acknowledgement and a reason", GSON.toJson(details));
     }
 
-    private DrAdapterResult validateCapabilities(DrExecutionContext context, FtctlDrActionCommand.Action action, long hostId) {
+    private DrAdapterResult validateCapabilities(DrExecutionContext context, FtctlDrActionCommand.Action action, long hostId,
+            java.util.concurrent.atomic.AtomicBoolean liveTest) {
         FtctlDrCapabilitiesCommand command = new FtctlDrCapabilitiesCommand(context.getPlan().getUuid(), context.getRun().getUuid());
         List<String> requiredActions = new ArrayList<String>();
         requiredActions.add(action.name());
@@ -1369,6 +1435,7 @@ public class FtctlDrUnifiedActionAdapter extends ManagerBase implements DrReplic
                 String message = StringUtils.defaultIfBlank(capabilities.getDetails(), "FTCTL_DR Agent capability mismatch");
                 return DrAdapterResult.failure(DrConstants.ERROR_AGENT_CAPABILITY_MISMATCH, message, GSON.toJson(details));
             }
+            liveTest.set(supportsFeature(capabilities.getSupportedFeatures(), "dr-live-sealed-test-v1"));
             if (requiresControlProtocol(action) && !supportsFeature(capabilities.getSupportedFeatures(), "control-protocol-v2")) {
                 return DrAdapterResult.failure(DrConstants.ERROR_CONTROL_PROTOCOL_UNSUPPORTED,
                         "FTCTL_DR control protocol v2 is required for coordinated DR actions", GSON.toJson(details));

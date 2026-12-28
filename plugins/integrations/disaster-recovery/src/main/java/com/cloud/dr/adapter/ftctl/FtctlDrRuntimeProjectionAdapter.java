@@ -219,6 +219,28 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         return DrAdapterResult.success("FTCTL_DR release terminal projection committed", GSON.toJson(runtime));
     }
 
+    boolean keepsWriter(DrPlanVO plan, DrRunVO run) {
+        if (run == null || testCleanupRecovery == null || plan.getId() != run.getPlanId()
+                || StringUtils.equalsIgnoreCase(plan.getActiveSide(), "TARGET")) {
+            return false;
+        }
+        long owner;
+        if (DrConstants.RUN_TYPE_TEST_FAILOVER.equals(run.getRunType())) {
+            owner = run.getId();
+        } else if (DrConstants.RUN_TYPE_TEST_CLEANUP.equals(run.getRunType()) && drTestSessionDao != null) {
+            DrTestSessionVO session = drTestSessionDao.findActiveByPlanId(plan.getId());
+            if (session == null || !java.util.Objects.equals(session.getCleanupRunId(), run.getId())) {
+                return false;
+            }
+            owner = session.getRunId();
+        } else {
+            return false;
+        }
+        var intent = testCleanupRecovery.find(owner);
+        return intent != null && intent.planId == plan.getId() && "UNCHANGED".equals(intent.desiredState)
+                && StringUtils.equalsAny(intent.state, "HELD", "PENDING");
+    }
+
     void reconcileCheckpointPublication(DrPlanVO plan, DrRunVO projectionRun,
             JsonObject runtime, Long sourceHostId) {
         // The first forward checkpoint is required to finish an acknowledged
@@ -227,7 +249,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 && StringUtils.equalsIgnoreCase(projectionRun.getRunType(), DrConstants.RUN_TYPE_FAILBACK)
                 && drFailbackSessionDao != null
                 && isCommittedSourceFailbackSession(drFailbackSessionDao.findActiveByRunId(projectionRun.getId()));
-        if (!sourceRestored && ((projectionRun != null && !StringUtils.equalsAnyIgnoreCase(projectionRun.getRunType(),
+        // A live sealed test owns a clone only. Publish and acknowledge the
+        // original producer's checkpoint even while the test VM is booting.
+        if (!sourceRestored && ((projectionRun != null && !keepsWriter(plan, projectionRun)
+                && !StringUtils.equalsAnyIgnoreCase(projectionRun.getRunType(),
                 DrConstants.RUN_TYPE_SYNC, DrConstants.RUN_TYPE_RECOVER_SYNC, "RESUME_SYNC", "PAUSE_SYNC"))
                 || StringUtils.equalsIgnoreCase(plan.getActiveSide(), "TARGET"))) {
             return;

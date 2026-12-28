@@ -234,6 +234,24 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void publicationContinuesOnlyForLiveTestOwner() {
+        DrPlanVO plan = new DrPlanVO("live", 1L, 2L, DrConstants.DIRECTION_NUTANIX_TO_KVM);
+        plan.setActiveSide("SOURCE");
+        DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_TEST_FAILOVER);
+        var intent = new com.cloud.dr.DrTestCleanupRecoveryStore.Intent();
+        intent.planId = plan.getId();
+        intent.desiredState = "UNCHANGED";
+        intent.state = "HELD";
+        Mockito.when(testCleanupRecovery.find(run.getId())).thenReturn(intent);
+        Assert.assertTrue(adapter.keepsWriter(plan, run));
+        intent.desiredState = "RUNNING";
+        Assert.assertFalse(adapter.keepsWriter(plan, run));
+        intent.desiredState = "UNCHANGED";
+        plan.setActiveSide("TARGET");
+        Assert.assertFalse(adapter.keepsWriter(plan, run));
+    }
+
+    @Test
     public void checkpointPublicationDoesNotGateDisasterOrRelease() {
         DrPlanVO plan = new DrPlanVO("checkpoint", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
         JsonObject runtime = new JsonObject();
