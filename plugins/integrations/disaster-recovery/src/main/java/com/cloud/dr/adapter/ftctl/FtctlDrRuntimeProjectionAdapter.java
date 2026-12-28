@@ -786,7 +786,9 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         String cycleMode = StringUtils.defaultIfBlank(status.getCurrentCheckpointCycleType(),
                 stringValue(runtime, "current_checkpoint_cycle_type"));
         String requestedMode = StringUtils.defaultIfBlank(status.getCurrentCheckpointRequestedMode(), cycleMode);
-        String effectiveMode = StringUtils.defaultIfBlank(status.getCurrentCheckpointEffectiveMode(), requestedMode);
+        String observedMode = firstNonBlank(status.getCurrentCheckpointEffectiveMode(),
+                stringValue(runtime, "current_checkpoint_effective_mode"));
+        String effectiveMode = StringUtils.defaultIfBlank(observedMode, requestedMode);
         String modeDecisionCode = StringUtils.defaultIfBlank(status.getCurrentCheckpointModeDecisionCode(),
                 stringValue(runtime, "current_checkpoint_mode_decision_code"));
         String baselineState = StringUtils.defaultIfBlank(status.getBaselineState(), stringValue(runtime, "baseline_state"));
@@ -1032,7 +1034,10 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         authority.setCurrentCycleSequence(sequence);
         authority.setCurrentCycleState(cycleState);
-        authority.setCurrentCycleMode(cycleMode);
+        // The scheduler's cycle type describes its intent, not necessarily the
+        // transfer that completed. Never borrow a mode from an earlier cycle.
+        authority.setCurrentCycleMode(StringUtils.equalsAnyIgnoreCase(cycleState, "COMPLETED", "READY", "TARGET_READY")
+                ? StringUtils.defaultIfBlank(observedMode, cycleMode) : cycleMode);
         authority.setBaselineState(baselineState);
         authority.setReseedReason(reseedReason);
         authority.setLastModeDecisionCode(StringUtils.defaultIfBlank(status.getLatestCompletedModeDecisionCode(), modeDecisionCode));
@@ -4938,7 +4943,14 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     }
 
     private void markRunProjectionPending(DrPlanVO plan, DrRunVO run, FtctlDrStatusAnswer status) {
-        String compactStatusJson = compactRuntimeStatusJson(status.getStatusJson());
+        // The operation is still within the creation grace period. Preserve
+        // run-pending evidence without publishing the probe as an engine error.
+        JsonObject pending = parseObject(status.getStatusJson());
+        if (StringUtils.equalsIgnoreCase(stringValue(pending, "error_code"), "not_found")) {
+            pending.remove("error_code");
+            pending.remove("error_message");
+        }
+        String compactStatusJson = compactRuntimeStatusJson(GSON.toJson(pending));
         recordRunProjectionStep(run, DrConstants.STEP_STATE_RUNNING, 75, compactStatusJson,
                 DrConstants.ERROR_RUNTIME_STARTING, "FTCTL_DR runtime has not created status yet");
         run.setProjectionState(DrConstants.ERROR_RUNTIME_STARTING);
