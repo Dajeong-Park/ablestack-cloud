@@ -803,6 +803,96 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void recoveryOfSameSealKeepsOnlyVerifiedNoChangeTimeAndStillExpires() {
+        DrPlanVO plan = new DrPlanVO("freshness", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_SOURCE);
+        DrPlanRuntimeVO previous = new DrPlanRuntimeVO(plan.getId());
+        previous.setSchedulerSessionUuid(plan.getUuid());
+        previous.setSchedulerLeaseEpoch(3L);
+        previous.setActiveWorkerRunUuid("producer");
+        previous.setLastSourceCheckpointAt(new Date(243000L));
+        previous.setLastTargetDurableAt(new Date(248000L));
+        String ref = "ftctl:" + plan.getUuid() + ":producer:263";
+        JsonObject cycle = new JsonObject();
+        cycle.addProperty("latest_completed_cycle_sequence", 264L);
+        cycle.addProperty("latest_completed_checkpoint_ref", ref);
+        cycle.addProperty("latest_completed_checkpoint_state", "READY");
+        cycle.addProperty("latest_completed_effective_mode", "NO_CHANGE");
+        cycle.addProperty("checkpoint_publication", "REUSED_VERIFIED");
+        cycle.addProperty("baseline_state", "LOCAL_DURABLE");
+        JsonObject seed = new JsonObject();
+        seed.addProperty("action", "dr-sync-recover");
+        seed.addProperty("latest_completed_checkpoint_state", "TARGET_READY");
+        seed.addProperty("latest_completed_checkpoint_ref", ref);
+        seed.addProperty("latest_completed_checkpoint_sequence", 263L);
+        seed.addProperty("scheduler_session_uuid", plan.getUuid());
+        seed.addProperty("scheduler_lease_epoch", 3L);
+        seed.addProperty("active_worker_run_uuid", "producer");
+        seed.addProperty("baseline_state", "LOCAL_DURABLE");
+        Date physical = new Date(0L);
+        Date now = new Date(360000L);
+        Assert.assertFalse(adapter.retainVerifiedReuse(plan, previous, seed, physical, now));
+        previous.setStatusJson(adapter.protectionStatusJson(cycle.toString(), cycle, previous, false));
+        Assert.assertTrue(adapter.retainVerifiedReuse(plan, previous, seed, physical, now));
+        previous.setStatusJson(adapter.protectionStatusJson(seed.toString(), seed, previous, true));
+        Assert.assertTrue(adapter.retainVerifiedReuse(plan, previous, seed, physical, now));
+        Date last = previous.getLastTargetDurableAt();
+        Assert.assertEquals("WITHIN_RPO", adapter.classifyRpoFreshness(false, last, (now.getTime() - last.getTime()) / 1000, 300));
+        Assert.assertEquals("OVERDUE", adapter.classifyRpoFreshness(false, last, 301, 300));
+        Assert.assertFalse(adapter.retainVerifiedReuse(plan, previous, seed, now, now));
+        seed.addProperty("scheduler_lease_epoch", 4L);
+        Assert.assertFalse(adapter.retainVerifiedReuse(plan, previous, seed, physical, now));
+        seed.addProperty("scheduler_lease_epoch", 3L);
+        seed.addProperty("latest_completed_checkpoint_ref", ref + "0");
+        Assert.assertFalse(adapter.retainVerifiedReuse(plan, previous, seed, physical, now));
+        seed.addProperty("latest_completed_checkpoint_ref", ref);
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_TARGET);
+        Assert.assertFalse(adapter.retainVerifiedReuse(plan, previous, seed, physical, now));
+    }
+
+    @Test
+    public void replayingRecoveryBaselineDoesNotResetAgeOrRewindVerifiedCheckpoint() {
+        DrPlanVO plan = new DrPlanVO("recover-264", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_SOURCE);
+        plan.setRpoSeconds(300);
+        DrPlanRuntimeVO authority = new DrPlanRuntimeVO(plan.getId());
+        Mockito.when(drPlanRuntimeDao.findByPlanId(plan.getId())).thenReturn(authority);
+        FtctlDrStatusAnswer status = new FtctlDrStatusAnswer(
+                new FtctlDrStatusCommand(plan.getUuid(), null, FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY), true, "ok");
+        long now = System.currentTimeMillis();
+        JsonObject seed = new JsonObject();
+        String ref = "ftctl:" + plan.getUuid() + ":producer:263";
+        seed.addProperty("scheduler_session_uuid", plan.getUuid());
+        seed.addProperty("scheduler_lease_epoch", 3L);
+        seed.addProperty("active_worker_run_uuid", "producer");
+        seed.addProperty("action", "dr-sync-recover");
+        seed.addProperty("latest_completed_checkpoint_state", "TARGET_READY");
+        seed.addProperty("latest_completed_checkpoint_sequence", 263L);
+        seed.addProperty("latest_completed_checkpoint_ref", ref);
+        seed.addProperty("latest_completed_target_durable_at", new Date(now - 360000L).toInstant().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
+        seed.addProperty("baseline_state", "LOCAL_DURABLE");
+        authority.setSchedulerSessionUuid(plan.getUuid());
+        authority.setSchedulerLeaseEpoch(3L);
+        authority.setActiveWorkerRunUuid("producer");
+        authority.setLatestCompletedCycleSequence(264L);
+        JsonObject proof = new JsonObject();
+        proof.addProperty("verified_reuse_cycle", 264L);
+        proof.addProperty("verified_reuse_ref", ref);
+        authority.setStatusJson(proof.toString());
+        authority.setLastSourceCheckpointAt(new Date(now - 117000L));
+        authority.setLastTargetDurableAt(new Date(now - 112000L));
+        ReflectionTestUtils.invokeMethod(adapter, "projectProtectionAuthority", plan, null, status, seed);
+        Assert.assertEquals("WITHIN_RPO", authority.getFreshnessState());
+        Assert.assertEquals(Long.valueOf(264L), authority.getLatestCompletedCycleSequence());
+        Assert.assertEquals(new Date(now - 112000L), authority.getLastTargetDurableAt());
+        authority.setLastSourceCheckpointAt(new Date(now - 310000L));
+        authority.setLastTargetDurableAt(new Date(now - 301000L));
+        ReflectionTestUtils.invokeMethod(adapter, "projectProtectionAuthority", plan, null, status, seed);
+        Assert.assertEquals("OVERDUE", authority.getFreshnessState());
+        Assert.assertEquals(new Date(now - 301000L), authority.getLastTargetDurableAt());
+    }
+
+    @Test
     public void rpoFreshnessUsesDeadlineWithoutImplicitGrace() {
         Date durableAt = new Date();
 
