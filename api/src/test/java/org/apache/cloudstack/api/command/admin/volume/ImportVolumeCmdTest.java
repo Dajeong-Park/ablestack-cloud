@@ -36,6 +36,30 @@ public class ImportVolumeCmdTest {
     AccountService accountService = Mockito.spy(AccountService.class);
 
     @Test
+    public void recoveryCarriesOfferingIntentWithoutAuthorizingAnotherCopy() {
+        String id = java.util.UUID.randomUUID().toString();
+        for (String policy : java.util.List.of("off", "falloc")) {
+            var intent = com.cloud.storage.VolumeAllocationPolicy.request(policy, "qcow2", null);
+            ImportVolumeCmd cmd = ImportVolumeCmd.forRecoveryCopy(id + ".qcow2", "copy", 1L, 2L, "owner", 3L, null)
+                    .withRecoveryAllocation(intent, id);
+            Assert.assertEquals(intent, com.cloud.storage.VolumeAllocationImport.expected(intent,
+                    cmd.getAllocationPolicy(), cmd.getAllocationFormat(), cmd.getAllocationContractVersion(), cmd.getAllocationRequestId()));
+            Assert.assertFalse(cmd.isAllocationAllowCopy());
+        }
+        ImportVolumeCmd cmd = ImportVolumeCmd.forRecoveryCopy(id + ".qcow2", "copy", 1L, 2L, "owner", 3L, null);
+        Assert.assertNull(cmd.withRecoveryAllocation(java.util.Map.of(), id).getAllocationPolicy());
+        for (String policy : java.util.List.of("metadata", "full")) {
+            Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class, () ->
+                    cmd.withRecoveryAllocation(com.cloud.storage.VolumeAllocationPolicy.request(policy, "qcow2", null), id));
+        }
+        Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class, () ->
+                cmd.withRecoveryAllocation(com.cloud.storage.VolumeAllocationPolicy.request("falloc", "raw", null), id));
+        Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class, () ->
+                cmd.withRecoveryAllocation(com.cloud.storage.VolumeAllocationPolicy.request("falloc", "qcow2", null),
+                        java.util.UUID.randomUUID().toString()));
+    }
+
+    @Test
     public void testImportVolumeCmd() {
         String name = "volume name";
         String path = "file path";

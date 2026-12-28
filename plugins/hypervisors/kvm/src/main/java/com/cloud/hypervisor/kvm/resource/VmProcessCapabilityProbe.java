@@ -62,6 +62,17 @@ public class VmProcessCapabilityProbe {
         return KvmVmOperationGuard.probe(1500, "virsh", "-c", "qemu:///system", "qemu-agent-command",
                 uuid, "--timeout", "2", "{\"execute\":\"" + operation + "\"}");
     }
+    private String query(GetVmProcessCapabilitiesCommand command, String operation) throws Exception {
+        String name = command.getVmName();
+        if (name != null && name.matches("i-[0-9]+-[0-9]+-VM")
+                && (Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".openbsd-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".solaris-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".omnios-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".netbsd-qga")))) {
+            return KvmVmOperationGuard.probe(2000, "/usr/bin/python3", "-I", "-c",
+                    "import sys,time,json;sys.path.insert(0,'/usr/libexec/ablestack-qemu-exec-tools');import vm_exec as v;"
+                    + "print(json.dumps(v.serial_rpc(v.bsd_socket(sys.argv[1]),dict(execute=sys.argv[2]),time.monotonic()+1.5,65536)))",
+                    name, operation);
+        }
+        return guest(command.getVmUuid(), operation);
+    }
     protected Map<String, Object> adapters(GetVmProcessCapabilitiesCommand command, Map<String, String> os) throws Exception {
         return new VmProcessAdapterProbe().observe(command, os);
     }
@@ -70,7 +81,7 @@ public class VmProcessCapabilityProbe {
         boolean present = hostToolPresent();
         result.put("hostToolsVersion", present ? hostToolsVersion() : null);
         String info;
-        try { info = guest(command.getVmUuid(), "guest-info"); }
+        try { info = query(command, "guest-info"); }
         catch (Exception e) { return VmProcessCapability.fail(result, present ? "QGA_UNREACHABLE" : "HOST_TOOL_MISSING", "QGA observation transport unavailable"); }
         try {
             Map<String, String> rpcs = parseRpcs(info);
@@ -78,7 +89,7 @@ public class VmProcessCapabilityProbe {
             result.put("qgaVersion", text(reply(info), "version"));
             if (!present) return VmProcessCapability.fail(result, "HOST_TOOL_MISSING", "Host vm_exec executable is missing");
             String rpcState = rpcs.containsValue("UNSUPPORTED") ? "RPC_UNSUPPORTED" : rpcs.containsValue("DISABLED") ? "RPC_DISABLED" : null;
-            try { result.put("os", parseOs(guest(command.getVmUuid(), "guest-get-osinfo"))); }
+            try { result.put("os", parseOs(query(command, "guest-get-osinfo"))); }
             catch (Exception e) {
                 return VmProcessCapability.fail(result, rpcState == null ? "CHECK_FAILED" : rpcState, "Guest OS or RPC observation incomplete");
             }
@@ -129,8 +140,11 @@ public class VmProcessCapabilityProbe {
     }
     public static Map<String, String> parseOs(String value) {
         JsonObject data = reply(value); String id = text(data, "id").toLowerCase(java.util.Locale.ROOT);
-        String family = "mswindows".equals(id) ? "windows"
-                : Set.of("rocky", "rhel", "ubuntu", "debian").contains(id) ? "linux" : "unknown";
+        if ("centos".equals(id) && (!data.has("name") || !"CentOS Stream".equals(text(data, "name")))) {
+            id = "unknown";
+        }
+        String family = "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "mswindows".equals(id) ? "windows"
+                : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "ubuntu", "debian").contains(id) ? "linux" : "unknown";
         String productType = "windows".equals(family) && data.has("variant-id")
                 ? text(data, "variant-id").toLowerCase(java.util.Locale.ROOT) : "none";
         String arch = text(data, "machine").toLowerCase(java.util.Locale.ROOT);
@@ -140,8 +154,15 @@ public class VmProcessCapabilityProbe {
     public static boolean supportedOs(Map<String, String> os) {
         if (!"x86_64".equals(os.get("arch"))) return false;
         String version = os.get("version");
-        return Set.of("rocky", "rhel").contains(os.get("id"))
+        return Set.of("rocky", "almalinux", "ol", "rhel").contains(os.get("id"))
                 && version.matches("(8|9|10)(\\.[0-9]+)*")
+                || "openbsd".equals(os.get("id")) && Set.of("8.0", "7.9").contains(version)
+                || "solaris".equals(os.get("id")) && "11.4.90".equals(version)
+                || "omnios".equals(os.get("id")) && Set.of("r151054r", "r151060", "r151058").contains(version)
+                || "netbsd".equals(os.get("id")) && Set.of("11.1", "10.2").contains(version)
+                || "freebsd".equals(os.get("id")) && Set.of("14.5", "15.2").contains(version)
+                || "fedora".equals(os.get("id")) && Set.of("44", "45").contains(version)
+                || "centos".equals(os.get("id")) && Set.of("9", "10").contains(version)
                 || "debian".equals(os.get("id")) && version.matches("(12|13)(\\.[0-9]+)*")
                 || "ubuntu".equals(os.get("id")) && Set.of("22.04", "24.04", "26.04").contains(version)
                 || "windows".equals(os.get("family")) && "mswindows".equals(os.get("id"))

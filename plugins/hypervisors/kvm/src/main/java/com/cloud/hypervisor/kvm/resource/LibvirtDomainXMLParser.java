@@ -244,6 +244,11 @@ public class LibvirtDomainXMLParser {
                 String mac = getAttrValue("mac", "address", nic);
                 String dev = getAttrValue("target", "dev", nic);
                 String model = getAttrValue("model", "type", nic);
+                boolean transitionalVirtio = "virtio-transitional".equals(model);
+                boolean modernVirtio = "virtio-non-transitional".equals(model);
+                if (transitionalVirtio || modernVirtio) {
+                    model = "virtio";
+                }
                 String slot = StringUtils.removeStart(getAttrValue("address", "slot", nic), "0x");
 
                 InterfaceDef def = new InterfaceDef();
@@ -274,6 +279,11 @@ public class LibvirtDomainXMLParser {
                     def.setDpdkSourcePort(port);
                     def.setDpdkOvsPath(ovsPath);
                     def.setInterfaceMode(mode);
+                }
+                if (transitionalVirtio) {
+                    def.useTransitionalVirtio();
+                } else if (modernVirtio) {
+                    def.useModernVirtio();
                 }
                 String multiQueueNumber = getAttrValue("driver", "queues", nic);
                 if (StringUtils.isNotBlank(multiQueueNumber)) {

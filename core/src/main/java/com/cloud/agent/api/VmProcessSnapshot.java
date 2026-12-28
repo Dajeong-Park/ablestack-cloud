@@ -126,6 +126,11 @@ public final class VmProcessSnapshot {
         if (!"snapshot".equals(r.get("kind"))) throw new IllegalArgumentException("Kind"); uuid(r.get("snapshotId"));
         text(r.get("bootId"), 1, 256); String boot = (String) r.get("bootId");
         if (boot.startsWith("linux:")) uuid(boot.substring(6));
+        else if (boot.startsWith("freebsd:")) uuid(boot.substring(8));
+        else if (boot.startsWith("openbsd:")) uuid(boot.substring(8));
+        else if (boot.startsWith("solaris:")) uuid(boot.substring(8));
+        else if (boot.startsWith("omnios:")) uuid(boot.substring(7));
+        else if (boot.startsWith("netbsd:")) uuid(boot.substring(7));
         else if (!boot.matches("windows:[0-9]{1,20}")) throw new IllegalArgumentException("Boot ID");
         Instant observed = Instant.parse((String) r.get("observedAt")), expires = Instant.parse((String) r.get("expiresAt"));
         if (!((String) r.get("observedAt")).endsWith("Z") || !((String) r.get("expiresAt")).endsWith("Z") || !expires.isAfter(observed) || expires.isAfter(observed.plusSeconds(10))) throw new IllegalArgumentException("TTL");
@@ -147,7 +152,8 @@ public final class VmProcessSnapshot {
             if (!(row.get("services") instanceof List) || ((List<?>) row.get("services")).size() > 128) throw new IllegalArgumentException("Services");
             for (Object service : (List<?>) row.get("services")) {
                 Map<String, Object> s = map(service); fields(s, "manager", "name", "configurationHash");
-                if (!Set.of("systemd", "scm").contains(s.get("manager"))) throw new IllegalArgumentException("Manager");
+                if ((boot.startsWith("openbsd:") || boot.startsWith("solaris:") || boot.startsWith("omnios:") || boot.startsWith("netbsd:")) ? !("child".equals(s.get("manager")) && "ablestack-worker".equals(s.get("name"))) :
+                        boot.startsWith("freebsd:") ? !("procdesc".equals(s.get("manager")) && "ablestack-worker".equals(s.get("name"))) : !Set.of("systemd", "scm").contains(s.get("manager"))) throw new IllegalArgumentException("Manager");
                 text(s.get("name"), 1, 256);
                 if (!(s.get("configurationHash") instanceof String) || !((String) s.get("configurationHash")).matches("[a-f0-9]{64}")) throw new IllegalArgumentException("Hash");
             }
