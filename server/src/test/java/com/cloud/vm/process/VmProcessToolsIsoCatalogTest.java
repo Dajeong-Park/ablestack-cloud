@@ -247,8 +247,8 @@ public class VmProcessToolsIsoCatalogTest {
         String catalog = "[\"" + solaris + "\",\"" + ROCKY + "\"]";
         Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
         entries.put(solaris, iso("ABLESTACK-Tools-solaris-process-315-89806b1.iso", true));
-        for (String version : new String[]{"11.4.90"}) {
-            String label = "Solaris " + version + " CBE (64-bit)";
+        for (String version : new String[]{"11.4.90", "10"}) {
+            String label = "Solaris " + version + ("10".equals(version) ? " 1/13 (64-bit)" : " CBE (64-bit)");
             assertEquals(solaris, resolve(catalog, "solaris", version, "none", label, entries).get("isoId"));
             assertEquals(solaris, VmProcessToolsIsoCatalog.resolveForInstallation(catalog, ZONE, Map.of(), label,
                     "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));

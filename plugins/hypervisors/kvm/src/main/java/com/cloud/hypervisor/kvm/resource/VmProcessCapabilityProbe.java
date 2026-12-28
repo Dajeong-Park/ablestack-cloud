@@ -157,7 +157,7 @@ public class VmProcessCapabilityProbe {
         return Set.of("rocky", "almalinux", "ol", "rhel").contains(os.get("id"))
                 && version.matches("(8|9|10)(\\.[0-9]+)*")
                 || "openbsd".equals(os.get("id")) && Set.of("8.0", "7.9").contains(version)
-                || "solaris".equals(os.get("id")) && "11.4.90".equals(version)
+                || "solaris".equals(os.get("id")) && ("11.4.90".equals(version) || "10".equals(version))
                 || "omnios".equals(os.get("id")) && Set.of("r151054r", "r151060", "r151058").contains(version)
                 || "netbsd".equals(os.get("id")) && Set.of("11.1", "10.2").contains(version)
                 || "freebsd".equals(os.get("id")) && Set.of("14.5", "15.2").contains(version)

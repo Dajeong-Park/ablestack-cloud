@@ -30,6 +30,10 @@ public class SolarisDeviceTest {
         assertTrue(nic.toString().contains("type='virtio'"));
         nic.useModernVirtio();
         assertTrue(nic.toString().contains("type='virtio-non-transitional'"));
+        nic.useE1000();
+        assertTrue(nic.toString().contains("type='e1000'"));
+        assertTrue(LibvirtComputingResource.isSolaris10Guest("Solaris 10 1/13 (64-bit)"));
+        nic.useModernVirtio();
         nic.useTransitionalVirtio();
         assertTrue(nic.toString().contains("type='virtio-transitional'"));
         assertTrue(LibvirtVMDef.USBDef.disabled().toString().contains("model='none'"));
