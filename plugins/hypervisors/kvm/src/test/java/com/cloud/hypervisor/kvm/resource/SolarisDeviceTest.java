@@ -59,6 +59,9 @@ public class SolarisDeviceTest {
         nic.useModernVirtio();
         nic.useTransitionalVirtio();
         assertTrue(nic.toString().contains("type='virtio-transitional'"));
+        assertFalse(nic.toString().contains("<driver name='qemu'/>"));
+        nic.forceTransitionalVirtio();
+        assertTrue(nic.toString().contains("<driver name='qemu'/>"));
         assertTrue(LibvirtVMDef.USBDef.disabled().toString().contains("model='none'"));
         assertTrue(new LibvirtVMDef.USBDef().toString().contains("model='qemu-xhci'"));
     }

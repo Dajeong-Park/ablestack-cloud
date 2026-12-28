@@ -164,6 +164,10 @@ public class VmProcessSnapshotServiceImpl extends com.cloud.utils.component.Mana
                         && ((List<?>)row.get("services")).stream().noneMatch(item -> "child".equals(VmProcessSnapshot.map(item).get("manager")))) {
                     throw new InvalidParameterValueException("OmniOS actions require a managed service");
                 }
+                if ((String.valueOf(identity.get("bootId")).startsWith("unixware:") || String.valueOf(identity.get("bootId")).startsWith("openserver:"))
+                        && ((List<?>)row.get("services")).stream().noneMatch(item -> "child".equals(VmProcessSnapshot.map(item).get("manager")))) {
+                    throw new InvalidParameterValueException("Xinuos actions require a managed service");
+                }
                 if (String.valueOf(identity.get("bootId")).startsWith("solaris:")
                         && ((List<?>)row.get("services")).stream().noneMatch(item -> "child".equals(VmProcessSnapshot.map(item).get("manager")))) {
                     throw new InvalidParameterValueException("Solaris actions require a managed service");

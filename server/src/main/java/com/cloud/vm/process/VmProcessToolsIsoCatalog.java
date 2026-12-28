@@ -98,8 +98,8 @@ public final class VmProcessToolsIsoCatalog {
         if (id == null || product == null || version == null) return false;
         if ("openbsd".equals(id)) return "none".equals(product) && Set.of("7.9", "8.0").contains(version);
         if ("omnios".equals(id)) return "none".equals(product) && OMNIOS_VERSIONS.contains(version);
-        if ("unixware".equals(id)) return "none".equals(product) && "7".equals(version);
-        if ("openserver".equals(id)) return "none".equals(product) && "6".equals(version);
+        if ("unixware".equals(id)) return "none".equals(product) && Set.of("7", "7.1.4").contains(version);
+        if ("openserver".equals(id)) return "none".equals(product) && Set.of("6", "6.0.0").contains(version);
         if ("solaris".equals(id)) return "none".equals(product) && SOLARIS_VERSIONS.contains(version);
         if ("netbsd".equals(id)) return "none".equals(product) && Set.of("10.2", "11.1").contains(version);
         if ("freebsd".equals(id)) return "none".equals(product) && Set.of("14", "15", "14.5", "15.2").contains(version);
@@ -140,7 +140,7 @@ public final class VmProcessToolsIsoCatalog {
                 ? label.contains("server") ? "server" : "client" : "none";
         String registeredVersion = matcher.group(2);
         return registeredId.equals(id) && registeredProduct.equals(product)
-                && (Set.of("rocky", "almalinux", "ol", "rhel", "debian", "freebsd").contains(id)
+                && (Set.of("rocky", "almalinux", "ol", "rhel", "debian", "freebsd", "unixware", "openserver").contains(id)
                         ? registeredVersion.equals(major(version)) : registeredVersion.equals(version));
     }
 
@@ -172,7 +172,7 @@ public final class VmProcessToolsIsoCatalog {
         // hint here. Live capability still requires an exact observed point release.
         String version = registered.group(2);
         if ("freebsd".equals(id)) version = "15".equals(version) ? "15.2" : "14.5";
-        Map<String, String> declared = Map.of("id", id, "version", version, "arch", templateArch,
+        Map<String, String> declared = Map.of("id", id, "version", version, "arch", Set.of("unixware", "openserver").contains(id) ? "i386" : templateArch,
                 "family", "mswindows".equals(id) ? "windows" : "unixware".equals(id) || "openserver".equals(id) ? id : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux",
                 "productType", "mswindows".equals(id) ? label.contains("server") ? "server" : "client" : "none");
         Map<String, String> selected = new HashMap<>(resolve(raw, zoneId, declared, registeredOsName, isoLookup, managed));
@@ -213,7 +213,7 @@ public final class VmProcessToolsIsoCatalog {
             return status("INVALID_CONFIG", zoneId, family);
         }
         if (release != null) {
-            if (!release.supports(version)) return status("UNSUPPORTED_OS", zoneId, family);
+            if (!release.supports(xinuos32 ? major(version) : version)) return status("UNSUPPORTED_OS", zoneId, family);
             return selection(zoneId, family, release.isoId(), isoLookup.apply(release.isoId()), release.revision());
         }
         return legacySelection(raw, zoneId, family, isoLookup);

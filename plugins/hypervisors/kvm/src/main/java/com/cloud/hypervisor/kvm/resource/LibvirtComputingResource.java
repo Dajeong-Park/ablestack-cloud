@@ -3796,6 +3796,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. OmniOS locates COM2 at 0x2f8.
             devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".omnios-qga", (short) 1));
+        } else if (isXinuosGuest(vmTO.getOs())
+                && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
+            devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".xinuos-qga", (short) 1));
         } else if (isSolarisGuest(vmTO.getOs())
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. Solaris locates COM2 at 0x2f8.
@@ -4850,7 +4853,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 }
             }
             if (useSataCdrom) {
-                assignQ35CdromAddresses(vm.getDevices().getDisks());
+                assignQ35CdromAddresses(vm.getDevices().getDisks(), isXinuosGuest(vmSpec.getOs()));
             }
         }
 
@@ -4914,7 +4917,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return disk.getDeviceType() == DiskDef.DeviceType.CDROM && Q35_CDROM_TARGETS.contains(disk.getDiskLabel());
     }
 
-    private static void assignQ35CdromAddresses(List<DiskDef> disks) {
+    private static void assignQ35CdromAddresses(List<DiskDef> disks, boolean primaryFirst) {
         BitSet occupied = new BitSet();
         for (DiskDef disk : disks) {
             if (disk.getBusType() == DiskDef.DiskBus.SATA && !isQ35Cdrom(disk)) {
@@ -4931,7 +4934,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 .sorted(Comparator.comparing(DiskDef::getDiskLabel)).collect(Collectors.toList());
         for (DiskDef disk : cdroms) {
             // Keep the existing data targets and use the chipset controller whenever it has space.
-            int port = occupied.previousClearBit(SATA_PORTS_PER_CONTROLLER - 1);
+            // Xinuos installers unconditionally read the first AHCI optical device.
+            int port = primaryFirst ? occupied.nextClearBit(0) : occupied.previousClearBit(SATA_PORTS_PER_CONTROLLER - 1);
             if (port < 0) {
                 port = occupied.nextClearBit(SATA_PORTS_PER_CONTROLLER);
             }

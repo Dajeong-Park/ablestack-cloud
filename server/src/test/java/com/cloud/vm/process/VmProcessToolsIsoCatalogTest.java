@@ -248,6 +248,8 @@ public class VmProcessToolsIsoCatalogTest {
         entries.put(DEBIAN, iso("ABLESTACK-Tools-openserver-process-315-89806b1.iso", true));
         String uw = "UnixWare 7 (32-bit)";
         String os = "OpenServer 6 (32-bit)";
+        assertEquals(ROCKY, resolve(ALL, "unixware", "7.1.4", "none", uw, entries).get("isoId"));
+        assertEquals(DEBIAN, resolve(ALL, "openserver", "6.0.0", "none", os, entries).get("isoId"));
         assertEquals(ROCKY, resolve(ALL, "unixware", "7", "none", uw, entries).get("isoId"));
         assertEquals(DEBIAN, resolve(ALL, "openserver", "6", "none", os, entries).get("isoId"));
         assertEquals("OS_MISMATCH", status(ALL, "unixware", "7", "none", os, entries));

@@ -1780,28 +1780,33 @@ public class LibvirtVMDef {
         private String _scriptPath;
         private NicModel _model;
         private boolean transitionalVirtio;
+        private boolean userspaceVirtio;
         private boolean modernVirtio;
 
         public void useE1000() {
             _model = NicModel.E1000;
             transitionalVirtio = false;
+            userspaceVirtio = false;
             modernVirtio = false;
         }
 
         public void useModernVirtio() {
             _model = NicModel.VIRTIO;
             transitionalVirtio = false;
+            userspaceVirtio = false;
             modernVirtio = true;
         }
 
         public void forceTransitionalVirtio() {
             _model = NicModel.VIRTIO;
             useTransitionalVirtio();
+            userspaceVirtio = true;
         }
 
         public void useTransitionalVirtio() {
             modernVirtio = false;
             transitionalVirtio = NicModel.VIRTIO.equals(_model);
+            userspaceVirtio = false;
         }
         private int _networkRateKBps;
         private String _virtualPortType;
@@ -2041,7 +2046,9 @@ public class LibvirtVMDef {
             if (_model != null) {
                 netBuilder.append("<model type='" + (modernVirtio ? "virtio-non-transitional" : transitionalVirtio ? "virtio-transitional" : _model) + "'/>\n");
             }
-            if (NicModel.VIRTIO.equals(_model)) {
+            if (userspaceVirtio) {
+                netBuilder.append("<driver name='qemu'/>\n");
+            } else if (NicModel.VIRTIO.equals(_model)) {
                 boolean isMultiQueueNumberSpecified = _multiQueueNumber != null;
                 boolean isPackedVirtQueuesEnabled = _packedVirtQueues != null && _packedVirtQueues
                         && s_qemuVersion >= 4200000 && s_libvirtVersion >= 6300000;

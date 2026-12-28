@@ -136,6 +136,50 @@ class AgentGuards(unittest.TestCase):
                 self.assertEqual(state,'unsupported' if version=='10.1' else 'corrected')
             self.assertEqual(self.writes, 3)
 
+    def test_xinuos_com2(self):
+        from types import SimpleNamespace
+
+        def serial(path, request, deadline, limit):
+            self.assertEqual(path, 'i-2-273-VM')
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for family, version in [('unixware','7.1.4'), ('openserver','6.0.0')]:
+                mode = family + '-step'
+                self.assertEqual(clock.decision(mode, 500, 120), 'correct')
+                self.osinfo = {'id':family,'version-id':version}
+                self.offset = -11000000000
+                self.assertEqual(self.inspect(mode=mode, permit=mode), 'unsafe-step')
+                self.offset = 4000000000
+                self.assertEqual(self.inspect(mode=mode, permit=mode), 'unsafe-step')
+                self.assertEqual(clock.decision(mode, 500, 161), 'high-rtt')
+                self.assertEqual(clock.decision(mode, 3001, 5), 'unsafe-step')
+                for value, expected in [('unknown','unsupported'), (version,'corrected')]:
+                    self.offset = -2000000000
+                    self.osinfo = {'id':family,'version-id':value}
+                    self.assertEqual(self.inspect(mode=mode, permit=mode), expected)
+        self.assertEqual(self.writes, 2)
+
+    def test_xinuos_initial_lag_is_bounded(self):
+        from types import SimpleNamespace
+
+        def serial(path, request, deadline, limit):
+            if request['execute'] == 'guest-exec':
+                target = int(request['arguments']['arg'][0])
+                self.assertAlmostEqual((target - clock.time.time_ns()) / 1e9, -2, delta=.1)
+                self.offset = -2000000000
+                return {'return': {'pid': 42}}
+            return clock.json.loads(self.qga(self.guest, clock.json.dumps(request), 2, 0))
+
+        agent = SimpleNamespace(bsd_socket=lambda name: name, serial_rpc=serial)
+        with patch.dict('sys.modules', {'vm_exec':agent}):
+            for family, version in [('unixware','7.1.4'), ('openserver','6.0.0')]:
+                self.offset = -4000000000
+                self.osinfo = {'id':family,'version-id':version}
+                mode = family + '-step'
+                self.assertEqual(self.inspect(mode=mode, permit=mode), 'catching-up')
+
     def test_solaris_serial(self):
         self.assertEqual(clock.decision("solaris-step", 500, 19), "correct")
         self.assertEqual(clock.decision("solaris-step", 500, 21), "high-rtt")
