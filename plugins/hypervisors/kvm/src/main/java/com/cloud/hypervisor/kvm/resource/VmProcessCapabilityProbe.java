@@ -65,7 +65,7 @@ public class VmProcessCapabilityProbe {
     private String query(GetVmProcessCapabilitiesCommand command, String operation) throws Exception {
         String name = command.getVmName();
         if (name != null && name.matches("i-[0-9]+-[0-9]+-VM")
-                && (Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".openbsd-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".solaris-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".omnios-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".netbsd-qga")))) {
+                && (Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".xinuos-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".openbsd-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".solaris-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".omnios-qga")) || Files.exists(Path.of("/var/lib/libvirt/qemu", name + ".netbsd-qga")))) {
             return KvmVmOperationGuard.probe(2000, "/usr/bin/python3", "-I", "-c",
                     "import sys,time,json;sys.path.insert(0,'/usr/libexec/ablestack-qemu-exec-tools');import vm_exec as v;"
                     + "print(json.dumps(v.serial_rpc(v.bsd_socket(sys.argv[1]),dict(execute=sys.argv[2]),time.monotonic()+1.5,65536)))",
@@ -143,15 +143,19 @@ public class VmProcessCapabilityProbe {
         if ("centos".equals(id) && (!data.has("name") || !"CentOS Stream".equals(text(data, "name")))) {
             id = "unknown";
         }
-        String family = "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "mswindows".equals(id) ? "windows"
+        String family = Set.of("unixware", "openserver").contains(id) ? id : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "mswindows".equals(id) ? "windows"
                 : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "ubuntu", "debian").contains(id) ? "linux" : "unknown";
         String productType = "windows".equals(family) && data.has("variant-id")
                 ? text(data, "variant-id").toLowerCase(java.util.Locale.ROOT) : "none";
         String arch = text(data, "machine").toLowerCase(java.util.Locale.ROOT);
         return Map.of("family", family, "id", id, "version", text(data, "version-id"), "productType", productType,
-                "arch", Set.of("x86_64", "x86-64", "amd64").contains(arch) ? "x86_64" : "unsupported");
+                "arch", Set.of("x86_64", "x86-64", "amd64").contains(arch) ? "x86_64" : ("i386".equals(arch) && Set.of("unixware", "openserver").contains(id)) ? arch : "unsupported");
     }
     public static boolean supportedOs(Map<String, String> os) {
+        if ("i386".equals(os.get("arch"))) {
+            return ("unixware".equals(os.get("id")) && "7.1.4".equals(os.get("version")))
+                    || ("openserver".equals(os.get("id")) && "6.0.0".equals(os.get("version")));
+        }
         if (!"x86_64".equals(os.get("arch"))) return false;
         String version = os.get("version");
         return Set.of("rocky", "almalinux", "ol", "rhel").contains(os.get("id"))

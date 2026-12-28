@@ -47,7 +47,7 @@ public class VmProcessToolsIsoCatalogTest {
     }
 
     private static Map<String, String> os(String id, String version, String product) {
-        return Map.of("family", "mswindows".equals(id) ? "windows" : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
+        return Map.of("family", "mswindows".equals(id) ? "windows" : "unixware".equals(id) || "openserver".equals(id) ? id : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "linux", "id", id,
                 "version", version, "productType", product, "arch", "x86_64");
     }
 
@@ -242,6 +242,20 @@ public class VmProcessToolsIsoCatalogTest {
         }
         assertEquals("OS_MISMATCH", status(catalog, "omnios", "r151054r", "none", "OmniOS r151060 (64-bit)", entries));
     }
+    @Test public void xinuosMediaAreNotInterchangeable() {
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(ROCKY, iso("ABLESTACK-Tools-unixware-process-315-89806b1.iso", true));
+        entries.put(DEBIAN, iso("ABLESTACK-Tools-openserver-process-315-89806b1.iso", true));
+        String uw = "UnixWare 7 (32-bit)";
+        String os = "OpenServer 6 (32-bit)";
+        assertEquals(ROCKY, resolve(ALL, "unixware", "7.1.4", "none", uw, entries).get("isoId"));
+        assertEquals(DEBIAN, resolve(ALL, "openserver", "6.0.0", "none", os, entries).get("isoId"));
+        assertEquals(ROCKY, resolve(ALL, "unixware", "7", "none", uw, entries).get("isoId"));
+        assertEquals(DEBIAN, resolve(ALL, "openserver", "6", "none", os, entries).get("isoId"));
+        assertEquals("OS_MISMATCH", status(ALL, "unixware", "7", "none", os, entries));
+        assertEquals("OS_MISMATCH", status(ALL, "openserver", "6", "none", "OpenServer 5 (32-bit)", entries));
+    }
+
     @Test public void solarisUsesItsOwnMediaAndExactVersion() {
         String solaris = "77777777-7777-4777-8777-777777777777";
         String catalog = "[\"" + solaris + "\",\"" + ROCKY + "\"]";
