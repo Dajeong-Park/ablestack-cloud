@@ -1443,6 +1443,10 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
         if (before.state == RbdDeletionProbe.State.UNKNOWN) {
             throw rbdDeletionFailure("RBD_LOOKUP_UNKNOWN", pool, imageName, before, null);
         }
+        return deleteRbdPhysicalDisk(imageName, pool, before, 0);
+    }
+
+    private boolean deleteRbdPhysicalDisk(String imageName, LibvirtStoragePool pool, RbdDeletionProbe.Result before, int attempt) {
         StorageVol volume = null;
         LibvirtException libvirtError = null;
         RuntimeException preparationError = null;
@@ -1476,9 +1480,46 @@ public class LibvirtStorageAdaptor implements StorageAdaptor {
             logger.info("RBD cleanup confirmed physical absence: pool={} image={} {}", pool.getUuid(), imageName, after.describe());
             return true;
         }
+        // A disposable clone can still be held briefly after the test domain exits.
+        // Only repeat a normal remove on the same, snapshot-free image. Never unmap or break locks.
+        if (attempt < 4 && volume != null && libvirtError != null && libvirtError.getError() != null
+                && libvirtError.getError().getCode() == org.libvirt.Error.ErrorNumber.VIR_ERR_SYSTEM_ERROR
+                && libvirtError.getError().getInt1() == 0 && before.snapshots == 0
+                && imageName.matches("[a-zA-Z0-9_.-]+-ftctl-test-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+                && sameTestClone(before, after)) {
+            logger.warn("DR test RBD clone still present after libvirt delete, rechecking pool={} image={} attempt={}",
+                    pool.getUuid(), imageName, attempt + 1);
+            waitForTestCloneRelease(attempt);
+            RbdDeletionProbe.Result current = probeRbdDeletion(pool, imageName);
+            if (current.state == RbdDeletionProbe.State.ABSENT_CONFIRMED && before.fsid.equals(current.fsid)
+                    && before.poolId == current.poolId) {
+                return true;
+            }
+            if (!sameTestClone(before, current)) {
+                throw rbdDeletionFailure(current.state == RbdDeletionProbe.State.UNKNOWN ? "RBD_LOOKUP_UNKNOWN"
+                        : "RBD_TARGET_CHANGED", pool, imageName, current, libvirtError);
+            }
+            return deleteRbdPhysicalDisk(imageName, pool, current, attempt + 1);
+        }
         String reason = after.state == RbdDeletionProbe.State.UNKNOWN ? "RBD_LOOKUP_UNKNOWN"
                 : (libvirtError != null || preparationError != null ? "IMAGE_PRESENT_DELETE_FAILED" : "IMAGE_PRESENT_AFTER_DELETE");
         throw rbdDeletionFailure(reason, pool, imageName, after, libvirtError);
+    }
+
+    private boolean sameTestClone(RbdDeletionProbe.Result before, RbdDeletionProbe.Result current) {
+        return current.state == RbdDeletionProbe.State.PRESENT && current.snapshots == 0
+                && StringUtils.isNotBlank(before.fsid) && before.fsid.equals(current.fsid)
+                && before.poolId >= 0 && before.poolId == current.poolId
+                && StringUtils.isNotBlank(before.imagePrefix) && before.imagePrefix.equals(current.imagePrefix);
+    }
+
+    void waitForTestCloneRelease(int attempt) {
+        try {
+            Thread.sleep(2000L << attempt);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CloudRuntimeException("DR test clone cleanup interrupted", interrupted);
+        }
     }
 
     private CloudRuntimeException rbdDeletionFailure(String reason, LibvirtStoragePool pool, String imageName,

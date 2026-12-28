@@ -79,6 +79,7 @@ public class DrVmOperationPolicyTest {
     @Mock private DrVolumeOperationPolicy volumePolicy;
     @Mock private DrVmSourceAuthorityService sourceAuthorityService;
     @Mock private VMInstanceDao vmDao;
+    @Mock private DrTestCleanupRecoveryStore cleanupStore;
     @Mock private DrCurrentAuthorityResolver authorityResolver;
     @InjectMocks private DrVmOperationPolicy policy;
 
@@ -176,6 +177,54 @@ public class DrVmOperationPolicyTest {
         when(testSessionDao.findActiveByPlanId(PLAN_ID))
                 .thenReturn(new DrTestSessionVO(PLAN_ID, RUN_ID, DrTestSessionState.ACTIVE));
         assertDenied(Operation.START, "REMOVED_PLAN_OWNERSHIP_HELD");
+    }
+
+    @Test
+    public void queuedStopSurvivesOnlyNewerCheckpointsOfTheSameLiveTest() {
+        DrPlanVO plan = plan(DrConstants.AUTHORITY_SIDE_SOURCE);
+        DrTestSessionVO session = new DrTestSessionVO(PLAN_ID, 9L, DrTestSessionState.CLOUD_CLEANUP_RUNNING);
+        session.setNetworkMode("ISOLATED_NETWORK");
+        session.setTargetVmId(VM_ID);
+        session.setTargetVmUuid("test-vm");
+        session.setCleanupRunId(RUN_ID);
+        when(testSessionDao.listActiveByTargetVmId(VM_ID)).thenReturn(List.of(session));
+        DrRunVO cleanup = mock(DrRunVO.class);
+        when(cleanup.getId()).thenReturn(RUN_ID);
+        when(cleanup.getRunType()).thenReturn(DrConstants.RUN_TYPE_TEST_CLEANUP);
+        when(cleanup.getPlanId()).thenReturn(PLAN_ID);
+        when(runDao.findById(RUN_ID)).thenReturn(cleanup);
+        var intent = new DrTestCleanupRecoveryStore.Intent();
+        intent.planId = PLAN_ID;
+        intent.testRunId = 9L;
+        intent.cleanupRunId = RUN_ID;
+        intent.state = "PENDING";
+        intent.desiredState = "UNCHANGED";
+        when(cleanupStore.find(9L)).thenReturn(intent);
+        var vm = mock(com.cloud.vm.VMInstanceVO.class);
+        when(vmDao.findById(VM_ID)).thenReturn(vm);
+        when(vm.getUuid()).thenReturn("test-vm");
+        when(detailsDao.listDetailsKeyPairs(VM_ID)).thenReturn(java.util.Map.of(
+                "dr.test.vm", "true", "dr.test.session.uuid", session.getUuid()));
+        VmWork work;
+        try (var scope = DrVmOperationGuard.internalAtGeneration(PLAN_ID, RUN_ID, VM_ID, 6L, Operation.STOP)) {
+            work = VmWorkSerializer.deserialize(VmWork.class, VmWorkSerializer.serialize(new VmWork(1L, 1L, VM_ID, "test")));
+        }
+        Runnable stop = () -> policy.check(VM_ID, Operation.STOP, work.getDrVmGrant());
+        stop.run();
+        intent.state = "SUPERSEDED";
+        org.junit.Assert.assertThrows(InvalidParameterValueException.class, stop::run);
+        intent.state = "PENDING";
+        session.setCleanupRunId(RUN_ID + 1);
+        org.junit.Assert.assertThrows(InvalidParameterValueException.class, stop::run);
+        session.setCleanupRunId(RUN_ID);
+        session.setTargetVmUuid("different-vm");
+        org.junit.Assert.assertThrows(InvalidParameterValueException.class, stop::run);
+        session.setTargetVmUuid("test-vm");
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_TARGET);
+        org.junit.Assert.assertThrows(InvalidParameterValueException.class, stop::run);
+        plan.setActiveSide(DrConstants.AUTHORITY_SIDE_SOURCE);
+        when(cleanup.getCompleted()).thenReturn(new Date());
+        org.junit.Assert.assertThrows(InvalidParameterValueException.class, stop::run);
     }
 
     @Test
