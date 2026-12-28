@@ -23,6 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -74,6 +75,8 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
     private static final int STEP_ORDER_FINAL = 90;
     private static final int DEFAULT_RETRY_AFTER_SECONDS = 5;
     private static final int MAX_RETRY_COUNT = 12;
+    private static final long TEST_ADMISSION_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(10);
+    private static final int CLEANUP_LEASE_RENEWAL_SECONDS = 30;
     private static final int ACCEPTED_PROJECTION_INTERVAL_SECONDS = 2;
     private static final int ACCEPTED_PROJECTION_MAX_ATTEMPTS = 180;
 
@@ -182,8 +185,14 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
         }
 
         if (drAdmissionController != null && !drAdmissionController.acquire(plan, latestRun)) {
-            retryRun(latestRun, "DR_RESOURCE_BUSY", "DR execution capacity is temporarily unavailable", null,
-                    DEFAULT_RETRY_AFTER_SECONDS);
+            if (latestRun.getDispatchStarted() == null && !latestRun.isEngineAccepted()
+                    && StringUtils.equalsAny(latestRun.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP,
+                            DrConstants.RUN_TYPE_TEST_FAILOVER)) {
+                waitForTestAdmission(latestRun);
+            } else {
+                retryRun(latestRun, "DR_RESOURCE_BUSY", "DR execution capacity is temporarily unavailable", null,
+                        DEFAULT_RETRY_AFTER_SECONDS);
+            }
             return;
         }
         try {
@@ -193,6 +202,28 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
                 drAdmissionController.release(latestRun.getId());
             }
         }
+    }
+
+    // A previous test may still be stopping a VM. No engine call has been
+    // made, so queuing behind that run must not spend the engine retry budget.
+    private void waitForTestAdmission(DrRunVO run) {
+        Date now = new Date();
+        if (now.getTime() - run.getCreated().getTime() >= TEST_ADMISSION_TIMEOUT_MS) {
+            failRun(run, DrConstants.ERROR_ENGINE_BUSY_TIMEOUT, "Timed out waiting for DR test admission", null);
+            return;
+        }
+        if (run.getNextRetryAt() == null) {
+            recordEvent(run.getPlanId(), run.getId(), DrConstants.EVENT_RUN_QUEUED, DrConstants.EVENT_SEVERITY_INFO,
+                    "Waiting for an available DR test worker", null);
+        }
+        run.setState(DrConstants.RUN_STATE_RETRYING);
+        run.setCurrentStepName("waiting-for-admission");
+        run.setRetryable(true);
+        run.setRetryAfterSeconds(DEFAULT_RETRY_AFTER_SECONDS);
+        run.setNextRetryAt(new Date(now.getTime() + TimeUnit.SECONDS.toMillis(DEFAULT_RETRY_AFTER_SECONDS)));
+        run.markUpdated();
+        drRunDao.update(run.getId(), run);
+        scheduleRetry(run.getId(), DEFAULT_RETRY_AFTER_SECONDS);
     }
 
     private void armTestCleanupRecovery(DrPlanVO plan, DrRunVO run) {
@@ -369,8 +400,15 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
                 || !StringUtils.equals(run.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP)) {
             return;
         }
-        if (!drTargetMaterializationService.cleanupTestTarget(plan.getId(), run.getId())) {
-            throw new IllegalStateException("Cloud-managed DR test resources were not removed before FTCTL artifact cleanup");
+        ScheduledFuture<?> renewal = renewCleanupLease(run.getId());
+        try {
+            if (!drTargetMaterializationService.cleanupTestTarget(plan.getId(), run.getId())) {
+                throw new IllegalStateException("Cloud-managed DR test resources were not removed before FTCTL artifact cleanup");
+            }
+        } finally {
+            if (renewal != null) {
+                renewal.cancel(false);
+            }
         }
     }
 
@@ -404,6 +442,9 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
 
     private void markRunPreparing(DrRunVO run) {
         run.setState(DrConstants.RUN_STATE_PREPARING);
+        run.setRetryable(false);
+        run.setRetryAfterSeconds(null);
+        run.setNextRetryAt(null);
         if (run.getStarted() == null) {
             run.setStarted(new Date());
         }
@@ -832,5 +873,22 @@ public class DrRunExecutorImpl extends ManagerBase implements DrRunExecutor {
         } catch (RuntimeException e) {
             LOGGER.debug("Ignoring best-effort DR projection refresh failure for plan {}: {}", planId, e.getMessage());
         }
+    }
+
+    // Graceful guest shutdown alone can outlast the 120-second transition lease.
+    private ScheduledFuture<?> renewCleanupLease(long runId) {
+        if (drAdmissionController == null || retryExecutor == null) {
+            return null;
+        }
+        return retryExecutor.scheduleWithFixedDelay(new ManagedContextRunnable() {
+            @Override
+            protected void runInContext() {
+                try {
+                    drAdmissionController.renew(runId);
+                } catch (RuntimeException e) {
+                    LOGGER.warn("Could not renew the DR cleanup lease for run {}", runId, e);
+                }
+            }
+        }, CLEANUP_LEASE_RENEWAL_SECONDS, CLEANUP_LEASE_RENEWAL_SECONDS, TimeUnit.SECONDS);
     }
 }

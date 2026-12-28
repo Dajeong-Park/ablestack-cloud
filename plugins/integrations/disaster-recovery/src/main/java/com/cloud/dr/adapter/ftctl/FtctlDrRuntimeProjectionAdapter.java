@@ -310,6 +310,14 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
     @Override
     public DrAdapterResult refreshPlanProjection(DrPlanVO plan) {
         DrRunVO projectionRun = resolveRefreshProjectionRun(plan);
+        // Before admission there is no agent operation to poll. A not_found
+        // response must not overwrite the queue state or race the dispatcher.
+        if (projectionRun != null && projectionRun.getDispatchStarted() == null && !projectionRun.isEngineAccepted()
+                && StringUtils.equalsAny(projectionRun.getRunType(), DrConstants.RUN_TYPE_TEST_CLEANUP,
+                        DrConstants.RUN_TYPE_TEST_FAILOVER)
+                && StringUtils.equalsAny(projectionRun.getState(), DrConstants.RUN_STATE_QUEUED, DrConstants.RUN_STATE_RETRYING)) {
+            return DrAdapterResult.success("DR test is waiting for dispatch", null);
+        }
         if (DrSourceMigrationService.hasMigrationReservation(projectionRun)
                 || projectionRun != null && com.cloud.dr.DrProtectedComputeChange.RUN_TYPE.equals(projectionRun.getRunType())) {
             // Continue publishing the existing worker's checkpoints while Cloud holds the next Run.

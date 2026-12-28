@@ -1239,6 +1239,24 @@ public class FtctlDrRuntimeProjectionAdapterTest {
     }
 
     @Test
+    public void waitingTestsDoNotPollAnUndispatchedOperationOrOverwriteAdmissionState() {
+        DrPlanVO plan = new DrPlanVO("test", 1L, 2L, DrConstants.DIRECTION_NUTANIX_TO_KVM);
+        for (String type : new String[]{DrConstants.RUN_TYPE_TEST_CLEANUP, DrConstants.RUN_TYPE_TEST_FAILOVER}) {
+            DrRunVO run = new DrRunVO(plan.getId(), type);
+            ReflectionTestUtils.setField(run, "created", new Date(System.currentTimeMillis() - 150_000));
+            Mockito.when(drRunDao.findActiveByPlanId(plan.getId())).thenReturn(run);
+            for (String state : new String[]{DrConstants.RUN_STATE_QUEUED, DrConstants.RUN_STATE_RETRYING}) {
+                run.setState(state);
+                Assert.assertTrue(adapter.refreshPlanProjection(plan).isSuccess());
+                Assert.assertEquals(state, run.getState());
+                Assert.assertNull(run.getCompleted());
+            }
+        }
+        Mockito.verifyNoInteractions(agentManager, drRemoteAgentClient);
+        Mockito.verify(drRunDao, Mockito.never()).update(Mockito.anyLong(), Mockito.any(DrRunVO.class));
+    }
+
+    @Test
     public void testCleanupWaitsForCloudPreparationBeforeCountingMissingRuntimeAsFailure() {
         DrPlanVO plan = new DrPlanVO("target-cleanup", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
         DrRunVO run = new DrRunVO(plan.getId(), DrConstants.RUN_TYPE_TEST_CLEANUP);

@@ -20,6 +20,8 @@ package com.cloud.dr;
 import java.util.Arrays;
 import java.util.Date;
 
+import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
+import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,12 +44,14 @@ import com.cloud.host.Status;
 import com.cloud.host.dao.HostDao;
 import com.cloud.host.dao.HostDetailsDao;
 import com.cloud.hypervisor.Hypervisor.HypervisorType;
+import com.cloud.storage.ScopeType;
 
 @RunWith(MockitoJUnitRunner.class)
 public class DrWorkerPlacementServiceImplTest {
     @Mock private DrSiteDao drSiteDao;
     @Mock private DataCenterDao dataCenterDao;
     @Mock private HostDao hostDao;
+    @Mock private PrimaryDataStoreDao primaryDataStoreDao;
     @Mock private HostDetailsDao hostDetailsDao;
     @Mock private DrResourceLeaseDao drResourceLeaseDao;
     @Mock private DrRunDao drRunDao;
@@ -181,6 +185,84 @@ public class DrWorkerPlacementServiceImplTest {
         Assert.assertNull(service.resolveWorkerHostId(plan, DrWorkerRole.TARGET));
         Mockito.verify(hostDao, Mockito.never())
                 .listAllHostsUpByZoneAndHypervisor(Mockito.anyLong(), Mockito.any(HypervisorType.class));
+    }
+
+    private StoragePoolVO clusterPool(long id, long clusterId) {
+        StoragePoolVO pool = new StoragePoolVO();
+        pool.setId(id);
+        pool.setClusterId(clusterId);
+        pool.setScope(ScopeType.CLUSTER);
+        return pool;
+    }
+
+    @Test
+    public void vmwareDiskMappingRestrictsVddkAndTestWorkersEvenWithForeignLease() {
+        plan = new DrPlanVO("vmware", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        plan.setMappingJson("{\"targetStorageLocalId\":2,\"disks\":[{\"target\":{\"storagePoolId\":1}}]}");
+        Mockito.when(primaryDataStoreDao.listByDataCenterId(20L)).thenReturn(Arrays.asList(clusterPool(1, 31), clusterPool(2, 32)));
+        Mockito.when(first.getClusterId()).thenReturn(31L);
+        Mockito.when(second.getClusterId()).thenReturn(32L);
+        Mockito.when(hostDetailsDao.findDetail(11L, Host.HOST_VDDK_LIB_DIR))
+                .thenReturn(new DetailVO(11L, Host.HOST_VDDK_LIB_DIR, "/opt/vddk"));
+        DrRunVO run = Mockito.mock(DrRunVO.class);
+        Mockito.when(run.getId()).thenReturn(41L);
+        Mockito.when(drResourceLeaseDao.findActiveByRunId(Mockito.eq(41L), Mockito.any(Date.class)))
+                .thenReturn(new DrResourceLeaseVO("HOST:12:TRANSITION", "TRANSITION", 1L, 41L, new Date(System.currentTimeMillis() + 60000L)));
+
+        Assert.assertEquals(Arrays.asList(first), service.listEligibleWorkers(plan, DrWorkerRole.VDDK_DATA_PLANE));
+        Assert.assertEquals(Long.valueOf(11L), service.resolveWorkerHostId(plan, run, DrWorkerRole.TARGET));
+        Assert.assertEquals(Long.valueOf(11L), service.resolveWorkerHostId(plan, DrWorkerRole.COORDINATOR));
+    }
+
+    @Test
+    public void rejectsVmwareDisksRequiringDifferentClusters() {
+        plan = new DrPlanVO("vmware", 1L, 2L, DrConstants.DIRECTION_VMWARE_TO_KVM);
+        plan.setMappingJson("{\"targetStorageLocalId\":1,\"disks\":[{},{\"targetStorageLocalId\":2}]}");
+        Mockito.when(primaryDataStoreDao.listByDataCenterId(20L)).thenReturn(Arrays.asList(clusterPool(1, 31), clusterPool(2, 32)));
+        Assert.assertNull(service.resolveWorkerHostId(plan, DrWorkerRole.TARGET));
+    }
+
+    @Test
+    public void kvmTargetPoolUuidRestrictsExportAndCoordinatorButNotSourceWorker() {
+        StoragePoolVO pool = clusterPool(1, 31);
+        pool.setUuid("target-rbd");
+        plan.setMappingJson("{\"target\":{\"storageRef\":\"target-rbd\"}}");
+        Mockito.when(primaryDataStoreDao.listByDataCenterId(20L)).thenReturn(Arrays.asList(pool));
+        Mockito.when(first.getClusterId()).thenReturn(31L);
+        Mockito.when(second.getClusterId()).thenReturn(32L);
+
+        Assert.assertEquals(Arrays.asList(first), service.listEligibleWorkers(plan, DrWorkerRole.TARGET));
+        Assert.assertEquals(Arrays.asList(first), service.listEligibleWorkers(plan, DrWorkerRole.COORDINATOR));
+        Assert.assertEquals(Arrays.asList(first, second), service.listEligibleWorkers(plan, DrWorkerRole.SOURCE));
+    }
+
+    @Test
+    public void nutanixCoordinatorRejectsPreviouslyAcceptedHostInAnotherCluster() {
+        plan = new DrPlanVO("nutanix", 1L, 2L, DrConstants.DIRECTION_NUTANIX_TO_KVM);
+        plan.setMappingJson("{\"targetStorageLocalId\":1}");
+        Mockito.when(primaryDataStoreDao.listByDataCenterId(20L)).thenReturn(Arrays.asList(clusterPool(1, 31)));
+        Mockito.when(first.getClusterId()).thenReturn(31L);
+        Mockito.when(second.getClusterId()).thenReturn(32L);
+        DrRunVO run = Mockito.mock(DrRunVO.class);
+        Mockito.when(run.getId()).thenReturn(42L);
+        Mockito.when(run.isEngineAccepted()).thenReturn(true);
+        DrRunStepVO accept = Mockito.mock(DrRunStepVO.class);
+        Mockito.when(accept.getState()).thenReturn(DrConstants.STEP_STATE_SUCCEEDED);
+        Mockito.when(accept.getDetailsJson()).thenReturn("{\"agentHostId\":12}");
+        Mockito.when(drRunStepDao.findActiveByRunIdAndStepName(42L, DrConstants.RUN_STEP_AGENT_ACCEPT)).thenReturn(accept);
+
+        Assert.assertNull(service.resolveWorkerHostId(plan, run, DrWorkerRole.COORDINATOR));
+        Assert.assertEquals(Arrays.asList(first), service.listEligibleWorkers(plan, DrWorkerRole.COORDINATOR));
+    }
+
+    @Test
+    public void zoneScopedStorageKeepsWorkersFromBothClusters() {
+        StoragePoolVO pool = clusterPool(1, 31);
+        pool.setScope(ScopeType.ZONE);
+        pool.setClusterId(null);
+        plan.setMappingJson("{\"targetStorageLocalId\":1}");
+        Mockito.when(primaryDataStoreDao.listByDataCenterId(20L)).thenReturn(Arrays.asList(pool));
+        Assert.assertEquals(Arrays.asList(first, second), service.listEligibleWorkers(plan, DrWorkerRole.TARGET));
     }
 
     private HostVO host(long id, long zoneId) {
