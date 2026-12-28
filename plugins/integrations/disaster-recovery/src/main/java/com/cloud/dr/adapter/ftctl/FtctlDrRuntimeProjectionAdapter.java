@@ -668,6 +668,52 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         return StringUtils.isNotBlank(first) ? first : second;
     }
 
+    // Recovery is seeded from an immutable restore point. A newer NO_CHANGE
+    // observation can legitimately refer to that same physical snapshot.
+    boolean retainVerifiedReuse(DrPlanVO plan, DrPlanRuntimeVO previous, JsonObject runtime, Date reported, Date now) {
+        if (!DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection())
+                || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide())
+                || !"dr-sync-recover".equals(stringValue(runtime, "action"))
+                || !"TARGET_READY".equals(stringValue(runtime, "latest_completed_checkpoint_state"))
+                || !"LOCAL_DURABLE".equals(stringValue(runtime, "baseline_state"))
+                || previous.getPlanId() != plan.getId() || previous.getSchedulerLeaseEpoch() <= 0
+                || !Objects.equals(previous.getSchedulerLeaseEpoch(), longValue(runtime, "scheduler_lease_epoch"))
+                || !StringUtils.equals(plan.getUuid(), previous.getSchedulerSessionUuid())
+                || !StringUtils.equals(plan.getUuid(), stringValue(runtime, "scheduler_session_uuid"))
+                || StringUtils.isBlank(previous.getActiveWorkerRunUuid())
+                || !previous.getActiveWorkerRunUuid().equals(stringValue(runtime, "active_worker_run_uuid"))) {
+            return false;
+        }
+        JsonObject prior = parseObject(previous.getStatusJson());
+        Long physical = longValue(runtime, "latest_completed_checkpoint_sequence");
+        Long verified = longValue(prior, "verified_reuse_cycle");
+        String ref = stringValue(runtime, "latest_completed_checkpoint_ref");
+        Date durable = previous.getLastTargetDurableAt();
+        Date source = previous.getLastSourceCheckpointAt();
+        return physical != null && physical > 0 && verified != null && verified > physical
+                && ("ftctl:" + plan.getUuid() + ":" + previous.getActiveWorkerRunUuid() + ":" + physical).equals(ref)
+                && ref.equals(stringValue(prior, "verified_reuse_ref"))
+                && reported != null && durable != null && durable.after(reported) && !durable.after(now)
+                && source != null && !source.after(durable);
+    }
+
+    String protectionStatusJson(String statusJson, JsonObject runtime, DrPlanRuntimeVO previous, boolean retained) {
+        String compact = compactRuntimeStatusJson(statusJson);
+        if (!retained && !(DrConstants.CHECKPOINT_REUSED.equals(stringValue(runtime, "checkpoint_publication"))
+                && "NO_CHANGE".equals(stringValue(runtime, "latest_completed_effective_mode"))
+                && "READY".equals(stringValue(runtime, "latest_completed_checkpoint_state"))
+                && "LOCAL_DURABLE".equals(stringValue(runtime, "baseline_state")))) {
+            return compact;
+        }
+        JsonObject result = parseObject(compact);
+        JsonObject evidence = retained ? parseObject(previous.getStatusJson()) : runtime;
+        result.addProperty("verified_reuse_cycle", longValue(evidence,
+                retained ? "verified_reuse_cycle" : "latest_completed_cycle_sequence"));
+        result.addProperty("verified_reuse_ref", stringValue(evidence,
+                retained ? "verified_reuse_ref" : "latest_completed_checkpoint_ref"));
+        return GSON.toJson(result);
+    }
+
     private void projectProtectionAuthority(DrPlanVO plan, DrRunVO protectionProducerRun, FtctlDrStatusAnswer status,
             JsonObject runtime) {
         Long generation = status.getRuntimeGeneration() != null ? status.getRuntimeGeneration()
@@ -887,6 +933,12 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             sourceAt = firstDate(sourceAt, authority.getLastSourceCheckpointAt(), plan.getLastSourceCheckpointAt());
             durableAt = firstDate(durableAt, authority.getLastTargetDurableAt(), plan.getLastTargetDurableAt());
         }
+        boolean retained = !committedTargetAuthority && !sourceAuthorityHandoff
+                && retainVerifiedReuse(plan, authority, runtime, durableAt, now);
+        if (retained) {
+            sourceAt = authority.getLastSourceCheckpointAt();
+            durableAt = authority.getLastTargetDurableAt();
+        }
         boolean runtimeFailed = !committedTargetAuthority && !sourceRecoveryWaiting
                 && (reportedFailure || StringUtils.equalsAnyIgnoreCase(schedulerHealth,
                     "DEAD", "OWNER_MISMATCH", "DUPLICATE_WORKER"));
@@ -1070,7 +1122,7 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
                 ? status.getConsecutiveAutomaticReseedCount() : 0);
         Long latestCompletedCycleSequence = status.getLatestCompletedCycleSequence() != null
                 ? status.getLatestCompletedCycleSequence() : status.getLatestCompletedCheckpointSequence();
-        if (latestCompletedCycleSequence != null) {
+        if (!retained && latestCompletedCycleSequence != null) {
             authority.setLatestCompletedCycleSequence(latestCompletedCycleSequence);
             authority.setProjectionIntegritySequence(latestCompletedCycleSequence);
         }
@@ -1096,11 +1148,11 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         authority.setRpoOverdue(overdue);
         authority.setErrorCode(errorCode);
         authority.setErrorMessage(errorMessage);
-        authority.setStatusJson(compactRuntimeStatusJson(status.getStatusJson()));
-        Long canonicalCompletedSequence = projectSyncCyclesAtomically(plan, protectionProducerRun, status,
+        authority.setStatusJson(protectionStatusJson(status.getStatusJson(), runtime, authority, retained));
+        Long canonicalCompletedSequence = retained && sequence == null ? null : projectSyncCyclesAtomically(plan, protectionProducerRun, status,
                 producerRunUuid, sequence, requestedMode, effectiveMode, cycleState, baselineState, reseedReason,
                 sourceAt, errorCode, errorMessage);
-        if (canonicalCompletedSequence != null) {
+        if (!retained && canonicalCompletedSequence != null) {
             authority.setLatestCompletedCycleSequence(canonicalCompletedSequence);
             authority.setProjectionIntegritySequence(canonicalCompletedSequence);
             if (latestCompletedSummary) {
@@ -1926,8 +1978,17 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
         }
         boolean targetReferencePresent = hasTargetReferenceForDirection(plan);
         boolean durableCheckpointPresent = hasDurableCheckpoint(status, runtime);
+        boolean recoverySeed = "dr-sync-recover".equals(stringValue(runtime, "action"))
+                && "TARGET_READY".equals(stringValue(runtime, "latest_completed_checkpoint_state"))
+                && DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection())
+                && DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide());
+        DrPlanRuntimeVO recovery = recoverySeed ? drPlanRuntimeDao.findByPlanId(plan.getId()) : null;
         Date projectedDurableAt = firstDate(parseDate(status.getLatestCompletedTargetDurableAt()),
                 parseDate(status.getLastTargetDurableAt()), plan.getLastTargetDurableAt());
+        boolean useVerified = recovery != null && retainVerifiedReuse(plan, recovery, runtime, projectedDurableAt, new Date());
+        if (useVerified) {
+            projectedDurableAt = recovery.getLastTargetDurableAt();
+        }
         if (StringUtils.equals(planState, DrConstants.PLAN_STATE_READY) && projectedDurableAt != null
                 && plan.getRpoSeconds() != null) {
             long ageSeconds = Math.max(0L, (System.currentTimeMillis() - projectedDurableAt.getTime()) / 1000L);
@@ -1944,12 +2005,13 @@ public class FtctlDrRuntimeProjectionAdapter extends ManagerBase implements DrPr
             plan.setState(planState);
             changed = true;
         }
-        Date sourceCheckpointAt = parseDate(status.getLastSourceCheckpointAt());
+        Date sourceCheckpointAt = useVerified ? recovery.getLastSourceCheckpointAt()
+                : parseDate(recoverySeed ? status.getLatestCompletedSourceCheckpointAt() : status.getLastSourceCheckpointAt());
         if (sourceCheckpointAt != null) {
             plan.setLastSourceCheckpointAt(sourceCheckpointAt);
             changed = true;
         }
-        Date targetDurableAt = parseDate(status.getLastTargetDurableAt());
+        Date targetDurableAt = useVerified ? recovery.getLastTargetDurableAt() : parseDate(status.getLastTargetDurableAt());
         if (targetDurableAt != null) {
             plan.setLastTargetDurableAt(targetDurableAt);
             if (targetReferencePresent && durableCheckpointPresent) {

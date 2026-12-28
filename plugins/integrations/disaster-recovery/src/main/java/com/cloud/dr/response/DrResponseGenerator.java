@@ -260,6 +260,13 @@ public class DrResponseGenerator extends ManagerBase {
         if (authority != null && authority.getRuntime() != null) {
             response.setProtectionState(authority.getProtectionState());
             response.setFreshnessState(authority.getFreshnessState());
+            // Display the same timestamps used to evaluate the live RPO.
+            if (DrConstants.AUTHORITY_SIDE_SOURCE.equals(plan.getActiveSide())
+                    && DrConstants.DIRECTION_KVM_TO_KVM.equals(plan.getDirection())
+                    && authority.getLastTargetDurableAt() != null) {
+                response.setLastTargetDurableAt(authority.getLastTargetDurableAt());
+                response.setLastSourceCheckpointAt(authority.getRuntime().getLastSourceCheckpointAt());
+            }
             response.setProjectionIntegrityState(authority.getProjectionIntegrityState());
             response.setProjectionIntegrityCode(authority.getProjectionIntegrityCode());
             response.setProjectionIntegritySequence(authority.getProjectionIntegritySequence());
