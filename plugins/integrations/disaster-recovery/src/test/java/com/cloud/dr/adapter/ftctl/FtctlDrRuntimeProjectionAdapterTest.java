@@ -1311,6 +1311,9 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         Assert.assertTrue(result.isSuccess());
         Assert.assertEquals(DrTestSessionState.REQUESTED, session.getState());
         Assert.assertEquals(DrConstants.ERROR_RUNTIME_STARTING, run.getProjectionState());
+        JsonObject pending = JsonParser.parseString(run.getLastStatusJson()).getAsJsonObject();
+        Assert.assertEquals("run-pending", pending.get("step").getAsString());
+        Assert.assertFalse(pending.has("error_code"));
         Assert.assertNull(run.getErrorCode());
         Mockito.verify(drRunDao, Mockito.times(1)).findActiveByPlanId(plan.getId());
         Mockito.verify(drTestSessionDao, Mockito.never()).update(Mockito.eq(session.getId()),
@@ -3789,6 +3792,27 @@ public class FtctlDrRuntimeProjectionAdapterTest {
         DrPlanRuntimeVO authority = projectPausedScheduler("RUNNING_PENDING_ACK", "PAUSED", "DEAD", null);
         Assert.assertEquals("DEAD", authority.getSchedulerHealthState());
         Assert.assertEquals(DrConstants.PLAN_STATE_ERROR, authority.getProtectionState());
+    }
+
+    @Test
+    public void completedCycleUsesItsOwnEffectiveModeWhileLiveCycleKeepsIntent() {
+        DrPlanVO plan = new DrPlanVO("cycle-mode", 1L, 2L, DrConstants.DIRECTION_KVM_TO_KVM);
+        DrPlanRuntimeVO authority = new DrPlanRuntimeVO(plan.getId());
+        Mockito.when(drPlanRuntimeDao.findByPlanId(plan.getId())).thenReturn(authority);
+        FtctlDrStatusAnswer status = new FtctlDrStatusAnswer(
+                new FtctlDrStatusCommand(plan.getUuid(), null, FtctlDrStatusCommand.StatusScope.PLAN_AUTHORITY), true, "ok");
+        JsonObject runtime = new JsonObject();
+        runtime.addProperty("current_checkpoint_cycle_type", "incremental");
+        runtime.addProperty("cycle_state", "COMPLETED");
+        runtime.addProperty("current_checkpoint_effective_mode", "FULL_SEED");
+        ReflectionTestUtils.invokeMethod(adapter, "projectProtectionAuthority", plan, null, status, runtime);
+        Assert.assertEquals("FULL_SEED", authority.getCurrentCycleMode());
+        status.setCurrentCheckpointEffectiveMode("NO_CHANGE");
+        ReflectionTestUtils.invokeMethod(adapter, "projectProtectionAuthority", plan, null, status, runtime);
+        Assert.assertEquals("NO_CHANGE", authority.getCurrentCycleMode());
+        runtime.addProperty("cycle_state", "TRANSFERRING");
+        ReflectionTestUtils.invokeMethod(adapter, "projectProtectionAuthority", plan, null, status, runtime);
+        Assert.assertEquals("incremental", authority.getCurrentCycleMode());
     }
 
     private DrPlanRuntimeVO projectPausedScheduler(String controlState, String schedulerState,
