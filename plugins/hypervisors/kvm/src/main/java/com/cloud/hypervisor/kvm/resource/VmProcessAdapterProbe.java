@@ -168,7 +168,7 @@ public class VmProcessAdapterProbe {
         boolean solaris = "solaris".equals(os.get("id"));
         boolean omni = "omnios".equals(os.get("id"));
         boolean bsd = solaris || omni || net || open || "freebsd".equals(os.get("id"));
-        String read = xinuos ? "xinuos-read" : bsd ? os.get("id") + "-read" : windows ? "windows-read" : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora").contains(os.get("id")) ? "rocky-read" : "ubuntu-read";
+        String read = xinuos ? "xinuos-read" : bsd ? os.get("id") + "-read" : windows ? "windows-read" : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "sles").contains(os.get("id")) ? "rocky-read" : "ubuntu-read";
         String action = xinuos ? "xinuos-action" : bsd ? os.get("id") + "-action" : windows ? "windows-action" : "linux-action";
         List<Map<String, Object>> entries;
         try { entries = bundles(catalog()); }

@@ -144,7 +144,7 @@ public class VmProcessCapabilityProbe {
             id = "unknown";
         }
         String family = Set.of("unixware", "openserver").contains(id) ? id : "solaris".equals(id) ? "solaris" : "omnios".equals(id) ? "omnios" : "netbsd".equals(id) ? "netbsd" : "openbsd".equals(id) ? "openbsd" : "freebsd".equals(id) ? "freebsd" : "mswindows".equals(id) ? "windows"
-                : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "ubuntu", "debian").contains(id) ? "linux" : "unknown";
+                : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "sles", "ubuntu", "debian").contains(id) ? "linux" : "unknown";
         String productType = "windows".equals(family) && data.has("variant-id")
                 ? text(data, "variant-id").toLowerCase(java.util.Locale.ROOT) : "none";
         String arch = text(data, "machine").toLowerCase(java.util.Locale.ROOT);
@@ -166,6 +166,7 @@ public class VmProcessCapabilityProbe {
                 || "netbsd".equals(os.get("id")) && Set.of("11.1", "10.2").contains(version)
                 || "freebsd".equals(os.get("id")) && Set.of("14.5", "15.2").contains(version)
                 || "fedora".equals(os.get("id")) && Set.of("44", "45").contains(version)
+                || "sles".equals(os.get("id")) && Set.of("15.7", "16.0", "16.1").contains(version)
                 || "centos".equals(os.get("id")) && Set.of("9", "10").contains(version)
                 || "debian".equals(os.get("id")) && version.matches("(12|13)(\\.[0-9]+)*")
                 || "ubuntu".equals(os.get("id")) && Set.of("22.04", "24.04", "26.04").contains(version)
