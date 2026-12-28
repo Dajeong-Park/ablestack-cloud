@@ -73,6 +73,46 @@ public class RbdDeletionContractTest {
         when(details.getCode()).thenReturn(code); when(e.getError()).thenReturn(details); return e;
     }
 
+    private static final String TEST_CLONE = "target-ftctl-test-2fd1acb8-fade-4f60-a119-dd709e0b4eca";
+
+    private void busyTestClone() throws Exception {
+        when(nativePool.storageVolLookupByName(TEST_CLONE)).thenReturn(volume);
+        doNothing().when(adapter).waitForTestCloneRelease(org.mockito.Mockito.anyInt());
+        doThrow(error(org.libvirt.Error.ErrorNumber.VIR_ERR_SYSTEM_ERROR)).doNothing().when(volume).delete(0);
+    }
+
+    @Test public void testCloneWaitsAndConfirmsPhysicalAbsence() throws Exception {
+        busyTestClone();
+        doReturn(present, present, present, absent).when(adapter).probeRbdDeletion(pool, TEST_CLONE);
+        assertTrue(adapter.deleteRbdPhysicalDisk(TEST_CLONE, pool));
+        verify(volume, times(2)).delete(0);
+        verify(volume, times(2)).free();
+        verify(adapter).waitForTestCloneRelease(0);
+    }
+
+    @Test public void testCloneDoesNotRemoveReplacementOrNewSnapshot() throws Exception {
+        busyTestClone();
+        for (RbdDeletionProbe.Result changed : new RbdDeletionProbe.Result[] {
+                new RbdDeletionProbe.Result(RbdDeletionProbe.State.PRESENT, "READ_IMAGE", 0, "fsid", 3, 0, "another"),
+                new RbdDeletionProbe.Result(RbdDeletionProbe.State.PRESENT, "READ_IMAGE", 0, "fsid", 3, 1, "image-id"),
+                unknown}) {
+            doThrow(error(org.libvirt.Error.ErrorNumber.VIR_ERR_SYSTEM_ERROR)).when(volume).delete(0);
+            doReturn(present, present, changed).when(adapter).probeRbdDeletion(pool, TEST_CLONE);
+            org.junit.Assert.assertThrows(CloudRuntimeException.class, () -> adapter.deleteRbdPhysicalDisk(TEST_CLONE, pool));
+        }
+        verify(volume, times(3)).delete(0);
+        verify(adapter, never()).prepareRbdDeletionSnapshots(pool, TEST_CLONE);
+    }
+
+    @Test public void testClonePersistentFailureIsBounded() throws Exception {
+        busyTestClone();
+        doThrow(error(org.libvirt.Error.ErrorNumber.VIR_ERR_SYSTEM_ERROR)).when(volume).delete(0);
+        doReturn(present).when(adapter).probeRbdDeletion(pool, TEST_CLONE);
+        org.junit.Assert.assertThrows(CloudRuntimeException.class, () -> adapter.deleteRbdPhysicalDisk(TEST_CLONE, pool));
+        verify(volume, times(5)).delete(0);
+        verify(volume, times(5)).free();
+    }
+
     @Test public void normalRemovalConfirmsAbsenceAndNeverUnmapsOrUsesCli() throws Exception {
         try (var script = mockStatic(Script.class)) {
             assertTrue(delete()); verify(volume).delete(0); verify(volume).free(); script.verifyNoInteractions();

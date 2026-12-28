@@ -59,6 +59,7 @@ public class DrVmOperationPolicy {
     @Inject private DrVmSourceAuthorityService sourceAuthorityService;
     @Inject private DrCurrentAuthorityResolver authorityResolver;
     @Inject private VMInstanceDao vmDao;
+    @Inject private DrTestCleanupRecoveryStore cleanupStore;
 
     DrVmOperationGuard.RunnableScope targetGrant(DrPlanVO plan, long runId, long vmId,
             Operation operation, Operation... additionalOperations) {
@@ -369,7 +370,7 @@ public class DrVmOperationPolicy {
 
     private boolean allowsTestOperation(DrPlanVO plan, DrTestSessionVO test, long vmId,
             Operation operation, Grant grant) {
-        DrRunVO run = authorizedRun(plan, vmId, operation, grant);
+        DrRunVO run = authorizedRun(plan, vmId, operation, grant, test);
         if (run == null || run.getCompleted() != null) {
             return false;
         }
@@ -383,7 +384,7 @@ public class DrVmOperationPolicy {
     }
 
     private boolean allowsReplicaOperation(DrPlanVO plan, long vmId, Operation operation, Grant grant) {
-        DrRunVO run = authorizedRun(plan, vmId, operation, grant);
+        DrRunVO run = authorizedRun(plan, vmId, operation, grant, null);
         if (run == null) {
             return false;
         }
@@ -412,14 +413,46 @@ public class DrVmOperationPolicy {
                 && (operation == Operation.START || operation == Operation.STOP);
     }
 
-    private DrRunVO authorizedRun(DrPlanVO plan, long vmId, Operation operation, Grant grant) {
+    // A live source checkpoint can advance the sequence while VmWorkStop waits in the queue.
+    // Revalidate the disposable VM and the current cleanup owner, never a replica or source grant.
+    private boolean ownsLiveCleanup(DrPlanVO plan, DrTestSessionVO test, long vmId, Operation operation,
+            Grant grant, DrCurrentAuthorityProjection current) {
+        if (test == null || !isCleanupOperation(operation) || grant.getAuthorityGeneration() == null
+                || current.getAuthoritySequence() == null || grant.getAuthorityGeneration() >= current.getAuthoritySequence()
+                || !current.isConsistent() || !DrConstants.AUTHORITY_SIDE_SOURCE.equals(current.getAuthoritySide())
+                || current.getTransitionRunUuid() != null || current.getCurrentCutoverSession() != null
+                || !DrTestSessionState.CLOUD_CLEANUP_RUNNING.equals(test.getState()) || test.getRemoved() != null
+                || !Objects.equals(test.getCleanupRunId(), grant.getRunId()) || !Objects.equals(test.getTargetVmId(), vmId)
+                || test.getPlanId() != plan.getId() || Objects.equals(plan.getSourceVmId(), vmId)
+                || !List.of("ISOLATED_NETWORK", "NIC_DISABLED", "ISOLATED").contains(Objects.toString(test.getNetworkMode(), ""))
+                || cleanupStore == null) {
+            return false;
+        }
+        DrTestCleanupRecoveryStore.Intent intent = cleanupStore.find(test.getRunId());
+        if (intent == null || intent.planId != plan.getId() || intent.testRunId != test.getRunId()
+                || !"UNCHANGED".equals(intent.desiredState) || !"PENDING".equals(intent.state)
+                || !Objects.equals(intent.cleanupRunId, grant.getRunId())) {
+            return false;
+        }
+        var vm = vmDao.findById(vmId);
+        Map<String, String> tags = detailsDao.listDetailsKeyPairs(vmId);
+        return vm != null && vm.getRemoved() == null && test.getTargetVmUuid() != null
+                && test.getTargetVmUuid().equals(vm.getUuid()) && tags != null && "true".equals(tags.get("dr.test.vm"))
+                && test.getUuid() != null && test.getUuid().equals(tags.get("dr.test.session.uuid"));
+    }
+
+    private DrRunVO authorizedRun(DrPlanVO plan, long vmId, Operation operation, Grant grant, DrTestSessionVO test) {
         if (plan == null || plan.getRemoved() != null || grant == null
                 || grant.getPlanId() != plan.getId() || !grant.permits(vmId, operation)) {
             return null;
         }
-        if (DrVmSourceAuthorityService.isAblestackDr(plan) && (!grant.isGenerationScoped()
-                || !Objects.equals(grant.getAuthorityGeneration(), authorityResolver.resolve(plan).getAuthoritySequence()))) {
-            return null;
+        if (DrVmSourceAuthorityService.isAblestackDr(plan)) {
+            DrCurrentAuthorityProjection current = authorityResolver.resolve(plan);
+            if (!grant.isGenerationScoped() || current == null
+                    || (!Objects.equals(grant.getAuthorityGeneration(), current.getAuthoritySequence())
+                    && !ownsLiveCleanup(plan, test, vmId, operation, grant, current))) {
+                return null;
+            }
         }
         DrRunVO run = runDao.findById(grant.getRunId());
         return run != null && run.getRemoved() == null && run.getPlanId() == plan.getId() ? run : null;
