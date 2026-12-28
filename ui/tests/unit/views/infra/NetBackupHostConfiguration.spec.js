@@ -162,6 +162,55 @@ test('an applied configuration translates offering guidance, check names and res
   w.unmount()
 })
 
+test('fresh successful preflight permits repairing unavailable components without reporting integration ready', async () => {
+  const info = {
+    state: 'RECONFIGURATION_REQUIRED',
+    action: 'CHECK',
+    step: 'FINISHED',
+    policyname: 'seocho+01',
+    moldurl: 'http://mold.test/client/api',
+    configured: true,
+    hooksready: true,
+    timeractive: false,
+    linkready: false,
+    check: ['CLIENT', 'POLICY', 'HOST', 'SCHEDULES', 'STAGING', 'SETTINGS', 'POLICY_PATH'].map(name => ({ name, state: 'OK' }))
+  }
+  const w = await mount(info)
+  expect(w.vm.canApply).toBe(true)
+  expect(w.vm.integrationReady).toBe(false)
+  await w.setData({ policyName: 'other-policy' })
+  expect(w.vm.canApply).toBe(false)
+  await w.setData({ policyName: info.policyname })
+  postAPI.mockResolvedValue({ configurenetbackuphostresponse: { jobid: 'repair-job' } })
+  getAPI.mockResolvedValue(response({ ...info, state: 'COMPLETED', action: 'APPLY', timeractive: true, linkready: true }))
+  await w.vm.run('APPLY')
+  expect(postAPI).toHaveBeenCalledWith('configureNetBackupHost', {
+    hostid: 'host-1', action: 'APPLY', policyname: info.policyname, moldurl: info.moldurl
+  })
+  expect(w.vm.integrationReady).toBe(true)
+  w.unmount()
+})
+
+test.each([
+  { action: 'APPLY' },
+  { step: 'SETTINGS' },
+  { check: [] },
+  { check: [{ name: 'SETTINGS', state: 'FAILED' }] },
+  { state: 'FAILED' }
+])('component repair still requires a completed successful CHECK: %j', async changed => {
+  const w = await mount({
+    state: 'RECONFIGURATION_REQUIRED',
+    action: 'CHECK',
+    step: 'FINISHED',
+    policyname: 'seocho+01',
+    moldurl: 'http://mold.test/client/api',
+    check: ['CLIENT', 'POLICY', 'HOST', 'SCHEDULES', 'STAGING', 'SETTINGS', 'POLICY_PATH'].map(name => ({ name, state: 'OK' })),
+    ...changed
+  })
+  expect(w.vm.canApply).toBe(false)
+  w.unmount()
+})
+
 test('policy schedule guidance does not ask for Mold VM schedules after applying configuration', async () => {
   const w = await mount({ state: 'COMPLETED', action: 'APPLY', vmschedulebackup: false, message: 'Assign the NetBackup offering to the VMs to protect; no Mold VM schedule is required' })
   expect(w.vm.statusMessage).toBe(ko['message.backup.integration.applied.policy'])

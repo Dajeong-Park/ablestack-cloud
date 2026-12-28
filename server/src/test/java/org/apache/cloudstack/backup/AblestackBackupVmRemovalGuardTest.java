@@ -172,4 +172,29 @@ public class AblestackBackupVmRemovalGuardTest {
         when(backupDao.listByVmId(null, 1L)).thenReturn(Collections.emptyList());
         guard.checkOfferingRemoval(1L);
     }
+
+    @Test public void finalizedSuccessWithOldCancellationIntentAllowsRemovalButPendingWorkStillBlocks() {
+        for (String provider : new String[]{"ablestack-commvault", "ablestack-netbackup", "ablestack-veeam"}) {
+            BackupVO backup = retainedBackup(provider);
+            backup.setDetails(BackupCancellationTestSupport.finalized(provider, backup.getUuid()));
+            guard.checkVmRemoval(1L);
+            guard.checkOfferingRemoval(1L);
+            backup.getDetails().put(ThirdPartyBackupManifest.SOURCE_CLEANUP_STATE_KEY, "WAITING");
+            assertThrows(CloudRuntimeException.class, () -> guard.checkVmRemoval(1L));
+            assertThrows(CloudRuntimeException.class, () -> guard.checkOfferingRemoval(1L));
+            backup.getDetails().put(ThirdPartyBackupManifest.SOURCE_CLEANUP_STATE_KEY, "COMPLETED");
+            backup.getDetails().put(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL, "RUNNING");
+            assertThrows(CloudRuntimeException.class, () -> guard.checkOfferingRemoval(1L));
+        }
+        verify(backupDao, never()).remove(anyLong());
+    }
+
+    @Test public void fullyCleanedVolumeCancellationDoesNotBlockOfferingRemoval() {
+        BackupVO backup = retainedBackup("ablestack-netbackup");
+        backup.setDetails(BackupCancellationTestSupport.finalized("ablestack-netbackup", backup.getUuid()));
+        backup.setStatus(Backup.Status.Canceled);
+        guard.checkOfferingRemoval(1L);
+        backup.getDetails().put(ThirdPartyBackupManifest.JOB_CLEANUP_STATE_KEY, "WAITING");
+        assertThrows(CloudRuntimeException.class, () -> guard.checkOfferingRemoval(1L));
+    }
 }

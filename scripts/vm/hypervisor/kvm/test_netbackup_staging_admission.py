@@ -16,7 +16,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Parent policies must validate shared staging before any Mold backup request."""
+"""Nonempty parent selections validate staging before dispatch; empty ones never probe it."""
 import json
 import os
 from pathlib import Path
@@ -46,13 +46,22 @@ acquire_lock() { :; }
 sanity_checks() { :; }
 mark_context_in_progress() { touch "$TEST_ROOT/inprogress"; }
 clear_context_in_progress() { rm -f "$TEST_ROOT/inprogress"; }
+persist_netbackup_state() { :; }
+persist_netbackup_payloads() { :; }
+netbackup_durability() { :; }
+context_in_progress_file() { echo "$TEST_ROOT/inprogress"; }
 initialize_runtime_cache() { :; }
 init_runtime_state() { :; }
 cache_mold_virtual_machines() { echo VM_QUERY >> "$TEST_ROOT/events"; }
 write_state_file() { :; }
 log() { echo "$*" >> "$TEST_ROOT/events"; }
 update_runtime_status() { echo "$1" >> "$TEST_ROOT/events"; }
-list_target_vms() { :; }
+list_target_vms() { if [[ "${TEST_NO_TARGET:-false}" != true ]]; then printf 'vm-target\n'; fi; }
+append_runtime_vm_result() { :; }
+run_stage_vm_backup() {
+  echo STAGE_REQUEST >> "$TEST_ROOT/events"
+  printf 'SUCCESS\tvm-id\tjob-id\t%s\n' "$TEST_ROOT/staged-vm"
+}
 read_mold_staging_setting() {
   case "$1" in
     storage.type) echo "${TEST_STORAGE_TYPE:-NFS}";;
@@ -102,13 +111,13 @@ PY
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("DIRECTORY", json.loads((self.root / "validation.json").read_text())[8])
 
-    def test_missing_mount_rejects_even_when_no_vm_is_due_and_clears_context(self):
+    def test_missing_mount_rejects_selected_targets_before_dispatch(self):
         for _ in range(3):
             result = self.run_hook(TEST_UNAVAILABLE="true")
             self.assertNotEqual(0, result.returncode, result.stderr)
             self.assertFalse((self.root / "inprogress").exists())
         self.assertFalse(self.payload.exists())
-        self.assertNotIn("VM_QUERY", self.events.read_text())
+        self.assertNotIn("STAGE_REQUEST", self.events.read_text())
         self.assertIn("MOLD_BACKUP_DEFERRED_STORAGE", self.events.read_text())
         self.assertIn("no Mold backup was requested", self.events.read_text())
 
@@ -119,7 +128,7 @@ PY
         self.assertTrue(self.payload.is_dir())
         self.assertEqual([], list(self.payload.iterdir()))
         self.assertFalse((self.root / "inprogress").exists())
-        self.assertIn("MOLD_BACKUP_SKIPPED_NO_TARGET", self.events.read_text())
+        self.assertIn("MOLD_BACKUP_READY_ALL", self.events.read_text())
         arguments = json.loads((self.root / "validation.json").read_text())
         self.assertEqual(["NFS", str(self.root / "staging"), str(self.root / "staging"),
                           "192.168.1.161:/backup", "", str(self.payload), "15", "0"], arguments)
@@ -129,6 +138,15 @@ PY
         self.assertNotEqual(0, result.returncode)
         self.assertFalse((self.root / "validation.json").exists())
         self.assertFalse((self.root / "inprogress").exists())
+
+    def test_zero_target_pre_does_not_mount_write_or_sync_even_when_staging_is_unavailable(self):
+        result = self.run_hook(TEST_NO_TARGET="true", TEST_UNAVAILABLE="true")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse((self.root / "validation.json").exists())
+        self.assertFalse(self.payload.exists())
+        self.assertFalse((self.root / "inprogress").exists())
+        self.assertIn("MOLD_BACKUP_SKIPPED_NO_TARGET", self.events.read_text())
+        self.assertNotIn("STAGE_REQUEST", self.events.read_text())
 
     def test_earlier_configured_mount_timeout_is_retained(self):
         result = self.run_hook(TEST_MOUNT_TIMEOUT="5")

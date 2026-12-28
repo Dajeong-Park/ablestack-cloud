@@ -199,6 +199,40 @@ try {
         return
     }
 
+    if ($moldPlan.operation -eq 'FENCE_UNSUBMITTED') {
+        if ($moldPlan.artifact.jobId -or $moldPlan.artifact.externalId -or $moldPlan.artifact.externalBackupId) {
+            Write-Result @{absent=$false}; return
+        }
+        if ($receipt -and ($receipt.jobId -or $receipt.backupId -or
+                $receipt.phase -notin @('PREPARING','REJECTED','DETACHED_FAILED'))) {
+            Write-Result @{absent=$false}; return
+        }
+        if (-not $receipt -and $owner -and $owner.binding -ceq $moldPlan.binding) {
+            throw 'Host Job owner exists without its receipt; absence is unconfirmed'
+        }
+        # SUBMITTING remains ambiguous even when its session is not visible yet.
+        # Only a durable pre-Start or already-released failure state proves non-submission.
+        # A receipt is persisted before Start while holding this same mutex. No receipt
+        # with no matching owner, or a terminal pre-Start receipt, proves non-submission.
+        if ($job -and $job.ScheduleEnabled -ne $false) {
+            throw 'Unsubmitted Host Job still has an enabled or unconfirmed schedule; reconcile it before deletion'
+        }
+        if ($receipt -and $job) { Assert-Idle $job }
+        if ($job -and @((Read-Attached $job)).Count -ne 0) { Write-Result @{absent=$false}; return }
+        $catalog = @(Get-VBRBackup -ErrorAction Stop | Where-Object { [string]$_.Name -ceq $moldPlan.displayName })
+        if ($catalog.Count -ne 0) { Write-Result @{absent=$false}; return }
+        if (-not $receipt) {
+            $receipt = @{protocol=$moldPlan.protocol;binding=$moldPlan.binding;jobId=$null;
+                displayName=$moldPlan.displayName;hostJobId=$(if ($job) {[string]$job.Id} else {$null})}
+        }
+        $receipt.phase = 'REJECTED'
+        $receipt.failure = 'Failed source deletion fenced an artifact with no accepted session or retained backup'
+        Save-Json $receiptPath $receipt
+        Release-Owner $job
+        Write-Result @{absent=$true;binding=$moldPlan.binding;protocol=$moldPlan.protocol;reason=$receipt.failure}
+        return
+    }
+
     if ($moldPlan.operation -in @('EXISTS','DELETE')) {
         if ($moldPlan.operation -eq 'DELETE' -and -not $moldPlan.artifact.completed) {
             if (-not $receipt -or $receipt.phase -ne 'DETACHED_FAILED' -or -not $moldPlan.artifact.externalTerminal -or

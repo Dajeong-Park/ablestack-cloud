@@ -173,8 +173,12 @@ public class BackupDeletionServiceImpl extends ManagerBase implements BackupDele
             }
             List<Backup> allBackups = backupDao.listByVmId(null, root.getVmId());
             allBackups.forEach(point -> backupDao.loadDetails((BackupVO) point));
-            assertIdle(allBackups);
             Plan saved = new Gson().fromJson(root.getDetail(REQUEST_KEY), Plan.class);
+            if (saved != null && (saved.rootId != root.getId() || !root.getUuid().equals(saved.rootUuid)
+                    || !proposed.provider.equals(saved.provider))) {
+                throw new CloudRuntimeException("Backup deletion request identity changed");
+            }
+            assertIdle(allBackups, saved);
             if (saved != null && saved.forced && !forced) {
                 throw new CloudRuntimeException("Forced deletion is already in progress; retry with forced enabled");
             }
@@ -209,14 +213,9 @@ public class BackupDeletionServiceImpl extends ManagerBase implements BackupDele
         }
     }
 
-    private void assertIdle(List<Backup> candidates) {
+    private void assertIdle(List<Backup> candidates, Plan accepted) {
         for (Backup backup : candidates) {
             String restore = backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL);
-            boolean canceledAndCleaned = backup.getStatus() == Backup.Status.Canceled
-                    && ThirdPartyBackupManifest.VOLUME_MODE.equals(backup.getDetail(ThirdPartyBackupManifest.MODE_KEY))
-                    && !ThirdPartyBackupVolumeService.needsBackupCleanup(backup);
-            ThirdPartyBackupStart.Operation start = StringUtils.isBlank(backup.getDetail(ThirdPartyBackupStart.DETAIL_KEY)) ? null
-                    : new Gson().fromJson(backup.getDetail(ThirdPartyBackupStart.DETAIL_KEY), ThirdPartyBackupStart.Operation.class);
             String termination = backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL);
             com.google.gson.JsonObject creation = StringUtils.isBlank(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_CREATE_INSTANCE_PROGRESS_DETAIL)) ? null
                     : new Gson().fromJson(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_CREATE_INSTANCE_PROGRESS_DETAIL), com.google.gson.JsonObject.class);
@@ -224,8 +223,8 @@ public class BackupDeletionServiceImpl extends ManagerBase implements BackupDele
             if (Backup.Status.BackingUp.equals(backup.getStatus()) || Backup.Status.Restoring.equals(backup.getStatus())
                     || Set.of("STARTING", "RUNNING").contains(StringUtils.defaultString(restore))
                     || Set.of("WAITING", "ARTIFACTS_REMOVED").contains(StringUtils.defaultString(termination))
-                    || (!canceledAndCleaned && ((Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))
-                            && !"COMPLETED".equals(termination)) || (start != null && start.cancelRequestedAt > 0)))
+                    || (ThirdPartyBackupVolumeService.isBackupCancellationPending(backup)
+                            && !ownsAcceptedCleanup(accepted, backup))
                     || Set.of("STARTING", "RUNNING").contains(creationState)
                     || instanceCleanup.isPending(backup.getId())
                     || asyncJobManager.countPendingJobs(backup.getUuid(),
@@ -236,6 +235,15 @@ public class BackupDeletionServiceImpl extends ManagerBase implements BackupDele
                 throw new CloudRuntimeException("A backup, restore or unconfirmed cleanup is still active for this VM");
             }
         }
+    }
+
+    private boolean ownsAcceptedCleanup(Plan accepted, Backup backup) {
+        // Remote deletion can change physical cleanup back to WAITING. Its already
+        // admitted owner must finish that cleanup without re-admitting cancellation.
+        return accepted != null && Set.of("RUNNING", "WAITING").contains(StringUtils.defaultString(accepted.state))
+                && accepted.rootUuid.equals(backup.getDetail(OWNER_KEY))
+                && accepted.backups.stream().anyMatch(member -> member.id == backup.getId()
+                        && backup.getUuid().equals(member.uuid));
     }
 
     private void execute(BackupVO root, Plan plan, Cleanup cleanup) {

@@ -2418,6 +2418,15 @@ public class BackupManagerTest {
 
     @Test
     public void testFailedDetachedVolumeRestoreStopsTrackingAfterSingleCleanupAttempt() throws Exception {
+        assertFailedDetachedVolumeRestoreCleanup(false);
+    }
+
+    @Test
+    public void testFailedDetachedVolumeRestoreRetainsTrackingUntilCleanupSucceeds() throws Exception {
+        assertFailedDetachedVolumeRestoreCleanup(true);
+    }
+
+    private void assertFailedDetachedVolumeRestoreCleanup(boolean retryCleanup) throws Exception {
         final long backupId = 1L;
         final long vmId = 2L;
         final long hostId = 3L;
@@ -2467,15 +2476,21 @@ public class BackupManagerTest {
         when(vmInstanceDao.findByIdIncludingRemoved(vmId)).thenReturn(vm);
         when(hostDao.findById(hostId)).thenReturn(host);
         when(volumeDao.findByUuid(restoredVolumeUuid)).thenReturn(restoredVolume);
+        when(volumeApiService.deleteVolume(eq(restoredVolume.getId()), any()))
+                .thenReturn(!retryCleanup, true);
         when(agentManager.send(eq(hostId), any(AblestackRestoreJobStatusCommand.class))).thenReturn(restoreAnswer);
 
         final BackupManagerImpl.BackupSyncTask backupSyncTask = backupManager.new BackupSyncTask(backupManager);
         try (MockedStatic<ActionEventUtils> ignored = Mockito.mockStatic(ActionEventUtils.class)) {
             backupSyncTask.reconcileInterruptedRestoreJob(backupProvider, dataCenter, backupId);
+            if (retryCleanup) {
+                verify(backupDetailsDao, never()).removeDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL);
+                backupSyncTask.reconcileInterruptedRestoreJob(backupProvider, dataCenter, backupId);
+            }
         }
 
-        verify(volumeApiService, times(1)).deleteVolume(eq(restoredVolume.getId()), any());
-        verify(backupDetailsDao).addDetail(backupId,
+        verify(volumeApiService, times(retryCleanup ? 2 : 1)).deleteVolume(eq(restoredVolume.getId()), any());
+        verify(backupDetailsDao, atLeastOnce()).addDetail(backupId,
                 AblestackBackupFrameworkUtils.RESTORE_JOB_FAILURE_REASON_DETAIL, failureReason, false);
         verify(backupDetailsDao).removeDetail(backupId, AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL);
     }
@@ -3339,6 +3354,106 @@ public class BackupManagerTest {
         assertEquals("CANCEL_PENDING", response.getStep());
         assertEquals("", response.getCapabilities());
         Mockito.verifyNoInteractions(agentManager);
+    }
+
+    @Test
+    public void testAcceptedVolumeCancellationIsDelegatedToTheCommonCoordinator() {
+        BackupVO backup = recoveryBackup(true);
+        backup.setStatus(Backup.Status.BackingUp);
+        backup.getDetails().put(ThirdPartyBackupManifest.MODE_KEY, ThirdPartyBackupManifest.VOLUME_MODE);
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        for (String provider : List.of("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            when(backupProvider.getName()).thenReturn(provider);
+            assertFalse(backupManager.reconcileAblestackBackupRecovery(backupProvider, backup, vm));
+        }
+        verify(backupProvider, never()).cancelBackup(any(), any());
+        verify(backupProvider, never()).cleanupCanceledBackup(any(), any());
+        Mockito.verifyNoInteractions(agentManager);
+    }
+
+    @Test
+    public void testVolumeCancellationFencesWorkerBeforeStoppingSupervisorAndWaitsOnLostAcknowledgment() throws Exception {
+        Map<String, String> details = new HashMap<>();
+        BackupVO backup = cleanedFailedVolumeBackup(details);
+        backupDao.loadDetails(backup);
+        backup.setStatus(Backup.Status.BackingUp);
+        backup.setBackupOfferingId(8L);
+        ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.create("ablestack-netbackup", backup.getUuid(), "vm", "point", "FULL",
+                "host", "/staging/vm/point", "QCOW2", List.of(new Backup.VolumeInfo("volume-id", "root.qcow2", Volume.Type.ROOT,
+                        1073741824L, 0L, null, null, null)), null, null);
+        details.put(ThirdPartyBackupManifest.MODE_KEY, ThirdPartyBackupManifest.VOLUME_MODE);
+        details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+        when(backupDao.findById(2049L)).thenReturn(backup);
+        VMInstanceVO vm = mock(VMInstanceVO.class);
+        when(vmInstanceDao.findById(336L)).thenReturn(vm);
+        doNothing().when(backupManager).validateBackupForZone(anyLong());
+        BackupOfferingVO offering = mock(BackupOfferingVO.class);
+        when(offering.getProvider()).thenReturn("ablestack-netbackup");
+        when(backupOfferingDao.findById(8L)).thenReturn(offering);
+        doReturn(backupProvider).when(backupManager).getBackupProvider("ablestack-netbackup");
+        HostVO host = mock(HostVO.class);
+        when(host.getId()).thenReturn(4L);
+        when(hostDao.findById(4L)).thenReturn(host);
+        when(thirdPartyBackupVolumeService.getWorkerHost(backup, "BACKUP")).thenReturn(host);
+        BackupAnswer running = new BackupAnswer(null, true, null);
+        running.setState("RUNNING");
+        when(agentManager.send(eq(4L), any(AblestackBackupJobStatusCommand.class))).thenReturn(running);
+        when(agentManager.send(eq(4L), any(AblestackVolumeStagingCommand.class))).thenReturn(null);
+        assertTrue(backupManager.cancelBackup(2049L));
+        verify(backupProvider, never()).cancelBackup(vm, backup);
+        assertEquals(Backup.Status.BackingUp, backup.getStatus());
+
+        Mockito.clearInvocations(agentManager, backupProvider);
+        when(agentManager.send(eq(4L), any(AblestackVolumeStagingCommand.class))).thenAnswer(call -> {
+            AblestackVolumeStagingCommand command = call.getArgument(1);
+            assertEquals("CANCEL", command.getAction());
+            return new com.cloud.agent.api.Answer(command, true, "Cancellation marker written");
+        });
+        assertTrue(backupManager.cancelBackup(2049L));
+        org.mockito.InOrder order = Mockito.inOrder(agentManager, backupProvider);
+        order.verify(agentManager).send(eq(4L), any(AblestackBackupJobStatusCommand.class));
+        order.verify(agentManager).send(eq(4L), any(AblestackVolumeStagingCommand.class));
+        order.verify(backupProvider).cancelBackup(vm, backup);
+        assertEquals(Backup.Status.BackingUp, backup.getStatus());
+    }
+
+    @Test
+    public void testLegacyCancellationFlagDoesNotMaskAProvenFinalizedSuccessfulVolumeBackup() {
+        Map<String, String> details = new HashMap<>();
+        BackupVO backup = cleanedFailedVolumeBackup(details);
+        backupDao.loadDetails(backup);
+        backup.setStatus(Backup.Status.BackedUp);
+        ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.create("ablestack-netbackup", backup.getUuid(), "vm", "point", "FULL",
+                "host", "/staging/vm/point", "QCOW2", List.of(new Backup.VolumeInfo("volume-id", "root.qcow2", Volume.Type.ROOT,
+                        1073741824L, 0L, null, null, null)), null, null);
+        manifest.getCurrentArtifacts().forEach(artifact -> { artifact.completed = true; artifact.jobId = "152"; artifact.externalId = "host_152"; });
+        ThirdPartyBackupManifest.Artifact metadata = new ThirdPartyBackupManifest.Artifact();
+        metadata.backupUuid = backup.getUuid();
+        metadata.sourceHost = "host";
+        metadata.path = "/staging/vm/point";
+        metadata.completed = true;
+        metadata.jobId = "154";
+        metadata.externalId = "host_154";
+        manifest.setMetadata(metadata);
+        manifest.setComplete(true);
+        ThirdPartyBackupAdmission.Entry entry = new ThirdPartyBackupAdmission.Entry();
+        entry.jobId = backup.getUuid();
+        entry.operation = "BACKUP";
+        entry.state = "RELEASED";
+        details.put(ThirdPartyBackupManifest.MODE_KEY, ThirdPartyBackupManifest.VOLUME_MODE);
+        details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+        details.put(ThirdPartyBackupAdmission.BACKUP_KEY, gson.toJson(entry));
+        details.put(ThirdPartyBackupManifest.FINALIZATION_STATE_KEY, "COMPLETED");
+        details.put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "COMPLETED");
+        details.put(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL, "true");
+        assertTrue(ThirdPartyBackupVolumeService.hasFinalizedBackupStaging(backup));
+        assertFalse(ReflectionTestUtils.invokeMethod(backupManager, "isBackupCancellationPending", backup));
+        details.put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+        assertTrue(ReflectionTestUtils.invokeMethod(backupManager, "isBackupCancellationPending", backup));
+        details.put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "COMPLETED");
+        entry.state = "ADMITTED";
+        details.put(ThirdPartyBackupAdmission.BACKUP_KEY, gson.toJson(entry));
+        assertTrue(ReflectionTestUtils.invokeMethod(backupManager, "isBackupCancellationPending", backup));
     }
 
     @Test

@@ -114,7 +114,7 @@
 
 <script>
 import { getAPI, postAPI } from '@/api'
-import { netBackupHostMessage, netBackupHostStep, netBackupHostCheckState } from '@/utils/netbackupHostConfiguration'
+import { netBackupHostMessage, netBackupHostStep, netBackupHostCheckState, netBackupHostPreflightPassed } from '@/utils/netbackupHostConfiguration'
 
 export default {
   name: 'NetBackupHostConfiguration',
@@ -131,7 +131,7 @@ export default {
         !!this.$store.getters.apis.configureNetBackupHost && /^[A-Za-z0-9_+][A-Za-z0-9._+-]{0,127}$/.test(this.policyName.trim()) &&
         !this.policyName.trim().endsWith('.') && /^https?:\/\/[^\s]+$/i.test(this.moldUrl.trim())
     },
-    canApply () { return this.canRun && this.info.state === 'CHECKED' && this.checkedInput === this.fingerprint },
+    canApply () { return this.canRun && netBackupHostPreflightPassed(this.info) && this.checkedInput === this.fingerprint },
     nextStep () { return this.$t(this.info.vmschedulebackup === false ? 'message.backup.integration.next.policy' : 'message.backup.integration.next.schedule') },
     policyLimitItems () { return this.$t('message.backup.integration.policy.limits').split('\n') },
     stateLabel () { return this.$t('label.backup.integration.state.' + (this.busy ? 'RUNNING' : (this.info.state || 'UNKNOWN')).toLowerCase()) },
@@ -220,7 +220,7 @@ export default {
           this.policyName = info.policyname || ''
           if (info.moldurl) this.moldUrl = info.moldurl
         }
-        if (info.action === 'CHECK' && info.state === 'CHECKED' && info.policyname === this.policyName.trim() && info.moldurl === this.moldUrl.trim()) this.checkedInput = this.fingerprint
+        if (info.action === 'CHECK' && netBackupHostPreflightPassed(info) && info.policyname === this.policyName.trim() && info.moldurl === this.moldUrl.trim()) this.checkedInput = this.fingerprint
         if (info.state === 'RUNNING') this.timer = setTimeout(() => this.load(), 5000)
       } catch (error) { if (generation === this.generation && token === this.requestToken) { this.inspectionFailed = true; this.error = this.failure(error) } } finally { if (generation === this.generation && token === this.requestToken) this.loading = false }
     },

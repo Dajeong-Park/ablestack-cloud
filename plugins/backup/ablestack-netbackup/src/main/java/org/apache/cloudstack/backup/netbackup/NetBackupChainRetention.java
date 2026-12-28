@@ -44,6 +44,10 @@ import com.google.gson.Gson;
 
 /** Preserve native image retention separately from renewable, short-lived backup protection. */
 public final class NetBackupChainRetention {
+    public static final class Busy extends CloudRuntimeException {
+        public Busy() { super("NetBackup retention protection is being reconciled; retry shortly"); }
+    }
+
     static final int LEASE_SECONDS = 1800;
     static final int RENEW_BEFORE_SECONDS = 600;
     static final int RECHECK_SECONDS = 300;
@@ -110,7 +114,7 @@ public final class NetBackupChainRetention {
         GlobalLock lock = GlobalLock.getInternLock("backup.netbackup.retention." + vmId);
         if (!lock.lock(1)) {
             lock.releaseRef();
-            throw new CloudRuntimeException("NetBackup retention protection is being reconciled; retry shortly");
+            throw new Busy();
         }
         return new Guard(lock);
     }

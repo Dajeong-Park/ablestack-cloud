@@ -1249,6 +1249,22 @@ public class AblestackNetBackupClient {
                 UUID.nameUUIDFromBytes(artifact.path.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
+    /** Legacy per-artifact policies can be retired only after both complete inventories are empty/terminal. */
+    public String confirmVolumeArtifactAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) {
+        String name = volumePolicyName(artifact, metadata);
+        JSONObject jobs = artifactGetStrict(NETBACKUP_JOBS_PATH, "policyName eq '" + filterValue(name) + "'");
+        JSONObject images = artifactGetStrict(NETBACKUP_CATALOG_IMAGES_PATH, "policyName eq '" + filterValue(name) + "'");
+        if (jobs == null || images == null || images.getJSONArray("data").length() != 0) { return null; }
+        for (Object value : jobs.getJSONArray("data")) {
+            JSONObject attributes = ((JSONObject) value).getJSONObject("attributes");
+            if (!name.equals(attributes.optString("policyName")) || !terminalJob(attributes)) { return null; }
+        }
+        // The expiration guard refuses any image which appeared after the absence check.
+        ThirdPartyBackupVolumeService.DeleteResult retired = deleteVolumeArtifact(artifact, metadata, null, true);
+        return retired.completed ? new JSONObject().put("policy", name).put("jobsTerminal", true)
+                .put("catalogImages", 0).put("checkedAt", System.currentTimeMillis()).toString() : null;
+    }
+
     public ThirdPartyBackupVolumeService.DeleteResult deleteVolumeArtifact(ThirdPartyBackupManifest.Artifact artifact,
             boolean metadata, String pendingTicket, boolean policyExpiration) {
         String name = filterValue(volumePolicyName(artifact, metadata));

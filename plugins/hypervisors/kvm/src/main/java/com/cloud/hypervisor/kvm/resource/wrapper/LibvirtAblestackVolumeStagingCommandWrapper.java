@@ -258,7 +258,7 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
             if (!Files.isDirectory(directory)) {
                 return new Answer(command, false, "Volume staging job does not exist");
             }
-            if (java.util.Set.of("BACKUP_NETBACKUP", "BACKUP_NETBACKUP_RECOVER").contains(command.getAction())) {
+            if (java.util.Set.of("BACKUP_NETBACKUP", "BACKUP_NETBACKUP_RECOVER", "BACKUP_NETBACKUP_FENCE").contains(command.getAction())) {
                 return netBackupBackup(command, resource, directory);
             }
             if (command.getAction().startsWith("RESTORE_")) {
@@ -548,7 +548,12 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
         String path = artifact.get("path").getAsString();
         String key = java.util.UUID.nameUUIDFromBytes(path.getBytes(StandardCharsets.UTF_8)).toString();
         Path plan = directory.resolve("netbackup-backup-" + key + ".json");
-        boolean recovery = "BACKUP_NETBACKUP_RECOVER".equals(command.getAction());
+        boolean fence = "BACKUP_NETBACKUP_FENCE".equals(command.getAction());
+        boolean recovery = fence || "BACKUP_NETBACKUP_RECOVER".equals(command.getAction());
+        if (fence && !java.util.Set.of("FAILED", "CANCELED", "INTERRUPTED").contains(
+                LibvirtAblestackAsyncBackupRunner.getJobState(command.getJobId(), logger))) {
+            return new Answer(command, false, "NetBackup deletion fence requires a confirmed failed source engine");
+        }
         if (Files.isRegularFile(plan)) {
             var saved = new Gson().fromJson(Files.readString(plan), com.google.gson.JsonObject.class);
             if (recovery && !options.has("afterJobId")) { saved.remove("afterJobId"); }
@@ -571,7 +576,7 @@ public class LibvirtAblestackVolumeStagingCommandWrapper
             return new Answer(command, false, "NetBackup volume backup helper is unavailable; submission remains unconfirmed");
         }
         String output = com.cloud.utils.script.Script.runSimpleBashScriptWithFullResult("python3 " + quote(script.toString())
-                + " --plan-file " + quote(plan.toString()) + (recovery ? " --recover-only" : ""), 120000);
+                + " --plan-file " + quote(plan.toString()) + (fence ? " --fence-unsubmitted" : recovery ? " --recover-only" : ""), 120000);
         if (output != null) {
             for (String line : output.split("\\r?\\n")) {
                 if (line.startsWith("ABLESTACK_REQUEST_ID=")) {
