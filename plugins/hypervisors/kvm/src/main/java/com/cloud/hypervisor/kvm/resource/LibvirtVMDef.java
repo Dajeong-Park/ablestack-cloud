@@ -1782,6 +1782,12 @@ public class LibvirtVMDef {
         private boolean transitionalVirtio;
         private boolean modernVirtio;
 
+        public void useE1000() {
+            _model = NicModel.E1000;
+            transitionalVirtio = false;
+            modernVirtio = false;
+        }
+
         public void useModernVirtio() {
             _model = NicModel.VIRTIO;
             transitionalVirtio = false;
@@ -2488,6 +2494,15 @@ public class LibvirtVMDef {
             }
             graphicBuilder.append("/>\n");
             return graphicBuilder.toString();
+        }
+    }
+
+    public static final class Solaris10AhciDef {
+        @Override
+        public String toString() {
+            return "<controller type='sata' index='0'>"
+                    + "<address type='pci' domain='0x0000' bus='0x00' slot='0x04' function='0x0'/>"
+                    + "</controller>\n";
         }
     }
 

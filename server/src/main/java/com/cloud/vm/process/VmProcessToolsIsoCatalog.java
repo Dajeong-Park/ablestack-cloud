@@ -38,10 +38,10 @@ public final class VmProcessToolsIsoCatalog {
     private VmProcessToolsIsoCatalog() { }
 
     static final Set<String> OMNIOS_VERSIONS = Set.of("r151054r", "r151060", "r151058");
-    static final Set<String> SOLARIS_VERSIONS = Set.of("11.4.90");
+    static final Set<String> SOLARIS_VERSIONS = Set.of("11.4.90", "10");
     static final List<String> FAMILIES = List.of("rocky", "ubuntu", "debian", "windows", "almalinux", "oraclelinux", "centosstream", "fedora", "freebsd", "openbsd", "netbsd", "omnios", "solaris");
     private static final Pattern REGISTERED_OS = Pattern.compile(
-            "^(Solaris(?= 11\\.4\\.90 CBE \\(64-bit\\)$)|OmniOS(?= (?:r151054r|r151060|r151058) \\(64-bit\\)$)|NetBSD(?= (?:11\\.1|10\\.2) \\(64-bit\\)$)|OpenBSD(?= (?:8\\.0|7\\.9) \\(64-bit\\)$)|FreeBSD(?= (?:14|15) \\(64-bit\\)$)|Fedora Linux(?= (?:44|45)$)|CentOS Stream(?= (?:9|10)$)|Oracle Linux|AlmaLinux|Rocky Linux|Red Hat Enterprise Linux(?: Server)?|Ubuntu|Debian(?: GNU/Linux)?|Windows(?: Server)?)\\s+(11\\.4\\.90|r151054r|r151060|r151058|11\\.1|10\\.2|8\\.0|7\\.9|8|9|10|11|12|13|14|15|44|45|2019|2022|2025|22\\.04|24\\.04|26\\.04)(?=\\D|$)",
+            "^(Solaris(?= (?:11\\.4\\.90 CBE|10 1/13) \\(64-bit\\)$)|OmniOS(?= (?:r151054r|r151060|r151058) \\(64-bit\\)$)|NetBSD(?= (?:11\\.1|10\\.2) \\(64-bit\\)$)|OpenBSD(?= (?:8\\.0|7\\.9) \\(64-bit\\)$)|FreeBSD(?= (?:14|15) \\(64-bit\\)$)|Fedora Linux(?= (?:44|45)$)|CentOS Stream(?= (?:9|10)$)|Oracle Linux|AlmaLinux|Rocky Linux|Red Hat Enterprise Linux(?: Server)?|Ubuntu|Debian(?: GNU/Linux)?|Windows(?: Server)?)\\s+(11\\.4\\.90|r151054r|r151060|r151058|11\\.1|10\\.2|8\\.0|7\\.9|8|9|10|11|12|13|14|15|44|45|2019|2022|2025|22\\.04|24\\.04|26\\.04)(?=\\D|$)",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern CLOUD_ISO_NAME = Pattern.compile(
             "^ABLESTACK-Tools-Process-(solaris|omnios|netbsd|openbsd|freebsd|fedora|centosstream|oraclelinux|almalinux|rocky|ubuntu|debian|windows)-[0-9a-f]{7,40}$");

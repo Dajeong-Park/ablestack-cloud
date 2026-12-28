@@ -3684,7 +3684,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         boolean isSecureBoot = false;
         String bootMode = null;
 
-        if (MapUtils.isNotEmpty(customParams) && customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
+        if (!isSolaris10Guest(vmTO.getOs()) && MapUtils.isNotEmpty(customParams) && customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
             isUefiEnabled = true;
             LOGGER.debug(String.format("Enabled UEFI for VM UUID [%s].", uuid));
 
@@ -3839,7 +3839,10 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             busT = getGuestDiskModel(vmTO.getPlatformEmulator(), isUefiEnabled);
         }
 
-        if (busT == DiskDef.DiskBus.SCSI) {
+        if (isSolaris10Guest(vmTO.getOs())) {
+            // The Solaris 10 boot archive records the controller's PCI path.
+            devices.addDevice(new LibvirtVMDef.Solaris10AhciDef());
+        } else if (busT == DiskDef.DiskBus.SCSI) {
             Map<String, String> details = vmTO.getDetails();
             boolean isIothreadsEnabled = details != null && details.containsKey(VmDetailConstants.IOTHREADS);
             addSCSIControllers(devices, vcpus, vmTO.getDisks().length, isIothreadsEnabled);
@@ -4143,8 +4146,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return new TpmDef(tpm.getModel(), tpm.getVersion());
     }
 
+    static boolean isSolaris10Guest(String os) {
+        return "Solaris 10 1/13 (64-bit)".equals(os);
+    }
+
     private static boolean isSolarisGuest(String os) {
-        return "Solaris 11.4.90 CBE (64-bit)".equals(os);
+        return isSolaris10Guest(os) || "Solaris 11.4.90 CBE (64-bit)".equals(os);
     }
 
     private static boolean isOmniOsGuest(String os) {
@@ -4225,13 +4232,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             guest.setMachineType(machineTypeOverride);
         }
         if (isSolarisGuest(vmTO.getOs())) {
-            guest.setMachineType(Q35);
+            guest.setMachineType(isSolaris10Guest(vmTO.getOs()) ? PC : Q35);
             guest.setManufacturer("ABLECLOUD CO.LTD");
             guest.setProduct("ABLESTACK CELL Hypervisor");
         }
         guest.setBootType(GuestDef.BootType.BIOS);
         if (MapUtils.isNotEmpty(customParams)) {
-            if (customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
+            if (!isSolaris10Guest(vmTO.getOs()) && customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
                 guest.setBootType(GuestDef.BootType.UEFI);
                 guest.setBootMode(GuestDef.BootMode.LEGACY);
                 if (StringUtils.isBlank(machineTypeOverride)) {
@@ -4553,7 +4560,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             }
         });
 
-        boolean isUefiEnabled = MapUtils.isNotEmpty(details) && details.containsKey(GuestDef.BootType.UEFI.toString());
+        boolean isUefiEnabled = !isSolaris10Guest(vmSpec.getOs()) && MapUtils.isNotEmpty(details) && details.containsKey(GuestDef.BootType.UEFI.toString());
         if (isUefiEnabled) {
             isSecureBoot = isSecureMode(details.get(GuestDef.BootType.UEFI.toString()));
         }
@@ -4629,12 +4636,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             }
 
             // if params contains a rootDiskController key, use its value (this is what other HVs are doing)
-            DiskDef.DiskBus diskBusType = getDiskModelFromVMDetail(vmSpec);
+            DiskDef.DiskBus diskBusType = isSolaris10Guest(vmSpec.getOs()) ? DiskDef.DiskBus.SATA : getDiskModelFromVMDetail(vmSpec);
             if (diskBusType == null) {
                 diskBusType = getGuestDiskModel(vmSpec.getPlatformEmulator(), isUefiEnabled);
             }
 
-            DiskDef.DiskBus diskBusTypeData = getDataDiskModelFromVMDetail(vmSpec);
+            DiskDef.DiskBus diskBusTypeData = isSolaris10Guest(vmSpec.getOs()) ? DiskDef.DiskBus.SATA : getDataDiskModelFromVMDetail(vmSpec);
             if (diskBusTypeData == null) {
                 diskBusTypeData = (diskBusType == DiskDef.DiskBus.SCSI) ? diskBusType : DiskDef.DiskBus.VIRTIO;
             }
@@ -5083,6 +5090,11 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         // Older illumos vioif drivers require the legacy PCI register interface.
         if (isOmniOsGuest(vmSpec.getOs())) {
             interfaceDef.useTransitionalVirtio();
+        } else if (isSolaris10Guest(vmSpec.getOs())) {
+            interfaceDef.useE1000();
+            if (nic.getDeviceId() == 0) {
+                interfaceDef.setSlot(3);
+            }
         } else if (isSolarisGuest(vmSpec.getOs())) {
             interfaceDef.useModernVirtio();
         }
@@ -5961,8 +5973,30 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return null;
     }
 
+    static boolean solaris10ResetsOnPoweroff(String xml) {
+        return xml != null && xml.contains("<description>Solaris 10 1/13 (64-bit)</description>")
+                && xml.contains("machine='pc-i440fx-") && xml.contains("<on_reboot>restart</on_reboot>");
+    }
+
+    private boolean setSolarisResetAction(Domain domain, String action) throws LibvirtException {
+        final Script cmd = new Script("/usr/bin/virsh", 10000, LOGGER);
+        cmd.add("--connect");
+        cmd.add("qemu:///system");
+        cmd.add("set-lifecycle-action");
+        cmd.add(domain.getUUIDString());
+        cmd.add("reboot");
+        cmd.add(action);
+        cmd.add("--live");
+        final String error = cmd.execute();
+        if (error != null) {
+            LOGGER.warn("Cannot set Solaris 10 live reboot action to " + action + ": " + error);
+        }
+        return error == null;
+    }
+
     protected String stopVMInternal(final Connect conn, final String vmName, final boolean force) {
         Domain dm = null;
+        int resetGuardId = -1;
         try {
             dm = conn.domainLookupByName(vmName);
             final int persist = dm.isPersistent();
@@ -5976,6 +6010,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             } else {
                 if (dm.isActive() == 0) {
                     return null;
+                }
+                // Solaris 10 completes init 5 with a guest reset. Change only this
+                // live domain while a graceful stop is pending, never a normal reboot.
+                if (Files.exists(Paths.get("/var/lib/libvirt/qemu", vmName + ".solaris-qga"))
+                        && solaris10ResetsOnPoweroff(dm.getXMLDesc(0))) {
+                    final int id = dm.getID();
+                    if (id > 0 && setSolarisResetAction(dm, "destroy")) {
+                        resetGuardId = id;
+                    }
                 }
                 dm.shutdown();
                 int retry = stopTimeout / 2000;
@@ -6016,7 +6059,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         } finally {
             try {
                 if (dm != null) {
-                    dm.free();
+                    try {
+                        if (resetGuardId > 0 && dm.isActive() == 1 && dm.getID() == resetGuardId) {
+                            setSolarisResetAction(dm, "restart");
+                        }
+                    } finally {
+                        dm.free();
+                    }
                 }
             } catch (final LibvirtException e) {
                 LOGGER.trace("Ignoring libvirt error.", e);

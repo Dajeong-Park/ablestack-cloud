@@ -167,7 +167,7 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
     osinfo = call('guest-get-osinfo')
     if osinfo['id'] != (mode.split('-')[0] if bsd else 'mswindows'):
         return 'unsupported'
-    if bsd and osinfo.get('version-id') not in (('11.4.90',) if mode == 'solaris-step' else ('r151054r','r151060','r151058') if mode == 'omnios-step' else ('11.1','10.2') if mode == 'netbsd-step' else ('8.0','7.9') if mode == "openbsd-step" else ('14.5', '15.2')):
+    if bsd and osinfo.get('version-id') not in (('11.4.90','10') if mode == 'solaris-step' else ('r151054r','r151060','r151058') if mode == 'omnios-step' else ('11.1','10.2') if mode == 'netbsd-step' else ('8.0','7.9') if mode == "openbsd-step" else ('14.5', '15.2')):
         return 'unsupported'
     if not {'guest-exec','guest-exec-status'} <= commands:
         return 'unsupported'
