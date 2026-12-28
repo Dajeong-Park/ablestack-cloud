@@ -252,7 +252,20 @@ public class DrPlanOwnedTransportServiceImplTest {
 
     @Test
     public void everyHistoricalWriterStopsBeforeSelectedWriterStarts() {
+        verifyHistoricalDrain(false);
+    }
+
+    @Test
+    public void maintenanceOnlyAllowsDrainingHistoricalExport() {
+        verifyHistoricalDrain(true);
+    }
+
+    private void verifyHistoricalDrain(boolean maintenance) {
         HostVO old = Mockito.mock(HostVO.class);
+        Mockito.when(old.isInMaintenanceStates()).thenReturn(maintenance);
+        if (maintenance) {
+            Mockito.when(old.getStatus()).thenReturn(com.cloud.host.Status.Up);
+        }
         Mockito.when(old.getId()).thenReturn(21L);
         Mockito.when(old.getUuid()).thenReturn("old-worker");
         Mockito.when(hostDao.findById(21L)).thenReturn(old);
@@ -265,12 +278,14 @@ public class DrPlanOwnedTransportServiceImplTest {
         service.startForwardTargetExport(plan, run, null);
         org.mockito.InOrder order = Mockito.inOrder(agentManager);
         order.verify(agentManager).easySend(Mockito.eq(21L), Mockito.argThat(
-                (FtctlDrActionCommand command) -> command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP));
+                (FtctlDrActionCommand command) -> command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP
+                        && command.isBypassHostMaintenance() == maintenance));
         order.verify(agentManager).easySend(Mockito.eq(22L), Mockito.argThat(
-                (FtctlDrActionCommand command) -> command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP));
+                (FtctlDrActionCommand command) -> command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_STOP
+                        && !command.isBypassHostMaintenance()));
         order.verify(agentManager).easySend(Mockito.eq(22L), Mockito.argThat(
                 (FtctlDrActionCommand command) -> command.getAction() == FtctlDrActionCommand.Action.TARGET_EXPORT_START
-                        && command.getProfileJson().contains("\"exportGeneration\":3")));
+                        && !command.isBypassHostMaintenance() && command.getProfileJson().contains("\"exportGeneration\":3")));
     }
 
     @Test
