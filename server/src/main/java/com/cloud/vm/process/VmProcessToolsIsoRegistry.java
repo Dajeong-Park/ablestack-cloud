@@ -335,7 +335,9 @@ public class VmProcessToolsIsoRegistry {
                 List<String> versions = new ArrayList<>();
                 artifact.getAsJsonArray("versions").forEach(version -> {
                     String scope = version.getAsString();
-                    if ("solaris".equals(family) ? !VmProcessToolsIsoCatalog.SOLARIS_VERSIONS.contains(scope)
+                    if ("unixware".equals(family) ? !"7".equals(scope)
+                            : "openserver".equals(family) ? !"6".equals(scope)
+                            : "solaris".equals(family) ? !VmProcessToolsIsoCatalog.SOLARIS_VERSIONS.contains(scope)
                             : "omnios".equals(family) ? !VmProcessToolsIsoCatalog.OMNIOS_VERSIONS.contains(scope)
                             : !scope.matches("(?:Server )?[0-9]{1,4}(?:\\.(?:[0-9]{1,2}|x)){0,2}")) {
                         throw new IllegalArgumentException("Invalid guest version");

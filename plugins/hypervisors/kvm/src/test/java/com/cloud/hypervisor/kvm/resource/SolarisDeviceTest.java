@@ -25,6 +25,18 @@ import static org.junit.Assert.assertTrue;
 
 public class SolarisDeviceTest {
     @Test
+    public void xinuosUsesLegacyPcWithLsiAndAhci() {
+        for (String name : java.util.List.of("UnixWare 7 (32-bit)", "OpenServer 6 (32-bit)")) {
+            assertTrue(LibvirtComputingResource.requiresLegacyPc(name));
+            assertTrue(LibvirtComputingResource.isXinuosGuest(name));
+            assertFalse(LibvirtComputingResource.isSolaris10Guest(name));
+        }
+        assertFalse(LibvirtComputingResource.isXinuosGuest("OpenServer 5 (32-bit)"));
+        assertFalse(LibvirtComputingResource.isXinuosGuest(null));
+        assertTrue(new LibvirtVMDef.LsiScsiDef().toString().contains("model='lsilogic'"));
+    }
+
+    @Test
     public void stopGuardOnlyTargetsSolaris10WithNormalRebootPolicy() {
         String xml = "<domain><description>Solaris 10 1/13 (64-bit)</description>"
                 + "<os><type machine='pc-i440fx-11.1'>hvm</type></os><on_reboot>restart</on_reboot></domain>";

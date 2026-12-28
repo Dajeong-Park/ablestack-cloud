@@ -1794,6 +1794,11 @@ public class LibvirtVMDef {
             modernVirtio = true;
         }
 
+        public void forceTransitionalVirtio() {
+            _model = NicModel.VIRTIO;
+            useTransitionalVirtio();
+        }
+
         public void useTransitionalVirtio() {
             modernVirtio = false;
             transitionalVirtio = NicModel.VIRTIO.equals(_model);
@@ -2494,6 +2499,13 @@ public class LibvirtVMDef {
             }
             graphicBuilder.append("/>\n");
             return graphicBuilder.toString();
+        }
+    }
+
+    public static final class LsiScsiDef {
+        @Override
+        public String toString() {
+            return "<controller type='scsi' index='0' model='lsilogic'/>\n";
         }
     }
 
