@@ -5973,8 +5973,30 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return null;
     }
 
+    static boolean solaris10ResetsOnPoweroff(String xml) {
+        return xml != null && xml.contains("<description>Solaris 10 1/13 (64-bit)</description>")
+                && xml.contains("machine='pc-i440fx-") && xml.contains("<on_reboot>restart</on_reboot>");
+    }
+
+    private boolean setSolarisResetAction(Domain domain, String action) throws LibvirtException {
+        final Script cmd = new Script("/usr/bin/virsh", 10000, LOGGER);
+        cmd.add("--connect");
+        cmd.add("qemu:///system");
+        cmd.add("set-lifecycle-action");
+        cmd.add(domain.getUUIDString());
+        cmd.add("reboot");
+        cmd.add(action);
+        cmd.add("--live");
+        final String error = cmd.execute();
+        if (error != null) {
+            LOGGER.warn("Cannot set Solaris 10 live reboot action to " + action + ": " + error);
+        }
+        return error == null;
+    }
+
     protected String stopVMInternal(final Connect conn, final String vmName, final boolean force) {
         Domain dm = null;
+        int resetGuardId = -1;
         try {
             dm = conn.domainLookupByName(vmName);
             final int persist = dm.isPersistent();
@@ -5988,6 +6010,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             } else {
                 if (dm.isActive() == 0) {
                     return null;
+                }
+                // Solaris 10 completes init 5 with a guest reset. Change only this
+                // live domain while a graceful stop is pending, never a normal reboot.
+                if (Files.exists(Paths.get("/var/lib/libvirt/qemu", vmName + ".solaris-qga"))
+                        && solaris10ResetsOnPoweroff(dm.getXMLDesc(0))) {
+                    final int id = dm.getID();
+                    if (id > 0 && setSolarisResetAction(dm, "destroy")) {
+                        resetGuardId = id;
+                    }
                 }
                 dm.shutdown();
                 int retry = stopTimeout / 2000;
@@ -6028,7 +6059,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         } finally {
             try {
                 if (dm != null) {
-                    dm.free();
+                    try {
+                        if (resetGuardId > 0 && dm.isActive() == 1 && dm.getID() == resetGuardId) {
+                            setSolarisResetAction(dm, "restart");
+                        }
+                    } finally {
+                        dm.free();
+                    }
                 }
             } catch (final LibvirtException e) {
                 LOGGER.trace("Ignoring libvirt error.", e);
