@@ -7114,19 +7114,7 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     }
 
     private boolean isBackupCancellationPending(final BackupVO backup) {
-        // Older volume coordinators could complete a backup without clearing its
-        // legacy cancel flag. A proven, physically finalized success must remain
-        // usable/deletable rather than being permanently masked as CANCEL_PENDING.
-        if (backup.getStatus() == Backup.Status.BackedUp
-                && ThirdPartyBackupVolumeService.hasFinalizedBackupStaging(backup)) { return false; }
-        if (ThirdPartyBackupManifest.VOLUME_MODE.equals(backup.getDetail(ThirdPartyBackupManifest.MODE_KEY))
-                && backup.getStatus() == Backup.Status.Canceled && !ThirdPartyBackupVolumeService.needsBackupCleanup(backup)) { return false; }
-        if (Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))
-                && !"COMPLETED".equals(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL))) { return true; }
-        String json = backup.getDetail(ThirdPartyBackupStart.DETAIL_KEY);
-        ThirdPartyBackupStart.Operation start = StringUtils.isBlank(json) ? null
-                : new Gson().fromJson(json, ThirdPartyBackupStart.Operation.class);
-        return start != null && start.cancelRequestedAt > 0;
+        return ThirdPartyBackupVolumeService.isBackupCancellationPending(backup);
     }
 
     private HostVO findBackupJobHost(final BackupVO backup, final VMInstanceVO vm) {

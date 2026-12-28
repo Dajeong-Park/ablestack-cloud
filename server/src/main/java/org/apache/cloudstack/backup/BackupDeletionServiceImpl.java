@@ -212,11 +212,6 @@ public class BackupDeletionServiceImpl extends ManagerBase implements BackupDele
     private void assertIdle(List<Backup> candidates) {
         for (Backup backup : candidates) {
             String restore = backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL);
-            boolean canceledAndCleaned = backup.getStatus() == Backup.Status.Canceled
-                    && ThirdPartyBackupManifest.VOLUME_MODE.equals(backup.getDetail(ThirdPartyBackupManifest.MODE_KEY))
-                    && !ThirdPartyBackupVolumeService.needsBackupCleanup(backup);
-            ThirdPartyBackupStart.Operation start = StringUtils.isBlank(backup.getDetail(ThirdPartyBackupStart.DETAIL_KEY)) ? null
-                    : new Gson().fromJson(backup.getDetail(ThirdPartyBackupStart.DETAIL_KEY), ThirdPartyBackupStart.Operation.class);
             String termination = backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL);
             com.google.gson.JsonObject creation = StringUtils.isBlank(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_CREATE_INSTANCE_PROGRESS_DETAIL)) ? null
                     : new Gson().fromJson(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_CREATE_INSTANCE_PROGRESS_DETAIL), com.google.gson.JsonObject.class);
@@ -224,8 +219,7 @@ public class BackupDeletionServiceImpl extends ManagerBase implements BackupDele
             if (Backup.Status.BackingUp.equals(backup.getStatus()) || Backup.Status.Restoring.equals(backup.getStatus())
                     || Set.of("STARTING", "RUNNING").contains(StringUtils.defaultString(restore))
                     || Set.of("WAITING", "ARTIFACTS_REMOVED").contains(StringUtils.defaultString(termination))
-                    || (!canceledAndCleaned && ((Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))
-                            && !"COMPLETED".equals(termination)) || (start != null && start.cancelRequestedAt > 0)))
+                    || ThirdPartyBackupVolumeService.isBackupCancellationPending(backup)
                     || Set.of("STARTING", "RUNNING").contains(creationState)
                     || instanceCleanup.isPending(backup.getId())
                     || asyncJobManager.countPendingJobs(backup.getUuid(),

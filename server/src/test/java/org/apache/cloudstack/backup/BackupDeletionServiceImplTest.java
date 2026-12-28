@@ -305,4 +305,26 @@ public class BackupDeletionServiceImplTest {
         assertEquals(2, active.size());
     }
 
+    @Test
+    public void finalizedSuccessWithOldCancellationIntentCanBeDeletedOnlyAfterEveryProofIsComplete() {
+        for (String provider : List.of("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            BackupOfferingVO offering = mock(BackupOfferingVO.class);
+            when(offering.getProvider()).thenReturn(provider);
+            when(offerings.findByIdIncludingRemoved(1L)).thenReturn(offering);
+            BackupVO root = point(1, null);
+            metadata.get(1L).putAll(BackupCancellationTestSupport.finalized(provider, root.getUuid()));
+            metadata.get(1L).put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+            assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> true));
+            assertFalse(BackupDeletionService.isPending(root));
+            metadata.get(1L).put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "COMPLETED");
+            metadata.get(1L).put(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL, "RUNNING");
+            assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> true));
+            metadata.get(1L).put(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL, "COMPLETED");
+            List<Long> deleted = new ArrayList<>();
+            assertTrue(service.delete(root, true, null, point -> { deleted.add(point.getId()); return true; }));
+            assertEquals(List.of(1L), deleted);
+            assertTrue(active.isEmpty());
+        }
+    }
+
 }

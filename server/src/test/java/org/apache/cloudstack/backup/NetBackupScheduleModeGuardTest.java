@@ -20,6 +20,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -161,6 +162,18 @@ public class NetBackupScheduleModeGuardTest {
         when(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL)).thenReturn("COMPLETED");
         when(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL)).thenReturn("old-restore");
         assertEquals("saved", guard.update("false", () -> "saved"));
+        verify(backups, never()).remove(any(Long.class));
+    }
+
+    @Test public void completedCancellationProofAllowsModeChangeWithoutIgnoringUnfinishedCleanup() {
+        BackupVO backup = backup("ablestack-netbackup", Backup.Status.BackedUp);
+        java.util.Map<String, String> stored = BackupCancellationTestSupport.finalized("ablestack-netbackup", backup.getUuid());
+        when(backup.getDetail(anyString())).thenAnswer(call -> stored.get(call.getArgument(0)));
+        assertEquals("saved", guard.update("false", () -> "saved"));
+        when(backup.getStatus()).thenReturn(Backup.Status.Canceled);
+        assertEquals("saved", guard.update("false", () -> "saved"));
+        stored.put(ThirdPartyBackupManifest.JOB_CLEANUP_STATE_KEY, "WAITING");
+        denied("CLEANUP_PENDING");
         verify(backups, never()).remove(any(Long.class));
     }
     @Test public void removedLegacyHistoryDoesNotBlockModeOrHookChangesWithStaleActiveStatus() {

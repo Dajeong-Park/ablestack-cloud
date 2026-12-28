@@ -178,8 +178,7 @@ public class NetBackupScheduleModeGuard extends ManagerBase {
                     || (StringUtils.isBlank(restore) && StringUtils.isNotBlank(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_ID_DETAIL)))
                     || StringUtils.isNotBlank(backup.getDetail(AblestackBackupFrameworkUtils.RESTORE_JOB_CLEANUP_ID_DETAIL))
                     || StringUtils.isNotBlank(backup.getDetail(AblestackRestoreInstanceCleanup.PENDING_KEY))
-                    || (Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))
-                        && !"COMPLETED".equals(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL)))
+                    || ThirdPartyBackupVolumeService.isBackupCancellationPending(backup)
                     || BackupDeletionService.isPending(backup)
                     || StringUtils.isNotBlank(backup.getDetail(ThirdPartyBackupManifest.DELETE_PROGRESS_KEY))) {
                 throw blocked("CLEANUP_PENDING", backup.getUuid());
