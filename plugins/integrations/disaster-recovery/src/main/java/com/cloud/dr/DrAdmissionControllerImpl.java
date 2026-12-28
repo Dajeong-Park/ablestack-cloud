@@ -28,6 +28,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import com.cloud.dr.dao.DrResourceLeaseDao;
+import com.cloud.dr.dao.DrTestSessionDao;
 import com.cloud.utils.component.ManagerBase;
 import com.cloud.utils.db.GlobalLock;
 
@@ -35,9 +36,11 @@ public class DrAdmissionControllerImpl extends ManagerBase implements DrAdmissio
     private static final int FULL_SEED_LIMIT = 2;
     private static final int INCREMENTAL_LIMIT = 4;
     private static final int TRANSITION_LIMIT = 1;
+    private static final int ISOLATED_TEST_LIMIT = 3;
     private static final int LEASE_SECONDS = 120;
 
     @Inject private DrResourceLeaseDao drResourceLeaseDao;
+    @Inject private DrTestSessionDao testSessions;
     @Inject private DrWorkerPlacementService drWorkerPlacementService;
 
     @Override
@@ -58,6 +61,9 @@ public class DrAdmissionControllerImpl extends ManagerBase implements DrAdmissio
         if (workerHostId == null) {
             return false;
         }
+        // Keep the existing host lock and resource key so real transitions and
+        // leases issued by older management servers still exclude all tests.
+        String leaseClass = leaseClass(run, operationClass);
         String resourceKey = "HOST:" + (workerHostId != null ? workerHostId : 0L) + ":" + operationClass;
         GlobalLock lock = GlobalLock.getInternLock("DrAdmission:" + resourceKey);
         boolean acquired = false;
@@ -67,11 +73,11 @@ public class DrAdmissionControllerImpl extends ManagerBase implements DrAdmissio
                 return false;
             }
             List<DrResourceLeaseVO> active = drResourceLeaseDao.listActiveByResourceKey(resourceKey, now);
-            if (active != null && active.size() >= limit(operationClass)) {
+            if (!hasCapacity(active, leaseClass, plan.getId())) {
                 return false;
             }
             Date expiresAt = new Date(now.getTime() + LEASE_SECONDS * 1000L);
-            return drResourceLeaseDao.persist(new DrResourceLeaseVO(resourceKey, operationClass,
+            return drResourceLeaseDao.persist(new DrResourceLeaseVO(resourceKey, leaseClass,
                     plan.getId(), run.getId(), expiresAt)) != null;
         } finally {
             if (acquired) {
@@ -126,6 +132,32 @@ public class DrAdmissionControllerImpl extends ManagerBase implements DrAdmissio
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    String leaseClass(DrRunVO run, String operationClass) {
+        String type = run.getRunType();
+        if (!StringUtils.equalsAny(type, DrConstants.RUN_TYPE_TEST_FAILOVER, DrConstants.RUN_TYPE_TEST_CLEANUP)) {
+            return operationClass;
+        }
+        DrTestSessionVO session = DrConstants.RUN_TYPE_TEST_FAILOVER.equals(type)
+                ? testSessions.findActiveByRunId(run.getId()) : testSessions.findActiveByPlanId(run.getPlanId());
+        if (session != null && session.getPlanId() == run.getPlanId()
+                && StringUtils.equalsAnyIgnoreCase(session.getNetworkMode(), "ISOLATED", "ISOLATED_NETWORK", "NIC_DISABLED")) {
+            return type;
+        }
+        return operationClass;
+    }
+
+    boolean hasCapacity(List<DrResourceLeaseVO> active, String leaseClass, long planId) {
+        if (active == null || active.isEmpty()) {
+            return true;
+        }
+        if (StringUtils.equalsAny(leaseClass, DrConstants.RUN_TYPE_TEST_FAILOVER, DrConstants.RUN_TYPE_TEST_CLEANUP)) {
+            // Share only within the same phase, across independent plans.
+            return active.size() < ISOLATED_TEST_LIMIT && active.stream().allMatch(lease ->
+                    lease.getPlanId() != planId && leaseClass.equals(lease.getOperationClass()));
+        }
+        return active.size() < limit(leaseClass);
     }
 
     int limit(String operationClass) {
