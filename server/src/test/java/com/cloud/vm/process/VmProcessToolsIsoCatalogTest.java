@@ -71,7 +71,7 @@ public class VmProcessToolsIsoCatalogTest {
         assertEquals(DEBIAN, resolve(ALL, "debian", "13", "none", "Debian GNU/Linux 13 (64-bit)", media).get("isoId"));
         assertEquals(WINDOWS, resolve(ALL, "mswindows", "11", "client", "Windows 11 (64-bit)", media).get("isoId"));
         assertEquals(WINDOWS, resolve(ALL, "mswindows", "2025", "server", "Windows Server 2025 (64-bit)", media).get("isoId"));
-        assertEquals("UNSUPPORTED_OS", status(ALL, "rhel", "9.6", "none", "Red Hat Enterprise Linux 9", media));
+        assertEquals("NO_MATCH", status(ALL, "rhel", "9.6", "none", "Red Hat Enterprise Linux 9", media));
         assertEquals(CHECKSUM, resolve(ALL, "rocky", "9.8", "none", "Rocky Linux 9", media).get("checksum"));
         assertEquals("ABLESTACK-Tools-Process-rocky-89806b1",
                 resolve(ALL, "rocky", "9.8", "none", "Rocky Linux 9", media).get("name"));
@@ -351,5 +351,25 @@ public class VmProcessToolsIsoCatalogTest {
         }
         org.junit.Assert.assertThrows(com.cloud.exception.InvalidParameterValueException.class,
                 () -> VmProcessToolsIsoRegistry.fromManifest(ROCKY, "rocky", manifest.replace("omnios", "rocky"), sums));
+    }
+
+    @Test public void enterpriseMediaMatchOnlyTheRegisteredVendorAndMajor() {
+        Map<String, VmProcessToolsIsoCatalog.IsoMetadata> entries = media();
+        entries.put(DEBIAN, iso("ABLESTACK-Tools-rhel-process-357-89806b1.iso", true));
+        entries.put(UBUNTU, iso("ABLESTACK-Tools-sles-process-357-89806b1.iso", true));
+        for (String version : java.util.List.of("8.10", "9.9", "10.3", "15.7", "16.0", "16.1")) {
+            String major = version.substring(0, version.indexOf('.'));
+            boolean suse = Integer.parseInt(major) >= 15;
+            String id = suse ? "sles" : "rhel";
+            String label = suse ? "SUSE Linux Enterprise Server " + major + " (64-bit)"
+                    : "Red Hat Enterprise Linux " + major + ".0";
+            String expected = suse ? UBUNTU : DEBIAN;
+            assertEquals(expected, resolve(ALL, id, version, "none", label, entries).get("isoId"));
+            assertEquals(expected, VmProcessToolsIsoCatalog.resolveForInstallation(ALL, ZONE, Map.of(), label,
+                    "x86_64", "QGA_UNREACHABLE", entries::get).get("isoId"));
+            assertEquals("OS_MISMATCH", status(ALL, id, version, "none", "Rocky Linux 10", entries));
+        }
+        assertEquals("OS_MISMATCH", status(ALL, "sles", "16.1", "none", "SUSE Linux Enterprise Server 15 (64-bit)", entries));
+        assertEquals("UNSUPPORTED_OS", status(ALL, "sles", "15.6", "none", "SUSE Linux Enterprise Server 15 (64-bit)", entries));
     }
 }

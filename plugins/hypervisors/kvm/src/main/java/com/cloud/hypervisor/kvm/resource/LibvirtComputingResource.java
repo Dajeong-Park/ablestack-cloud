@@ -6198,6 +6198,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 || "OmniOS r151058 (64-bit)".equals(platformEmulator) || "NetBSD 11.1 (64-bit)".equals(platformEmulator) || "NetBSD 10.2 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
+                "SUSE Linux Enterprise Server 15 (64-bit)".equals(platformEmulator) ||
+                "SUSE Linux Enterprise Server 16 (64-bit)".equals(platformEmulator) ||
             StringUtils.startsWithAny(platformEmulator,
                         "Fedora", "CentOS", "Red Hat Enterprise Linux", "Debian GNU/Linux", "FreeBSD", "Oracle", "Other PV", "Windows", "Rocky", "Alma")) {
             return DiskDef.DiskBus.SCSI;
