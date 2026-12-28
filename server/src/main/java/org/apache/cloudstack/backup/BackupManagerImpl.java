@@ -1999,6 +1999,9 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
             backupDetailsDao.addDetail(backup.getId(), AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL, "true", false);
             backupDetailsDao.addDetail(backup.getId(), AblestackBackupFrameworkUtils.BACKUP_CANCELLATION_DETAIL,
                     "Cancellation requested; confirming worker and source job termination", false);
+            // Fence the volume worker before stopping its supervisor. A pending StopBackup
+            // response must not leave a detached worker free to submit the next artifact.
+            if (volumePipeline && !requestVolumeBackupCancellation(backup, vm)) { return true; }
         }
         final boolean cancelled = backupProvider.cancelBackup(vm, backup);
         if (!cancelled) {
@@ -6974,6 +6977,19 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
         return isHostBackupCompleted(backup, vm, false);
     }
 
+    private boolean requestVolumeBackupCancellation(final BackupVO backup, final VMInstanceVO vm) {
+        final Host host = findBackupJobHost(backup, vm);
+        if (host == null) { return false; }
+        try {
+            final Answer answer = agentManager.send(host.getId(),
+                    new AblestackVolumeStagingCommand(backup.getUuid(), "CANCEL", -1, null));
+            return answer != null && answer.getResult();
+        } catch (AgentUnavailableException | OperationTimedoutException e) {
+            logger.warn("Volume backup [{}] cancellation marker is unconfirmed; reconciliation will retry", backup.getUuid());
+            return false;
+        }
+    }
+
     private boolean isHostBackupCompleted(final BackupVO backup, final VMInstanceVO vm, final boolean includeFinalizing) {
         final Host host = findBackupJobHost(backup, vm);
         if (host == null) { return false; }
@@ -7016,6 +7032,9 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     protected boolean reconcileAblestackBackupRecovery(final BackupProvider provider, final BackupVO backup, final VMInstanceVO vm) {
         if (!isAblestackHostSideRestoreProvider(provider.getName())) { return false; }
         boolean canceled = Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL));
+        // The volume coordinator must observe accepted cancellation before it can
+        // dispatch or finalize anything, including when the Host has already exited.
+        if (canceled && ThirdPartyBackupManifest.VOLUME_MODE.equals(backup.getDetail(ThirdPartyBackupManifest.MODE_KEY))) { return false; }
         if (!canceled && !hasAblestackRecoveryPending(backup)
                 && !"ARTIFACTS_REMOVED".equals(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL))) { return false; }
         if (canceled && "COMPLETED".equals(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL))) { return false; }
@@ -7095,6 +7114,11 @@ public class BackupManagerImpl extends ManagerBase implements BackupManager {
     }
 
     private boolean isBackupCancellationPending(final BackupVO backup) {
+        // Older volume coordinators could complete a backup without clearing its
+        // legacy cancel flag. A proven, physically finalized success must remain
+        // usable/deletable rather than being permanently masked as CANCEL_PENDING.
+        if (backup.getStatus() == Backup.Status.BackedUp
+                && ThirdPartyBackupVolumeService.hasFinalizedBackupStaging(backup)) { return false; }
         if (ThirdPartyBackupManifest.VOLUME_MODE.equals(backup.getDetail(ThirdPartyBackupManifest.MODE_KEY))
                 && backup.getStatus() == Backup.Status.Canceled && !ThirdPartyBackupVolumeService.needsBackupCleanup(backup)) { return false; }
         if (Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))

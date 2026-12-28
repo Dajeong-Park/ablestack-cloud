@@ -1023,6 +1023,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             reconcileBackupArtifacts(backup, manifest, action, index, jobId, transfer);
             return;
         }
+        if (!"LINK_JOB".equals(action) && reconcileAcceptedBackupCancellation(backup, host)) { return; }
         if ("RECHECK".equals(action) && backup.getStatus() == Backup.Status.BackingUp
                 && localFinalizationCompleted(backup) && ThirdPartyBackupManifest.hasCompletedTransfers(backup)) {
             finalizeBackup(backup, host, manifest, transfer);
@@ -3839,6 +3840,46 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
         return true;
     }
 
+    /** An accepted active cancellation takes precedence over transfers and logical completion. */
+    private boolean reconcileAcceptedBackupCancellation(BackupVO backup, Host host)
+            throws com.cloud.exception.AgentUnavailableException, com.cloud.exception.OperationTimedoutException {
+        if (backup.getStatus() != Backup.Status.BackingUp
+                || !Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))) { return false; }
+        if (host == null) { return true; }
+        ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.fromJson(backup.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+        ThirdPartyBackupStart.Operation start = readBackupStart(backup.getId());
+        if (start != null && !"STARTED".equals(start.state)) {
+            // A lost initial dispatch response still needs the start protocol's
+            // ownership proof/abort fence, rather than an absent engine directory.
+            if (start.cancelRequestedAt == 0) {
+                start.cancelRequestedAt = System.currentTimeMillis();
+                start.cancelReason = "Accepted cancellation; confirming or fencing the initial Host dispatch";
+                saveBackupStart(backup.getId(), start);
+            }
+            if (reconcileBackupStart(backup, host, manifest) || backup.getStatus() != Backup.Status.BackingUp) { return true; }
+        }
+        Answer marker = agentManager.send(host.getId(), new AblestackVolumeStagingCommand(backup.getUuid(), "CANCEL", -1, null));
+        if (marker == null || !marker.getResult()) { return true; }
+        AblestackBackupJobStatusCommand command = new AblestackBackupJobStatusCommand(backup.getUuid());
+        command.setVerifyTermination(true);
+        command.setVmName(manifest.getVmName());
+        Answer answer = agentManager.send(host.getId(), command);
+        if (!(answer instanceof BackupAnswer) || !answer.getResult()
+                || !Boolean.TRUE.equals(((BackupAnswer) answer).getSourceTerminationConfirmed())) { return true; }
+        com.cloud.utils.db.Transaction.execute((com.cloud.utils.db.TransactionCallback<Boolean>) transaction -> {
+            backup.setStatus(Backup.Status.Canceled);
+            if (!backupDao.update(backup.getId(), backup)) { throw new CloudRuntimeException("Unable to persist confirmed volume backup cancellation"); }
+            backupDetailsDao.addDetail(backup.getId(), ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING", false);
+            backupDetailsDao.addDetail(backup.getId(), ThirdPartyBackupManifest.JOB_CLEANUP_STATE_KEY, "WAITING", false);
+            backupDetailsDao.addDetail(backup.getId(), AblestackBackupFrameworkUtils.BACKUP_CANCELLATION_DETAIL,
+                    "Host engine termination confirmed; external readers, staging and job record cleanup are pending", false);
+            return true;
+        });
+        // Source termination alone does not prove that external readers have stopped.
+        // The existing failed-pipeline coordinator owns their confirmation and cleanup.
+        return true;
+    }
+
     @Override
     public boolean reconcile(Backup backup, Host host, Transfer transfer) {
         BackupVO tracked = backupDao.findById(backup.getId());
@@ -3867,6 +3908,7 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
             }
             backupDao.loadDetails(tracked);
             ThirdPartyBackupManifest manifest = ThirdPartyBackupManifest.fromJson(tracked.getDetail(ThirdPartyBackupManifest.DETAIL_KEY));
+            if (reconcileAcceptedBackupCancellation(tracked, host)) { return true; }
             if (tracked.getStatus() == Backup.Status.BackingUp && localFinalizationCompleted(tracked)
                     && ThirdPartyBackupManifest.hasCompletedTransfers(tracked)) {
                 finalizeBackup(tracked, host, manifest, transfer);
@@ -4331,6 +4373,8 @@ public class ThirdPartyBackupVolumeServiceImpl extends ManagerBase implements Th
 
     /** All transfers are confirmed; failures here retry finalization, never submit or delete artifacts. */
     private void finalizeBackup(BackupVO backup, Host host, ThirdPartyBackupManifest manifest, Transfer transfer) {
+        if (backup.getStatus() == Backup.Status.BackingUp
+                && Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))) { return; }
         boolean locallyCompleted = localFinalizationCompleted(backup);
         try {
             manifest.validate(true);
