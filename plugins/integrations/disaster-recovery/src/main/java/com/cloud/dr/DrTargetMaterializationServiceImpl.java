@@ -730,7 +730,29 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             if (session.getTargetVmId() != null) {
                 UserVmVO testVm = userVmDao.findById(session.getTargetVmId());
                 if (testVm != null && testVm.getRemoved() == null) {
-                    destroyProtectedVm(planId, cleanupRunId, testVm);
+                    // Only the disposable VM owned by this isolated session may bypass ACPI.
+                    if (testVm.getState() == VirtualMachine.State.Running && isDisposableTestVm(session, testVm,
+                            vmInstanceDetailsDao.listDetailsKeyPairs(testVm.getId()))) {
+                        try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId),
+                                cleanupRunId, testVm.getId(), Operation.STOP)) {
+                            userVmManager.stopVirtualMachine(testVm.getId(), true);
+                        }
+                    }
+                    // A new checkpoint may advance the authority generation during destroy.
+                    // Reauthorize expunge separately against the current session and run.
+                    try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId),
+                            cleanupRunId, testVm.getId(), Operation.DESTROY, Operation.STOP)) {
+                        userVmService.destroyVm(testVm.getId(), true);
+                    }
+                    UserVmVO destroyed = userVmDao.findById(testVm.getId());
+                    if (destroyed != null && destroyed.getRemoved() == null) {
+                        try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId),
+                                cleanupRunId, destroyed.getId(), Operation.EXPUNGE, Operation.STOP)) {
+                            if (!userVmManager.expunge(destroyed)) {
+                                throw new CloudRuntimeException("DR test VM expunge failed for " + destroyed.getUuid());
+                            }
+                        }
+                    }
                 }
             }
             for (DrTestDiskVO disk : drTestDiskDao.listActiveBySessionId(session.getId())) {
@@ -761,6 +783,15 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             drTestSessionDao.update(session.getId(), session);
             throw new CloudRuntimeException("Failed to remove Cloud-managed DR test resources: " + e.getMessage(), e);
         }
+    }
+
+    static boolean isDisposableTestVm(DrTestSessionVO session, UserVmVO vm, Map<String, String> details) {
+        return details != null && StringUtils.isNotBlank(session.getUuid()) && session.getTargetVmId() != null
+                && session.getTargetVmId() == vm.getId() && StringUtils.isNotBlank(vm.getUuid())
+                && vm.getUuid().equals(session.getTargetVmUuid())
+                && StringUtils.equalsAny(session.getNetworkMode(), "ISOLATED_NETWORK", "NIC_DISABLED", "ISOLATED")
+                && "true".equals(details.get("dr.test.vm"))
+                && session.getUuid().equals(details.get("dr.test.session.uuid"));
     }
 
     private void recoverTestVmOwnership(DrTestSessionVO session, Account owner) {
