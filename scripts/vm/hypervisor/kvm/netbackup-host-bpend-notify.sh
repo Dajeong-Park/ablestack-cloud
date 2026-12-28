@@ -45,22 +45,31 @@ EOF
 cleanup_runtime_backup_paths() {
   local removed=0
   local backup_path=""
+  local vm_id="" bootstrap_id=""
   local cleanup_failed=0
-  local -a staged_paths=()
+  local references
+  references="$(list_runtime_success_vm_refs)" || return 1
 
-  while IFS= read -r backup_path; do
+  while IFS=$'\t' read -r vm_id backup_path bootstrap_id; do
     [[ -z "${backup_path}" ]] && continue
-    if [[ -f "${backup_path}/.volume-bootstrap" ]]; then
-      local bootstrap_id
-      bootstrap_id="$(cat -- "${backup_path}/.volume-bootstrap")"
+    if [[ -n "$bootstrap_id" || -f "${backup_path}/.volume-bootstrap" ]]; then
+      bootstrap_id="${bootstrap_id:-$(cat -- "${backup_path}/.volume-bootstrap")}"
       python3 "${SCRIPT_DIR}/thirdparty_bootstrap.py" retire --payload-root "${NETBACKUP_PARENT_PAYLOAD_PATH}" \
         --backup-uuid "$bootstrap_id" || return 1
       log -ne "Volume pipeline owns staging cleanup for ${backup_path}"
       continue
     fi
-    staged_paths+=("${backup_path}")
+    # Check the boundary before rm, including a retry whose directory has
+    # already disappeared. An unrelated path in a damaged receipt is preserved.
+    python3 - "$backup_path" "$BACKUP_STAGING_ROOT" "${SCRIPT_DIR}" <<'PY' || return 1
+import sys
+sys.path.insert(0, sys.argv[3])
+from backup_durability import checked_paths
+checked_paths(sys.argv[1], sys.argv[2])
+PY
     if [[ -e "${backup_path}" ]]; then
       if rm -rf "${backup_path}"; then
+        netbackup_durability deleted "$backup_path" "$BACKUP_STAGING_ROOT" || return 1
         removed=$((removed + 1))
         log -ne "Removed NetBackup staged backup path ${backup_path}"
       else
@@ -68,20 +77,10 @@ cleanup_runtime_backup_paths() {
         log -ne "Failed to remove NetBackup staged backup path ${backup_path}"
       fi
     else
+      netbackup_durability deleted "$backup_path" "$BACKUP_STAGING_ROOT" || return 1
       log -ne "NetBackup staged backup path not found, skipping cleanup: ${backup_path}"
     fi
-  done < <(list_runtime_success_paths)
-
-  for backup_path in "${staged_paths[@]}"; do
-    if [[ -e "${backup_path}" ]]; then
-      cleanup_failed=1
-      log -ne "NetBackup staged backup path still exists after cleanup: ${backup_path}"
-    fi
-  done
-
-  if [[ "${cleanup_failed}" -ne 0 ]]; then
-    cleanup_failed=1
-  fi
+  done <<< "$references"
 
   builtin echo "${removed}"
   return "${cleanup_failed}"
@@ -93,14 +92,17 @@ update_netbackup_backup_ids() {
   local backup_path=""
   local response=""
   local member_count=0
+  local bootstrap_id=""
+  local references
+  references="$(list_runtime_success_vm_refs)" || return 1
   local final_status="${1:-BackedUp}"
 
   member_count="$(read_runtime_count "success_count" 2>/dev/null || echo 0)"
   [[ "${member_count}" =~ ^[0-9]+$ ]] || member_count=0
 
-  while IFS=$'\t' read -r vm_id backup_path; do
+  while IFS=$'\t' read -r vm_id backup_path bootstrap_id; do
     [[ -z "${vm_id}" || -z "${backup_path}" ]] && continue
-    if [[ -f "${backup_path}/.volume-bootstrap" ]]; then
+    if [[ -n "$bootstrap_id" || -f "${backup_path}/.volume-bootstrap" ]]; then
       log -ne "Volume pipeline owns artifact catalog completion for ${backup_path}"
       continue
     fi
@@ -117,7 +119,7 @@ update_netbackup_backup_ids() {
     fi
     updated=$((updated + 1))
     log -ne "Updated NetBackup backup details vmId=${vm_id} backupId=${BACKUP_ID} backupPath=${backup_path} status=${final_status} memberCount=${member_count} policyName=${POLICY_NAME}"
-  done < <(list_runtime_success_vm_refs)
+  done <<< "$references"
 
   builtin echo "${updated}"
 }
@@ -189,6 +191,22 @@ BACKUP_ID="${BACKUPID:-${BACKUP_ID:-}}"
 load_policy_schedule_config
 SESSION_TIMESTAMP="${SESSION_TIMESTAMP:-$(generate_timestamp)}"
 log -ne "NetBackup post-backup finalize start policy=${POLICY_NAME} schedule=${SCHEDULE_NAME} client=${CLIENT_NAME} status=${JOB_STATUS}"
+initialize_runtime_cache
+runtime_kind="$(classify_netbackup_post_runtime)" || fail "NetBackup POST runtime is unconfirmed; context and payloads are preserved"
+persist_netbackup_state
+
+if [[ "$runtime_kind" == empty ]]; then
+  update_runtime_status "NBU_NO_TARGET_FINALIZED"
+  finish_netbackup_context
+  log -ne "NetBackup post-backup finalize complete status=${JOB_STATUS} targets=0; no payload synchronization or catalog update required"
+  exit 0
+fi
+
+if [[ "$runtime_kind" == finalized ]]; then
+  finish_netbackup_context
+  log -ne "NetBackup post-backup finalize complete status=${JOB_STATUS}; repeated POST completed state cleanup only"
+  exit 0
+fi
 
 if netbackup_job_success_confirmed; then
   log -ne "NetBackup success confirmed"
@@ -203,33 +221,16 @@ if netbackup_job_success_confirmed; then
     update_runtime_status "NBU_CLIENT_SUCCESS_CLEANED"
     log -ne "NetBackup cleanup complete removed=${removed_count}"
   else
-    updated_count="$(update_netbackup_backup_ids Error)"
-    log -ne "NetBackup metadata marked as Error count=${updated_count} backupId=${BACKUP_ID}"
     update_runtime_status "NBU_CLIENT_SUCCESS_CLEANUP_ERROR"
-    log -ne "NetBackup cleanup incomplete removed=${removed_count}"
+    persist_netbackup_state
+    fail "NetBackup cleanup or durability check failed; context is preserved for retry"
   fi
 else
-  log -ne "NetBackup success not confirmed"
-  if removed_count="$(cleanup_runtime_backup_paths)"; then
-    cleanup_status=0
-  else
-    cleanup_status=$?
-  fi
-  if [[ "${cleanup_status}" -eq 0 ]]; then
-    updated_count="$(update_netbackup_backup_ids Failed)"
-    log -ne "NetBackup metadata marked as Failed count=${updated_count} backupId=${BACKUP_ID}"
-    update_runtime_status "NBU_CLIENT_FAILED_CLEANED"
-    log -ne "NetBackup cleanup complete removed=${removed_count}"
-  else
-    updated_count="$(update_netbackup_backup_ids Error)"
-    log -ne "NetBackup metadata marked as Error count=${updated_count} backupId=${BACKUP_ID}"
-    update_runtime_status "NBU_CLIENT_FAILED_CLEANUP_ERROR"
-    log -ne "NetBackup cleanup incomplete removed=${removed_count}"
-  fi
+  update_runtime_status "NBU_CLIENT_RESULT_UNCONFIRMED"
+  persist_netbackup_state
+  fail "NetBackup success is not confirmed (client status=${JOB_STATUS}); context, catalog and payloads are preserved"
 fi
 
-clear_context_in_progress
-rm -f "${CONTEXT_FILE}" "${MOLD_VM_CACHE_FILE:-}"
-sync
+finish_netbackup_context
 
 log -ne "NetBackup post-backup finalize complete status=${JOB_STATUS}"

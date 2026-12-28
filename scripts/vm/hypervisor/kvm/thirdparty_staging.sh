@@ -108,8 +108,12 @@ cleanup_probe() {
 trap cleanup_probe EXIT
 probe_dir=$(mktemp -d "$operation_path/.ablestack-staging-check.XXXXXX") || fail "Staging path is not writable."
 printf 'ABLESTACK staging write check\n' > "$probe_dir/probe" || fail "Unable to write to staging storage."
-sync -f "$probe_dir/probe" || fail "Unable to sync the staging write probe."
+# sync -f calls syncfs and would wait for every VM sharing this filesystem.
+python3 "${BASH_SOURCE[0]%/*}/backup_durability.py" file "$probe_dir/probe" \
+    --boundary "$mount_path" --label staging-probe || fail "Unable to sync the staging write probe."
 cleanup_probe
+python3 "${BASH_SOURCE[0]%/*}/backup_durability.py" deleted "$probe_dir" \
+    --boundary "$mount_path" --label staging-probe-cleanup || fail "Unable to persist staging probe cleanup."
 probe_dir=""
 
 available_bytes=$(LC_ALL=C df -PB1 -- "$operation_path" | awk 'NR == 2 {print $4}')

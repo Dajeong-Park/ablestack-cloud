@@ -305,12 +305,12 @@ backup_running_vm() {
     done < <(virsh -c qemu:///system domblklist "$VM" --details 2>/dev/null | awk '/disk/ {print $3 "|" $4}')
   fi
 
-  cleanup_parent_qcow2_bitmap_after_success
   dump_checkpoint_xml "$VM"
   rm -f "$dest/backup.xml"
   rm -f "$dest/checkpoint.xml"
-  sync
+  persist_backup tree "$dest"
   mark_backup_complete
+  cleanup_parent_qcow2_bitmap_after_success
 
   # Print statistics
   virsh -c qemu:///system domjobinfo "$VM" --completed
@@ -409,13 +409,13 @@ backup_rbd_volumes() {
   done < <(split_csv "$DISK_PATHS")
 
   write_rbd_backup_metadata "$BACKUP_TYPE" "$CHECKPOINT_NAME" "$PARENT_CHECKPOINT_NAME"
+  persist_backup tree "$dest"
+  mark_backup_complete
   cleanup_parent_rbd_snapshot_after_success
   trap - ERR
   trap - INT TERM
   CREATED_RBD_SNAPSHOTS=()
 
-  sync
-  mark_backup_complete
   log -ne "RBD backup completed checkpoint=[$CHECKPOINT_NAME] parent=[$PARENT_CHECKPOINT_NAME]"
   timeout "$UNMOUNT_TIMEOUT" umount "$mount_point" 2>>"$logFile" || { log "WARNING: umount of $mount_point failed or timed out"; true; }
   rmdir "$mount_point" 2>>"$logFile" || { log "WARNING: rmdir of $mount_point failed"; true; }
@@ -611,7 +611,7 @@ delete_backup() {
     echo "Backup directory still exists after delete: $dest"
     exit 1
   fi
-  sync
+  persist_backup deleted "$dest"
   umount "$mount_point"
   rmdir "$mount_point"
 }
@@ -693,19 +693,33 @@ mount_operation() {
   fi
 }
 
+persist_backup() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/backup_durability.py" "$1" "$2" \
+    --boundary "$mount_point" --label "NAS-${OP}-${CHECKPOINT_NAME}" >> "$logFile" 2>&1
+}
+
 mark_backup_in_progress() {
   rm -f "$dest/$COMPLETE_MARKER"
   printf 'started_at=%s\nvm=%s\ncheckpoint=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$VM" "$CHECKPOINT_NAME" > "$dest/$IN_PROGRESS_MARKER"
-  sync "$dest/$IN_PROGRESS_MARKER" 2>/dev/null || true
+  persist_backup file "$dest/$IN_PROGRESS_MARKER"
 }
 
 mark_backup_complete() {
   local tmp_marker="$dest/$COMPLETE_MARKER.tmp"
   printf 'completed_at=%s\nvm=%s\ncheckpoint=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$VM" "$CHECKPOINT_NAME" > "$tmp_marker"
   printf 'quiesce_requested=%s\nquiesce_state=%s\n' "$QUIESCE" "$BACKUP_GUEST_QUIESCE_STATE" >> "$tmp_marker"
+  persist_backup file "$tmp_marker" || return 1
   mv -f "$tmp_marker" "$dest/$COMPLETE_MARKER"
+  if ! persist_backup file "$dest/$COMPLETE_MARKER"; then
+    rm -f "$dest/$COMPLETE_MARKER"
+    return 1
+  fi
   rm -f "$dest/$IN_PROGRESS_MARKER"
-  sync "$dest/$COMPLETE_MARKER" 2>/dev/null || true
+  if ! persist_backup deleted "$dest/$IN_PROGRESS_MARKER"; then
+    # A failed durability barrier cannot leave a success marker for inspect.
+    mark_backup_in_progress || true
+    return 1
+  fi
 }
 
 cleanup() {

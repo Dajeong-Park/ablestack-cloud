@@ -48,6 +48,14 @@ def backup_token(value):
     return value
 
 
+def persist_directory(root):
+    descriptor = os.open(str(root), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def publish(root, source, expected=None):
     root = payload_root(root)
     source = Path(source)
@@ -62,6 +70,7 @@ def publish(root, source, expected=None):
     if target.exists() or target.is_symlink():
         if json.loads(read_regular(target)) != value:
             raise ValueError("Parent payload already belongs to another backup")
+        persist_directory(root)
         return str(target)
     descriptor, temporary = tempfile.mkstemp(prefix=".bootstrap-", dir=str(root))
     try:
@@ -70,6 +79,7 @@ def publish(root, source, expected=None):
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
+        persist_directory(root)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -80,11 +90,14 @@ def retire(root, backup):
     root = payload_root(root)
     target = root / (backup_token(backup) + ".json")
     if not target.exists() and not target.is_symlink():
+        if root.is_dir():
+            persist_directory(root)
         return
     value = json.loads(read_regular(target))
     if value.get("version") != 1 or value.get("backupUuid") != backup or not value.get("sourceMarker"):
         raise ValueError("Parent payload ownership is unconfirmed")
     target.unlink()
+    persist_directory(root)
     # The selected directory remains available to the next parent Job.
 
 

@@ -335,7 +335,8 @@ delete_backup() {
   cleanup_unreferenced_qcow2_bitmaps
   validate_cleanup_path || exit $EXIT_CLEANUP_FAILED
   rm -frv "$dest"
-  sync
+  python3 "$(dirname "${BASH_SOURCE[0]}")/backup_durability.py" deleted "$dest" \
+    --label "${PROVIDER}-delete" >> "$logFile" 2>&1 || exit $EXIT_CLEANUP_FAILED
 }
 
 

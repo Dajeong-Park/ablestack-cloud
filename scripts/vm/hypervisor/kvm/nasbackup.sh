@@ -392,8 +392,8 @@ print(len(files))
     virsh -c qemu:///system domblklist "$VM" --details 2>/dev/null | awk '$2=="disk"{print $3, $4}'
   )
 
-  rm -f $dest/backup.xml $dest/checkpoint.xml
-  sync
+  rm -f "$dest/backup.xml" "$dest/checkpoint.xml"
+  persist_backup tree
 
   # Free the parent bitmap now that the incremental is written and rebased: its delta is captured
   # here and BITMAP_NEW tracks changes going forward, so it only accrues metadata/IO cost over a
@@ -493,7 +493,7 @@ backup_stopped_vm() {
     name="datadisk"
     ((disk_index+=1))
   done
-  sync
+  persist_backup tree
 
   find "$dest" -type f -exec stat -c '%s' {} +
 }
@@ -501,10 +501,15 @@ backup_stopped_vm() {
 delete_backup() {
   mount_operation
 
-  rm -frv $dest
-  sync
+  rm -frv "$dest"
+  persist_backup deleted
   umount $mount_point
   rmdir $mount_point
+}
+
+persist_backup() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/backup_durability.py" "$1" "$dest" \
+    --boundary "$mount_point" --label "NAS-compat-${OP}" >> "$logFile" 2>&1
 }
 
 get_backup_stats() {

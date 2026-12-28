@@ -116,6 +116,7 @@ class StagingShellModeTest(unittest.TestCase):
         self.script = self.scripts / 'thirdparty_staging.sh'
         self.script.write_text((source / self.script.name).read_text().replace('/run/lock', str(self.base / 'locks')))
         shutil.copyfile(source / 'thirdparty_staging_directory.py', self.scripts / 'thirdparty_staging_directory.py')
+        shutil.copyfile(source / 'backup_durability.py', self.scripts / 'backup_durability.py')
         binary = self.base / 'bin'
         binary.mkdir()
         programs = {
@@ -132,7 +133,7 @@ elif '--mountpoint' in args:
 ''',
             'realpath': '#!' + sys.executable + '\nfrom pathlib import Path\nimport sys\nprint(Path(sys.argv[-1]).resolve())\n',
             'flock': '#!/bin/sh\nexit 0\n',
-            'sync': '#!/bin/sh\nexit 0\n',
+            'sync': '#!/bin/sh\necho "filesystem-wide sync must not be called" >&2\nexit 99\n',
             'mount': '#!/bin/sh\nexit 99\n',
             'df': '#!/bin/sh\nprintf "Filesystem 1-blocks Used Available Capacity Mounted\nfake 999999 1 999998 1%% fake\n"\n',
         }
@@ -180,6 +181,13 @@ elif '--mountpoint' in args:
         result = self.run_validator(mode='DIRECTORY', required=str(2**62))
         self.assertNotEqual(0, result.returncode)
         self.assertIn('Insufficient capacity', result.stderr)
+
+    def test_mount_probe_fsync_failure_denies_admission_and_removes_only_its_probe(self):
+        (self.scripts / 'backup_durability.py').write_text('raise OSError("injected fsync failure")\n')
+        result = self.run_validator(kind='GFS2', mode='MOUNT', TEST_MOUNTED='1', TEST_FSTYPE='gfs2')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('Unable to sync the staging write probe', result.stderr)
+        self.assertFalse(list((self.stage / 'provider').glob('.ablestack-staging-check.*')))
 
 
 if __name__ == '__main__':

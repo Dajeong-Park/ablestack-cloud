@@ -231,7 +231,7 @@ mount_operation() {
 mark_backup_in_progress() { :; }
 backup_domain_information() { :; }
 cleanup_created_rbd_snapshots() { :; }
-cleanup_parent_rbd_snapshot_after_success() { :; }
+cleanup_parent_rbd_snapshot_after_success() { echo retire-parent >> "$TEST_DIRECTORY/events"; }
 cleanup() { :; }
 timeout() { if [[ "$1" == -k ]]; then shift 2; fi; shift; "$@"; }
 rbd() {
@@ -252,14 +252,20 @@ get_rbd_image_size_bytes() { echo 1024; }
 run_rbd_export_with_progress() { echo export >> "$TEST_DIRECTORY/events"; touch "$2"; }
 mark_backup_complete() { echo complete >> "$TEST_DIRECTORY/events"; }
 stat() { echo 1; }
-sync() { :; }
+persist_backup() {
+  echo persist >> "$TEST_DIRECTORY/events"
+  [[ "$TEST_SCENARIO" != fsync-fails ]] || return 7
+  python3 "$TEST_DURABILITY_HELPER" "$1" "$2" --boundary "$mount_point" >> "$logFile" 2>&1
+}
+sync() { [[ $# -gt 0 ]]; }
 umount() { :; }
 rmdir() { :; }
 backup_rbd_volumes
 '''
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
-                                    env=dict(os.environ, TEST_DIRECTORY=directory, TEST_SCENARIO=scenario,
+                                    env=dict(os.environ, TEST_DIRECTORY=str(Path(directory).resolve()), TEST_SCENARIO=scenario,
+                                             TEST_DURABILITY_HELPER=str(Path(__file__).with_name("backup_durability.py")),
                                              TEST_SAFETY_SCRIPT=str(Path(__file__).with_name("ablestack_backup_safety.sh"))))
             events = Path(directory, "events").read_text().splitlines()
             return result, events
@@ -267,7 +273,15 @@ backup_rbd_volumes
     def test_every_disk_snapshot_precedes_release_and_first_export(self):
         result, events = self.execute("success")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["snapshot:pool/root@point", "snapshot:pool/data@point", "release", "export", "export", "complete"], events)
+        self.assertEqual(["snapshot:pool/root@point", "snapshot:pool/data@point", "release", "export", "export",
+                          "persist", "complete", "retire-parent"], events)
+
+    def test_durability_failure_never_publishes_success_or_retires_parent_snapshots(self):
+        result, events = self.execute("fsync-fails")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("persist", events)
+        self.assertNotIn("complete", events)
+        self.assertNotIn("retire-parent", events)
 
     def test_second_snapshot_failure_never_releases_or_exports(self):
         result, events = self.execute("second-fails")
