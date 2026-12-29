@@ -3965,7 +3965,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
             }
             // Persist the selected destination network UUID with its canonical key.
             nicSelection.put(VmDetailConstants.NETWORK, network.getUuid());
-            if (MapUtils.isNotEmpty(nicIpAddressMap) && nicIpAddressMap.containsKey(entry.getKey())) {
+            if (network.getGuestType() != Network.GuestType.L2 && MapUtils.isNotEmpty(nicIpAddressMap) && nicIpAddressMap.containsKey(entry.getKey())) {
                 Network.IpAddresses ipAddresses = nicIpAddressMap.get(entry.getKey());
                 if (ipAddresses != null && StringUtils.isNotBlank(ipAddresses.getIp4Address())) {
                     nicSelection.put("ip4address", ipAddresses.getIp4Address());
@@ -4141,6 +4141,21 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         return createdKeys;
     }
 
+    String explicitIpv4ByNetwork(ImportVMTaskVO task) {
+        Map<String, String> addresses = new LinkedHashMap<>();
+        for (Map<String, String> selection : getTaskNicSelectionMap(task).values()) {
+            String ip = StringUtils.defaultIfBlank(selection.get(VmDetailConstants.IP4_ADDRESS), selection.get("ip4address"));
+            if (StringUtils.isBlank(ip) || "auto".equalsIgnoreCase(ip)) {
+                continue;
+            }
+            String network = StringUtils.defaultIfBlank(selection.get(VmDetailConstants.NETWORK), selection.get(VmDetailConstants.NIC));
+            if (StringUtils.isBlank(network) || addresses.putIfAbsent(network, ip) != null) {
+                throw new CloudRuntimeException("Missing or duplicate destination network for explicit IPv4 assignment");
+            }
+        }
+        return addresses.isEmpty() ? null : gson.toJson(addresses);
+    }
+
     private void configureAblestackN2KCloudTarget(AblestackN2KConvertInstanceCommand cmd, AblestackV2KTargetStoragePlan targetStoragePlan,
                                                   ImportVMTaskVO importTask, DataCenter zone, Account owner, ServiceOfferingVO serviceOffering,
                                                   StoragePoolVO targetStoragePool, HostVO convertHost, Map<String, Long> nicNetworkMap,
@@ -4165,6 +4180,7 @@ public class UnmanagedVMsManagerImpl implements UnmanagedVMsManager {
         cmd.setCloudZoneId(zone.getUuid());
         cmd.setCloudServiceOfferingId(serviceOffering.getUuid());
         cmd.setCloudNetworkIds(buildAblestackCloudNetworkIds(nicNetworkMap, importTask));
+        cmd.setCloudIpv4ByNetwork(explicitIpv4ByNetwork(importTask));
         cmd.setCloudStorageId(targetStoragePool.getUuid());
         cmd.setCloudHostId(resolveAblestackCloudHostId(targetStoragePool, convertHost));
         cmd.setCloudAccount(owner.getAccountName());

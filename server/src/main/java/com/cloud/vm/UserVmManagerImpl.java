@@ -2411,7 +2411,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
         if (dc == null) {
             throw new InvalidParameterValueException("There is no dc with the NIC");
         }
-        if (dc.getNetworkType() == NetworkType.Advanced && network.getGuestType() == Network.GuestType.Isolated) {
+        if (!ipChangeRequested || network.getGuestType() == Network.GuestType.L2) {
+            logger.debug("No managed IPv4 change for NIC {}", nicVO.getUuid());
+        } else if (dc.getNetworkType() == NetworkType.Advanced && network.getGuestType() == Network.GuestType.Isolated) {
             try {
                 ipaddr = _ipAddrMgr.allocateGuestIP(network, ipaddr);
             } catch (InsufficientAddressCapacityException e) {
@@ -2426,7 +2428,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                 updateLoadBalancerRulesVmIp(vm.getId(), network.getId(), nicVO.getIPv4Address(), ipaddr);
                 updatePortForwardingRulesVmIp(vm.getId(), network.getId(), nicVO.getIPv4Address(), ipaddr);
             }
-
+            nicVO.setIPv4Address(ipaddr);
         } else if (dc.getNetworkType() == NetworkType.Basic || network.getGuestType()  == Network.GuestType.Shared) {
             //handle the basic networks here
             //for basic zone, need to provide the podId to ensure proper ip alloation
@@ -2476,8 +2478,6 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
             logger.debug("Updating IPv4 address of NIC " + nicVO + " to " + ipaddr + "/" + nicVO.getIPv4Netmask() + " with gateway " + nicVO.getIPv4Gateway());
             nicVO.setIPv4Address(ipaddr);
-        } else {
-            logger.debug("Requested IPv4 address [{}] matches current address for NIC {}, skipping IP update", ipaddr, nicVO.getUuid());
         }
 
         if (macProvided && !macSameAsCurrent) {

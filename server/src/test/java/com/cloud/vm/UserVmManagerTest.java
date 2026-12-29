@@ -629,6 +629,7 @@ public class UserVmManagerTest {
         CallContext.register(user, caller);
         try {
             _userVmMgr.updateNicIpForVirtualMachine(cmd);
+            org.junit.Assert.assertEquals("10.10.10.10", nic.getIPv4Address());
         } finally {
             CallContext.unregister();
         }

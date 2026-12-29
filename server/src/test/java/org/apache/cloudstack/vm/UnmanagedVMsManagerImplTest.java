@@ -519,6 +519,16 @@ public class UnmanagedVMsManagerImplTest {
     }
 
     @Test
+    public void carriesOnlyExplicitAddressesByTargetNetwork() {
+        ImportVMTaskVO task = new ImportVMTaskVO();
+        task.setNicNetworkMap("{\"nic-b\":{\"network\":\"net-b\",\"ip4address\":\"192.0.2.15\"},"
+                + "\"nic-a\":{\"network\":\"net-a\",\"ip4address\":\"auto\"},\"l2\":{\"network\":\"l2-net\"}}");
+        Assert.assertEquals("{\"net-b\":\"192.0.2.15\"}", unmanagedVMsManager.explicitIpv4ByNetwork(task));
+        task.setNicNetworkMap("{\"l2\":{\"network\":\"l2-net\"}}");
+        Assert.assertNull(unmanagedVMsManager.explicitIpv4ByNetwork(task));
+    }
+
+    @Test
     public void nutanixPrelaunchFailureIsRecordedAgainstPhase2() {
         ImportVMTaskVO task = new ImportVMTaskVO();
         task.setMigrationTool(ImportVmTask.MigrationTool.AblestackN2K.getValue());
