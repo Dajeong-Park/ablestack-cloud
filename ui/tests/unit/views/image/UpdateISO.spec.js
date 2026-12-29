@@ -47,12 +47,12 @@ beforeEach(() => {
 })
 test.each(['x86_64', 'aarch64', 's390x'])('current %s and false values initialize and unchanged fields never rewrite metadata', arch => {
   const r = { ...resource, arch, details: { unrelated: 'keep' } }; const v = isoEditValues(r)
-  expect(v).toMatchObject({ arch, bootable: false, passwordenabled: false, isdynamicallyscalable: false })
+  expect(v).toMatchObject({ arch, bootable: false, isdynamicallyscalable: false })
   expect(isoEditParams(v, r, isoEditCapability({ apis: getters().apis }))).toEqual({ id: 'image' })
 })
 test('null, unknown and unsupported values are preserved without truthiness defaults', () => {
   const r = { ...resource, arch: 'future', passwordenabled: null, bootable: undefined }
-  const v = isoEditValues(r); expect(v).toMatchObject({ arch: 'future', passwordenabled: undefined, bootable: undefined })
+  const v = isoEditValues(r); expect(v).toMatchObject({ arch: 'future', bootable: undefined })
   const cap = isoEditCapability({ apis: { updateIso: { params: [{ name: 'name' }] } } })
   expect(isoEditParams({ ...v, name: 'new' }, r, cap)).toEqual({ id: 'image', name: 'new' })
   expect(() => isoEditParams({ ...v, arch: 's390x' }, r, cap)).toThrow('unsupported')
@@ -120,5 +120,5 @@ test('role and scope changes or duplicate submits do not dispatch extra writes',
 test('actual form links arch/bootable/OS labels to native controls and preserves false inputs', async () => {
   const slot = { template: '<div><slot/><slot name="footer"/></div>' }
   const w = mount(ISO, { props: { resource }, global: { mocks: { $store: { getters: getters(), state: { user: { token: 'session' } } }, $t: k => k, $message: { success: jest.fn() } }, components: { AForm: Form, AFormItem: Form.Item, ASelect: Select, AInput: Input, ASwitch: Switch }, stubs: { MoldDialog: slot, UserDataSelection: true, ASpin: slot, AAlert: true, AButton: true, TooltipLabel: { props: ['title'], template: '<span>{{ title }}</span>' }, Wave: true } } })
-  await flushPromises(); const input = w.get('input[id$="-arch"]').element; expect(Array.from(input.labels).some(x => x.textContent.includes('label.arch'))).toBe(true); expect(w.vm.form.arch).toBe('x86_64'); expect(w.vm.form.passwordenabled).toBe(false); w.unmount()
+  await flushPromises(); const input = w.get('input[id$="-arch"]').element; expect(Array.from(input.labels).some(x => x.textContent.includes('label.arch'))).toBe(true); expect(w.vm.form.arch).toBe('x86_64'); expect(w.vm.form).not.toHaveProperty('passwordenabled'); w.unmount()
 })

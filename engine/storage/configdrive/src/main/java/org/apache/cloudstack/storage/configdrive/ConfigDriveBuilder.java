@@ -314,7 +314,7 @@ public class ConfigDriveBuilder {
             String dataType = item[CONFIGDATA_DIR];
             String fileName = item[CONFIGDATA_FILE];
             String content = item[CONFIGDATA_CONTENT];
-            LOGGER.debug(String.format("[createConfigDriveIsoForVM] dataType=%s, filename=%s, content=%s", dataType, fileName, (PASSWORD_FILE.equals(fileName) ? "********" : content)));
+            LOGGER.debug(String.format("[createConfigDriveIsoForVM] dataType=%s, filename=%s, content=%s", dataType, fileName, ((PASSWORD_FILE.equals(fileName) || USERDATA_FILE.equals(fileName)) ? "********" : content)));
 
             createFileInTempDirAnAppendOpenStackMetadataToJsonObject(tempDirName, metaData, dataType, fileName, content, customUserdataParams);
         }

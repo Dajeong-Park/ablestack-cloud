@@ -31,6 +31,9 @@ import java.util.Set;
 
 import javax.inject.Inject;
 
+import com.cloud.vm.ConsoleBootstrap;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
+
 import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.engine.orchestration.service.NetworkOrchestrationService;
 import org.apache.cloudstack.framework.config.dao.ConfigurationDao;
@@ -163,6 +166,9 @@ import com.cloud.vm.dao.NicIpAliasVO;
 import com.cloud.vm.dao.UserVmDao;
 
 public class CommandSetupHelper {
+    @Inject
+    private VMInstanceDetailsDao consoleDetails;
+
 
     protected Logger logger = LogManager.getLogger(getClass());
 
@@ -240,7 +246,7 @@ public class CommandSetupHelper {
 
             Host host = _hostDao.findById(vm.getHostId());
             String destHostname = VirtualMachineManager.getHypervisorHostname(host != null ? host.getName() : "");
-            VmDataCommand vmDataCommand = generateVmDataCommand(router, nic.getIPv4Address(), vm.getUserData(), vm.getUserDataDetails(), serviceOffering, zoneName,
+            VmDataCommand vmDataCommand = generateVmDataCommand(router, nic.getIPv4Address(), ConsoleBootstrap.forProvider(consoleDetails, vm.getId(), vm.getUuid(), vm.getUserData()), vm.getUserDataDetails(), serviceOffering, zoneName,
                     staticNatIp == null || staticNatIp.getState() != IpAddress.State.Allocated ? null : staticNatIp.getAddress().addr(), vm.getHostName(), vm.getInstanceName(),
                     vm.getId(), vm.getUuid(), publicKey, nic.getNetworkId(), destHostname);
 

@@ -717,6 +717,25 @@
               style="margin-top: 12px" />
           </div>
         </div>
+        <div v-if="consoleAccount" class="network-form-group console-initial">
+          <h4>{{ $t('label.console.initial') }} · {{ consoleAccount }}</h4>
+          <a-alert v-if="!consoleProvider" type="warning" show-icon :message="$t(form.networkids?.length > 1 ? 'message.console.single' : 'message.console.no.provider')" />
+          <template v-else>
+            <a-radio-group v-model:value="consoleMode">
+              <a-radio value="userdata">{{ $t('label.console.script') }}</a-radio>
+              <a-radio value="custom">{{ $t('label.console.custom') }}</a-radio>
+              <a-radio value="generate">{{ $t('label.console.generate') }}</a-radio>
+            </a-radio-group>
+            <a-input-password v-if="consoleMode === 'custom'" v-model:value="consoleSecret" autocomplete="new-password" :maxlength="64" :placeholder="$t('label.password')" />
+            <a-alert v-if="consoleMode !== 'userdata'" type="info" show-icon :message="$t('message.console.once', { provider: consoleProvider })" />
+            <a-checkbox v-if="consoleMode !== 'userdata'" v-model:checked="consoleConfirmed">{{ $t('message.console.confirm', { account: consoleAccount }) }}</a-checkbox>
+          </template>
+        </div>
+        <a-alert
+          v-else-if="imageType === 'templateid' && !isCreationSource && template?.id"
+          type="info"
+          show-icon
+          :message="$t(template.passwordenabled ? 'message.console.legacy' : (template.userdatapolicy === 'DENYOVERRIDE' ? 'message.console.policy' : 'message.console.unmanaged'))" />
       </section>
       <section v-if="wizardStepIds.has(11)" v-show="activeWizardSectionIds.has(11)" class="resource-create-section" data-wizard-step="11">
         <h3 class="network-form-group-label">{{ $t('label.security.groups') }}</h3>
@@ -1180,6 +1199,7 @@
 </template>
 
 <script>
+import { boundConsoleProfile } from '@/utils/consoleProfile'
 import ResourceCreateWizard from './wizard/ResourceCreateWizard.vue'
 import { groupResourceCreateStages, resourceCreateReview } from './wizard/resourceCreateStages'
 import KubernetesCreateReview from '@/components/view/KubernetesCreateReview.vue'
@@ -1411,6 +1431,9 @@ export default {
       zone: {},
       sshKeyPairs: [],
       sshKeyPair: {},
+      consoleMode: 'userdata',
+      consoleSecret: '',
+      consoleConfirmed: false,
       userData: {},
       userDataParams: [],
       userDataParamCols: [
@@ -1487,6 +1510,27 @@ export default {
     }
   },
   computed: {
+    consoleContext () {
+      return JSON.stringify([this.imageType, this.template?.id, this.consoleAccount, this.form.networkids, this.consoleProvider])
+    },
+    consoleAccount () {
+      if (this.isCreationSource || this.imageType !== 'templateid' || this.template?.userdatapolicy === 'DENYOVERRIDE') return ''
+      const profile = boundConsoleProfile(this.template)
+      return profile === 'solaris10' || profile === 'solaris11' ? 'solaris' : profile
+    },
+    consoleProvider () {
+      if (this.form.networkids?.length !== 1) return ''
+      const id = this.form.networkids[0]
+      const n = this.options.networks?.find(row => row.id === id) || this.networks?.find(row => row.id === id)
+      const provider = n?.service?.find(s => s.name === 'UserData')?.provider?.[0]?.name
+      return ['ConfigDrive', 'VirtualRouter'].includes(provider) ? provider : ''
+    },
+    consoleError () {
+      if (!this.consoleAccount || this.consoleMode === 'userdata') return ''
+      if (!this.consoleProvider) return 'message.console.no.provider'
+      if (!this.consoleConfirmed || (this.consoleMode === 'custom' && !/^[!-~]{8,64}$/.test(this.consoleSecret))) return 'message.console.invalid'
+      return ''
+    },
     wizardStages () {
       return groupResourceCreateStages('vm', this.wizardSections)
     },
@@ -2134,6 +2178,15 @@ export default {
     }
   },
   watch: {
+    consoleContext () {
+      this.consoleMode = 'userdata'
+      this.consoleConfirmed = false
+      this.consoleSecret = ''
+    },
+    consoleMode () {
+      this.consoleSecret = ''
+      this.consoleConfirmed = false
+    },
     deploymentNetworkScope () {
       this.clearDeploymentNetworks()
       if (this.zoneSelected && this.zone?.id === this.zoneId) this.fetchNetwork()
@@ -2454,6 +2507,7 @@ export default {
         if (this.loading.diskOfferings || this.diskOfferingsError || this.rootDiskPlanIncomplete) return 'message.vm.wizard.storage.incomplete'
       }
       if (step >= 7 && step <= 9 && (this.loading.diskOfferings || this.diskOfferingsError || this.dataDiskPlanIncomplete)) return 'message.vm.wizard.storage.incomplete'
+      if (step === 10 && this.consoleError) return this.consoleError
       if (step === 10 && this.additionalIsoConfigDriveConflict) return 'message.additional.iso.configdrive.conflict'
       if (step === 17 && !this.form.licensesaccepted) return 'message.step.license.agreements.continue'
       return ''
@@ -3179,6 +3233,10 @@ export default {
             groupName = normalizeVmGroupName(values.group, existing?.value)
           } catch (error) { this.$message.error(this.$t(error.message)); return }
         }
+        if (this.consoleError) {
+          this.$message.error(this.$t(this.consoleError))
+          return
+        }
         if (this.additionalIsoConfigDriveConflict) {
           this.$notification.error({ message: this.$t('message.request.failed'), description: this.$t('message.additional.iso.configdrive.conflict') })
           return
@@ -3263,6 +3321,11 @@ export default {
         let networkIds = []
 
         let deployVmData = {}
+        if (this.consoleAccount && this.consoleMode !== 'userdata') {
+          deployVmData.passwordmanagement = 'mold'
+          deployVmData.confirmuserdata = this.consoleConfirmed
+          if (this.consoleMode === 'custom') deployVmData.password = this.consoleSecret
+        }
         // step 1 : select zone
         deployVmData.zoneid = values.zoneid
         deployVmData.podid = values.podid
@@ -4644,6 +4707,22 @@ export default {
 </script>
 
 <style lang="less" scoped>
+.console-initial.network-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  h4 { margin: 0; }
+  :deep(.ant-radio-group) { display: flex; flex-wrap: wrap; gap: 8px; }
+  :deep(.ant-radio-inner), :deep(.ant-input-affix-wrapper) { border-color: var(--console-border, #607188) !important; }
+  :deep(.ant-radio-wrapper:focus-within), :deep(.ant-input-affix-wrapper:focus-within), :deep(.ant-checkbox-wrapper:focus-within) {
+    outline: 2px solid #4486d0;
+    outline-offset: 2px;
+  }
+  @media (max-width: 575px) {
+    :deep(.ant-radio-group) { flex-direction: column; }
+  }
+}
+
 .vm-deployment-owner { margin-bottom: 24px; }
 .root-disk-configuration { padding-top: 8px; }
 .root-configuration-section { margin-bottom: 20px; }
@@ -4668,6 +4747,7 @@ export default {
 </style>
 
 <style lang="less">
+.dark-mode .console-initial.network-form-group { --console-border: #a1b0c4; }
   @import url('../../style/index');
 
   .ant-table-selection-column {

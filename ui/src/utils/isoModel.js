@@ -19,7 +19,7 @@ import { templateAvailability } from '@/utils/templateAvailability'
 
 const commands = { url: 'registerIso', local: 'getUploadParamsForIso' }
 const actionApis = { edit: 'updateIso', share: 'updateIsoPermissions', permissions: 'updateIsoPermissions', copy: 'copyIso', delete: 'deleteIso', deploy: 'deployVirtualMachine', download: 'extractIso', attach: 'attachIso' }
-const booleans = ['isready', 'bootable', 'ispublic', 'isfeatured', 'isextractable', 'directdownload', 'passwordenabled', 'isdynamicallyscalable', 'crosszones']
+const booleans = ['isready', 'bootable', 'ispublic', 'isfeatured', 'isextractable', 'directdownload', 'isdynamicallyscalable', 'crosszones']
 const own = (object, key) => !!object && Object.prototype.hasOwnProperty.call(object, key)
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 const hasApi = (getters, api) => own(getters.apis, api) && !!object(getters.apis[api])
@@ -81,7 +81,7 @@ export function isoRegistrationCapability (mode, getters = {}) {
 
 // Descriptions are optional, including when only the local-upload API is granted.
 export function isoParameterHelp (metadata = {}) {
-  const fields = ['url', 'name', 'displaytext', 'checksum', 'zoneid', 'domainid', 'account', 'bootable', 'ostypeid', 'arch', 'isextractable', 'ispublic', 'isfeatured', 'isdynamicallyscalable', 'passwordenabled', 'directdownload', 'userdataid', 'userdatapolicy']
+  const fields = ['url', 'name', 'displaytext', 'checksum', 'zoneid', 'domainid', 'account', 'bootable', 'ostypeid', 'arch', 'isextractable', 'ispublic', 'isfeatured', 'isdynamicallyscalable', 'directdownload', 'userdataid', 'userdatapolicy']
   return Object.fromEntries(fields.map(name => [name, { ...(object(metadata[name]) ? metadata[name] : {}), description: typeof metadata[name]?.description === 'string' ? metadata[name].description : '' }]))
 }
 

@@ -1210,6 +1210,9 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
 
         _vmDao.loadDetails(userVm);
 
+        if (userVm.getDetail(ConsoleBootstrap.KEY) != null) {
+            throw new InvalidParameterValueException("This image supports first boot console initialization only");
+        }
         VMTemplateVO template = _templateDao.findByIdIncludingRemoved(userVm.getTemplateId());
         if (template == null || !template.isEnablePassword()) {
             throw new InvalidParameterValueException("Fail to reset password for the Instance, the Template is not password enabled");
@@ -4938,6 +4941,7 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             logger.warn("UserVm with {} does not exist in DB", vmId);
         } else {
             logger.info("Loaded UserVm {} from DB", userVm);
+            ConsoleBootstrap.result(vmInstanceDetailsDao, userVm);
         }
         return userVm;
     }
@@ -6419,11 +6423,14 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             additionalParams.put(VirtualMachineProfile.Param.TpmVersion, tpmDetail.getValue());
         }
 
-        if (StringUtils.isNotBlank(cmd.getPassword())) {
+        if (!"mold".equals(cmd.getPasswordManagement()) && StringUtils.isNotBlank(cmd.getPassword())) {
             additionalParams.put(VirtualMachineProfile.Param.VmPassword, cmd.getPassword());
         }
 
         UserVm userVm = startVirtualMachine(vmId, podId, clusterId, hostId, diskOfferingMap, additionalParams, cmd.getDeploymentPlanner());
+        if ("mold".equals(cmd.getPasswordManagement())) {
+            ConsoleBootstrap.result(vmInstanceDetailsDao, userVm);
+        }
         publishVmLifecycleMessageBus(userVm, null, VirtualMachine.State.Running);
         return userVm;
     }
@@ -7764,6 +7771,8 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             validateLeaseProperties(cmd.getLeaseDuration(), cmd.getLeaseExpiryAction());
         }
 
+        ConsoleBootstrap bootstrap = null;
+        String generatedPassword = null;
         String userData = null;
         Long userDataId = null;
         String userDataDetails = null;
@@ -7783,6 +7792,35 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
             userData = userDataManager.validateUserData(userData, cmd.getHttpMethod());
 
             sshKeyPairNames = cmd.getSSHKeyPairNames();
+        }
+
+        if (cmd.getPasswordManagement() != null) {
+            if (!(cmd instanceof DeployVMCmd) || volume != null || snapshot != null || template == null
+                    || template.isEnablePassword() || template.getHypervisorType() != HypervisorType.KVM) {
+                throw new InvalidParameterValueException("Initial console profiles require a KVM image without legacy password reset");
+            }
+            if ("mold".equals(cmd.getPasswordManagement())) {
+                if (networkIds == null || networkIds.size() != 1 || template.getUserDataOverridePolicy() == UserData.UserDataOverridePolicy.DENYOVERRIDE) {
+                    throw new InvalidParameterValueException("Select one UserData network and a template permitting user data");
+                }
+                VMTemplateVO source = _templateDao.findById(template.getId());
+                _templateDao.loadDetails(source);
+                String binding = source.getDetails().getOrDefault("consoleprofile", "");
+                if (!_networkModel.areServicesSupportedInNetwork(networkIds.get(0), Service.UserData)) {
+                    throw new InvalidParameterValueException("The default network must provide UserData for console initialization");
+                }
+                String provider = _ntwkSrvcDao.getProviderForServiceInNetwork(networkIds.get(0), Service.UserData);
+                if (cmd.getPassword() == null) {
+                    generatedPassword = _mgr.generateRandomPassword();
+                    if (generatedPassword.length() < 12) {
+                        generatedPassword = com.cloud.utils.PasswordGenerator.generateRandomPassword(16);
+                    }
+                }
+                bootstrap = ConsoleBootstrap.prepare(binding, source.getChecksum(), provider,
+                        generatedPassword == null ? cmd.getPassword() : generatedPassword, userData, cmd.confirmsUserData());
+            } else if (!"userdata".equals(cmd.getPasswordManagement()) || cmd.getPassword() != null) {
+                throw new InvalidParameterValueException("Specify mold or userdata without a simultaneous script password");
+            }
         }
 
         Account caller = CallContext.current().getCallingAccount();
@@ -7835,6 +7873,10 @@ public class UserVmManagerImpl extends ManagerBase implements UserVmManager, Vir
                     vnfTemplateManager.createIsolatedNetworkRulesForVnfAppliance(zone, template, owner, vm, (DeployVnfApplianceCmd) cmd);
                 }
             }
+        }
+
+        if (bootstrap != null) {
+            bootstrap.save(vmInstanceDetailsDao, vm, generatedPassword);
         }
 
         // check if this templateId has a child ISO

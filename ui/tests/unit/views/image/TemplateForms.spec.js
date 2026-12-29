@@ -37,7 +37,7 @@ const context = (C, extra = {}) => {
 beforeEach(() => { jest.clearAllMocks(); postAPI.mockReset(); getAPI.mockReset(); probeSsvmCert.mockResolvedValue(true) })
 test.each(['x86_64', 'aarch64', 's390x'])('edit initial %s and false flags survive unrelated save', async arch => {
   const c = context(Template); c.resource.arch = arch; c.initForm(); c.formRef.value = { validate: jest.fn().mockResolvedValue() }
-  expect(c.form.arch).toBe(arch); expect(c.form.sshkeyenabled).toBe(false); expect(c.form.passwordenabled).toBe(false)
+  expect(c.form.arch).toBe(arch); expect(c.form.sshkeyenabled).toBe(false); expect(c.form).not.toHaveProperty('passwordenabled')
   c.form.displaytext = 'description only'; postAPI.mockResolvedValue({}); await c.handleSubmit()
   expect(postAPI).toHaveBeenCalledWith('updateTemplate', expect.objectContaining({ arch, sshkeyenabled: false, requireshvm: true, forcks: false, displaytext: 'description only' }), { preserveOnFailure: true })
 })

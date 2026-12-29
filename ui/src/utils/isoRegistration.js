@@ -50,7 +50,7 @@ export function isoRegistrationParams (form, capability, getters = {}) {
   if (!capability.available || !capability.schemaKnown) fail('message.iso.metadata.unavailable')
   const params = {}; const supported = capability.parameters
   const admin = getters.userInfo?.roletype === 'Admin'
-  const keys = ['name', 'displaytext', 'checksum', 'zoneid', 'bootable', 'ostypeid', 'arch', 'isextractable', 'ispublic', 'isfeatured', 'isdynamicallyscalable', 'passwordenabled', 'directdownload', 'domainid', 'account']
+  const keys = ['name', 'displaytext', 'checksum', 'zoneid', 'bootable', 'ostypeid', 'arch', 'isextractable', 'ispublic', 'isfeatured', 'isdynamicallyscalable', 'directdownload', 'domainid', 'account']
   for (const key of keys) {
     const value = form[key]
     if (value == null || value === '') continue

@@ -47,11 +47,12 @@
           <template #label><tooltip-label :title="$t('label.' + field)" :tooltip="$t('message.template.' + field)" /></template>
           <a-switch v-model:checked="form[field]" :aria-label="$t('label.' + field)" />
         </a-form-item>
-        <a-form-item name="passwordenabled" ref="passwordenabled">
-          <template #label>
-            <tooltip-label :title="$t('label.passwordenabled')" :tooltip="apiParams.passwordenabled.description"/>
-          </template>
-          <a-switch v-model:checked="form.passwordenabled" />
+        <a-form-item v-if="consoleDigest(resource)" :label="$t('label.console.initial')">
+          <a-select v-model:value="form.consoleprofile" :placeholder="$t('label.console.off')">
+            <a-select-option value="off">{{ $t('label.console.off') }}</a-select-option>
+            <a-select-option v-for="profile in consoleProfiles" :key="profile" :value="profile + ':' + consoleDigest(resource)">{{ profile }}</a-select-option>
+          </a-select>
+          <div style="margin-top: 8px">{{ $t('message.console.profile') }}</div>
         </a-form-item>
 
         <a-row :gutter="12" v-if="['KVM', 'VMware'].includes(resource.hypervisor)">
@@ -230,6 +231,7 @@ v-if="apiParams.arch">
 </template>
 
 <script>
+import { consoleDigest, consoleProfiles, boundConsoleProfile } from '@/utils/consoleProfile'
 import { ref, reactive, toRaw } from 'vue'
 import { templateTypeOptions, templateTypeError } from '@/utils/templateTypePolicy'
 import { readTemplateResource } from '@/utils/templateSearch'
@@ -267,6 +269,8 @@ export default {
       userdatapolicylist: {},
       architectureTypes: {},
       originalOstypeid: null,
+      consoleProfiles,
+      consoleDigest,
       detailsFields: [],
       details: {}
     }
@@ -304,7 +308,7 @@ export default {
         displaytext: [{ required: true, message: this.$t('message.error.required.input') }],
         ostypeid: [{ required: true, message: this.$t('message.error.select') }]
       })
-      const resourceFields = ['name', 'displaytext', 'arch', 'sshkeyenabled', 'requireshvm', 'passwordenabled', 'ostypeid', 'isdynamicallyscalable', 'userdataid', 'userdatapolicy', 'forcks']
+      const resourceFields = ['name', 'displaytext', 'arch', 'sshkeyenabled', 'requireshvm', 'ostypeid', 'isdynamicallyscalable', 'userdataid', 'userdatapolicy', 'forcks']
       if (this.isAdmin) {
         resourceFields.push('templatetype')
         resourceFields.push('templatetag')
@@ -335,7 +339,7 @@ export default {
         }
       }
       if (this.resource.hypervisor === 'KVM') {
-        this.detailsFields.push('rootDiskController')
+        this.detailsFields.push('rootDiskController', 'consoleprofile')
       } else if (this.resource.hypervisor === 'VMware' && !this.resource.deployasis) {
         this.detailsFields.push(...['rootDiskController', 'nicAdapter', 'keyboard'])
       }
@@ -505,7 +509,10 @@ export default {
           if (this.details) {
             for (var detailsField of this.detailsFields) {
               var detailValue = this.details?.[detailsField] || null
-              if (detailValue) {
+              if (detailsField === 'consoleprofile' && !consoleDigest(this.resource)) continue
+              if (detailsField === 'consoleprofile' && detailValue && !boundConsoleProfile({ ...this.resource, details: this.details })) {
+                this.form.consoleprofile = 'off'
+              } else if (detailValue) {
                 this.form[detailsField] = detailValue
               }
             }
@@ -535,6 +542,7 @@ export default {
         if (this.detailsFields.includes(key)) { params['details[0].' + key] = values[key]; continue }
         params[key] = values[key]
       }
+      if (!this.resource.passwordenabled && this.form.consoleprofile) params['details[0].consoleprofile'] = this.form.consoleprofile
       params.forceupdateostype = this.form.forceupdateostype || false
       const changed = this.canLinkUserData && ((this.userdataid || '') !== (this.resource.userdataid || '') || String(this.userdatapolicy || '').toUpperCase() !== String(this.resource.userdatapolicy || '').toUpperCase())
       const link = { templateid: this.resource.id, ignoreproject: true, ...(this.resource.projectid ? { projectid: this.resource.projectid } : {}), ...(this.userdataid ? { userdataid: this.userdataid, userdatapolicy: this.userdatapolicy || 'ALLOWOVERRIDE' } : {}) }

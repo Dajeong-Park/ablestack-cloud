@@ -26,7 +26,6 @@ import tungsten from '@/assets/icons/tungsten.svg?inline'
 import { isAdmin, isAdminOrDomainAdmin } from '@/role'
 import { isZoneCreated } from '@/utils/zone'
 import { canCreateVpnUser } from '@/utils/vpnUserCreation'
-import { escapeHtml } from '@/utils/util'
 import { vueProps } from '@/vue-app'
 import { publicIpFilterLabels } from '@/utils/publicIpPresentation'
 import { displayEditable } from '@/utils/publicIpDisplay'
@@ -788,21 +787,6 @@ export default {
           disabled: (record) => { return record.hostcontrolstate === 'Offline' },
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/MigrateVMStorage'))),
           popup: true
-        },
-        {
-          api: 'resetPasswordForVirtualMachine',
-          icon: 'key-outlined',
-          label: 'label.action.reset.password',
-          message: 'message.action.instance.reset.password',
-          dataView: true,
-          show: (record) => { return ['Stopped'].includes(record.state) && record.passwordenabled },
-          response: (result) => {
-            return {
-              message: result.virtualmachine && result.virtualmachine.password ? `The password of VM <b>${escapeHtml(result.virtualmachine.displayname)}</b> is <b>${result.virtualmachine.password}</b>` : null,
-              copybuttontext: result.virtualmachine.password ? 'label.copy.password' : null,
-              copytext: result.virtualmachine.password ? result.virtualmachine.password : null
-            }
-          }
         },
         {
           api: 'resetSSHKeyForVirtualMachine',
