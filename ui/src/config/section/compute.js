@@ -25,7 +25,6 @@ import { isFtProtected, ftctlOperationReason } from '@/utils/ftctlOperationPolic
 import { snapshotBusy, snapshotActionReason } from '@/utils/vmSnapshotActions'
 import { isZoneCreated } from '@/utils/zone'
 import { partialScaleRecoverySize } from '@/utils/kubernetesScaleRecovery'
-import { escapeHtml } from '@/utils/util'
 import { getAPI, postAPI, getBaseUrl } from '@/api'
 import { getLatestKubernetesIsoParams } from '@/utils/acsrepo'
 import { isFastClonePowerOperationBlocked, getFastClonePowerBlockedLabel, getFastClonePhase } from '@/utils/fastClone'
@@ -566,22 +565,6 @@ export default {
           },
           component: shallowRef(defineAsyncComponent(() => import('@/views/compute/MigrateVMStorage'))),
           popup: true
-        },
-        {
-          api: 'resetPasswordForVirtualMachine',
-          icon: 'key-outlined',
-          label: 'label.action.reset.password',
-          message: 'message.action.instance.reset.password',
-          dataView: true,
-          args: ['password'],
-          show: (record) => { return record.hypervisor !== 'External' && ['Stopped'].includes(record.state) && record.passwordenabled },
-          response: (result) => {
-            return {
-              message: result.virtualmachine && result.virtualmachine.password ? `The password of VM <b>${escapeHtml(result.virtualmachine.displayname)}</b> is <b>${result.virtualmachine.password}</b>` : null,
-              copybuttontext: result.virtualmachine.password ? 'label.copy.password' : null,
-              copytext: result.virtualmachine.password ? result.virtualmachine.password : null
-            }
-          }
         },
         {
           api: 'resetSSHKeyForVirtualMachine',

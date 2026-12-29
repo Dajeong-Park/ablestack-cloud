@@ -49,9 +49,6 @@
             <span v-if="item?.projectid">
             | <project-outlined /> {{ item.project }}
             </span>
-            <a-tooltip :title="$t('label.passwordenabled')" v-if="item.passwordenabled">
-              <lock-outlined style="margin-left: 8px;"/>
-            </a-tooltip>
             <a-tooltip :title="$t('label.userdata')" v-if="item.userdataid">
               <solution-outlined style="margin-left: 8px;"/>
             </a-tooltip>

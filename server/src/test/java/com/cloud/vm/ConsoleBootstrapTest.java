@@ -62,6 +62,14 @@ public class ConsoleBootstrapTest {
     }
 
     @Test
+    public void rejectsUnboundOrMalformedProfiles() {
+        for (String binding : List.of("", "off", "debian:stale:" + SUM, "custom:" + SUM, ":" + SUM)) {
+            assertThrows(InvalidParameterValueException.class, () -> ConsoleBootstrap.prepare(binding, SUM, "ConfigDrive", "synthetic", null, true));
+        }
+        assertThrows(InvalidParameterValueException.class, () -> ConsoleBootstrap.prepare(null, SUM, "VirtualRouter", "synthetic", null, true));
+    }
+
+    @Test
     public void rejectsConflictAndUnknownInput() {
         for (String value : new String[]{"#cloud-config\npassword: ignored", "#cloud-config\nchpasswd: {}", "#cloud-config\nssh_pwauth: true",
                 "Content-Type: multipart/mixed", "#cloud-config\nx: 1\nx: 2", "#cloud-config\n---\nfoo: bar"}) {

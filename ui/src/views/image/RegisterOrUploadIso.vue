@@ -277,18 +277,6 @@ v-if="canPublish"
             </a-form-item>
           </a-col>
         </a-row>
-        <a-row :gutter="12">
-          <a-col :md="24" :lg="12">
-            <a-form-item ref="passwordenabled" name="passwordenabled" v-if="supportsParam('passwordenabled')">
-              <template #label>
-                <tooltip-label :title="$t('label.passwordenabled')" :tooltip="apiParams.passwordenabled.description"/>
-              </template>
-              <a-switch :disabled="busy" v-model:checked="form.passwordenabled" />
-            </a-form-item>
-          </a-col>
-          <a-col :md="24" :lg="12">
-          </a-col>
-        </a-row>
         <button type="submit" hidden tabindex="-1" aria-hidden="true"></button>
       </a-form>
       </template>
@@ -401,7 +389,7 @@ export default {
   created () {
     this.apiParams = isoParameterHelp(this.registrationCapability.parameters)
     this.formRef = ref()
-    this.form = reactive({ bootable: true, isextractable: false, ispublic: false, isfeatured: false, passwordenabled: false, isdynamicallyscalable: false, arch: this.supportsParam('arch') ? 'x86_64' : undefined })
+    this.form = reactive({ bootable: true, isextractable: false, ispublic: false, isfeatured: false, isdynamicallyscalable: false, arch: this.supportsParam('arch') ? 'x86_64' : undefined })
     this.rules = reactive({
       url: [{ required: true, message: this.$t('message.error.required.input') }, { validator: async (rule, value) => { if (value && !validIsoUrl(value)) throw new Error(this.$t('message.iso.url.invalid')) } }],
       file: [{ required: true, validator: async () => { if (this.fileList.length !== 1 || !this.fileList[0]?.size) throw new Error(this.$t('message.iso.file.required')) } }],

@@ -477,11 +477,6 @@
                     </a-checkbox>
                   </a-col>
                   <a-col :span="12">
-                    <a-checkbox value="passwordenabled">
-                      {{ $t('label.passwordenabled') }}
-                    </a-checkbox>
-                  </a-col>
-                  <a-col :span="12">
                     <a-checkbox value="isdynamicallyscalable" :disabled="isSharedFsRegistration">
                       {{ $t('label.isdynamicallyscalable') }}
                     </a-checkbox>
@@ -1230,7 +1225,7 @@ export default {
         params.format = 'External'
       }
       delete params[this.currentForm === 'Create' ? 'zoneid' : 'zoneids']
-      for (const key of ['isextractable', 'passwordenabled', 'isdynamicallyscalable', 'requireshvm', 'sshkeyenabled', 'isfeatured', 'ispublic', 'forcks']) {
+      for (const key of ['isextractable', 'isdynamicallyscalable', 'requireshvm', 'sshkeyenabled', 'isfeatured', 'ispublic', 'forcks']) {
         if (this.supportsParam(key)) params[key] = (this.form.groupenabled || []).includes(key)
         else delete params[key]
       }

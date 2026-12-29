@@ -17,8 +17,8 @@
 
 import { isoBoolean } from './isoModel'
 
-export const isoEditFields = ['name', 'displaytext', 'bootable', 'ostypeid', 'passwordenabled', 'isdynamicallyscalable', 'arch']
-const booleans = ['bootable', 'passwordenabled', 'isdynamicallyscalable']
+export const isoEditFields = ['name', 'displaytext', 'bootable', 'ostypeid', 'isdynamicallyscalable', 'arch']
+const booleans = ['bootable', 'isdynamicallyscalable']
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o || {}, k)
 export function isoEditCapability (getters = {}) {
   const api = getters.apis?.updateIso

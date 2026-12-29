@@ -61,7 +61,8 @@ public final class ConsoleBootstrap {
         if (checksum != null && checksum.startsWith("{SHA-256}")) {
             checksum = checksum.substring("{SHA-256}".length());
         }
-        if (checksum == null || !checksum.matches("[0-9a-fA-F]{64}") || !binding.endsWith(":" + checksum)) {
+        if (checksum == null || !checksum.matches("[0-9a-fA-F]{64}") || binding == null
+                || binding.indexOf(':') <= 0 || binding.indexOf(':') != binding.lastIndexOf(':') || !binding.endsWith(":" + checksum)) {
             throw new InvalidParameterValueException("No matching console profile for this template checksum");
         }
         String profile = binding.substring(0, binding.indexOf(':'));

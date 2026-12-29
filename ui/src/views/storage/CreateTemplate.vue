@@ -156,12 +156,6 @@
             </template>
             <a-switch v-model:checked="form.requireshvm" />
           </a-form-item>
-          <a-form-item ref="passwordenabled" name="passwordenabled">
-            <template #label>
-              <tooltip-label :title="$t('label.passwordenabled')" :tooltip="apiParams.passwordenabled.description"/>
-            </template>
-            <a-switch v-model:checked="form.passwordenabled" />
-          </a-form-item>
           <a-form-item
             ref="ispublic"
             name="ispublic"

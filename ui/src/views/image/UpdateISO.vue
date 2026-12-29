@@ -24,7 +24,7 @@
         <a-form-item v-for="key in ['name', 'displaytext']" :key="key" :name="key" :label="$t('label.' + key)" :html-for="formId + '-' + key">
           <a-input :id="formId + '-' + key" v-model:value="form[key]" :disabled="metadataLocked || !supports(key)" :placeholder="help(key)" />
         </a-form-item>
-        <a-form-item v-for="key in ['bootable', 'passwordenabled', 'isdynamicallyscalable']" :key="key" :name="key" :html-for="formId + '-' + key">
+        <a-form-item v-for="key in ['bootable', 'isdynamicallyscalable']" :key="key" :name="key" :html-for="formId + '-' + key">
           <template #label><tooltip-label :title="$t('label.' + key)" :tooltip="help(key)" /></template>
           <a-switch :id="formId + '-' + key" v-model:checked="form[key]" :disabled="metadataLocked || !supports(key)" />
           <span v-if="form[key] === undefined">{{ $t('label.unknown') }}</span>
