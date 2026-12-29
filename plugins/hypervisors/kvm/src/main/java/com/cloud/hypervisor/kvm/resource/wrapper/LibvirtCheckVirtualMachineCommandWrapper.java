@@ -19,6 +19,7 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import com.cloud.hypervisor.kvm.resource.TpmLiveMigration;
 import org.libvirt.Connect;
 import org.libvirt.Domain;
 import org.libvirt.DomainInfo;
@@ -41,6 +42,17 @@ public final class LibvirtCheckVirtualMachineCommandWrapper extends CommandWrapp
             final LibvirtUtilitiesHelper libvirtUtilitiesHelper = libvirtComputingResource.getLibvirtUtilitiesHelper();
 
             final Connect conn = libvirtUtilitiesHelper.getConnectionByVmName(command.getVmName());
+            String uuid = command.getContextParam("vtpm.uuid");
+            if (uuid != null) {
+                try {
+                    String token = command.getContextParam("vtpm.transaction");
+                    PowerState owner = token == null ? TpmLiveMigration.ownership(conn, command.getVmName(), uuid)
+                            : TpmLiveMigration.reconcile(conn, command.getVmName(), uuid, token, command.getContextParam("vtpm.peer"));
+                    return new CheckVirtualMachineAnswer(command, owner, null);
+                } catch (Exception unavailable) {
+                    return new CheckVirtualMachineAnswer(command, PowerState.PowerUnknown, null);
+                }
+            }
             final PowerState state = libvirtComputingResource.getVmState(conn, command.getVmName());
             Integer vncPort = null;
             if (state == PowerState.PowerOn) {

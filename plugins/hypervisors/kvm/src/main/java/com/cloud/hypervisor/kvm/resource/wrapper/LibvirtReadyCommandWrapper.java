@@ -19,6 +19,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import com.cloud.hypervisor.kvm.resource.TpmLiveMigration;
+
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -63,6 +65,7 @@ public final class LibvirtReadyCommandWrapper extends CommandWrapper<ReadyComman
         }
 
         hostDetails.putAll(libvirtComputingResource.getTpmCapabilities());
+        hostDetails.put(TpmLiveMigration.KEY, TpmLiveMigration.capability(libvirtComputingResource));
         if (gpuBootScheduled.compareAndSet(false, true)) {
             CompletableFuture.runAsync(() -> {
                 try {

@@ -19,6 +19,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import com.cloud.hypervisor.kvm.resource.TpmLiveMigration;
+
 import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.List;
@@ -64,11 +66,9 @@ public final class LibvirtPrepareForMigrationCommandWrapper extends CommandWrapp
         }
 
         try {
-            if (com.cloud.vm.KvmTpmConfig.resolve(vm.getDetails(), false).isEnabled()) {
-                return new PrepareForMigrationAnswer(command, "vTPM state transfer between hosts is not supported; migration is blocked to preserve TPM identity.");
-            }
+            TpmLiveMigration.preflight(libvirtComputingResource, vm, true);
             libvirtComputingResource.validateTpmForHost(vm);
-        } catch (com.cloud.exception.InvalidParameterValueException e) {
+        } catch (java.io.IOException | com.cloud.exception.InvalidParameterValueException e) {
             return new PrepareForMigrationAnswer(command, e.getMessage());
         }
 

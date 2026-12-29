@@ -475,7 +475,7 @@ export default {
         }
         this.totalCount = response.findhostsformigrationresponse.count
       }).catch(error => {
-        if (request === this.hostRequest) this.hostLookupError = error.message || this.$t('message.vm.storage.operation.lookup.failed')
+        if (request === this.hostRequest) this.hostLookupError = Object.values(error.response?.data || {}).find(value => value?.errortext)?.errortext || error.message || this.$t('message.vm.storage.operation.lookup.failed')
       }).finally(() => {
         if (request === this.hostRequest) this.loading = false
       })

@@ -213,7 +213,14 @@ public class FirstFitAllocator extends BaseAllocator {
         if (!tpm.isEnabled()) { return; }
         int before = clusterHosts.size();
         Long stateHost = vmProfile.getVirtualMachine().getLastHostId();
-        if (stateHost != null) {
+        com.cloud.vm.VirtualMachine guest = vmProfile.getVirtualMachine();
+        if (guest.getState() == com.cloud.vm.VirtualMachine.State.Running && guest.getHostId() != null
+                && "2.0".equals(tpm.getVersion())
+                && "tls-p2p-v1".equals(_hostDetailsDao.findDetails(guest.getHostId()).get("host.tpm.live"))) {
+            Long sourceCluster = hostDao.findById(guest.getHostId()).getClusterId();
+            clusterHosts.removeIf(host -> !java.util.Objects.equals(sourceCluster, host.getClusterId())
+                    || !"tls-p2p-v1".equals(_hostDetailsDao.findDetails(host.getId()).get("host.tpm.live")));
+        } else if (stateHost != null) {
             clusterHosts.removeIf(host -> host.getId() != stateHost.longValue());
         }
         clusterHosts.removeIf(host -> !tpm.supportedBy(_hostDetailsDao.findDetails(host.getId())));

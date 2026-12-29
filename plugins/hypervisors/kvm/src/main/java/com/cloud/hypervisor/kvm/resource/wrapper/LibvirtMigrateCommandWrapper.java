@@ -17,6 +17,8 @@
 
 package com.cloud.hypervisor.kvm.resource.wrapper;
 
+import com.cloud.hypervisor.kvm.resource.TpmLiveMigration;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URISyntaxException;
@@ -109,7 +111,9 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
     public Answer execute(final MigrateCommand command, final LibvirtComputingResource libvirtComputingResource) {
         final String vmName = command.getVmName();
         final Map<String, Boolean> vlanToPersistenceMap = command.getVlanToPersistenceMap();
-        final String destinationUri = createMigrationURI(command.getDestinationIp(), libvirtComputingResource);
+        final boolean tpm = command.getVirtualMachine() != null &&
+                com.cloud.vm.KvmTpmConfig.resolve(command.getVirtualMachine().getDetails(), false).isEnabled();
+        final String destinationUri = tpm ? "qemu+tls://" + command.getDestinationIp() + "/system" : createMigrationURI(command.getDestinationIp(), libvirtComputingResource);
         final List<MigrateDiskInfo> migrateDiskInfoList = command.getMigrateDiskInfoList();
         if (logger.isDebugEnabled()) {
             logger.debug(String.format("Trying to migrate VM [%s] to destination host: [%s].", vmName, destinationUri));
@@ -171,6 +175,15 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
             final String target = command.getDestinationIp();
             final String vncTarget = StringUtils.defaultIfBlank(to.getVncAddr(), target);
             xmlDesc = dm.getXMLDesc(xmlFlag);
+            if (tpm != xmlDesc.contains("<tpm ")) {
+                throw new IOException("vTPM: VM metadata does not match running domain");
+            }
+            if (tpm) {
+                if (MapUtils.isNotEmpty(command.getMigrateStorage()) || command.getStorageTransferId() != null) {
+                    throw new IOException("vTPM: only shared storage live migration is supported");
+                }
+                TpmLiveMigration.preflight(libvirtComputingResource, to, false);
+            }
             if (logger.isDebugEnabled()) {
                 logger.debug("VM {} with XML configuration {} will be migrated to host {}.", vmName, maskSensitiveInfoInXML(xmlDesc), target);
             }
@@ -259,9 +272,14 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
 
             libvirtComputingResource.createOrUpdateLogFileForCommand(command, Command.State.PROCESSING);
 
-            final Callable<Domain> worker = new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
+            final Callable<Domain> worker = tpm
+                    ? TpmLiveMigration.worker(dm, dconn, destinationUri, xmlDesc, to.getUuid(), libvirtComputingResource.getMigrateSpeed())
+                    : new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
                     migrateStorage, migrateNonSharedInc,
                     command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
+            if (tpm && command.getContextParam("vtpm.transaction") != null) {
+                TpmLiveMigration.recordIntent(to.getUuid(), command.getContextParam("vtpm.transaction"), destinationUri);
+            }
             migrateThread = executor.submit(worker);
             LibvirtVmMigrationControlWrapper.attach(command, migrateThread);
             executor.shutdown();
@@ -348,6 +366,16 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     logger.debug(String.format("Cleaning the disks of VM [%s] in the source pool after VM migration finished.", vmName));
                 }
                 resumeDomainIfPaused(destDomain, vmName);
+                if (tpm) {
+                    try {
+                        TpmLiveMigration.retireSource(conn, destDomain, to.getUuid());
+                        if (command.getContextParam("vtpm.transaction") != null) {
+                            TpmLiveMigration.finishIntent(to.getUuid(), command.getContextParam("vtpm.transaction"));
+                        }
+                    } catch (Exception cleanup) {
+                        logger.warn("vTPM source state retained after successful transfer of {}; check before return", vmName);
+                    }
+                }
 
                 // For cross-pool CLVM migration, skip deactivation so the source LV stays
                 // active (in shared mode) and deletion can route directly to the source host
@@ -395,7 +423,7 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     }
                 }
                 if (dm != null) {
-                    if (dm.isPersistent() == 1 && !(result != null && command.isSourceStorageCleanupDeferred())) {
+                    if (!tpm && dm.isPersistent() == 1 && !(result != null && command.isSourceStorageCleanupDeferred())) {
                         dm.undefine();
                     }
                     dm.free();

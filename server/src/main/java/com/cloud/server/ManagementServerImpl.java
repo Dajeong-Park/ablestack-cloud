@@ -1973,6 +1973,26 @@ public class ManagementServerImpl extends MutualExclusiveIdsManagerBase implemen
         }
 
         suitableHosts = getCapableSuitableHosts(vm, vmProfile, plan, filteredHosts, excludes, srcHost);
+        if (HypervisorType.KVM.equals(srcHost.getHypervisorType()) && vm.getType() == VirtualMachine.Type.User) {
+            com.cloud.vm.KvmTpmConfig tpm = com.cloud.vm.KvmTpmConfig.resolve(_vmInstanceDetailsDao.listDetailsKeyPairs(vm.getId()), false);
+            if (tpm.isEnabled()) {
+                if (!"2.0".equals(tpm.getVersion()) || !"tls-p2p-v1".equals(_hostDetailsDao.findDetails(srcHostId).get("host.tpm.live"))) {
+                    throw new InvalidParameterValueException("vTPM: source requires TPM 2.0 and encrypted KVM migration support");
+                }
+                List<Host> supported = new ArrayList<>();
+                for (Host candidate : suitableHosts) {
+                    Map<String, String> caps = _hostDetailsDao.findDetails(candidate.getId());
+                    if ("tls-p2p-v1".equals(caps.get("host.tpm.live")) && tpm.supportedBy(caps)
+                            && !Boolean.TRUE.equals(requiresStorageMotion.get(candidate))) {
+                        supported.add(candidate);
+                    }
+                }
+                if (supported.isEmpty() && !suitableHosts.isEmpty()) {
+                    throw new InvalidParameterValueException("vTPM: no compatible target with TLS, TPM 2.0 and shared storage");
+                }
+                return new Ternary<>(new Pair<>(supported, supported.size()), supported, requiresStorageMotion);
+            }
+        }
 
         return new Ternary<>(otherHosts, suitableHosts, requiresStorageMotion);
     }

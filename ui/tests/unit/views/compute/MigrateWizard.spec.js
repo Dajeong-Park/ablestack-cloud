@@ -438,6 +438,16 @@ describe('Views > compute > MigrateWizard.vue', () => {
         done()
       })
 
+      it('shows the vTPM eligibility reason instead of HTTP 431', async () => {
+        const errortext = 'vTPM: source requires TPM 2.0 and encrypted KVM migration support'
+        mockAxios.mockRejectedValue({ message: 'Request failed with status code 431', response: { data: { findhostsformigrationresponse: { errortext } } } })
+        await wrapper.setProps({ resource: {} })
+        await wrapper.vm.fetchHostsForMigration()
+        await flushPromises()
+        expect(wrapper.vm.hostLookupError).toBe(errortext)
+        expect(wrapper.emitted('close-action')).toBeUndefined()
+      })
+
       it('shows an inline host lookup error and keeps the dialog open', async (done) => {
         const mockError = 'Error: throw error message'
 
