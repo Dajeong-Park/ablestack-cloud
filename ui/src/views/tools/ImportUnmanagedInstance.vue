@@ -994,7 +994,8 @@ export default {
       const labelFor = (options, value) => options.find(item => item.value === value)?.label
       const networkLabel = Object.entries(this.nicsNetworksMapping).map(([nic, mapping]) => {
         const name = labelFor(this.networkSelectOptions, mapping.network) || mapping.network
-        const address = mapping.ipAddress || (this.isAblestackN2KImport || this.guidedKvm ? this.$t('label.vmware.import.automatic') : '')
+        // L2 omits ipAddress. Only an explicit auto selection requests managed allocation.
+        const address = mapping.ipAddress === 'auto' ? this.$t('label.vmware.import.automatic') : mapping.ipAddress
         return [nic, name, address].filter(Boolean).join(' / ')
       }).join(', ')
       const migrationMethod = this.isAblestackN2KImport
