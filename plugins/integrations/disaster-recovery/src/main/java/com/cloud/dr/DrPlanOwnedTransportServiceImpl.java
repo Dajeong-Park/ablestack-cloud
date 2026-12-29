@@ -224,6 +224,12 @@ public class DrPlanOwnedTransportServiceImpl extends ManagerBase implements DrPl
             }
             FtctlDrActionCommand stop = command(plan, run, FtctlDrActionCommand.Action.TARGET_EXPORT_STOP,
                     "target", host.getUuid(), stopProfileJson);
+            // A live historical worker in maintenance must still drain this
+            // plan's export. Never start a writer there or skip its generation ACK.
+            if (hostId.longValue() != selected.getId() && host.isInMaintenanceStates()
+                    && host.getStatus() == com.cloud.host.Status.Up) {
+                stop.setBypassHostMaintenance(true);
+            }
             requireOwnership(agentManager.easySend(hostId, stop), generation, hostId, release ? plan.getUuid() : null);
         }
         // Only after every writer is drained may a real cutover seal its reverse baseline.

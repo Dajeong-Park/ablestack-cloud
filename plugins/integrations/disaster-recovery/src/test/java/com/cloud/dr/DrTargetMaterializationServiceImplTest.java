@@ -33,17 +33,20 @@ import org.apache.cloudstack.api.ApiConstants;
 import org.apache.cloudstack.storage.datastore.db.PrimaryDataStoreDao;
 import org.apache.cloudstack.storage.datastore.db.StoragePoolVO;
 
+import com.cloud.deploy.DataCenterDeployment;
 import com.cloud.dr.dao.DrPlanDao;
 import com.cloud.dr.dao.DrReplicaDao;
 import com.cloud.dr.dao.DrReplicaDiskDao;
 import com.cloud.dr.dao.DrTestDiskDao;
 import com.cloud.dr.dao.DrTestSessionDao;
+import com.cloud.storage.ScopeType;
 import com.cloud.storage.VolumeApiService;
 import com.cloud.storage.VolumeVO;
 import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.GuestOSVO;
 import com.cloud.storage.dao.GuestOSDao;
 import com.cloud.storage.dao.GuestOSHypervisorDao;
+import com.cloud.utils.exception.CloudRuntimeException;
 import com.cloud.vm.PciTopologyProfile;
 import com.cloud.storage.dao.VolumeDao;
 import com.cloud.service.ServiceOfferingVO;
@@ -78,6 +81,45 @@ public class DrTargetMaterializationServiceImplTest {
     @Mock private com.cloud.dr.dao.DrEventDao drEventDao;
     @Mock private DrVmOperationPolicy drVmOperationPolicy;
     @InjectMocks private DrTargetMaterializationServiceImpl service;
+
+    private DataCenterDeployment testDeployment(ScopeType scope, Long clusterId, long zoneId) {
+        DrResolvedTargetPlacement placement = new DrResolvedTargetPlacement();
+        placement.setZoneId(1L);
+        placement.setWorkerHostId(8L);
+        VolumeVO root = Mockito.mock(VolumeVO.class);
+        Mockito.when(root.getPoolId()).thenReturn(42L);
+        StoragePoolVO pool = new StoragePoolVO();
+        pool.setId(42L);
+        pool.setDataCenterId(zoneId);
+        pool.setScope(scope);
+        pool.setClusterId(clusterId);
+        Mockito.when(primaryDataStoreDao.findById(42L)).thenReturn(pool);
+        return service.testDeployment(placement, root);
+    }
+
+    @Test
+    public void clusterScopedTestRootSelectsStorageClusterWithoutPinningTransferWorker() {
+        DataCenterDeployment deployment = testDeployment(ScopeType.CLUSTER, 1L, 1L);
+        Assert.assertEquals(Long.valueOf(1L), deployment.getClusterId());
+        Assert.assertNull(deployment.getHostId());
+    }
+
+    @Test
+    public void zoneScopedTestRootRetainsWorkerPlacement() {
+        DataCenterDeployment deployment = testDeployment(ScopeType.ZONE, null, 1L);
+        Assert.assertEquals(Long.valueOf(8L), deployment.getHostId());
+        Assert.assertNull(deployment.getClusterId());
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void rejectsTestRootOutsideTargetZone() {
+        testDeployment(ScopeType.CLUSTER, 1L, 2L);
+    }
+
+    @Test(expected = CloudRuntimeException.class)
+    public void rejectsClusterScopedTestRootWithoutCluster() {
+        testDeployment(ScopeType.CLUSTER, null, 1L);
+    }
 
     @Test
     public void restoresUefiForAnOwnedNutanixStandbyThatNeverBootedOrLinked() {
@@ -323,8 +365,10 @@ public class DrTargetMaterializationServiceImplTest {
 
         Assert.assertTrue(service.cleanupTestTarget(planId, cleanupRunId));
 
-        InOrder order = Mockito.inOrder(userVmService, userVmManager, volumeApiService);
+        InOrder order = Mockito.inOrder(userVmService, drVmOperationPolicy, userVmManager, volumeApiService);
         order.verify(userVmService).destroyVm(254L, true);
+        order.verify(drVmOperationPolicy).targetGrant(plan, cleanupRunId, 254L,
+                com.cloud.dr.cluster.DrVmOperationGuard.Operation.EXPUNGE, com.cloud.dr.cluster.DrVmOperationGuard.Operation.STOP);
         order.verify(userVmManager).expunge(testVm);
         order.verify(volumeApiService).destroyVolume(483L, owner, true, true);
         Mockito.verify(volume).setPath("test-clone");

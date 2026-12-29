@@ -55,7 +55,7 @@ def exchange():
             file.unlink()
             (ROOT / (file.stem + '.json')).unlink(missing_ok=True)
     for key, mode in keys.items():
-        if str(uuid.UUID(key)) != key or mode not in ('windows-step','freebsd-step','openbsd-step','netbsd-step','omnios-step','solaris-step','observe','off'):
+        if str(uuid.UUID(key)) != key or mode not in ('windows-step','freebsd-step','openbsd-step','netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step','observe','off'):
             raise ValueError('invalid lease')
         tmp = POLICY / (key + '.tmp')
         tmp.write_text(json.dumps(dict(since=time.monotonic(),mode=mode)))
@@ -77,12 +77,17 @@ def healthy():
 def decision(mode, offset, delay):
     # ISA includes a delimiter sync before every request. Limit midpoint
     # uncertainty to 10 ms, one tenth of the 100 ms correction threshold.
-    limit_ms = 20 if mode in ("openbsd-step", "netbsd-step", "omnios-step", "solaris-step") else 10
+    limit_ms = 20 if mode in ("openbsd-step", "netbsd-step", "omnios-step", "solaris-step", "unixware-step", "openserver-step") else 10
+    # SVR5 COM2 batches both the delimiter handshake and the actual
+    # response on UART ticks (~120 ms total). Bound midpoint error to
+    # 80 ms and keep the same 100 ms residual and 3 s safety limits.
+    if mode in ('unixware-step', 'openserver-step'):
+        limit_ms = 160
     if delay < 0 or delay > limit_ms:
         return 'high-rtt'
     if abs(offset) <= 100:
         return 'in-sync'
-    if mode not in ('windows-step', 'freebsd-step', 'openbsd-step', 'netbsd-step','omnios-step','solaris-step'):
+    if mode not in ('windows-step', 'freebsd-step', 'openbsd-step', 'netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step'):
         return 'observe'
     if abs(offset) > 3000:
         return 'unsafe-step'
@@ -114,7 +119,7 @@ def recovery_allowed(previous, ident, now, offset):
 def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
     import libvirt_qemu
     def call(name, **args):
-        if mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step'):
+        if mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step'):
             import sys
             sys.path.insert(0, '/usr/libexec/ablestack-qemu-exec-tools')
             try:
@@ -129,7 +134,7 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
     def measure():
         # Serial process inspection shares the QGA lock. Discard a delayed
         # sample and measure again without relaxing the RTT bound.
-        for _ in range(3 if mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step') else 1):
+        for _ in range(3 if mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step') else 1):
             start = time.time_ns()
             stamp = call('guest-get-time')
             end = time.time_ns()
@@ -138,6 +143,11 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
             action = decision(mode, state['offset_ms'], state['rtt_ms'])
             if action != 'high-rtt':
                 break
+        # SVR5 can lose timer ticks during boot. Only catch up a small
+        # initial lag, never a fast clock or an arbitrary RTC mismatch.
+        if (action == 'unsafe-step' and mode in ('unixware-step', 'openserver-step')
+                and not (previous or {}).get('last_good') and -10000 <= state['offset_ms'] < -3000):
+            return 'correct'
         if action == 'unsafe-step' and recovery_allowed(previous or {}, ident, time.time(), state['offset_ms']):
             state['catch_up'] = True
             return 'correct'
@@ -161,13 +171,13 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
     action = measure()
     if action != 'correct':
         return action
-    bsd = mode in ('freebsd-step', 'openbsd-step', 'netbsd-step','omnios-step','solaris-step')
+    bsd = mode in ('freebsd-step', 'openbsd-step', 'netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step')
     if 'guest-set-time' not in commands:
         return 'unsupported'
     osinfo = call('guest-get-osinfo')
     if osinfo['id'] != (mode.split('-')[0] if bsd else 'mswindows'):
         return 'unsupported'
-    if bsd and osinfo.get('version-id') not in (('11.4.90',) if mode == 'solaris-step' else ('r151054r','r151060','r151058') if mode == 'omnios-step' else ('11.1','10.2') if mode == 'netbsd-step' else ('8.0','7.9') if mode == "openbsd-step" else ('14.5', '15.2')):
+    if bsd and osinfo.get('version-id') not in (('7.1.4',) if mode == 'unixware-step' else ('6.0.0',) if mode == 'openserver-step' else ('11.4.90','10') if mode == 'solaris-step' else ('r151054r','r151060','r151058') if mode == 'omnios-step' else ('11.1','10.2') if mode == 'netbsd-step' else ('8.0','7.9') if mode == "openbsd-step" else ('14.5', '15.2')):
         return 'unsupported'
     if not {'guest-exec','guest-exec-status'} <= commands:
         return 'unsupported'
@@ -182,6 +192,9 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
         if bsd:
             # 14.5 QGA invokes Linux hwclock after settimeofday. Use the
             # installed guest helper and verify against the same host below.
+            partial = mode in ('unixware-step', 'openserver-step') and state['before_ms'] < -3000
+            if partial:
+                serial_delay_ns = round((state['before_ms'] + 2000) * 1e6)
             pid = call('guest-exec', path='/usr/local/libexec/ablestack-clock',
                        arg=[str(time.time_ns() + serial_delay_ns)], **{'capture-output': False})['pid']
             for _ in range(12):
@@ -199,13 +212,16 @@ def inspect_vm(dom, mode, state, previous=None, serial_delay_ns=0):
         measure()
         return 'set-failed-check-rtc'
     after = measure()
+    if (bsd and partial and after == 'correct'
+            and 1500 < state['offset_ms'] - state['before_ms'] < 2500):
+        return 'catching-up'
     if after == 'in-sync':
         return 'corrected'
     # The OpenBSD helper checks for competing clock daemons before it
     # sets the supplied timestamp. Its measured startup delay can exceed
     # the tolerance. Allow one bounded retry, repeating all safety checks.
     residual = state['offset_ms']
-    if (mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step') and not serial_delay_ns and after == 'correct'
+    if (mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step') and not serial_delay_ns and after == 'correct'
             and -250 <= residual < -100 and stable()):
         state['initial_offset_ms'] = state['before_ms']
         state['helper_delay_ms'] = -residual
@@ -230,7 +246,7 @@ def check(file):
     try:
         mode = permit(key)
         state['mode'] = mode
-        if mode not in ('windows-step','freebsd-step','openbsd-step','netbsd-step','omnios-step','solaris-step', 'observe'):
+        if mode not in ('windows-step','freebsd-step','openbsd-step','netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step', 'observe'):
             state['result'] = 'disabled'
         elif previous.get('mode') == mode and 0 < previous.get('retry_at', 0) - state['at'] <= 120:
             return
@@ -254,7 +270,7 @@ def check(file):
     if state['result'] in ('unsupported', 'unavailable', 'set-failed-check-rtc', 'verify-failed'):
         state['failures'] = min(3, previous.get('failures', 0) + 1)
         delay = 15 if state['result'] == 'unavailable' else 15 * (2 ** state['failures'])
-        if mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step') and state['result'] == 'verify-failed':
+        if mode in ('openbsd-step','netbsd-step','omnios-step','solaris-step','unixware-step','openserver-step') and state['result'] == 'verify-failed':
             delay = 15  # Boot-time QGA timeouts must not delay the next measurement.
         state['retry_at'] = state['at'] + delay
     data = json.dumps(state)

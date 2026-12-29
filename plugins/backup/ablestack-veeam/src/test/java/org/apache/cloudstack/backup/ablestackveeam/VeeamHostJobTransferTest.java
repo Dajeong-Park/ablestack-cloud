@@ -679,6 +679,68 @@ public class VeeamHostJobTransferTest {
         assertEquals(1, ambiguous.state().getInt("starts"));
     }
 
+    @Test public void deletionFencesAnUnsubmittedArtifactAndNeverStartsItsLateRetry() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        assertTrue(client.confirmVolumeArtifactAbsent(planned, false).contains("absent"));
+        assertThrows(ThirdPartyBackupSubmissionException.class, () -> submit(client, planned, false));
+        assertEquals(0, client.state().getInt("starts"));
+        assertEquals(0, client.state().getJSONArray("backups").length());
+        assertTrue(submit(client, artifact(client, "different.raw"), false).completed);
+        assertEquals(1, client.state().getInt("starts"));
+    }
+
+    @Test public void aStartErrorWithNoVisibleSessionRemainsUnconfirmedForDeletion() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        client.flag("rejectStart", true);
+        assertThrows(CloudRuntimeException.class, () -> submit(client, planned, false));
+        assertNull(client.recoverVolumeArtifact(planned, false));
+        assertNull(client.confirmVolumeArtifactAbsent(planned, false));
+        client.flag("rejectStart", false);
+        assertNull(submit(client, planned, false));
+        assertEquals(0, client.state().getInt("starts"));
+    }
+
+    @Test public void anAcceptedSessionWithALostReplyCannotBeDiscardedAsAbsent() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        client.flag("loseStartReply", true);
+        assertThrows(CloudRuntimeException.class, () -> submit(client, planned, false));
+        assertNull(client.confirmVolumeArtifactAbsent(planned, false));
+        assertEquals(1, client.state().getJSONArray("backups").length());
+        assertEquals(1, client.state().getInt("starts"));
+        assertEquals(0, client.state().getInt("detaches"));
+        assertTrue(client.recoverVolumeArtifact(planned, false).completed);
+    }
+
+    @Test public void catalogFailureCannotWriteAnAbsenceFence() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        client.flag("failQuery", true);
+        assertThrows(CloudRuntimeException.class, () -> client.confirmVolumeArtifactAbsent(planned, false));
+        client.flag("failQuery", false);
+        assertTrue(submit(client, planned, false).completed);
+        assertEquals(1, client.state().getInt("starts"));
+    }
+
+    @Test public void anEnabledScheduleCannotBeReleasedAsAnUnsubmittedArtifact() throws Exception {
+        Client client = new Client();
+        ThirdPartyBackupManifest.Artifact planned = artifact(client, "root.raw");
+        client.flag("wrongCloneTarget", true);
+        assertThrows(ThirdPartyBackupSubmissionException.class, () -> submit(client, planned, false));
+        JSONObject state = client.state();
+        state.getJSONArray("jobs").getJSONObject(1).put("ScheduleEnabled", true);
+        client.writeState(state);
+        assertThrows(CloudRuntimeException.class, () -> client.confirmVolumeArtifactAbsent(planned, false));
+        assertEquals(0, client.state().getInt("starts"));
+        assertEquals(0, client.state().getJSONArray("backups").length());
+        state.getJSONArray("jobs").getJSONObject(1).put("ScheduleEnabled", false);
+        client.writeState(state);
+        assertTrue(client.confirmVolumeArtifactAbsent(planned, false).contains("absent"));
+        assertTrue(client.state().getJSONArray("jobs").getJSONObject(0).getBoolean("ScheduleEnabled"));
+    }
+
     @Test public void attachedBackupsAndUnexpiredArtifactsCannotBeErased() throws Exception {
         Client client = new Client();
         ThirdPartyBackupManifest.Artifact a = submit(client, artifact(client, "a.raw"), false);

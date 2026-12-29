@@ -47,6 +47,7 @@ import com.cloud.agent.api.FtctlDrActionAnswer;
 import com.cloud.agent.api.FtctlDrActionCommand;
 import com.cloud.agent.api.FtctlDrCapabilitiesAnswer;
 import com.cloud.agent.api.FtctlDrCapabilitiesCommand;
+import com.cloud.deploy.DataCenterDeployment;
 import com.cloud.dr.dao.DrEventDao;
 import com.cloud.dr.cluster.DrVolumeOperationGuard;
 import com.cloud.dr.cluster.DrVmOperationGuard.Operation;
@@ -80,6 +81,7 @@ import com.cloud.service.dao.ServiceOfferingDao;
 import com.cloud.storage.DiskOfferingVO;
 import com.cloud.storage.GuestOSHypervisorVO;
 import com.cloud.storage.GuestOSVO;
+import com.cloud.storage.ScopeType;
 import com.cloud.storage.Storage;
 import com.cloud.storage.Volume;
 import com.cloud.storage.VolumeApiService;
@@ -728,7 +730,29 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             if (session.getTargetVmId() != null) {
                 UserVmVO testVm = userVmDao.findById(session.getTargetVmId());
                 if (testVm != null && testVm.getRemoved() == null) {
-                    destroyProtectedVm(planId, cleanupRunId, testVm);
+                    // Only the disposable VM owned by this isolated session may bypass ACPI.
+                    if (testVm.getState() == VirtualMachine.State.Running && isDisposableTestVm(session, testVm,
+                            vmInstanceDetailsDao.listDetailsKeyPairs(testVm.getId()))) {
+                        try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId),
+                                cleanupRunId, testVm.getId(), Operation.STOP)) {
+                            userVmManager.stopVirtualMachine(testVm.getId(), true);
+                        }
+                    }
+                    // A new checkpoint may advance the authority generation during destroy.
+                    // Reauthorize expunge separately against the current session and run.
+                    try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId),
+                            cleanupRunId, testVm.getId(), Operation.DESTROY, Operation.STOP)) {
+                        userVmService.destroyVm(testVm.getId(), true);
+                    }
+                    UserVmVO destroyed = userVmDao.findById(testVm.getId());
+                    if (destroyed != null && destroyed.getRemoved() == null) {
+                        try (var grant = drVmOperationPolicy.targetGrant(drPlanDao.findById(planId),
+                                cleanupRunId, destroyed.getId(), Operation.EXPUNGE, Operation.STOP)) {
+                            if (!userVmManager.expunge(destroyed)) {
+                                throw new CloudRuntimeException("DR test VM expunge failed for " + destroyed.getUuid());
+                            }
+                        }
+                    }
                 }
             }
             for (DrTestDiskVO disk : drTestDiskDao.listActiveBySessionId(session.getId())) {
@@ -759,6 +783,15 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             drTestSessionDao.update(session.getId(), session);
             throw new CloudRuntimeException("Failed to remove Cloud-managed DR test resources: " + e.getMessage(), e);
         }
+    }
+
+    static boolean isDisposableTestVm(DrTestSessionVO session, UserVmVO vm, Map<String, String> details) {
+        return details != null && StringUtils.isNotBlank(session.getUuid()) && session.getTargetVmId() != null
+                && session.getTargetVmId() == vm.getId() && StringUtils.isNotBlank(vm.getUuid())
+                && vm.getUuid().equals(session.getTargetVmUuid())
+                && StringUtils.equalsAny(session.getNetworkMode(), "ISOLATED_NETWORK", "NIC_DISABLED", "ISOLATED")
+                && "true".equals(details.get("dr.test.vm"))
+                && session.getUuid().equals(details.get("dr.test.session.uuid"));
     }
 
     private void recoverTestVmOwnership(DrTestSessionVO session, Account owner) {
@@ -1012,7 +1045,8 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             session.setState(DrTestSessionState.CLOUD_VM_CREATING);
             session.markUpdated();
             drTestSessionDao.update(session.getId(), session);
-            UserVmVO testVm = ensureTestVm(plan, run, session, placement, owner, rootVolume, runtime, networkMode);
+            DataCenterDeployment deployment = testDeployment(placement, rootVolume);
+            UserVmVO testVm = ensureTestVm(plan, run, session, placement, owner, rootVolume, runtime, networkMode, deployment.getHostId());
             recordTestVm(session, testVm);
             DrRunTargetCompute compute = DrRunTargetCompute.fromRun(run);
             if (compute != null) {
@@ -1041,7 +1075,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
                     }
                 }
                 if (testVm.getState() != VirtualMachine.State.Running) {
-                    userVmManager.startVirtualMachine(testVm.getId(), placement.getWorkerHostId(),
+                    userVmManager.startVirtualMachine(testVm.getId(), null, deployment.getClusterId(), deployment.getHostId(),
                             new HashMap<VirtualMachineProfile.Param, Object>(), null);
                 }
             }
@@ -1163,8 +1197,25 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         @Override public Boolean isEnabled() { return Boolean.FALSE; }
     }
 
+    // The transfer worker is chosen across the zone. A cluster-scoped root disk
+    // constrains VM placement independently of the worker and disk offering tags.
+    DataCenterDeployment testDeployment(DrResolvedTargetPlacement placement, VolumeVO rootVolume) {
+        StoragePoolVO pool = rootVolume.getPoolId() == null ? null : primaryDataStoreDao.findById(rootVolume.getPoolId());
+        if (pool == null || !java.util.Objects.equals(placement.getZoneId(), pool.getDataCenterId())) {
+            throw new CloudRuntimeException("DR test root pool is missing or outside the target zone: " + rootVolume.getPoolId());
+        }
+        if (pool.getScope() != ScopeType.CLUSTER) {
+            return new DataCenterDeployment(pool.getDataCenterId(), null, null, placement.getWorkerHostId(), pool.getId(), null);
+        }
+        if (pool.getClusterId() == null) {
+            throw new CloudRuntimeException("DR test root pool has no cluster: " + pool.getId());
+        }
+        return new DataCenterDeployment(pool.getDataCenterId(), null, pool.getClusterId(), null, pool.getId(), null);
+    }
+
     private UserVmVO ensureTestVm(DrPlanVO plan, DrRunVO run, DrTestSessionVO session,
-            DrResolvedTargetPlacement placement, AccountVO owner, VolumeVO rootVolume, JsonObject runtime, String networkMode) {
+            DrResolvedTargetPlacement placement, AccountVO owner, VolumeVO rootVolume, JsonObject runtime, String networkMode,
+            Long testHostId) {
         String vmName = placement.getTargetVmName();
         VMInstanceVO existing = vmInstanceDao.findVMByHostNameInZone(vmName, placement.getZoneId());
         if (existing != null && existing.getRemoved() == null) {
@@ -1177,8 +1228,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
             return existingVm;
         }
         ServiceOfferingVO offering = serviceOfferingDao.findById(parseLong(placement.getServiceOfferingLocalId()));
-        HostVO targetHost = hostDao.findById(placement.getWorkerHostId());
-        if (offering == null || targetHost == null) {
+        if (offering == null || (testHostId != null && hostDao.findById(testHostId) == null)) {
             throw new CloudRuntimeException("DR test VM offering or target host is unresolved");
         }
         DrResolvedTargetHardware hardware = placement.getTargetHardware();
@@ -1193,7 +1243,7 @@ public class DrTargetMaterializationServiceImpl extends ManagerBase implements D
         details.put("dr.test.nic.disabled", String.valueOf(StringUtils.equals(networkMode, "NIC_DISABLED")));
         List<Long> networks = networkIds(placement);
         DrReplicaDeployVMVolumeCmd cmd = new DrReplicaDeployVMVolumeCmd(owner.getId(), owner.getAccountName(), owner.getDomainId(),
-                placement.getZoneId(), offering.getId(), vmName, vmName, networks, targetHost.getId(), HypervisorType.KVM,
+                placement.getZoneId(), offering.getId(), vmName, vmName, networks, testHostId, HypervisorType.KVM,
                 rootVolume.getId(), details, hardware);
         try {
             CallContext.registerSystemCallContextOnceOnly();

@@ -28,6 +28,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertFalse;
@@ -603,6 +604,88 @@ public class AblestackCommvaultClientTest {
         stubCatalogResponse(response);
 
         assertFalse(newInventory().exists(capturedArtifact()));
+    }
+
+    private ObjectNode countOnlyEmptyCatalog() {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode response = mapper.createObjectNode();
+        ObjectNode result = response.putArray("browseResponses").addObject().put("respType", 0).putObject("browseResult");
+        result.put("queryId", "countQuery").put("hasMoreData", false);
+        result.putArray("aggrResultSet").addObject().put("result", 0).put("count", 0);
+        response.withArray("browseResponses").addObject().put("respType", 5);
+        return response;
+    }
+
+    @Test
+    public void capturedEmptyDirectoryResponseMayOmitTheEmptyDataQuery() throws Exception {
+        ThirdPartyBackupVolumeService.ArtifactInventory inventory = capturedJobInventory();
+        stubCatalogResponse(countOnlyEmptyCatalog());
+        assertFalse(inventory.exists(capturedJobArtifact()));
+        ObjectNode incomplete = countOnlyEmptyCatalog();
+        ((ObjectNode) incomplete.at("/browseResponses/0/browseResult")).remove("hasMoreData");
+        stubCatalogResponse(incomplete);
+        assertThrows(CloudRuntimeException.class, () -> newClient().volumeArtifactInventory("i-2-217-VM").exists(capturedJobArtifact()));
+    }
+
+    private ThirdPartyBackupManifest.Artifact pendingArtifactForDeletion() {
+        ThirdPartyBackupManifest.Artifact value = capturedJobArtifact();
+        value.backupUuid = "33333333-3333-4333-8333-333333333333";
+        value.completed = false;
+        value.jobId = value.externalId = null;
+        value.submissionPending = true;
+        value.submittedAt = System.currentTimeMillis() - 60000;
+        return value;
+    }
+
+    private void stubAbsenceJobs(String history, String active) throws Exception {
+        capturedJobInventory();
+        stubCatalogResponse(countOnlyEmptyCatalog());
+        wireMockRule.stubFor(get(urlPathEqualTo("/api/Job")).withQueryParam("jobCategory", equalTo("All"))
+                .willReturn(aResponse().withStatus(200).withBody(history)));
+        wireMockRule.stubFor(get(urlPathEqualTo("/api/Job")).withQueryParam("jobCategory", equalTo("Active"))
+                .willReturn(aResponse().withStatus(200).withBody(active)));
+    }
+
+    @Test
+    public void completeJobAndCatalogAbsenceProducesAReadOnlyDeletionProof() throws Exception {
+        stubAbsenceJobs("{\"totalRecordsWithoutPaging\":0,\"jobs\":[]}", "{\"totalRecordsWithoutPaging\":0}");
+        ThirdPartyBackupManifest.Artifact artifact = pendingArtifactForDeletion();
+        String proof = newClient().confirmArtifactAbsent("i-2-217-VM", artifact);
+        assertTrue(proof.contains("\"artifactFound\":false"));
+        assertTrue(artifact.submissionPending);
+        assertNull(artifact.jobId);
+        wireMockRule.verify(0, postRequestedFor(urlEqualTo("/api/CreateTask")));
+    }
+
+    @Test
+    public void incompleteOrFailedJobInventoriesCannotConfirmAbsence() throws Exception {
+        for (String history : List.of("{}", "{\"totalRecordsWithoutPaging\":1,\"jobs\":[]}",
+                "{\"totalRecordsWithoutPaging\":0,\"errorCode\":7,\"jobs\":[]}")) {
+            stubAbsenceJobs(history, "{\"totalRecordsWithoutPaging\":0,\"jobs\":[]}");
+            assertThrows(CloudRuntimeException.class,
+                    () -> newClient().confirmArtifactAbsent("i-2-217-VM", pendingArtifactForDeletion()));
+        }
+    }
+
+    @Test
+    public void aMatchingActiveJobKeepsTheArtifactUnconfirmed() throws Exception {
+        ObjectNode active = new ObjectMapper().createObjectNode().put("totalRecordsWithoutPaging", 1);
+        ObjectNode summary = active.putArray("jobs").addObject().putObject("jobSummary");
+        summary.put("jobId", 1186).set("subclient", capturedBackupJobDetails().at("/job/jobDetail/generalInfo/subclient"));
+        stubAbsenceJobs("{\"totalRecordsWithoutPaging\":0,\"jobs\":[]}", active.toString());
+        assertNull(newClient().confirmArtifactAbsent("i-2-217-VM", pendingArtifactForDeletion()));
+    }
+
+    @Test
+    public void anUntaggedCompletedJobCannotBeAssumedToBelongToAnotherArtifact() throws Exception {
+        ObjectNode history = new ObjectMapper().createObjectNode().put("totalRecordsWithoutPaging", 1);
+        ObjectNode summary = history.putArray("jobs").addObject().putObject("jobSummary");
+        summary.put("jobId", 1186).set("subclient", capturedBackupJobDetails().at("/job/jobDetail/generalInfo/subclient"));
+        stubAbsenceJobs(history.toString(), "{\"totalRecordsWithoutPaging\":0,\"jobs\":[]}");
+        ObjectNode details = capturedBackupJobDetails();
+        ((ObjectNode) details.at("/job/jobDetail/generalInfo")).remove("description");
+        stubBackupJobDetails(details);
+        assertNull(newClient().confirmArtifactAbsent("i-2-217-VM", pendingArtifactForDeletion()));
     }
 
     @Test

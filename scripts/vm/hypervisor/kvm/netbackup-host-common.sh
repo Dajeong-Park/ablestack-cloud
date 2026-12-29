@@ -118,10 +118,15 @@ cleanup_stale_transient_state() {
 
   while IFS= read -r file; do
     [[ -n "${file}" ]] || continue
+    # A retained context is an unresolved attempt or an idempotency receipt.
+    # Do not age out its cache/identity before a matching POST can reconcile it.
+    local cache_context="${file##*/}"
+    cache_context="${cache_context%.listVirtualMachines.json}"
+    [[ ! -f "${STATE_ROOT}/contexts/${cache_context}.env" ]] || continue
     rm -f "${file}"
     cleaned=$((cleaned + 1))
     log -ne "Removed stale NetBackup transient state file ${file}"
-  done < <(find "${STATE_ROOT}/contexts" "${STATE_ROOT}/sessions" -type f -mmin "+${retention_minutes}" 2>/dev/null)
+  done < <(find "${STATE_ROOT}/sessions" -type f -name '*.listVirtualMachines.json' -mmin "+${retention_minutes}" 2>/dev/null)
 
   if (( cleaned > 0 )); then
     log -ne "Cleaned stale NetBackup transient state files count=${cleaned} retentionMinutes=${retention_minutes}"
@@ -140,7 +145,20 @@ cleanup_runtime_history() {
 
   runtime_dir="${STATE_ROOT}/runtime/${POLICY_SAFE}"
   [[ -d "${runtime_dir}" ]] || return 0
-  mapfile -d '' -t runtime_files < <(find "${runtime_dir}" -maxdepth 1 -type f -name '*.json' -print0 2>/dev/null)
+  # Never prune pending/error receipts merely because newer jobs exist.
+  mapfile -d '' -t runtime_files < <(python3 - "$runtime_dir" <<'PY'
+import json
+from pathlib import Path
+import sys
+for path in Path(sys.argv[1]).glob("*.json"):
+    try:
+        value = json.loads(path.read_text())
+        if value.get("status") in ("NBU_CLIENT_SUCCESS_CLEANED", "NBU_NO_TARGET_FINALIZED", "NBU_CLIENT_FAILED_CLEANED"):
+            sys.stdout.buffer.write(str(path).encode() + b"\0")
+    except (OSError, ValueError, AttributeError):
+        pass
+PY
+)
   (( ${#runtime_files[@]} > max_files )) || return 0
 
   while IFS= read -r file; do
@@ -168,13 +186,94 @@ generate_timestamp() {
 write_state_file() {
   local path="$1"
   shift
-  : > "${path}"
+  local temporary
+  temporary="$(mktemp "${path}.tmp.XXXXXX")" || return 1
   while [[ $# -gt 1 ]]; do
     local key="$1"
     local value="$2"
     shift 2
-    printf '%s=%q\n' "${key}" "${value}" >> "${path}"
+    if ! printf '%s=%q\n' "${key}" "${value}" >> "${temporary}"; then
+      rm -f "$temporary"
+      return 1
+    fi
   done
+  if ! netbackup_durability file "$temporary"; then
+    rm -f "$temporary"
+    return 1
+  fi
+  mv -f "$temporary" "$path" || return 1
+  netbackup_durability file "$path"
+}
+
+netbackup_durability() {
+  python3 "$(dirname "${BASH_SOURCE[0]}")/backup_durability.py" "$1" "$2" \
+    --boundary "${3:-$STATE_ROOT}" --label "NetBackup-${CONTEXT_KEY:-state}" >> "$LOG_FILE" 2>&1
+}
+
+persist_netbackup_state() {
+  local path
+  # These are this attempt's small state files; never traverse STATE_ROOT or a
+  # shared bootstrap directory containing other jobs' data.
+  for path in "$CONTEXT_FILE" "$RUNTIME_FILE"; do
+    netbackup_durability file "$path" || return 1
+  done
+  if [[ -n "${MOLD_VM_CACHE_FILE:-}" && -f "$MOLD_VM_CACHE_FILE" ]]; then
+    netbackup_durability file "$MOLD_VM_CACHE_FILE" || return 1
+  fi
+}
+
+persist_netbackup_payloads() {
+  local path paths
+  paths="$(list_runtime_success_paths)" || return 1
+  while IFS= read -r path; do
+    [[ -z "$path" ]] && continue
+    netbackup_durability tree "$path" "$BACKUP_STAGING_ROOT" || return 1
+  done <<< "$paths"
+}
+
+finish_netbackup_context() {
+  persist_netbackup_state || return 1
+  clear_context_in_progress || return 1
+  netbackup_durability deleted "$(context_in_progress_file)" || return 1
+  if [[ -n "${MOLD_VM_CACHE_FILE:-}" ]]; then
+    rm -f "$MOLD_VM_CACHE_FILE" || return 1
+    netbackup_durability deleted "$MOLD_VM_CACHE_FILE" || return 1
+  fi
+  # Retain the small context and final runtime receipt until the next PRE or
+  # normal history retention. A duplicate POST can retry only final cleanup;
+  # an fsync error cannot discard the identity needed to reconcile this job.
+}
+
+classify_netbackup_post_runtime() {
+  python3 - "$RUNTIME_FILE" "$BACKUP_ID" "$POLICY_NAME" "$SCHEDULE_NAME" "$CLIENT_NAME" <<'PY'
+import json
+import sys
+
+path, backup, policy, schedule, client = sys.argv[1:]
+with open(path, encoding="utf-8") as stream:
+    value = json.load(stream)
+if any(value.get(key) != expected for key, expected in
+       (("backupid", backup), ("policy", policy), ("schedule", schedule), ("client", client))):
+    raise ValueError("POST runtime does not belong to this backup/policy/schedule/client")
+items = value.get("vm_results")
+success, failed = value.get("success_count"), value.get("failed_count")
+if (not isinstance(items, list) or type(success) is not int or type(failed) is not int
+        or any(not isinstance(item, dict) for item in items)
+        or success != sum(item.get("status") == "SUCCESS" for item in items)
+        or failed != sum(item.get("status") == "FAILED" for item in items)
+        or success + failed != len(items)):
+    raise ValueError("POST runtime target counts are unconfirmed")
+status = value.get("status")
+if not items and status in ("MOLD_BACKUP_SKIPPED_NO_TARGET", "NBU_NO_TARGET_FINALIZED"):
+    print("empty")
+elif (status in ("MOLD_BACKUP_READY_ALL", "MOLD_BACKUP_READY_PARTIAL", "NBU_CLIENT_RESULT_UNCONFIRMED",
+                 "NBU_CLIENT_SUCCESS_CLEANUP_ERROR", "NBU_CLIENT_SUCCESS_CLEANED")
+      and items and success > 0 and all(item.get("vm_id") and item.get("backup_path")
+                                   for item in items if item.get("status") == "SUCCESS")):
+    print("finalized" if status == "NBU_CLIENT_SUCCESS_CLEANED" else "targets")
+else:
+    raise ValueError("POST has no confirmed prepared target set")
+PY
 }
 
 load_state_file() {
@@ -352,6 +451,7 @@ append_runtime_vm_result() {
 
   python3 - "${RUNTIME_FILE}" "${vm_name}" "${status}" "${vm_id}" "${job_id}" "${backup_path}" "${error_text}" <<'PY'
 import json
+import os
 import sys
 
 path, vm_name, status, vm_id, job_id, backup_path, error_text = sys.argv[1:8]
@@ -368,6 +468,10 @@ if job_id:
     item["jobid"] = job_id
 if backup_path:
     item["backup_path"] = backup_path
+    marker = os.path.join(backup_path, ".volume-bootstrap")
+    if status == "SUCCESS" and os.path.isfile(marker) and not os.path.islink(marker):
+        with open(marker, encoding="utf-8") as stream:
+            item["bootstrap_id"] = stream.read(4096).strip()
 if error_text:
     item["error"] = error_text
 
@@ -436,7 +540,7 @@ for item in payload.get("vm_results", []):
     if item.get("status") == "SUCCESS" and item.get("vm_id") and item.get("backup_path"):
         vm_id = item.get("vm_id", "")
         backup_path = item.get("backup_path", "")
-        print(f"{vm_id}\t{backup_path}")
+        print(f"{vm_id}\t{backup_path}\t{item.get('bootstrap_id', '')}")
 PY
 }
 
@@ -873,15 +977,17 @@ vm_exists_in_mold_cache() {
 }
 
 list_target_vms() {
-  local vm_name
+  local vm_name candidates
+  candidates="$(list_mold_candidate_vms)" || return 1
   while IFS= read -r vm_name; do
     [[ -z "${vm_name}" ]] && continue
     if vm_exists_in_mold_cache "${vm_name}"; then
       builtin echo "${vm_name}"
     else
-      log -ne "Skipping VM ${vm_name}: not eligible in Mold backup candidate response"
+      log -ne "NetBackup cached VM identity is unconfirmed: ${vm_name}; empty target fallback is forbidden"
+      return 1
     fi
-  done < <(list_mold_candidate_vms)
+  done <<< "$candidates"
 }
 
 acquire_lock() {
@@ -917,16 +1023,29 @@ netbackup_job_success_confirmed() {
     return 1
   fi
 
-  if [[ -n "${NETBACKUP_JOB_ID}" ]] && command -v bpdbjobs >/dev/null 2>&1; then
-    local job_status
-    job_status=$(bpdbjobs -most_columns -jobid "${NETBACKUP_JOB_ID}" 2>/dev/null | awk -F, 'NR==1 {print $4}')
-    [[ "${job_status}" == "0" ]] && return 0
-    return 1
+  # New volume-pipeline results were published only after Mold confirmed each
+  # external backup. A legacy prepared VM alone does not confirm the native job.
+  if python3 - "$RUNTIME_FILE" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as stream:
+    value = json.load(stream)
+items = value.get("vm_results", [])
+sys.exit(0 if items and all(item.get("status") == "SUCCESS" and item.get("bootstrap_id")
+                           for item in items) else 1)
+PY
+  then
+    log -ne "NetBackup client status is 0 and all volume-pipeline backups were confirmed complete by Mold. Retiring their parent bootstrap only."
+    return 0
   fi
 
-  if runtime_has_successful_vm_results; then
-    log -ne "NetBackup client status is 0 and runtime JSON contains successful VM backup results. Proceeding with metadata update and cleanup."
-    return 0
+  if [[ -n "${NETBACKUP_JOB_ID}" ]] && command -v bpdbjobs >/dev/null 2>&1; then
+    local job_result
+    job_result=$(bpdbjobs -most_columns -jobid "${NETBACKUP_JOB_ID}" 2>/dev/null | awk -F, 'NR==1 {print $1 "," $3 "," $4}') || return 1
+    # A running/queued job can already display status 0. Only Done (3), status
+    # 0 confirms the legacy native image; otherwise keep its data for retry.
+    [[ "${job_result}" == "${NETBACKUP_JOB_ID},3,0" ]] && return 0
+    return 1
   fi
 
   if [[ "${NETBACKUP_REQUIRE_JOB_SUCCESS}" == "true" ]]; then

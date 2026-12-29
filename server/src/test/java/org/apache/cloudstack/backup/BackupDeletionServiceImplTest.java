@@ -305,4 +305,86 @@ public class BackupDeletionServiceImplTest {
         assertEquals(2, active.size());
     }
 
+    @Test
+    public void finalizedSuccessWithOldCancellationIntentCanBeDeletedOnlyAfterEveryProofIsComplete() {
+        for (String provider : List.of("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            BackupOfferingVO offering = mock(BackupOfferingVO.class);
+            when(offering.getProvider()).thenReturn(provider);
+            when(offerings.findByIdIncludingRemoved(1L)).thenReturn(offering);
+            BackupVO root = point(1, null);
+            metadata.get(1L).putAll(BackupCancellationTestSupport.finalized(provider, root.getUuid()));
+            metadata.get(1L).put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+            assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> true));
+            assertFalse(BackupDeletionService.isPending(root));
+            metadata.get(1L).put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "COMPLETED");
+            metadata.get(1L).put(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL, "RUNNING");
+            assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> true));
+            metadata.get(1L).put(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL, "COMPLETED");
+            List<Long> deleted = new ArrayList<>();
+            assertTrue(service.delete(root, true, null, point -> { deleted.add(point.getId()); return true; }));
+            assertEquals(List.of(1L), deleted);
+            assertTrue(active.isEmpty());
+        }
+    }
+
+    @Test
+    public void acceptedDeletionResumesWhenItsOwnCleanupChangesCancellationInspection() {
+        for (String provider : List.of("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            for (Backup.Status status : List.of(Backup.Status.BackedUp, Backup.Status.Canceled)) {
+                BackupOfferingVO offering = mock(BackupOfferingVO.class);
+                when(offering.getProvider()).thenReturn(provider);
+                when(offerings.findByIdIncludingRemoved(1L)).thenReturn(offering);
+                BackupVO root = point(1, null);
+                when(root.getStatus()).thenReturn(status);
+                metadata.get(1L).putAll(BackupCancellationTestSupport.finalized(provider, root.getUuid()));
+                assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> {
+                    metadata.get(1L).put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+                    throw new CloudRuntimeException("Transient external deletion failure");
+                }));
+                assertTrue(ThirdPartyBackupVolumeService.isBackupCancellationPending(root));
+                assertTrue(service.resume(root, point -> true));
+                assertTrue(active.isEmpty());
+            }
+        }
+    }
+
+    @Test
+    public void acceptedDeletionStillBlocksActiveRestoreAndUnownedCancellation() {
+        BackupVO root = point(1, null);
+        metadata.get(1L).putAll(BackupCancellationTestSupport.finalized("ablestack-commvault", root.getUuid()));
+        assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> false));
+        metadata.get(1L).put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+        metadata.get(1L).put(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL, "RUNNING");
+        service.resume(root, point -> { throw new AssertionError("Restore is active"); });
+        assertEquals(1, active.size());
+        metadata.get(1L).remove(AblestackBackupFrameworkUtils.RESTORE_JOB_STATE_DETAIL);
+        point(2, null);
+        metadata.get(2L).put(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL, "true");
+        service.resume(root, point -> { throw new AssertionError("Unowned cancellation is active"); });
+        assertEquals(2, active.size());
+    }
+
+    @Test
+    public void nasDeletionResumesAfterRemoteFailureWithCompletedCancellationCleanup() {
+        Backup root = point(1, null);
+        metadata.get(1L).put(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL, "true");
+        metadata.get(1L).put(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL, "COMPLETED");
+        assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> false));
+        assertTrue(service.resume(root, point -> true));
+        assertTrue(active.isEmpty());
+    }
+
+    @Test
+    public void acceptedDeletionCannotResumeWithMismatchedPlanIdentity() {
+        Backup root = point(1, null);
+        assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> false));
+        BackupDeletionService.Plan plan = new Gson().fromJson(metadata.get(1L).get(BackupDeletionService.REQUEST_KEY), BackupDeletionService.Plan.class);
+        plan.rootUuid = "another-backup";
+        metadata.get(1L).put(BackupDeletionService.REQUEST_KEY, new Gson().toJson(plan));
+        assertThrows(CloudRuntimeException.class, () -> service.delete(root, true, null, point -> {
+            throw new AssertionError("Deletion ownership changed");
+        }));
+        assertEquals(1, active.size());
+    }
+
 }

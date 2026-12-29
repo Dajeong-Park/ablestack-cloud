@@ -158,6 +158,137 @@ public class ThirdPartyBackupCompletedJobCleanupTest {
         return full.path;
     }
 
+    private void pendingUnknownSubmission(String provider, String sourceState) throws Exception {
+        prepare(provider);
+        when(backup.getStatus()).thenReturn(Backup.Status.Failed);
+        manifest.setComplete(false);
+        manifest.getOwnedArtifacts().forEach(artifact -> {
+            artifact.completed = false;
+            artifact.externalTerminal = false;
+            artifact.jobId = artifact.externalId = null;
+            artifact.submissionPending = true;
+            artifact.submittedAt = 1;
+        });
+        details.put(ThirdPartyBackupManifest.DETAIL_KEY, manifest.toJson());
+        details.put(BackupDeletionService.REQUEST_KEY, "{\"state\":\"WAITING\"}");
+        details.put(ThirdPartyBackupManifest.CLEANUP_STATE_KEY, "WAITING");
+        details.remove(ThirdPartyBackupManifest.DELETE_PROGRESS_KEY);
+        admission.state = "ADMITTED";
+        details.put(ThirdPartyBackupAdmission.BACKUP_KEY, gson.toJson(admission));
+        ThirdPartyBackupStagingService staging = mock(ThirdPartyBackupStagingService.class);
+        when(staging.getStageRootPath(provider)).thenReturn("/staging/" + provider);
+        ReflectionTestUtils.setField(service, "stagingService", staging);
+        BackupAnswer answer = new BackupAnswer(new AblestackBackupJobStatusCommand("backup-1"), true, "source status");
+        answer.setState(sourceState);
+        when(agent.send(eq(4L), any(AblestackBackupJobStatusCommand.class))).thenReturn(answer);
+    }
+
+    @Test
+    public void confirmedAbsenceAllowsFailedDeletionForAllExternalProvidersWithoutReplayingAnExternalDelete() throws Exception {
+        for (String provider : java.util.List.of("ablestack-commvault", "ablestack-netbackup", "ablestack-veeam")) {
+            details.clear();
+            setup();
+            pendingUnknownSubmission(provider, "FAILED");
+            ThirdPartyBackupVolumeService.ArtifactCleanup cleanup = mock(ThirdPartyBackupVolumeService.ArtifactCleanup.class);
+            when(cleanup.confirmAbsent(any(), Mockito.anyBoolean())).thenReturn("complete job/catalog absence; deferred submission fenced");
+            assertTrue(service.deleteOwnedArtifacts(backup, cleanup));
+            var saved = ThirdPartyBackupManifest.fromJson(details.get(ThirdPartyBackupManifest.DETAIL_KEY));
+            for (var artifact : saved.getOwnedArtifacts()) {
+                assertFalse(artifact.submissionPending);
+                assertTrue(artifact.externalTerminal);
+                assertTrue(artifact.externalFailure.startsWith("EXTERNAL_ARTIFACT_ABSENCE_CONFIRMED:"));
+                assertNull(artifact.jobId);
+            }
+            verify(cleanup, never()).delete(any(), Mockito.anyBoolean(), any(), Mockito.anyBoolean());
+            assertEquals("COMPLETED", details.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+            assertEquals(Backup.Status.Failed, backup.getStatus());
+            verify(agent).send(eq(4L), any(AblestackDeleteBackupCommand.class));
+            verify(agent).send(eq(4L), any(AblestackBackupJobCleanupCommand.class));
+        }
+    }
+
+    @Test
+    public void missingOrFailedAbsenceProofRetainsOwnershipAndReservation() throws Exception {
+        for (boolean queryFailure : new boolean[]{false, true}) {
+            details.clear();
+            setup();
+            pendingUnknownSubmission("ablestack-commvault", "FAILED");
+            String before = details.get(ThirdPartyBackupManifest.DETAIL_KEY);
+            String reservation = details.get(ThirdPartyBackupAdmission.BACKUP_KEY);
+            ThirdPartyBackupVolumeService.ArtifactCleanup cleanup = mock(ThirdPartyBackupVolumeService.ArtifactCleanup.class);
+            if (queryFailure) { when(cleanup.confirmAbsent(any(), Mockito.anyBoolean())).thenThrow(new CloudRuntimeException("catalog unavailable")); }
+            assertThrows(CloudRuntimeException.class, () -> service.deleteOwnedArtifacts(backup, cleanup));
+            assertEquals(before, details.get(ThirdPartyBackupManifest.DETAIL_KEY));
+            assertEquals(reservation, details.get(ThirdPartyBackupAdmission.BACKUP_KEY));
+            assertEquals("WAITING", details.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+            assertTrue(BackupDeletionService.isPending(backup));
+            verify(agent, never()).send(eq(4L), any(AblestackDeleteBackupCommand.class));
+        }
+    }
+
+    @Test
+    public void activeUnknownOrSuccessfulSourceCannotBeDiscardedUsingAnAbsenceProof() throws Exception {
+        for (String state : java.util.List.of("RUNNING", "UNKNOWN", "COMPLETED")) {
+            details.clear();
+            setup();
+            pendingUnknownSubmission("ablestack-veeam", state);
+            ThirdPartyBackupVolumeService.ArtifactCleanup cleanup = mock(ThirdPartyBackupVolumeService.ArtifactCleanup.class);
+            when(cleanup.confirmAbsent(any(), Mockito.anyBoolean())).thenReturn("unused proof");
+            assertThrows(CloudRuntimeException.class, () -> service.deleteOwnedArtifacts(backup, cleanup));
+            verifyNoInteractions(cleanup);
+            verify(agent, never()).send(eq(4L), any(AblestackDeleteBackupCommand.class));
+        }
+    }
+
+    @Test
+    public void absenceProofIsNotUsedOutsideAnExplicitFailedBackupDeletion() throws Exception {
+        pendingUnknownSubmission("ablestack-netbackup", "FAILED");
+        details.remove(BackupDeletionService.REQUEST_KEY);
+        ThirdPartyBackupVolumeService.ArtifactCleanup cleanup = mock(ThirdPartyBackupVolumeService.ArtifactCleanup.class);
+        assertThrows(CloudRuntimeException.class, () -> service.deleteOwnedArtifacts(backup, cleanup));
+        verifyNoInteractions(cleanup);
+    }
+
+    @Test
+    public void localCleanupRetryDoesNotRepeatAlreadyConfirmedAbsenceChecks() throws Exception {
+        pendingUnknownSubmission("ablestack-netbackup", "FAILED");
+        ThirdPartyBackupVolumeService.ArtifactCleanup cleanup = mock(ThirdPartyBackupVolumeService.ArtifactCleanup.class);
+        when(cleanup.confirmAbsent(any(), Mockito.anyBoolean())).thenReturn("authoritative absence");
+        when(agent.send(eq(4L), any(AblestackDeleteBackupCommand.class)))
+                .thenAnswer(call -> new Answer(call.getArgument(1), false, "local cleanup pending"))
+                .thenAnswer(call -> new Answer(call.getArgument(1), true, "cleaned"));
+        assertThrows(CloudRuntimeException.class, () -> service.deleteOwnedArtifacts(backup, cleanup));
+        assertEquals("WAITING", details.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+        assertTrue(service.deleteOwnedArtifacts(backup, cleanup));
+        verify(cleanup, Mockito.times(manifest.getOwnedArtifacts().size())).confirmAbsent(any(), Mockito.anyBoolean());
+        verify(cleanup, never()).delete(any(), Mockito.anyBoolean(), any(), Mockito.anyBoolean());
+    }
+
+    @Test
+    public void failedOfflineProtectionReleaseRetainsJobRecordsAndRetriesBeforeTheirRemoval() throws Exception {
+        pendingUnknownSubmission("ablestack-commvault", "FAILED");
+        details.put(AblestackSharedRawBackup.BACKUP_KEY, "owned offline plan");
+        BackupVolumeAllocationService allocation = mock(BackupVolumeAllocationService.class);
+        ReflectionTestUtils.setField(service, "volumeAllocationService", allocation);
+        Mockito.doThrow(new CloudRuntimeException("offline source release is unconfirmed"))
+                .doNothing().when(allocation).releaseBackup(backup);
+        ThirdPartyBackupVolumeService.ArtifactCleanup cleanup = mock(ThirdPartyBackupVolumeService.ArtifactCleanup.class);
+        when(cleanup.confirmAbsent(any(), Mockito.anyBoolean())).thenReturn("authoritative absence");
+
+        assertThrows(CloudRuntimeException.class, () -> service.deleteOwnedArtifacts(backup, cleanup));
+        assertEquals("WAITING", details.get(ThirdPartyBackupManifest.CLEANUP_STATE_KEY));
+        assertEquals("owned offline plan", details.get(AblestackSharedRawBackup.BACKUP_KEY));
+        verify(agent, never()).send(eq(4L), any(AblestackBackupJobCleanupCommand.class));
+        assertTrue(service.deleteOwnedArtifacts(backup, cleanup));
+        var ordered = Mockito.inOrder(agent, allocation);
+        ordered.verify(agent).send(eq(4L), any(AblestackDeleteBackupCommand.class));
+        ordered.verify(allocation).releaseBackup(backup);
+        ordered.verify(agent).send(eq(4L), any(AblestackDeleteBackupCommand.class));
+        ordered.verify(allocation).releaseBackup(backup);
+        ordered.verify(agent).send(eq(4L), any(AblestackBackupJobCleanupCommand.class));
+        verify(cleanup, Mockito.times(manifest.getOwnedArtifacts().size())).confirmAbsent(any(), Mockito.anyBoolean());
+    }
+
     private void clean() {
         try (MockedStatic<Transaction> transactions = Mockito.mockStatic(Transaction.class)) {
             transactions.when(() -> Transaction.execute(Mockito.<TransactionCallback<Boolean>>any()))

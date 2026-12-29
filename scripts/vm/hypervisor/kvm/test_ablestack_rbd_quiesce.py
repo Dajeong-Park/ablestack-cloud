@@ -108,7 +108,8 @@ run_rbd_export_with_progress() { export_payload "$2"; }
 mark_backup_complete() { echo complete >> "$TEST_DIRECTORY/events"; }
 mark_staging_complete() { echo complete >> "$TEST_DIRECTORY/events"; }
 stat() { echo 1; }
-sync() { :; }
+persist_backup() { python3 "$TEST_DURABILITY_HELPER" "$1" "$2" --boundary "$mount_point" >> "$logFile" 2>&1; }
+sync() { [[ $# -gt 0 ]]; }
 umount() { :; }
 rmdir() { :; }
 backup_rbd_volumes
@@ -118,7 +119,8 @@ echo "done:$BACKUP_GUEST_QUIESCE_STATE" >> "$TEST_DIRECTORY/events"
             events_file = Path(directory, "events")
             events_file.touch()
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10,
-                env=dict(os.environ, TEST_DIRECTORY=directory, TEST_SCENARIO=scenario,
+                env=dict(os.environ, TEST_DIRECTORY=str(Path(directory).resolve()), TEST_SCENARIO=scenario,
+                         TEST_DURABILITY_HELPER=str(Path(__file__).with_name("backup_durability.py")),
                          TEST_QUIESCE=str(quiesce).lower(), TEST_SAFETY_SCRIPT=str(Path(__file__).with_name("ablestack_backup_safety.sh"))))
             return result, events_file.read_text().splitlines(), Path(directory, "job/guest-freeze.pending").exists()
 

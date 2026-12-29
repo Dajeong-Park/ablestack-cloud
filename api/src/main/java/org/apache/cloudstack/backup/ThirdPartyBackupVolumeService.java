@@ -24,6 +24,19 @@ import org.apache.commons.lang3.StringUtils;
 
 /** Management-side handoff between one host artifact and one external backup job. */
 public interface ThirdPartyBackupVolumeService {
+    /** Shared by job status and mutation guards; historical intent is not an active operation. */
+    static boolean isBackupCancellationPending(Backup backup) {
+        if (backup.getStatus() == Backup.Status.BackedUp && hasFinalizedBackupStaging(backup)) { return false; }
+        if (ThirdPartyBackupManifest.VOLUME_MODE.equals(backup.getDetail(ThirdPartyBackupManifest.MODE_KEY))
+                && backup.getStatus() == Backup.Status.Canceled && !needsBackupCleanup(backup)) { return false; }
+        if (Boolean.parseBoolean(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CANCEL_REQUESTED_DETAIL))
+                && !"COMPLETED".equals(backup.getDetail(AblestackBackupFrameworkUtils.BACKUP_CLEANUP_STATE_DETAIL))) { return true; }
+        String json = backup.getDetail(ThirdPartyBackupStart.DETAIL_KEY);
+        ThirdPartyBackupStart.Operation start = StringUtils.isBlank(json) ? null
+                : new Gson().fromJson(json, ThirdPartyBackupStart.Operation.class);
+        return start != null && start.cancelRequestedAt > 0;
+    }
+
     /** Persisted completion remains valid after the Host execution directory is removed. */
     static boolean hasFinalizedBackupStaging(Backup backup) {
         if (!ThirdPartyBackupManifest.hasCompletedTransfers(backup)
@@ -224,6 +237,13 @@ public interface ThirdPartyBackupVolumeService {
     interface ArtifactCleanup {
         /** Policy expiration permits orphan job cleanup only; operator deletion may erase retained artifacts. */
         DeleteResult delete(ThirdPartyBackupManifest.Artifact artifact, boolean metadata, String pendingTicket, boolean policyExpiration);
+
+        /**
+         * Explicit deletion only, after the failed source engine has stopped. Return an audit proof only
+         * when no external reader or retained artifact remains, fencing any unsubmitted deferred worker.
+         * Query failure, incomplete results and uncertain acceptance must throw or return null.
+         */
+        default String confirmAbsent(ThirdPartyBackupManifest.Artifact artifact, boolean metadata) { return null; }
     }
 
     class DeleteResult {

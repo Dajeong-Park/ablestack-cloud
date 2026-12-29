@@ -263,8 +263,8 @@ test('historical restore inspection never submits a management action', async ()
 test.each([
   [{ deletionpending: true }, {}],
   [{}, { deletionpending: true }]
-])('pending deletion keeps diagnostics readable and blocks staging changes', async (info, resource) => {
-  const wrapper = await mount({ hostname: 'ablecube3', hoststate: 'FAILED', cleanupstate: 'WAITING', ...info }, 'BACKUP', resource)
+])('pending deletion keeps restore diagnostics readable and blocks restore changes', async (info, resource) => {
+  const wrapper = await mount({ hostname: 'ablecube3', hoststate: 'FAILED', cleanupstate: 'WAITING', ...info }, 'RESTORE', resource)
   expect(wrapper.vm.situation.title).toBe('message.backup.staging.delete.pending.title')
   expect(wrapper.text()).toContain('ablecube3')
   expect(wrapper.vm.canMutate).toBe(false)
@@ -274,6 +274,39 @@ test.each([
   await wrapper.vm.load()
   expect(getAPI).toHaveBeenCalledTimes(2)
   expect(wrapper.vm.info.hostname).toBe('ablecube3')
+  wrapper.unmount()
+})
+
+test.each([
+  [{ deletionpending: true }, {}, 'RECHECK'],
+  [{}, { deletionpending: true }, 'RECHECK'],
+  [{ deletionpending: true }, {}, 'LINK_JOB'],
+  [{}, { deletionpending: true }, 'LINK_JOB']
+])('pending backup deletion permits external acceptance recovery while retaining cleanup ownership', async (info, resource, action) => {
+  const artifact = { index: 3, owned: true, path: '/stage/data.raw', submissionpending: true }
+  const wrapper = await mount({
+    hostname: 'ablecube3',
+    hoststate: 'FAILED',
+    cleanupstate: 'WAITING',
+    artifact: [artifact, { ...artifact, path: '/parent/data.raw', owned: false }],
+    ...info
+  }, 'BACKUP', resource)
+  expect(wrapper.vm.canMutate).toBe(true)
+  expect(wrapper.vm.canCleanup).toBe(false)
+  expect(wrapper.vm.unresolvedArtifacts).toEqual([artifact])
+  await wrapper.vm.run('RETRY_CLEANUP')
+  expect(postAPI).not.toHaveBeenCalled()
+  wrapper.vm.selectedKeys = [artifact.path]
+  wrapper.vm.externalJobId = '789'
+  postAPI.mockResolvedValue({ reconcilebackupstagingjobresponse: { jobid: 'async-1' } })
+  await wrapper.vm.run(action)
+  expect(postAPI).toHaveBeenCalledWith('reconcileBackupStagingJob', {
+    id: 'backup-1',
+    operation: 'BACKUP',
+    stagingjobid: 'staging-1',
+    action,
+    ...(action === 'LINK_JOB' ? { artifactindex: 3, externaljobid: '789' } : {})
+  })
   wrapper.unmount()
 })
 

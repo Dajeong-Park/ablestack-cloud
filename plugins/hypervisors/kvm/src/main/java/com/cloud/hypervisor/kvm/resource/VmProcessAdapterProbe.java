@@ -48,6 +48,8 @@ public class VmProcessAdapterProbe {
             Map.entry("openbsd-action", List.of("process_action_openbsd.py")),
             Map.entry("netbsd-action", List.of("process_action_netbsd.py")),
             Map.entry("omnios-action", List.of("process_action_omnios.py")),
+            Map.entry("xinuos-read", List.of("agent.pl")),
+            Map.entry("xinuos-action", List.of("agent.pl")),
             Map.entry("solaris-action", List.of("process_action_solaris.py")),
             Map.entry("openbsd-read", List.of("process_list_openbsd.py")),
             Map.entry("netbsd-read", List.of("process_list_netbsd.py")),
@@ -108,7 +110,9 @@ public class VmProcessAdapterProbe {
         if (windows) argv.addAll(List.of("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
                 Base64.getEncoder().encodeToString(program.getBytes(StandardCharsets.UTF_16LE))));
-        else argv.addAll(List.of(program.startsWith("# NetBSD\n") ? "/usr/pkg/bin/python3.13" : program.startsWith("# OpenBSD\n") ? "/usr/local/bin/python3" : program.startsWith("# FreeBSD\n") ? "/usr/local/bin/python3.12" : "/usr/bin/python3", "-I", "-B", "-c", program));
+        else if (program.startsWith("xinuos-proof:")) {
+            argv.addAll(List.of("/opt/ablestack/xinuos/agent.pl", "proof", program.substring("xinuos-proof:".length())));
+        } else argv.addAll(List.of(program.startsWith("# NetBSD\n") ? "/usr/pkg/bin/python3.13" : program.startsWith("# OpenBSD\n") ? "/usr/local/bin/python3" : program.startsWith("# FreeBSD\n") ? "/usr/local/bin/python3.12" : "/usr/bin/python3", "-I", "-B", "-c", program));
         if (windows && argv.get(argv.size() - 1).length() > 31000) throw new IOException("Windows readiness argument limit");
         return KvmVmOperationGuard.probe(7000, argv.toArray(new String[0]));
     }
@@ -160,11 +164,12 @@ public class VmProcessAdapterProbe {
         boolean windows = "windows".equals(os.get("family"));
         boolean open = "openbsd".equals(os.get("id"));
         boolean net = "netbsd".equals(os.get("id"));
+        boolean xinuos = Set.of("unixware", "openserver").contains(os.get("id"));
         boolean solaris = "solaris".equals(os.get("id"));
         boolean omni = "omnios".equals(os.get("id"));
         boolean bsd = solaris || omni || net || open || "freebsd".equals(os.get("id"));
-        String read = bsd ? os.get("id") + "-read" : windows ? "windows-read" : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora").contains(os.get("id")) ? "rocky-read" : "ubuntu-read";
-        String action = bsd ? os.get("id") + "-action" : windows ? "windows-action" : "linux-action";
+        String read = xinuos ? "xinuos-read" : bsd ? os.get("id") + "-read" : windows ? "windows-read" : Set.of("rocky", "almalinux", "ol", "rhel", "centos", "fedora", "sles").contains(os.get("id")) ? "rocky-read" : "ubuntu-read";
+        String action = xinuos ? "xinuos-action" : bsd ? os.get("id") + "-action" : windows ? "windows-action" : "linux-action";
         List<Map<String, Object>> entries;
         try { entries = bundles(catalog()); }
         catch (IOException | RuntimeException e) { return Map.of("readiness", "HOST_TOOL_MISSING"); }
@@ -176,6 +181,23 @@ public class VmProcessAdapterProbe {
         }
         Map<String, Object> config = Map.of("requestId", command.getRequestId(), "readProfile", read, "actionProfile", action, "bundles", selected);
         String json = new Gson().toJson(config);
+        Map<String, Object> proof;
+        if (xinuos) {
+            Map<String, Object> answer = executeProof(command.getVmName(), false, "xinuos-proof:" + command.getRequestId());
+            if (!command.getRequestId().equals(answer.get("requestId")) || !(answer.get("sha256") instanceof String)) {
+                throw new IOException("Invalid Xinuos adapter proof");
+            }
+            proof = new LinkedHashMap<>();
+            for (String kind : List.of("read", "action")) {
+                String bundle = selected.stream().filter(b -> ("xinuos-" + kind).equals(b.get("profile"))
+                        && Map.of("agent.pl", answer.get("sha256")).equals(b.get("sha256")))
+                        .map(b -> (String)b.get("id")).findFirst().orElseThrow(() -> new IOException("Unknown Xinuos adapter"));
+                proof.put(kind + "Bundle", bundle);
+                proof.put(kind + "Runtime", true);
+            }
+            proof.put("requestId", command.getRequestId());
+            proof.put("code", "READY");
+        } else {
         String program;
         try (java.io.InputStream input = getClass().getResourceAsStream(windows ? "/vm-process-readiness.ps1" : solaris ? "/vm-process-solaris.py" : omni ? "/vm-process-omnios.py" : net ? "/vm-process-netbsd.py" : open ? "/vm-process-openbsd.py" : bsd ? "/vm-process-freebsd.py" : "/vm-process-readiness.py")) {
             if (input == null) throw new IOException("Readiness program missing");
@@ -194,7 +216,8 @@ public class VmProcessAdapterProbe {
                 program = program.replace("__CONFIG_BASE64__", Base64.getEncoder().encodeToString(compressed.toByteArray()));
             }
         }
-        Map<String, Object> proof = executeProof(solaris || omni || net || open ? command.getVmName() : command.getVmUuid(), windows, program);
+        proof = executeProof(solaris || omni || net || open ? command.getVmName() : command.getVmUuid(), windows, program);
+        }
         if (!proof.keySet().equals(Set.of("requestId", "readBundle", "actionBundle", "readRuntime", "actionRuntime", "code"))
                 || !command.getRequestId().equals(proof.get("requestId")) || !(proof.get("readRuntime") instanceof Boolean)
                 || !(proof.get("actionRuntime") instanceof Boolean)) throw new IOException("Guest readiness identity mismatch");

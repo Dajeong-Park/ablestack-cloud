@@ -20,9 +20,32 @@
 package com.cloud.hypervisor.kvm.resource;
 
 import org.junit.Test;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class SolarisDeviceTest {
+    @Test
+    public void xinuosUsesLegacyPcWithLsiAndAhci() {
+        for (String name : java.util.List.of("UnixWare 7 (32-bit)", "OpenServer 6 (32-bit)")) {
+            assertTrue(LibvirtComputingResource.requiresLegacyPc(name));
+            assertTrue(LibvirtComputingResource.isXinuosGuest(name));
+            assertFalse(LibvirtComputingResource.isSolaris10Guest(name));
+        }
+        assertFalse(LibvirtComputingResource.isXinuosGuest("OpenServer 5 (32-bit)"));
+        assertFalse(LibvirtComputingResource.isXinuosGuest(null));
+        assertTrue(new LibvirtVMDef.LsiScsiDef().toString().contains("model='lsilogic'"));
+    }
+
+    @Test
+    public void stopGuardOnlyTargetsSolaris10WithNormalRebootPolicy() {
+        String xml = "<domain><description>Solaris 10 1/13 (64-bit)</description>"
+                + "<os><type machine='pc-i440fx-11.1'>hvm</type></os><on_reboot>restart</on_reboot></domain>";
+        assertTrue(LibvirtComputingResource.solaris10ResetsOnPoweroff(xml));
+        assertFalse(LibvirtComputingResource.solaris10ResetsOnPoweroff(xml.replace("restart", "destroy")));
+        assertFalse(LibvirtComputingResource.solaris10ResetsOnPoweroff(xml.replace("pc-i440fx-", "pc-q35-")));
+        assertFalse(LibvirtComputingResource.solaris10ResetsOnPoweroff(xml.replace("10 1/13", "11.4.90 CBE")));
+    }
+
     @Test
     public void explicitModernDoesNotChangeOtherVirtioDefaults() {
         LibvirtVMDef.InterfaceDef nic = new LibvirtVMDef.InterfaceDef();
@@ -30,8 +53,15 @@ public class SolarisDeviceTest {
         assertTrue(nic.toString().contains("type='virtio'"));
         nic.useModernVirtio();
         assertTrue(nic.toString().contains("type='virtio-non-transitional'"));
+        nic.useE1000();
+        assertTrue(nic.toString().contains("type='e1000'"));
+        assertTrue(LibvirtComputingResource.isSolaris10Guest("Solaris 10 1/13 (64-bit)"));
+        nic.useModernVirtio();
         nic.useTransitionalVirtio();
         assertTrue(nic.toString().contains("type='virtio-transitional'"));
+        assertFalse(nic.toString().contains("<driver name='qemu'/>"));
+        nic.forceTransitionalVirtio();
+        assertTrue(nic.toString().contains("<driver name='qemu'/>"));
         assertTrue(LibvirtVMDef.USBDef.disabled().toString().contains("model='none'"));
         assertTrue(new LibvirtVMDef.USBDef().toString().contains("model='qemu-xhci'"));
     }

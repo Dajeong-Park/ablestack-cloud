@@ -3684,7 +3684,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         boolean isSecureBoot = false;
         String bootMode = null;
 
-        if (MapUtils.isNotEmpty(customParams) && customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
+        if (!requiresLegacyPc(vmTO.getOs()) && MapUtils.isNotEmpty(customParams) && customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
             isUefiEnabled = true;
             LOGGER.debug(String.format("Enabled UEFI for VM UUID [%s].", uuid));
 
@@ -3796,6 +3796,9 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. OmniOS locates COM2 at 0x2f8.
             devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".omnios-qga", (short) 1));
+        } else if (isXinuosGuest(vmTO.getOs())
+                && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
+            devices.addDevice(new SerialDef("unix", "/var/lib/libvirt/qemu/" + vmTO.getName() + ".xinuos-qga", (short) 1));
         } else if (isSolarisGuest(vmTO.getOs())
                 && vmTO.getName().matches("i-[0-9]+-[0-9]+-VM")) {
             // COM1 stays available to the console. Solaris locates COM2 at 0x2f8.
@@ -3839,7 +3842,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             busT = getGuestDiskModel(vmTO.getPlatformEmulator(), isUefiEnabled);
         }
 
-        if (busT == DiskDef.DiskBus.SCSI) {
+        if (isXinuosGuest(vmTO.getOs())) {
+            devices.addDevice(new LibvirtVMDef.Solaris10AhciDef());
+            devices.addDevice(new LibvirtVMDef.LsiScsiDef());
+        } else if (isSolaris10Guest(vmTO.getOs())) {
+            // The Solaris 10 boot archive records the controller's PCI path.
+            devices.addDevice(new LibvirtVMDef.Solaris10AhciDef());
+        } else if (busT == DiskDef.DiskBus.SCSI) {
             Map<String, String> details = vmTO.getDetails();
             boolean isIothreadsEnabled = details != null && details.containsKey(VmDetailConstants.IOTHREADS);
             addSCSIControllers(devices, vcpus, vmTO.getDisks().length, isIothreadsEnabled);
@@ -4143,8 +4152,20 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return new TpmDef(tpm.getModel(), tpm.getVersion());
     }
 
+    static boolean isXinuosGuest(String os) {
+        return "UnixWare 7 (32-bit)".equals(os) || "OpenServer 6 (32-bit)".equals(os);
+    }
+
+    static boolean requiresLegacyPc(String os) {
+        return isSolaris10Guest(os) || isXinuosGuest(os);
+    }
+
+    static boolean isSolaris10Guest(String os) {
+        return "Solaris 10 1/13 (64-bit)".equals(os);
+    }
+
     private static boolean isSolarisGuest(String os) {
-        return "Solaris 11.4.90 CBE (64-bit)".equals(os);
+        return isSolaris10Guest(os) || "Solaris 11.4.90 CBE (64-bit)".equals(os);
     }
 
     private static boolean isOmniOsGuest(String os) {
@@ -4224,14 +4245,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         if (StringUtils.isNotBlank(machineTypeOverride)) {
             guest.setMachineType(machineTypeOverride);
         }
-        if (isSolarisGuest(vmTO.getOs())) {
-            guest.setMachineType(Q35);
+        if (isSolarisGuest(vmTO.getOs()) || isXinuosGuest(vmTO.getOs())) {
+            guest.setMachineType(requiresLegacyPc(vmTO.getOs()) ? PC : Q35);
             guest.setManufacturer("ABLECLOUD CO.LTD");
             guest.setProduct("ABLESTACK CELL Hypervisor");
         }
         guest.setBootType(GuestDef.BootType.BIOS);
         if (MapUtils.isNotEmpty(customParams)) {
-            if (customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
+            if (!requiresLegacyPc(vmTO.getOs()) && customParams.containsKey(GuestDef.BootType.UEFI.toString())) {
                 guest.setBootType(GuestDef.BootType.UEFI);
                 guest.setBootMode(GuestDef.BootMode.LEGACY);
                 if (StringUtils.isBlank(machineTypeOverride)) {
@@ -4553,7 +4574,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             }
         });
 
-        boolean isUefiEnabled = MapUtils.isNotEmpty(details) && details.containsKey(GuestDef.BootType.UEFI.toString());
+        boolean isUefiEnabled = !requiresLegacyPc(vmSpec.getOs()) && MapUtils.isNotEmpty(details) && details.containsKey(GuestDef.BootType.UEFI.toString());
         if (isUefiEnabled) {
             isSecureBoot = isSecureMode(details.get(GuestDef.BootType.UEFI.toString()));
         }
@@ -4562,7 +4583,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             isWindowsTemplate =true;
         }
         final GuestDef guest = vm.getGuestDefinition();
-        final boolean q35 = vmSpec.getType() == VirtualMachine.Type.User && guest != null
+        final boolean useSataCdrom = isXinuosGuest(vmSpec.getOs()) || vmSpec.getType() == VirtualMachine.Type.User && guest != null
                 && guest.getGuestType() == GuestDef.GuestType.KVM && "x86_64".equals(guest.getGuestArch())
                 && PciTopologyInspector.isQ35Machine(guest.getMachineType());
         final Set<Integer> definedCdromSlots = new HashSet<>();
@@ -4629,12 +4650,14 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             }
 
             // if params contains a rootDiskController key, use its value (this is what other HVs are doing)
-            DiskDef.DiskBus diskBusType = getDiskModelFromVMDetail(vmSpec);
+            DiskDef.DiskBus diskBusType = isXinuosGuest(vmSpec.getOs()) ? DiskDef.DiskBus.SCSI
+                    : isSolaris10Guest(vmSpec.getOs()) ? DiskDef.DiskBus.SATA : getDiskModelFromVMDetail(vmSpec);
             if (diskBusType == null) {
                 diskBusType = getGuestDiskModel(vmSpec.getPlatformEmulator(), isUefiEnabled);
             }
 
-            DiskDef.DiskBus diskBusTypeData = getDataDiskModelFromVMDetail(vmSpec);
+            DiskDef.DiskBus diskBusTypeData = isXinuosGuest(vmSpec.getOs()) ? DiskDef.DiskBus.SCSI
+                    : isSolaris10Guest(vmSpec.getOs()) ? DiskDef.DiskBus.SATA : getDataDiskModelFromVMDetail(vmSpec);
             if (diskBusTypeData == null) {
                 diskBusTypeData = (diskBusType == DiskDef.DiskBus.SCSI) ? diskBusType : DiskDef.DiskBus.VIRTIO;
             }
@@ -4651,7 +4674,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     throw new CloudRuntimeException("Multiple ISO images use CD-ROM slot " + devId);
                 }
                 final DiskDef.DiskType diskType = getDiskType(physicalDisk);
-                defineCdrom(disk, volPath, devId, isUefiEnabled, q35, diskType);
+                defineCdrom(disk, volPath, devId, isUefiEnabled, useSataCdrom, diskType);
                 definedCdromSlots.add(devId);
             } else {
                 if (pool == null) {
@@ -4666,7 +4689,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     disk.setDiscard(DiscardType.UNMAP);
                 }
 
-                boolean iothreadsEnabled = MapUtils.isNotEmpty(details) && details.containsKey(VmDetailConstants.IOTHREADS);
+                boolean iothreadsEnabled = !isXinuosGuest(vmSpec.getOs()) && MapUtils.isNotEmpty(details) && details.containsKey(VmDetailConstants.IOTHREADS);
                 disk.isIothreadsEnabled(iothreadsEnabled);
 
                 String ioDriver =  null;
@@ -4825,12 +4848,12 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                     slot < TemplateManager.CDROM_PRIMARY_DEVICE_SEQ + LibvirtVMDef.MAX_CDROMS_PER_VM; slot++) {
                 if (!definedCdromSlots.contains(slot)) {
                     final DiskDef emptyCdrom = new DiskDef();
-                    defineCdrom(emptyCdrom, null, slot, isUefiEnabled, q35, DiskDef.DiskType.FILE);
+                    defineCdrom(emptyCdrom, null, slot, isUefiEnabled, useSataCdrom, DiskDef.DiskType.FILE);
                     vm.getDevices().addDevice(emptyCdrom);
                 }
             }
-            if (q35) {
-                assignQ35CdromAddresses(vm.getDevices().getDisks());
+            if (useSataCdrom) {
+                assignQ35CdromAddresses(vm.getDevices().getDisks(), isXinuosGuest(vmSpec.getOs()));
             }
         }
 
@@ -4894,7 +4917,7 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return disk.getDeviceType() == DiskDef.DeviceType.CDROM && Q35_CDROM_TARGETS.contains(disk.getDiskLabel());
     }
 
-    private static void assignQ35CdromAddresses(List<DiskDef> disks) {
+    private static void assignQ35CdromAddresses(List<DiskDef> disks, boolean primaryFirst) {
         BitSet occupied = new BitSet();
         for (DiskDef disk : disks) {
             if (disk.getBusType() == DiskDef.DiskBus.SATA && !isQ35Cdrom(disk)) {
@@ -4911,7 +4934,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 .sorted(Comparator.comparing(DiskDef::getDiskLabel)).collect(Collectors.toList());
         for (DiskDef disk : cdroms) {
             // Keep the existing data targets and use the chipset controller whenever it has space.
-            int port = occupied.previousClearBit(SATA_PORTS_PER_CONTROLLER - 1);
+            // Xinuos installers unconditionally read the first AHCI optical device.
+            int port = primaryFirst ? occupied.nextClearBit(0) : occupied.previousClearBit(SATA_PORTS_PER_CONTROLLER - 1);
             if (port < 0) {
                 port = occupied.nextClearBit(SATA_PORTS_PER_CONTROLLER);
             }
@@ -5081,8 +5105,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         final VifDriver selectedVifDriver = getVifDriver(nic.getType(), nic.getName());
         final InterfaceDef interfaceDef = selectedVifDriver.plug(nic, vm.getPlatformEmulator(), nicAdapter, extraConfig);
         // Older illumos vioif drivers require the legacy PCI register interface.
-        if (isOmniOsGuest(vmSpec.getOs())) {
+        if (isXinuosGuest(vmSpec.getOs())) {
+            interfaceDef.forceTransitionalVirtio();
+        } else if (isOmniOsGuest(vmSpec.getOs())) {
             interfaceDef.useTransitionalVirtio();
+        } else if (isSolaris10Guest(vmSpec.getOs())) {
+            interfaceDef.useE1000();
+            if (nic.getDeviceId() == 0) {
+                interfaceDef.setSlot(3);
+            }
         } else if (isSolarisGuest(vmSpec.getOs())) {
             interfaceDef.useModernVirtio();
         }
@@ -5961,8 +5992,30 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         return null;
     }
 
+    static boolean solaris10ResetsOnPoweroff(String xml) {
+        return xml != null && xml.contains("<description>Solaris 10 1/13 (64-bit)</description>")
+                && xml.contains("machine='pc-i440fx-") && xml.contains("<on_reboot>restart</on_reboot>");
+    }
+
+    private boolean setSolarisResetAction(Domain domain, String action) throws LibvirtException {
+        final Script cmd = new Script("/usr/bin/virsh", 10000, LOGGER);
+        cmd.add("--connect");
+        cmd.add("qemu:///system");
+        cmd.add("set-lifecycle-action");
+        cmd.add(domain.getUUIDString());
+        cmd.add("reboot");
+        cmd.add(action);
+        cmd.add("--live");
+        final String error = cmd.execute();
+        if (error != null) {
+            LOGGER.warn("Cannot set Solaris 10 live reboot action to " + action + ": " + error);
+        }
+        return error == null;
+    }
+
     protected String stopVMInternal(final Connect conn, final String vmName, final boolean force) {
         Domain dm = null;
+        int resetGuardId = -1;
         try {
             dm = conn.domainLookupByName(vmName);
             final int persist = dm.isPersistent();
@@ -5976,6 +6029,15 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
             } else {
                 if (dm.isActive() == 0) {
                     return null;
+                }
+                // Solaris 10 completes init 5 with a guest reset. Change only this
+                // live domain while a graceful stop is pending, never a normal reboot.
+                if (Files.exists(Paths.get("/var/lib/libvirt/qemu", vmName + ".solaris-qga"))
+                        && solaris10ResetsOnPoweroff(dm.getXMLDesc(0))) {
+                    final int id = dm.getID();
+                    if (id > 0 && setSolarisResetAction(dm, "destroy")) {
+                        resetGuardId = id;
+                    }
                 }
                 dm.shutdown();
                 int retry = stopTimeout / 2000;
@@ -6016,7 +6078,13 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
         } finally {
             try {
                 if (dm != null) {
-                    dm.free();
+                    try {
+                        if (resetGuardId > 0 && dm.isActive() == 1 && dm.getID() == resetGuardId) {
+                            setSolarisResetAction(dm, "restart");
+                        }
+                    } finally {
+                        dm.free();
+                    }
                 }
             } catch (final LibvirtException e) {
                 LOGGER.trace("Ignoring libvirt error.", e);
@@ -6130,6 +6198,8 @@ public class LibvirtComputingResource extends ServerResourceBase implements Serv
                 || "OmniOS r151058 (64-bit)".equals(platformEmulator) || "NetBSD 11.1 (64-bit)".equals(platformEmulator) || "NetBSD 10.2 (64-bit)".equals(platformEmulator)) {
             return DiskDef.DiskBus.SCSI;
         } else if (platformEmulator.contains("Ubuntu") ||
+                "SUSE Linux Enterprise Server 15 (64-bit)".equals(platformEmulator) ||
+                "SUSE Linux Enterprise Server 16 (64-bit)".equals(platformEmulator) ||
             StringUtils.startsWithAny(platformEmulator,
                         "Fedora", "CentOS", "Red Hat Enterprise Linux", "Debian GNU/Linux", "FreeBSD", "Oracle", "Other PV", "Windows", "Rocky", "Alma")) {
             return DiskDef.DiskBus.SCSI;

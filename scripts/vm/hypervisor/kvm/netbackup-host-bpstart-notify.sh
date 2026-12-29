@@ -47,8 +47,15 @@ fi
 cleanup_failed_pre_run() {
   local rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    clear_context_in_progress
-    rm -f "${MOLD_VM_CACHE_FILE:-}"
+    if [[ -f "$CONTEXT_FILE" && -f "$RUNTIME_FILE" ]] && (
+      expected_backup_id="$BACKUP_ID"
+      load_state_file "$CONTEXT_FILE" && [[ "$BACKUP_ID" == "$expected_backup_id" ]]
+    ); then
+      log -ne "NetBackup PRE failed; its matching context, owner marker and payloads are preserved for reconciliation"
+    else
+      clear_context_in_progress
+      rm -f "${MOLD_VM_CACHE_FILE:-}"
+    fi
   fi
   exit ${rc}
 }
@@ -69,11 +76,8 @@ mark_context_in_progress
 trap cleanup_failed_pre_run EXIT
 initialize_runtime_cache
 init_runtime_state
-if ! prepare_parent_policy_staging; then
-  update_runtime_status "MOLD_BACKUP_DEFERRED_STORAGE"
-  exit 1
-fi
 cache_mold_virtual_machines
+target_vms="$(list_target_vms)" || fail "NetBackup target selection is unconfirmed; no backup or staging probe was requested"
 
 write_state_file "${CONTEXT_FILE}" \
   POLICY_NAME "${POLICY_NAME}" \
@@ -85,6 +89,21 @@ write_state_file "${CONTEXT_FILE}" \
   BACKUP_TIME "${BACKUP_TIME}" \
   UNIX_BACKUP_TIME "${UNIX_BACKUP_TIME}" \
   RUNTIME_FILE "${RUNTIME_FILE}"
+
+if [[ -z "$target_vms" ]]; then
+  update_runtime_status "MOLD_BACKUP_SKIPPED_NO_TARGET"
+  log -ne "No target VMs found for NetBackup; skipping staging preparation, payload sync and backup dispatch"
+  persist_netbackup_state
+  trap - EXIT
+  clear_context_in_progress
+  netbackup_durability deleted "$(context_in_progress_file)"
+  exit 0
+fi
+
+if ! prepare_parent_policy_staging; then
+  update_runtime_status "MOLD_BACKUP_DEFERRED_STORAGE"
+  exit 1
+fi
 
 log -ne "NetBackup pre-backup API dispatch start policy=${POLICY_NAME} schedule=${SCHEDULE_NAME} client=${CLIENT_NAME} timestamp=${SESSION_TIMESTAMP}"
 
@@ -107,15 +126,7 @@ while IFS= read -r vm_name; do
     # A failed or unconfirmed preparation must not launch another VM from the cached cohort.
     break
   fi
-done < <(list_target_vms)
-
-if [[ ${vm_count} -eq 0 ]]; then
-  update_runtime_status "MOLD_BACKUP_SKIPPED_NO_TARGET"
-  log -ne "No target running VMs found on host for NetBackup staging; skipping successfully"
-  trap - EXIT
-  clear_context_in_progress
-  exit 0
-fi
+done <<< "$target_vms"
 
 if [[ ${success_count} -gt 0 && ${failed_count} -eq 0 ]]; then
   update_runtime_status "MOLD_BACKUP_READY_ALL"
@@ -126,7 +137,9 @@ else
   exit 1
 fi
 
-sync
+persist_netbackup_payloads
+persist_netbackup_state
 log -ne "NetBackup pre-backup API dispatch complete count=${vm_count} success=${success_count} failed=${failed_count}"
 trap - EXIT
 clear_context_in_progress
+netbackup_durability deleted "$(context_in_progress_file)"

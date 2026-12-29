@@ -16,8 +16,10 @@
 // under the License.
 package com.cloud.dr.orchestrator;
 
+import java.util.Date;
 import java.util.List;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.Assert;
@@ -30,6 +32,7 @@ import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import com.cloud.dr.DrAdmissionController;
 import com.cloud.dr.DrConstants;
 import com.cloud.dr.DrEventVO;
 import com.cloud.dr.DrFailbackSessionVO;
@@ -79,6 +82,64 @@ public class DrRunExecutorImplTest {
 
     @InjectMocks
     private DrRunExecutorImpl executor;
+
+    @Test
+    public void waitingForCleanupDoesNotExhaustEngineRetriesAndResumesAfterCapacityReturns() {
+        DrPlanVO plan = ftctlDrPlan();
+        DrRunVO run = run(DrConstants.RUN_TYPE_TEST_CLEANUP);
+        ReflectionTestUtils.setField(run, "created", new Date(System.currentTimeMillis() - 135_000));
+        run.setRetryCount(12);
+        DrAdmissionController admission = Mockito.mock(DrAdmissionController.class);
+        ScheduledExecutorService scheduler = Mockito.mock(ScheduledExecutorService.class);
+        ScheduledFuture<?> renewal = Mockito.mock(ScheduledFuture.class);
+        ReflectionTestUtils.setField(executor, "drAdmissionController", admission);
+        ReflectionTestUtils.setField(executor, "retryExecutor", scheduler);
+        Mockito.when(drRunDao.findById(run.getId())).thenReturn(run);
+        Mockito.when(drPlanDao.findById(plan.getId())).thenReturn(plan);
+        Mockito.when(admission.acquire(plan, run)).thenReturn(false, true);
+        executor.queueRun(run);
+
+        Assert.assertEquals(DrConstants.RUN_STATE_RETRYING, run.getState());
+        Assert.assertEquals("waiting-for-admission", run.getCurrentStepName());
+        Assert.assertEquals(Integer.valueOf(12), run.getRetryCount());
+        Assert.assertNull(run.getErrorCode());
+        Assert.assertNull(plan.getLastErrorCode());
+        Assert.assertNull(run.getDispatchStarted());
+        Mockito.verifyNoInteractions(drTargetMaterializationService, drAdapterRegistry);
+        ArgumentCaptor<Runnable> retry = ArgumentCaptor.forClass(Runnable.class);
+        Mockito.verify(scheduler).schedule(retry.capture(), Mockito.eq(5L), Mockito.eq(TimeUnit.SECONDS));
+        Mockito.doReturn(renewal).when(scheduler).scheduleWithFixedDelay(Mockito.any(Runnable.class),
+                Mockito.eq(30L), Mockito.eq(30L), Mockito.eq(TimeUnit.SECONDS));
+        Mockito.when(drTargetMaterializationService.cleanupTestTarget(plan.getId(), run.getId())).thenReturn(true);
+        Mockito.when(drAdapterRegistry.getReplicationEngine(DrConstants.ENGINE_TYPE_FTCTL_DR, DrConstants.ENGINE_BINDING_TYPE_FTCTL_DR))
+                .thenReturn(replicationEngine);
+        Mockito.when(replicationEngine.validatePlan(plan)).thenReturn(DrAdapterResult.success("valid", null));
+        Mockito.when(replicationEngine.execute(Mockito.any(DrExecutionContext.class)))
+                .thenReturn(DrAdapterResult.success("cleaned", "{}"));
+        retry.getValue().run();
+
+        Assert.assertEquals(DrConstants.RUN_STATE_SUCCEEDED, run.getState());
+        Assert.assertNull(run.getNextRetryAt());
+        Mockito.verify(renewal).cancel(false);
+        Mockito.verify(admission).release(run.getId());
+        Mockito.verify(drTargetMaterializationService).cleanupTestTarget(plan.getId(), run.getId());
+    }
+
+    @Test
+    public void testAdmissionWaitIsBounded() {
+        DrPlanVO plan = ftctlDrPlan();
+        DrRunVO run = run(DrConstants.RUN_TYPE_TEST_FAILOVER);
+        ReflectionTestUtils.setField(run, "created", new Date(System.currentTimeMillis() - 601_000));
+        ReflectionTestUtils.setField(executor, "drAdmissionController", Mockito.mock(DrAdmissionController.class));
+        Mockito.when(drRunDao.findById(run.getId())).thenReturn(run);
+        Mockito.when(drPlanDao.findById(plan.getId())).thenReturn(plan);
+
+        executor.queueRun(run);
+
+        Assert.assertEquals(DrConstants.RUN_STATE_FAILED, run.getState());
+        Assert.assertEquals(DrConstants.ERROR_ENGINE_BUSY_TIMEOUT, run.getErrorCode());
+        Mockito.verifyNoInteractions(drAdapterRegistry);
+    }
 
     @Test
     public void cleanupPersistsRecoveryBeforeEitherCompletionPath() {

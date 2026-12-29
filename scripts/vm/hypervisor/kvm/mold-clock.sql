@@ -22,14 +22,14 @@ CREATE TABLE mold_clock_scope (
 INSERT INTO mold_clock_scope SELECT 1, COALESCE(MAX(id),0)+1 FROM vm_instance;
 CREATE SQL SECURITY DEFINER VIEW mold_clock_inventory AS
 SELECT v.id, v.uuid, v.state, h.uuid AS host, t.uuid AS template,
- CASE WHEN c.name='Windows' THEN 'windows-step' WHEN g.display_name = 'Solaris 11.4.90 CBE (64-bit)' THEN 'solaris-step' WHEN g.display_name LIKE 'OmniOS %' THEN 'omnios-step' WHEN g.display_name LIKE 'NetBSD %' THEN 'netbsd-step' WHEN g.display_name LIKE 'OpenBSD %' THEN 'openbsd-step' ELSE 'freebsd-step' END AS clock_mode
+ CASE WHEN g.display_name='UnixWare 7 (32-bit)' THEN 'unixware-step' WHEN g.display_name='OpenServer 6 (32-bit)' THEN 'openserver-step' WHEN c.name='Windows' THEN 'windows-step' WHEN g.display_name IN ('Solaris 11.4.90 CBE (64-bit)','Solaris 10 1/13 (64-bit)') THEN 'solaris-step' WHEN g.display_name LIKE 'OmniOS %' THEN 'omnios-step' WHEN g.display_name LIKE 'NetBSD %' THEN 'netbsd-step' WHEN g.display_name LIKE 'OpenBSD %' THEN 'openbsd-step' ELSE 'freebsd-step' END AS clock_mode
 FROM vm_instance v JOIN guest_os g ON g.id=v.guest_os_id
 JOIN guest_os_category c ON c.id=g.category_id
 JOIN mold_clock_scope s ON s.singleton=1 AND v.id>=s.first_id
 LEFT JOIN vm_template t ON v.vm_template_id=t.id
 LEFT JOIN host h ON v.host_id=h.id
 WHERE v.removed IS NULL AND v.type='User' AND v.hypervisor_type='KVM'
-AND (c.name='Windows' OR (c.name='Other' AND g.display_name IN ('FreeBSD 15 (64-bit)','FreeBSD 14 (64-bit)','Solaris 11.4.90 CBE (64-bit)','OmniOS r151054r (64-bit)','OmniOS r151060 (64-bit)','OmniOS r151058 (64-bit)','NetBSD 11.1 (64-bit)','NetBSD 10.2 (64-bit)','OpenBSD 8.0 (64-bit)','OpenBSD 7.9 (64-bit)'))) AND v.state NOT IN ('Destroyed','Expunging','Error');
+AND (c.name='Windows' OR (c.name='Other' AND g.display_name IN ('UnixWare 7 (32-bit)','OpenServer 6 (32-bit)','FreeBSD 15 (64-bit)','FreeBSD 14 (64-bit)','Solaris 11.4.90 CBE (64-bit)','Solaris 10 1/13 (64-bit)','OmniOS r151054r (64-bit)','OmniOS r151060 (64-bit)','OmniOS r151058 (64-bit)','NetBSD 11.1 (64-bit)','NetBSD 10.2 (64-bit)','OpenBSD 8.0 (64-bit)','OpenBSD 7.9 (64-bit)'))) AND v.state NOT IN ('Destroyed','Expunging','Error');
 DELIMITER //
 CREATE PROCEDURE mold_clock_publish(IN vm_uuid VARCHAR(40), IN expected_host VARCHAR(40),
  IN expected_state VARCHAR(32), IN payload VARCHAR(4096))
