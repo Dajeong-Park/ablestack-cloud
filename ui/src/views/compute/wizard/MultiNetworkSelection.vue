@@ -53,7 +53,7 @@
           <a-select
             style="width: 100%"
             v-if="validNetworks[record.id] && validNetworks[record.id].length > 0"
-            :defaultValue="getDefaultNetwork(record)"
+            :value="values[record.id]"
             @change="val => handleNetworkChange(record, val)"
             showSearch
             optionFilterProp="label"
@@ -73,6 +73,7 @@
         </template>
         <template v-if="column.key === 'ipaddress'">
           <check-box-input-pair
+            :key="JSON.stringify([record.id, values[record.id]])"
             layout="vertical"
             :resourceKey="record.id"
             :checkBoxLabel="$t('label.auto.assign.random.ip')"
@@ -159,11 +160,17 @@ export default {
       ipAddressesEnabled: {},
       ipAddresses: {},
       indexNum: 1,
-      sendValuesTimer: null,
-      accountNetworkUpdateTimer: null
+      networkRequest: 0
     }
   },
   computed: {
+    // Wizard navigation can rebuild the same NIC objects. Only reset for a new network scope.
+    networkScope () {
+      return JSON.stringify([
+        this.zoneId, this.domainid, this.account, this.hypervisor, this.filterMatchKey, this.filterUnimplementedNetworks,
+        this.items.map(item => [item.id, item.vlanid, item[this.filterMatchKey]])
+      ])
+    },
     displayColumns () {
       if (!this.showSourceAddresses) return this.columns
       const [nic, network, ipAddress] = this.columns
@@ -205,23 +212,9 @@ export default {
     }
   },
   watch: {
-    items: {
-      deep: true,
-      handler () {
-        this.selectedRowKeys = []
-        this.fetchNetworks()
-      }
-    },
-    zoneId () {
+    networkScope () {
+      this.selectedRowKeys = []
       this.fetchNetworks()
-    },
-    account () {
-      clearTimeout(this.accountNetworkUpdateTimer)
-      this.accountNetworkUpdateTimer = setTimeout(() => {
-        if (this.account) {
-          this.fetchNetworks()
-        }
-      }, 750)
     }
   },
   created () {
@@ -229,7 +222,13 @@ export default {
   },
   methods: {
     fetchNetworks () {
+      const request = ++this.networkRequest
       this.networks = []
+      this.validNetworks = {}
+      this.values = {}
+      this.ipAddresses = {}
+      this.sendValues()
+      this.loading = false
       if (!this.zoneId || this.zoneId.length === 0) {
         return
       }
@@ -243,10 +242,12 @@ export default {
         params.account = this.account
       }
       getAPI('listNetworks', params).then(response => {
+        if (request !== this.networkRequest) return
         this.networks = response.listnetworksresponse.network || []
       }).catch(() => {
-        this.networks = []
+        if (request === this.networkRequest) this.networks = []
       }).finally(() => {
+        if (request !== this.networkRequest) return
         this.orderNetworks()
         this.loading = false
       })
@@ -280,7 +281,7 @@ export default {
     },
     setIpAddress (nicId, autoAssign, ipAddress) {
       this.ipAddresses[nicId] = autoAssign ? 'auto' : ipAddress
-      this.sendValuesTimed()
+      this.sendValues()
     },
     setDefaultValues () {
       this.values = {}
@@ -300,7 +301,7 @@ export default {
         this.ipAddresses[item.id] = (!network || network.type === 'L2') ? null : 'auto'
         this.setIpAddressEnabled(item, network)
       }
-      this.sendValuesTimed()
+      this.sendValues()
     },
     handleNetworkChange (nic, networkId) {
       if (this.hypervisor === 'KVM') {
@@ -308,17 +309,7 @@ export default {
       } else {
         this.setIpAddressEnabled(nic, _.find(this.validNetworks[nic.id], (option) => option.id === networkId))
       }
-      clearTimeout(this.sendValuesTimer)
       this.sendValues()
-    },
-    getDefaultNetwork (record) {
-      return this.values[record.id] || this.validNetworks[record.id]?.[0]?.id
-    },
-    sendValuesTimed () {
-      clearTimeout(this.sendValuesTimer)
-      this.sendValuesTimer = setTimeout(() => {
-        this.sendValues(this.selectedScope)
-      }, 500)
     },
     sendValues () {
       const data = {}
@@ -333,7 +324,7 @@ export default {
       } else {
         for (var x in this.values) {
           var d = { network: this.values[x] }
-          if (this.ipAddresses[x] != null && this.ipAddresses[x] !== undefined) {
+          if (this.ipAddressesEnabled[x]) {
             d.ipAddress = this.ipAddresses[x]
           }
           data[x] = d
