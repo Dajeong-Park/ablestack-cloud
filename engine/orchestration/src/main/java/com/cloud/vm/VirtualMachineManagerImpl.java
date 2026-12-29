@@ -3523,6 +3523,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             throw error;
         }
 
+        final boolean liveTpm = HypervisorType.KVM.equals(vm.getHypervisorType()) && KvmTpmConfig.resolve(to.getDetails(), false).isEnabled();
         final PrepareForMigrationCommand pfmc = new PrepareForMigrationCommand(to);
         setVmNetworkDetails(vm, to);
 
@@ -3534,12 +3535,20 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
 
         Answer pfma = null;
         try {
+            if (liveTpm && (!java.util.Objects.equals(fromHost.getClusterId(), dest.getHost().getClusterId())
+                    || !"tls-p2p-v1".equals(hostDetailsDao.findDetails(srcHostId).get("host.tpm.live"))
+                    || !"tls-p2p-v1".equals(hostDetailsDao.findDetails(dstHostId).get("host.tpm.live")))) {
+                throw new CloudRuntimeException("vTPM: both KVM hosts must support encrypted TPM 2.0 migration");
+            }
             pfma = _agentMgr.send(dstHostId, pfmc);
             if (pfma == null || !pfma.getResult()) {
                 final String details = pfma != null ? pfma.getDetails() : "null answer returned";
                 final String msg = "Unable to prepare for migration due to " + details;
                 logger.error("Failed to prepare destination host {} for migration of VM {} : {}", dstHostId, vm.getInstanceName(), details);
                 pfma = null;
+                if (liveTpm && details != null && details.startsWith("vTPM:")) {
+                    throw new CloudRuntimeException(details);
+                }
                 throw new AgentUnavailableException(msg, dstHostId);
             }
             logger.debug("Successfully prepared destination host {} for migration of VM {} ", dstHostId, vm.getInstanceName());
@@ -3603,7 +3612,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
 
         boolean migrated = false;
-        boolean gpuOutcomeUncertain = false;
+        boolean deviceOutcomeUncertain = false;
         Map<String, DpdkTO> dpdkInterfaceMapping = new HashMap<>();
         try {
             final MigrateCommand mc = buildMigrateCommand(vm, to, dest, pfma, dpdkInterfaceMapping);
@@ -3631,11 +3640,11 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     String msg = String.format("Migration command failed for VM %s on source host id=%s to destination host %s: %s",
                             vm.getInstanceName(), vm.getLastHostId(), dstHostId, details);
                     logger.error(msg);
-                    if (liveGpuMigration) {
-                        VirtualMachine.PowerState sourcePower = readGpuMigrationPower(vm, srcHostId);
-                        VirtualMachine.PowerState targetPower = readGpuMigrationPower(vm, dstHostId);
+                    if (liveGpuMigration || liveTpm) {
+                        VirtualMachine.PowerState sourcePower = readMigrationPower(vm, srcHostId);
+                        VirtualMachine.PowerState targetPower = readMigrationPower(vm, dstHostId);
                         if (sourcePower != VirtualMachine.PowerState.PowerOff || targetPower != VirtualMachine.PowerState.PowerOn) {
-                            gpuOutcomeUncertain = sourcePower != VirtualMachine.PowerState.PowerOn ||
+                            deviceOutcomeUncertain = sourcePower != VirtualMachine.PowerState.PowerOn ||
                                     targetPower != VirtualMachine.PowerState.PowerOff;
                             throw new CloudRuntimeException(details);
                         }
@@ -3645,13 +3654,13 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 }
                 logger.info("Migration command successful for VM {}", vm.getInstanceName());
             } catch (final OperationTimedoutException e) {
-                if (liveGpuMigration) {
-                    VirtualMachine.PowerState sourcePower = readGpuMigrationPower(vm, srcHostId);
-                    VirtualMachine.PowerState targetPower = readGpuMigrationPower(vm, dstHostId);
+                if (liveGpuMigration || liveTpm) {
+                    VirtualMachine.PowerState sourcePower = readMigrationPower(vm, srcHostId);
+                    VirtualMachine.PowerState targetPower = readMigrationPower(vm, dstHostId);
                     if (sourcePower != VirtualMachine.PowerState.PowerOff || targetPower != VirtualMachine.PowerState.PowerOn) {
-                        gpuOutcomeUncertain = e.isActive() || sourcePower != VirtualMachine.PowerState.PowerOn ||
+                        deviceOutcomeUncertain = e.isActive() || sourcePower != VirtualMachine.PowerState.PowerOn ||
                                 targetPower != VirtualMachine.PowerState.PowerOff;
-                        throw new AgentUnavailableException("Live GPU migration timed out while verifying both hosts", dstHostId);
+                        throw new AgentUnavailableException("Live device migration timed out while verifying both hosts", dstHostId);
                     }
                 } else {
                     boolean success = false;
@@ -3679,13 +3688,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     }
                 }
             } catch (final AgentUnavailableException error) {
-                if (liveGpuMigration) {
-                    gpuOutcomeUncertain = true;
+                if (liveGpuMigration || liveTpm) {
+                    deviceOutcomeUncertain = true;
                 }
                 throw error;
             }
 
             try {
+                if (liveTpm) {
+                    // A failed DB transition must never run cleanup against the new owner.
+                    deviceOutcomeUncertain = true;
+                    vm.setLastHostId(dstHostId);
+                }
                 if (!changeState(vm, VirtualMachine.Event.OperationSucceeded, dstHostId, work, Step.Started)) {
                     throw new ConcurrentOperationException("Unable to change the state for " + vm);
                 }
@@ -3696,9 +3710,9 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             try {
                 if (!checkVmOnHost(vm, dstHostId)) {
                     logger.error("Migration verification failed for VM {} : VM not found on destination host {} ", vm.getInstanceName(), dstHostId);
-                    if (liveGpuMigration) {
-                        gpuOutcomeUncertain = true;
-                        throw new CloudRuntimeException("Could not confirm the migrated GPU VM on its destination");
+                    if (liveGpuMigration || liveTpm) {
+                        deviceOutcomeUncertain = true;
+                        throw new CloudRuntimeException("Could not confirm the migrated VM on its destination");
                     }
                     try {
                         _agentMgr.send(srcHostId, new Commands(cleanup(vm, dpdkInterfaceMapping)), null);
@@ -3709,17 +3723,18 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                     throw new CloudRuntimeException("Unable to complete migration for " + vm);
                 }
             } catch (final OperationTimedoutException e) {
-                if (liveGpuMigration) {
-                    gpuOutcomeUncertain = true;
-                    throw new AgentUnavailableException("Timed out verifying the migrated GPU VM on its destination", dstHostId);
+                if (liveGpuMigration || liveTpm) {
+                    deviceOutcomeUncertain = true;
+                    throw new AgentUnavailableException("Timed out verifying the migrated VM on its destination", dstHostId);
                 }
                 logger.warn("Error while checking the vm {} on host {}", vm, dest.getHost(), e);
             }
+            deviceOutcomeUncertain = false;
             migrated = true;
             executePostMigrationCommand(vm, to, dstHostId);
         } finally {
-            if (gpuOutcomeUncertain) {
-                logger.warn("Keeping GPU assignments and migration work for {} while the host outcome is uncertain", vm);
+            if (deviceOutcomeUncertain) {
+                logger.warn("Keeping device assignments and migration work for {} while the host outcome is uncertain", vm);
             } else if (!migrated) {
                 logger.info("Migration was unsuccessful. Cleaning up: {}", vm);
                 _networkMgr.rollbackNicForMigration(vmSrc, profile);
@@ -3753,7 +3768,7 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 updateVmPod(vm, dstHostId);
             }
 
-            if (!gpuOutcomeUncertain) {
+            if (!deviceOutcomeUncertain) {
                 work.setStep(Step.Done);
                 _workDao.update(work.getId(), work);
             }
@@ -3767,14 +3782,14 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         }
     }
 
-    private VirtualMachine.PowerState readGpuMigrationPower(VMInstanceVO vm, long hostId) {
+    private VirtualMachine.PowerState readMigrationPower(VMInstanceVO vm, long hostId) {
         try {
             Answer answer = _agentMgr.send(hostId, new CheckVirtualMachineCommand(vm.getInstanceName()));
             if (answer instanceof CheckVirtualMachineAnswer && answer.getResult()) {
                 return ((CheckVirtualMachineAnswer) answer).getState();
             }
         } catch (AgentUnavailableException | OperationTimedoutException error) {
-            logger.warn("Unable to confirm GPU migration power state for {} on host {}", vm.getInstanceName(), hostId);
+            logger.warn("Unable to confirm migration power state for {} on host {}", vm.getInstanceName(), hostId);
         }
         return VirtualMachine.PowerState.PowerUnknown;
     }

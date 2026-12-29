@@ -852,7 +852,7 @@ public class AgentManagerImpl extends ManagerBase implements AgentManager, Handl
 
                 _hostDao.loadDetails(host);
                 // Clear stale capability values when an older agent does not report TPM discovery.
-                for (String key : java.util.List.of(Host.HOST_TPM_ENABLE, com.cloud.vm.KvmTpmConfig.HOST_VERSIONS,
+                for (String key : java.util.List.of(Host.HOST_TPM_ENABLE, "host.tpm.live", com.cloud.vm.KvmTpmConfig.HOST_VERSIONS,
                         com.cloud.vm.KvmTpmConfig.HOST_MODELS)) {
                     host.getDetails().put(key, detailsMap.getOrDefault(key, key.equals(Host.HOST_TPM_ENABLE) ? "false" : ""));
                 }
