@@ -558,6 +558,8 @@ public class DatabaseUpgradeChecker implements SystemIntegrityChecker {
                 });
                 runEuropaPhase(conn, EuropaSchemaUpgrade.UBUNTU_2604_GUEST_OS,
                         () -> EuropaSchemaUpgrade.migrateUbuntu2604GuestOs(conn));
+                runEuropaPhase(conn, EuropaSchemaUpgrade.DEBIAN_13_GUEST_OS,
+                        () -> EuropaSchemaUpgrade.migrateDebian13GuestOs(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.ALMALINUX_GUEST_OS,
                         () -> EuropaSchemaUpgrade.migrateAlmaLinuxGuestOs(conn));
                 runEuropaPhase(conn, EuropaSchemaUpgrade.ORACLELINUX_GUEST_OS,

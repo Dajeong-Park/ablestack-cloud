@@ -41,6 +41,7 @@ public final class EuropaSchemaUpgrade {
     private static final String LEGACY_DIPLO_SCHEMA_REPLAY = "europa-4.23-diplo-schema-replay-v1";
     public static final String S4 = "europa-4.23-s4-v1";
     public static final String UBUNTU_2604_GUEST_OS = "europa-4.23-ubuntu-26.04-guest-os-v1";
+    public static final String DEBIAN_13_GUEST_OS = "europa-4.23-debian-13-guest-os-v1";
     public static final String ALMALINUX_GUEST_OS = "europa-4.23-almalinux-guest-os-v1";
     public static final String ORACLELINUX_GUEST_OS = "europa-4.23-oraclelinux-guest-os-v1";
     public static final String CENTOS_STREAM_GUEST_OS = "europa-4.23-centosstream-guest-os-v1";
@@ -128,6 +129,14 @@ public final class EuropaSchemaUpgrade {
             runMigrationScript(conn, "schema-europa-4.23-ubuntu-26.04-guest-os.sql");
         } catch (IOException | SQLException e) {
             throw new CloudRuntimeException("Unable to apply the Ubuntu 26.04 LTS guest OS migration", e);
+        }
+    }
+
+    public static void migrateDebian13GuestOs(Connection conn) {
+        try {
+            runMigrationScript(conn, "schema-europa-4.23-debian-13-guest-os.sql");
+        } catch (IOException | SQLException e) {
+            throw new CloudRuntimeException("Unable to apply the Debian GNU/Linux 13 guest OS migration", e);
         }
     }
 
