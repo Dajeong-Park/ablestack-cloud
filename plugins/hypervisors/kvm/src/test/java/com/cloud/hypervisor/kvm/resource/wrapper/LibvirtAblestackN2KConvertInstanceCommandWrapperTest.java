@@ -170,6 +170,8 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapperTest {
         String workdir = temporaryFolder.newFolder("rhel-stopped").getAbsolutePath();
         AblestackN2KConvertInstanceCommand cmd = validCommand(workdir);
         cmd.setStartTargetVm(false);
+        String addresses = "{\"network-uuid\":\"192.0.2.12\"}";
+        cmd.setCloudIpv4ByNetwork(addresses);
 
         try (MockedConstruction<Script> ignored = Mockito.mockConstruction(Script.class, (mock, context) -> {
             Mockito.when(mock.execute(Mockito.any(OutputInterpreter.class))).thenReturn("");
@@ -179,6 +181,8 @@ public class LibvirtAblestackN2KConvertInstanceCommandWrapperTest {
 
             Assert.assertTrue(answer.getResult());
             Script script = ignored.constructed().get(0);
+            Mockito.verify(script).execute(Mockito.any(OutputInterpreter.class),
+                    Mockito.argThat(env -> addresses.equals(env.get("N2K_CLOUD_IPV4_BY_NETWORK"))));
             Mockito.verify(script).add("--apply");
             Mockito.verify(script, Mockito.never()).add("--start");
         }
