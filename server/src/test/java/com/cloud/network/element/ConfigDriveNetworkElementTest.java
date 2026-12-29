@@ -424,4 +424,23 @@ public class ConfigDriveNetworkElementTest {
         Mockito.lenient().when(_dataStoreMgr.getImageStoreWithFreeCapacity(Mockito.anyList())).thenReturn(dataStore);
     }
 
+
+    @Test
+    public void onlyRetainMediaForCurrentPlannedStop() {
+        VirtualMachine vm = mock(VirtualMachine.class);
+        when(vm.getType()).thenReturn(VirtualMachine.Type.User);
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopping);
+        when(vm.getId()).thenReturn(42L);
+        when(vm.getInstanceName()).thenReturn("i-2-42-VM");
+        String gen = "protect-i-2-42-VM-123";
+        when(_vmInstanceDetailsDao.findDetail(42L, "ftctl.planned.media"))
+                .thenReturn(new VMInstanceDetailVO(42L, "ftctl.planned.media", gen + ":1000", false));
+        when(_vmInstanceDetailsDao.findDetail(42L, "ftctl.last.protected.generation"))
+                .thenReturn(new VMInstanceDetailVO(42L, "ftctl.last.protected.generation", gen, false));
+        assertTrue(_configDrivesNetworkElement.retainPlannedFtMedia(vm, 1005));
+        assertFalse(_configDrivesNetworkElement.retainPlannedFtMedia(vm, 1300));
+        assertFalse(_configDrivesNetworkElement.retainPlannedFtMedia(vm, 999));
+        when(vm.getState()).thenReturn(VirtualMachine.State.Stopped);
+        assertFalse(_configDrivesNetworkElement.retainPlannedFtMedia(vm, 1005));
+    }
 }

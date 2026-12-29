@@ -16,7 +16,10 @@
 // under the License.
 package com.cloud.vm;
 
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.Date;
+import java.util.Objects;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,17 +38,23 @@ import org.apache.logging.log4j.Logger;
 
 import com.cloud.agent.api.HostVmStateReportEntry;
 import com.cloud.configuration.ManagementServiceConfiguration;
+import com.cloud.ftctl.FtctlProtectionVO;
+import com.cloud.ftctl.dao.FtctlProtectionDao;
 import com.cloud.host.Host;
+import com.cloud.host.Status;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.utils.DateUtil;
 import com.cloud.vm.dao.VMInstanceDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 
 public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStateSync {
     protected Logger logger = LogManager.getLogger(getClass());
 
     @Inject MessageBus _messageBus;
     @Inject VMInstanceDao _instanceDao;
+    @Inject VMInstanceDetailsDao detailsDao;
+    @Inject FtctlProtectionDao protectionDao;
     @Inject HostDao hostDao;
     @Inject ManagementServiceConfiguration mgmtServiceConf;
 
@@ -114,6 +123,61 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
                 .collect(Collectors.toList());
     }
 
+    private String detail(long id, String key) {
+        VMInstanceDetailVO row = detailsDao.findDetail(id, key);
+        return row == null ? null : row.getValue();
+    }
+
+    // A completed protection can retain its lifecycle/HA guard for months. Only
+    // suppress absence in this particular cold registration, never explicit OFF.
+    boolean deferFtAbsence(long hostId, VMInstanceVO candidate, Instant now) {
+        if (candidate.getState() != VirtualMachine.State.Running || candidate.getType() != VirtualMachine.Type.User
+                || !Objects.equals(candidate.getHostId(), hostId)) {
+            return false;
+        }
+        long id = candidate.getId();
+        String token = detail(id, "ftctl.registration.window");
+        if (token == null) {
+            return false;
+        }
+        String started = detail(id, "ftctl.lifecycle.guard.started");
+        if (started == null || !"ft-cloud-managed-protecting".equals(detail(id, "ftctl.lifecycle.guard"))
+                || !Long.toString(hostId).equals(detail(id, "ftctl.lifecycle.guard.primary.host.id"))
+                || detail(id, "ftctl.last.protected.generation") != null) {
+            return false;
+        }
+        Instant start;
+        try {
+            start = Instant.parse(started);
+        } catch (DateTimeParseException invalid) {
+            return false;
+        }
+        if (start.isAfter(now) || !start.isAfter(now.minusSeconds(900))) {
+            return false;
+        }
+        FtctlProtectionVO pair = protectionDao.findActiveByPrimaryVmId(id);
+        if (pair == null || pair.getPrimaryVmId() != id || pair.getRemoved() != null
+                || !"ft".equalsIgnoreCase(pair.getMode()) || !"cloud-managed".equalsIgnoreCase(pair.getProvisioningBackend())
+                || !"Ready".equalsIgnoreCase(pair.getProvisioningState()) || pair.getSecondaryVmId() == null
+                || pair.getPeerHostId() == null || pair.getPeerHostId().equals(hostId)
+                || !token.equals(pair.getUuid() + ":" + candidate.getUuid() + ":" + hostId + ":" + pair.getPeerHostId() + ":" + started)
+                || "error".equalsIgnoreCase(pair.getProtectionState()) || "failed".equalsIgnoreCase(pair.getTransportState())
+                || "colo_running".equalsIgnoreCase(pair.getProtectionState()) || "failed_over".equalsIgnoreCase(pair.getProtectionState())
+                || (pair.getFencingState() != null && !"clear".equalsIgnoreCase(pair.getFencingState()))) {
+            return false;
+        }
+        HostVO host = hostDao.findById(hostId);
+        VMInstanceVO current = _instanceDao.findById(id);
+        if (host == null || host.getStatus() != Status.Up || current == null || current.getState() != VirtualMachine.State.Running
+                || !Objects.equals(current.getHostId(), hostId) || !Objects.equals(current.getUuid(), candidate.getUuid())
+                || !token.equals(detail(id, "ftctl.registration.window"))) {
+            return false;
+        }
+        logger.info("FT registration defers PowerReportMissing vm={} host={} pair={} started={} until={}",
+                candidate.getUuid(), hostId, pair.getUuid(), start, start.plusSeconds(900));
+        return true;
+    }
+
     private void processMissingVmReport(long hostId, Set<Long> vmIds, boolean force) {
         // any state outdates should be checked against the time before this list was retrieved
         Date startTime = DateUtil.currentGMTTime();
@@ -156,7 +220,11 @@ public class VirtualMachinePowerStateSyncImpl implements VirtualMachinePowerStat
                 // this is where a race condition might have happened if we don't re-fetch the instance;
                 // between the startime of this job and the currentTime of this missing-branch
                 // an update might have occurred that we should not override in case of out of band migration
-                instancePowerStates.put(instance.getId(), VirtualMachine.PowerState.PowerReportMissing);
+                // Leave the last observation untouched so the next report retries
+                // normally after completion, management restart or lease expiry.
+                if (!deferFtAbsence(hostId, instance, Instant.now())) {
+                    instancePowerStates.put(instance.getId(), VirtualMachine.PowerState.PowerReportMissing);
+                }
             } else {
                 logger.debug("vm id: {} - time since last state update({} ms) has not passed graceful period ({} ms) yet",
                         instance.getId(), milliSecondsSinceLastStateUpdate, milliSecondsGracefulPeriod);

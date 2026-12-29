@@ -309,6 +309,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
     public static final String DETAIL_NIC_IDENTITY_STATE = "ftctl.nic.identity.state";
     public static final String DETAIL_NIC_IDENTITY_PRIMARY_PREFIX = "ftctl.nic.identity.primary.";
     public static final String DETAIL_NIC_IDENTITY_SECONDARY_PREFIX = "ftctl.nic.identity.secondary.";
+    private static final String REGISTRATION_WINDOW = "ftctl.registration.window";
     public static final String DETAIL_LIFECYCLE_GUARD = "ftctl.lifecycle.guard";
     public static final String DETAIL_LIFECYCLE_GUARD_ORIGINAL_HA_ENABLED = "ftctl.lifecycle.guard.original.ha.enabled";
     public static final String DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID = "ftctl.lifecycle.guard.primary.host.id";
@@ -967,6 +968,16 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 }
                 if (cmd.getFencingPolicy() != null) {
                     actionCommand.setContextParam("ftctl.fencing.policy", cmd.getFencingPolicy());
+                }
+                if ("ft".equalsIgnoreCase(cmd.getMode()) && FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED
+                        .equalsIgnoreCase(provisioningContext.getProvisioningBackend())) {
+                    FtctlProtectionVO pair = ftctlProtectionDao.findActiveByPrimaryVmId(userVm.getId());
+                    String started = getDetailValue(userVm.getId(), DETAIL_LIFECYCLE_GUARD_STARTED);
+                    if (pair == null || started == null || !hostId.equals(userVm.getHostId()) || !Objects.equals(pair.getPeerHostId(), cmd.getPeerHostId())) {
+                        throw new CloudRuntimeException("FT registration identity changed before dispatch");
+                    }
+                    putVmDetail(userVm.getId(), REGISTRATION_WINDOW,
+                            pair.getUuid() + ":" + userVm.getUuid() + ":" + hostId + ":" + pair.getPeerHostId() + ":" + started);
                 }
                 protectStartDispatched = true;
                 Answer answer = agentManager.send(hostId, actionCommand);
@@ -2232,6 +2243,7 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
             }
         }
 
+        removeVmDetail(userVm.getId(), REGISTRATION_WINDOW);
         removeVmDetail(userVm.getId(), DETAIL_LIFECYCLE_GUARD);
         removeVmDetail(userVm.getId(), DETAIL_LIFECYCLE_GUARD_ORIGINAL_HA_ENABLED);
         removeVmDetail(userVm.getId(), DETAIL_LIFECYCLE_GUARD_PRIMARY_HOST_ID);
@@ -6271,7 +6283,14 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 if (!"prepared".equals(phase) || secondary.getState() != VirtualMachine.State.Running) {
                     throw new CloudRuntimeException("The planned operation and its receiver must be ready before stopping the source");
                 }
-                virtualMachineManager.stopForced(primary.getUuid());
+                // stopForced releases the default NIC. The peer still owns the
+                // same CD-ROM and the primary needs it again for live cutback.
+                putVmDetail(primary.getId(), "ftctl.planned.media", generation + ":" + Instant.now().getEpochSecond());
+                try {
+                    virtualMachineManager.stopForced(primary.getUuid());
+                } finally {
+                    removeVmDetail(primary.getId(), "ftctl.planned.media");
+                }
             } else if (!Set.of("stopped", "fenced", "completed").contains(phase)) {
                 throw new CloudRuntimeException("Retry requires matching planned source stop evidence");
             }
@@ -8559,6 +8578,9 @@ public class FtctlServiceImpl extends ManagerBase implements FtctlService, State
                 if (StringUtils.isNotBlank(promotedGeneration) && "complete".equals(stage) && !promotedGeneration.equals(generation)
                         && "clear".equals(statusAnswer.getFencingState())) {
                     removeVmDetail(virtualMachineId, DETAIL_FT_PROMOTED_GENERATION);
+                }
+                if (getDetailValue(virtualMachineId, REGISTRATION_WINDOW) != null) {
+                    removeVmDetail(virtualMachineId, REGISTRATION_WINDOW);
                 }
                 reconcileRunningFtPrimary(userVm, protection);
             }
