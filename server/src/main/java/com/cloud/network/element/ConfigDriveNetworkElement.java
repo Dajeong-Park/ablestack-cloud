@@ -174,12 +174,38 @@ public class ConfigDriveNetworkElement extends AdapterBase implements NetworkEle
         return true;
     }
 
+    boolean retainPlannedFtMedia(VirtualMachine vm, long now) {
+        if (vm == null || vm.getType() != VirtualMachine.Type.User || vm.getState() != VirtualMachine.State.Stopping) {
+            return false;
+        }
+        VMInstanceDetailVO marker = _vmInstanceDetailsDao.findDetail(vm.getId(), "ftctl.planned.media");
+        if (marker == null || marker.getValue() == null) {
+            return false;
+        }
+        VMInstanceDetailVO generation = _vmInstanceDetailsDao.findDetail(vm.getId(), "ftctl.last.protected.generation");
+        String[] fields = marker.getValue().split(":", -1);
+        if (fields.length != 2 || generation == null || !fields[0].equals(generation.getValue())
+                || !fields[0].startsWith("protect-" + vm.getInstanceName() + "-")) {
+            return false;
+        }
+        try {
+            long started = Long.parseLong(fields[1]);
+            return started <= now && started > now - 300;
+        } catch (NumberFormatException invalid) {
+            return false;
+        }
+    }
+
     @Override
     public boolean release(Network network, NicProfile nic, VirtualMachineProfile vm, ReservationContext context) {
         if (!nic.isDefaultNic()) {
             return true;
         }
 
+        if (retainPlannedFtMedia(vm.getVirtualMachine(), java.time.Instant.now().getEpochSecond())) {
+            logger.info("Retaining ConfigDrive for FT planned switchover of VM {}", vm.getId());
+            return true;
+        }
         try {
             return deleteConfigDriveIso(vm.getVirtualMachine());
         } catch (ResourceUnavailableException e) {

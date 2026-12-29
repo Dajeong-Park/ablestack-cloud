@@ -2674,6 +2674,8 @@ public class FtctlServiceImplTest {
         Mockito.when(hostDao.findById(202L)).thenReturn(peerHost);
         mockFtStoragePlacement(primaryDataStoreDao.findById(501L), peerHost);
         Mockito.doAnswer(invocation -> {
+            protection.setPeerHostId(202L);
+            protection.setSecondaryVmId(401L);
             provisioned.set(true);
             return new FtctlProtectionProvisioningContext(
                 FtctlProtectionProvisioningService.BACKEND_CLOUD_MANAGED,
@@ -2703,6 +2705,8 @@ public class FtctlServiceImplTest {
                 .thenReturn(statusAnswer);
 
         ftctlService.registerFtctlProtection(cmd);
+        Assert.assertEquals(protection.getUuid() + ":" + userVm.getUuid() + ":201:202:" + vmDetails.get("101:ftctl.lifecycle.guard.started"),
+                vmDetails.get("101:ftctl.registration.window"));
 
         ArgumentCaptor<Command> commandCaptor = ArgumentCaptor.forClass(Command.class);
         Mockito.verify(agentManager, Mockito.times(6)).send(Mockito.eq(201L), commandCaptor.capture());

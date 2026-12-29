@@ -16,6 +16,7 @@
 // under the License.
 package com.cloud.vm;
 
+import java.time.Instant;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
@@ -30,6 +31,10 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 
+import com.cloud.ftctl.FtctlProtectionVO;
+import com.cloud.ftctl.dao.FtctlProtectionDao;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
+import com.cloud.host.Status;
 import com.cloud.host.HostVO;
 import com.cloud.host.dao.HostDao;
 import com.cloud.vm.dao.VMInstanceDao;
@@ -42,6 +47,9 @@ public class VirtualMachinePowerStateSyncImplTest {
     VMInstanceDao instanceDao;
     @Mock
     HostDao hostDao;
+
+    @Mock VMInstanceDetailsDao detailsDao;
+    @Mock FtctlProtectionDao protectionDao;
 
     @InjectMocks
     VirtualMachinePowerStateSyncImpl virtualMachinePowerStateSync = new VirtualMachinePowerStateSyncImpl();
@@ -103,5 +111,65 @@ public class VirtualMachinePowerStateSyncImplTest {
                 VirtualMachineManager.Topics.VM_POWER_STATE,
                 PublishScope.GLOBAL,
                 2L);
+    }
+
+    @Test
+    public void onlyMatchingColdRegistrationCanDeferMissingReport() {
+        VMInstanceVO vm = Mockito.mock(VMInstanceVO.class);
+        Mockito.when(vm.getId()).thenReturn(42L);
+        Mockito.when(vm.getUuid()).thenReturn("instance");
+        Mockito.when(vm.getState()).thenReturn(VirtualMachine.State.Running);
+        Mockito.when(vm.getType()).thenReturn(VirtualMachine.Type.User);
+        Mockito.when(vm.getHostId()).thenReturn(5L);
+        Mockito.when(instanceDao.findById(42L)).thenReturn(vm);
+        HostVO host = Mockito.mock(HostVO.class);
+        Mockito.when(hostDao.findById(5L)).thenReturn(host);
+        Mockito.when(host.getStatus()).thenReturn(Status.Up);
+        FtctlProtectionVO pair = new FtctlProtectionVO(42);
+        pair.setMode("ft");
+        pair.setProvisioningBackend("cloud-managed");
+        pair.setProvisioningState("Ready");
+        pair.setSecondaryVmId(43L);
+        pair.setPeerHostId(6L);
+        Mockito.when(protectionDao.findActiveByPrimaryVmId(42L)).thenReturn(pair);
+        Instant start = Instant.parse("2026-12-29T03:54:11Z");
+        Map<String, String> details = new HashMap<>();
+        Mockito.when(detailsDao.findDetail(Mockito.eq(42L), Mockito.anyString())).thenAnswer(call -> {
+            String value = details.get(call.getArgument(1, String.class));
+            if (value == null) {
+                return null;
+            }
+            VMInstanceDetailVO row = Mockito.mock(VMInstanceDetailVO.class);
+            Mockito.when(row.getValue()).thenReturn(value);
+            return row;
+        });
+        VirtualMachinePowerStateSyncImpl sync = virtualMachinePowerStateSync;
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
+        details.put("ftctl.lifecycle.guard", "ft-cloud-managed-protecting");
+        details.put("ftctl.lifecycle.guard.started", start.toString());
+        details.put("ftctl.lifecycle.guard.primary.host.id", "5");
+        details.put("ftctl.registration.window", pair.getUuid() + ":instance:5:6:" + start);
+        org.junit.Assert.assertTrue(sync.deferFtAbsence(5, vm, start.plusSeconds(8)));
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(6, vm, start));
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start.minusSeconds(1)));
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start.plusSeconds(900)));
+        Mockito.when(host.getStatus()).thenReturn(Status.Down);
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
+        Mockito.when(host.getStatus()).thenReturn(Status.Up);
+        org.junit.Assert.assertTrue(sync.deferFtAbsence(5, vm, start));
+        pair.setMode("dr");
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
+        pair.setMode("ft");
+        pair.setPeerHostId(7L);
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
+        pair.setPeerHostId(6L);
+        details.put("ftctl.last.protected.generation", "complete");
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
+        details.remove("ftctl.last.protected.generation");
+        pair.setProtectionState("error");
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
+        pair.setProtectionState("pairing");
+        Mockito.when(vm.getState()).thenReturn(VirtualMachine.State.Stopping);
+        org.junit.Assert.assertFalse(sync.deferFtAbsence(5, vm, start));
     }
 }
