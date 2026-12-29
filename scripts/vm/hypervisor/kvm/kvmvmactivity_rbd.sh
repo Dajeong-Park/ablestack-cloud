@@ -73,13 +73,14 @@ fi
 Timestamp=$(date +%s)
 CurrentTime=$(date +"%Y-%m-%d %H:%M:%S")
 getHbTime=$(
-  rbd -p "$PoolName" \
+  timeout 10 rbd -p "$PoolName" \
       --id "${PoolAuthUserName}" \
       -m "${SourceHostIP}" \
       -K "${skeyPath}${PoolAuthSecret}" \
-      image-meta get "MOLD-HB-${HostIP}" "${HostIP}"
+      image-meta get "MOLD-HB-${HostIP}" "${HostIP}" 2>/dev/null
 )
-if [ $? -eq 0 ] && [[ $getHbTime =~ ^[0-9]+$ ]]; then
+hb_rc=$?
+if [ $hb_rc -eq 0 ] && [[ $getHbTime =~ ^[0-9]+$ ]]; then
    diff=$(expr $Timestamp - $getHbTime)
    getHbTimeFmt=$(date -d @${getHbTime} '+%Y-%m-%d %H:%M:%S')
    logger -p user.info -t MOLD-HA-AC "[Checking] 호스트:$HostIP | HB 파일 체크(RBD, 스토리지:$PoolName) > [현 시간:$CurrentTime | HB 파일 시간:$getHbTimeFmt | 시간 차이:$diff초]"
@@ -137,7 +138,12 @@ collect_other_host_ips() {
 # 2차 확인 : RBD 이미지 사용 여부 체크
 otherHostIps=$(collect_other_host_ips)
 unknownActivity=false
+libvirtPortChecked=false
+libvirtPortOpen=false
 for img in $(echo "$UUIDList" | tr ',' ' '); do
+   if [ -z "$img" ] || [ "$img" = "null" ]; then
+      continue
+   fi
    # rbd status 명령어 실행 (5초 타임아웃 적용)
    output=$(timeout 5 rbd status "${PoolName}/${img}" \
       --id "${PoolAuthUserName}" \
@@ -184,7 +190,13 @@ for img in $(echo "$UUIDList" | tr ',' ' '); do
 
    # Watcher가 있어도 포트 응답만으로 호스트 정지를 증명할 수 없다.
    # Libvirt 포트 조회 실패는 UNKNOWN이며 DEAD로 집계하지 않는다.
-   if ! (timeout 1 bash -c "</dev/tcp/$HostIP/16509" >/dev/null 2>&1 || timeout 1 bash -c "</dev/tcp/$HostIP/16514" >/dev/null 2>&1); then
+   if [ "$libvirtPortChecked" = false ]; then
+      libvirtPortChecked=true
+      if timeout 1 bash -c "</dev/tcp/$HostIP/16509" >/dev/null 2>&1 || timeout 1 bash -c "</dev/tcp/$HostIP/16514" >/dev/null 2>&1; then
+         libvirtPortOpen=true
+      fi
+   fi
+   if [ "$libvirtPortOpen" = false ]; then
       logger -p user.warn -t MOLD-HA-AC "[Checking] 호스트:${HostIP} | ${img} Watcher 존재, Libvirt 포트(16509/16514) 응답 없음 -> 활동 상태 UNKNOWN"
       unknownActivity=true
       continue
