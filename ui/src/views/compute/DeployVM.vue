@@ -534,6 +534,7 @@
                   :preFillContent="dataPreFill"
                   :isCustomized="true"
                   :minDiskSize="dataPreFill.minrootdisksize"
+                  @handler-error="handlerError"
                   @update-disk-size="updateFieldValue" />
               </template>
               <a-form-item v-if="showOverrideDiskOfferingOption && overrideDiskOffering?.id && !overrideDiskOffering.iscustomized">
@@ -1673,9 +1674,10 @@ export default {
       }
       if (!['templateid', 'isoid'].includes(this.imageType) || this.template?.deployasis) return false
       if (this.imageType === 'isoid' && (!this.diskOffering?.id || !(this.selectedRootDiskSize > 0))) return true
+      const minRootDiskSize = this.dataPreFill?.minrootdisksize || 0
       if (this.imageType === 'templateid' && this.showOverrideDiskOfferingOption &&
-        (!this.overrideDiskOffering?.id || this.overrideDiskOffering.iscustomized && !(this.selectedRootDiskSize > 0))) return true
-      if (this.showRootDiskSizeChanger && !(Number(this.form.rootdisksize) > 0)) return true
+        (!this.overrideDiskOffering?.id || (this.overrideDiskOffering.iscustomized && (!(this.selectedRootDiskSize > 0) || this.selectedRootDiskSize < minRootDiskSize)))) return true
+      if (this.showRootDiskSizeChanger && (!(Number(this.form.rootdisksize) > 0) || Number(this.form.rootdisksize) < minRootDiskSize)) return true
       return this.storageSelectionEnabled && this.rootStorageSelection.valid === false
     },
     dataDiskPlanIncomplete () {

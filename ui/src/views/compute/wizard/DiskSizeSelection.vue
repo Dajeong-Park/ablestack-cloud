@@ -20,7 +20,7 @@
     <a-row :span="24" :style="{ marginTop: '20px' }">
       <a-col :span="isCustomizedDiskIOps || isCustomizedIOps ? 8 : 24" v-if="isCustomized && showSize">
         <a-form-item
-          :label="hideSizeLabel ? undefined : inputDecorator === 'rootdisksize' ? $t('label.root.disk.size') : $t('label.disksize')"
+          :label="hideSizeLabel && !(isCustomizedDiskIOps || isCustomizedIOps) ? undefined : inputDecorator === 'rootdisksize' ? $t('label.root.disk.size') : $t('label.disksize')"
           class="form-item">
           <span style="display: inline-flex">
             <a-input-number
@@ -30,6 +30,7 @@
               :max="maxDiskSize || undefined"
               :disabled="maxDiskSize > 0 && maxDiskSize === minDiskSize ? true : undefined"
               @change="($event) => updateDiskSize($event)"
+              @blur="handleDiskSizeBlur"
             />
             <span style="padding-top: 6px; margin-left: 5px">GB</span>
           </span>
@@ -192,14 +193,48 @@ export default {
       this.$emit('update-disk-size', this.inputDecorator, this.inputValue)
     },
     updateDiskSize (value) {
-      if (!(this.allowEmptySize && value == null) && value < this.minDiskSize) {
-        this.inputValue = this.minDiskSize
-        this.$emit('update-disk-size', this.inputDecorator, this.inputValue)
+      if (value == null || value === '') {
+        if (this.allowEmptySize) {
+          this.error = false
+          this.$emit('handler-error', false)
+          this.$emit('update-disk-size', this.inputDecorator, null)
+          return
+        }
         this.error = `${this.$t('message.error.limit.value')} ` + this.minDiskSize + ' GB'
+        this.$emit('handler-error', true)
+        return
+      }
+      const numericValue = Number(value)
+      if (Number.isNaN(numericValue) || numericValue < this.minDiskSize) {
+        this.error = `${this.$t('message.error.limit.value')} ` + this.minDiskSize + ' GB'
+        this.$emit('handler-error', true)
+        if (!Number.isNaN(numericValue)) {
+          this.$emit('update-disk-size', this.inputDecorator, numericValue)
+        }
         return
       }
       this.error = false
-      this.$emit('update-disk-size', this.inputDecorator, value)
+      this.$emit('handler-error', false)
+      this.$emit('update-disk-size', this.inputDecorator, numericValue)
+    },
+    handleDiskSizeBlur () {
+      if (this.allowEmptySize && (this.inputValue == null || this.inputValue === '')) {
+        this.error = false
+        this.$emit('handler-error', false)
+        return
+      }
+      const isEmpty = this.inputValue == null || this.inputValue === ''
+      const numericValue = Number(this.inputValue)
+      if (isEmpty || Number.isNaN(numericValue) || numericValue < this.minDiskSize) {
+        this.inputValue = this.minDiskSize
+        this.error = `${this.$t('message.error.limit.value')} ` + this.minDiskSize + ' GB'
+        this.$emit('handler-error', false)
+        this.$emit('update-disk-size', this.inputDecorator, this.inputValue)
+        return
+      }
+      this.error = false
+      this.$emit('handler-error', false)
+      this.$emit('update-disk-size', this.inputDecorator, numericValue)
     },
     updateDiskIOps () {
       let flag = true
