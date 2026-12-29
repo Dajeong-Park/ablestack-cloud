@@ -17,6 +17,7 @@
 
 package com.cloud.dr;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
@@ -202,7 +203,17 @@ public class DrSourceMigrationService {
 
     private long sourceWorker(VMInstanceVO vm, String plan) {
         Long owner = null;
-        for (HostVO host : hostDao.listAllHostsUpByZoneAndHypervisor(vm.getDataCenterId(), HypervisorType.KVM)) {
+        List<HostVO> workers = new ArrayList<>(hostDao.listAllHostsUpByZoneAndHypervisor(vm.getDataCenterId(), HypervisorType.KVM));
+        // Placement excludes draining hosts. Their existing source worker still owns the checkpoint.
+        HostVO source = hostDao.findById(vm.getHostId());
+        if (source != null && source.getStatus() == Status.Up && source.getHypervisorType() == HypervisorType.KVM
+                && source.getDataCenterId() == vm.getDataCenterId()
+                && (source.getResourceState() == ResourceState.PrepareForMaintenance
+                    || source.getResourceState() == ResourceState.ErrorInPrepareForMaintenance)
+                && workers.stream().noneMatch(host -> host.getId() == source.getId())) {
+            workers.add(source);
+        }
+        for (HostVO host : workers) {
             FtctlDrStatusAnswer status = status(host.getId(), plan, vm.getUuid());
             if (status != null && Boolean.TRUE.equals(status.getSchedulerPidAlive())
                     && status.getStatusJson() != null

@@ -26,6 +26,8 @@ import java.util.concurrent.Callable;
 
 import org.libvirt.Connect;
 import org.libvirt.Domain;
+import org.libvirt.DomainInfo;
+import com.cloud.vm.VirtualMachine.PowerState;
 
 import com.cloud.agent.api.to.VirtualMachineTO;
 import com.cloud.vm.KvmTpmConfig;
@@ -74,10 +76,92 @@ public final class TpmLiveMigration {
         }
         if (!incoming) {
             Path state = dir.resolve("tpm2/tpm2-00.permall");
-            if (!state.toRealPath().equals(state) || !Files.isRegularFile(state) || Files.size(state) == 0
-                    || (((int) Files.getAttribute(state, "unix:mode")) & 0077) != 0) {
+            if (!privateState(state)) {
                 throw new IOException("vTPM: missing or unsafe source state");
             }
+        }
+    }
+
+    // Failed enumeration, incoming, paused and migrating domains are never negative evidence.
+    public static PowerState ownership(Connect conn, String name, String uuid) throws Exception {
+        return ownership(conn, name, uuid, true);
+    }
+
+    private static PowerState ownership(Connect conn, String name, String uuid, boolean local) throws Exception {
+        Path state = directory(uuid).resolve("tpm2/tpm2-00.permall");
+        for (int id : conn.listDomains()) {
+            Domain vm = conn.domainLookupByID(id);
+            try {
+                boolean named = name.equals(vm.getName());
+                boolean identified = uuid.equals(vm.getUUIDString());
+                if (!named && !identified) { continue; }
+                if (!named || !identified || vm.getInfo().state != DomainInfo.DomainState.VIR_DOMAIN_RUNNING
+                        || vm.getJobInfo().getType() != 0
+                        || (local && !privateState(state))
+                        || !vm.getXMLDesc(0).contains("<backend type='emulator' version='2.0' persistent_state='yes'")) {
+                    return PowerState.PowerUnknown;
+                }
+                return PowerState.PowerOn;
+            } finally {
+                vm.free();
+            }
+        }
+        return PowerState.PowerOff;
+    }
+
+    static boolean privateState(Path state) throws IOException {
+        return Files.isRegularFile(state, LinkOption.NOFOLLOW_LINKS) && state.toRealPath().equals(state)
+                && Files.size(state) > 0 && (((int) Files.getAttribute(state, "unix:mode")) & 0077) == 0;
+    }
+
+    private static Path intentPath(String uuid) throws IOException {
+        return Path.of("/run", "mold-vtpm-" + directory(uuid).getFileName() + ".intent");
+    }
+
+    public static void recordIntent(String uuid, String token, String uri) throws IOException {
+        Files.writeString(intentPath(uuid), UUID.fromString(token) + " " + uri,
+                java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+    }
+
+    public static void finishIntent(String uuid, String token) throws IOException {
+        Path file = intentPath(uuid);
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                && Files.readString(file).startsWith(UUID.fromString(token) + " ")) {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    // Recheck the running peer over TLS before retiring state after a lost response.
+    public static synchronized PowerState reconcile(Connect local, String name, String uuid,
+            String token, String peer) throws Exception {
+        PowerState src = ownership(local, name, uuid);
+        Path file = intentPath(uuid);
+        if (Files.notExists(file)) {
+            return src == PowerState.PowerOff && !Files.notExists(directory(uuid)) ? PowerState.PowerUnknown : src;
+        }
+        String uri = "qemu+tls://" + peer + "/system";
+        if (!peer.matches("[a-zA-Z0-9.:-]+") || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                || !Files.readString(file).equals(UUID.fromString(token) + " " + uri)) {
+            return PowerState.PowerUnknown;
+        }
+        Connect remote = new Connect(uri, false);
+        try {
+            PowerState dst = ownership(remote, name, uuid, false);
+            if (src == PowerState.PowerOff && dst == PowerState.PowerOn) {
+                Domain owner = remote.domainLookupByUUIDString(uuid);
+                try {
+                    retireSource(local, owner, uuid);
+                } finally {
+                    owner.free();
+                }
+                if (!Files.notExists(directory(uuid))) { return PowerState.PowerUnknown; }
+            } else if (src != PowerState.PowerOn || dst != PowerState.PowerOff) {
+                return PowerState.PowerUnknown;
+            }
+            finishIntent(uuid, token);
+            return src;
+        } finally {
+            remote.close();
         }
     }
 

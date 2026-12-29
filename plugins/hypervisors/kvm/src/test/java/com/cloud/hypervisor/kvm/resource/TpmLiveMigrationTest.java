@@ -24,6 +24,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+
+import com.cloud.vm.VirtualMachine.PowerState;
+import org.libvirt.Connect;
 
 import org.junit.Test;
 import org.libvirt.Domain;
@@ -55,5 +61,42 @@ public class TpmLiveMigrationTest {
     public void noSensitiveDiagnostics() {
         assertEquals("TLS", TpmLiveMigration.failure("TLS failure: private data"));
         assertEquals("check libvirt migration job", TpmLiveMigration.failure("private data"));
+    }
+
+    @Test
+    public void failedEnumerationIsNotAbsence() throws Exception {
+        Connect conn = mock(Connect.class);
+        String id = java.util.UUID.randomUUID().toString();
+        when(conn.listDomains()).thenReturn(new int[0]).thenThrow(new IllegalStateException());
+        assertEquals(PowerState.PowerOff, TpmLiveMigration.ownership(conn, "vm", id));
+        assertThrows(IllegalStateException.class, () -> TpmLiveMigration.ownership(conn, "vm", id));
+    }
+
+    @Test
+    public void conflictingIdentityIsNotOwnership() throws Exception {
+        Connect conn = mock(Connect.class);
+        Domain domain = mock(Domain.class);
+        when(conn.listDomains()).thenReturn(new int[]{1});
+        when(conn.domainLookupByID(1)).thenReturn(domain);
+        when(domain.getName()).thenReturn("vm");
+        String id = java.util.UUID.randomUUID().toString();
+        when(domain.getUUIDString()).thenReturn("different");
+        assertEquals(PowerState.PowerUnknown, TpmLiveMigration.ownership(conn, "vm", id));
+        assertThrows(IOException.class, () -> TpmLiveMigration.ownership(conn, "vm", "../bad"));
+    }
+
+    @Test
+    public void requirePrivateNonEmptyState() throws Exception {
+        Path state = Files.createTempFile("tpm-test-", ".tmp");
+        try {
+            assertFalse(TpmLiveMigration.privateState(state));
+            Files.writeString(state, "test");
+            Files.setPosixFilePermissions(state, PosixFilePermissions.fromString("rw-------"));
+            assertTrue(TpmLiveMigration.privateState(state));
+            Files.setPosixFilePermissions(state, PosixFilePermissions.fromString("rw-r-----"));
+            assertFalse(TpmLiveMigration.privateState(state));
+        } finally {
+            Files.deleteIfExists(state);
+        }
     }
 }

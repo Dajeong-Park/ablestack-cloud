@@ -277,6 +277,9 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                     : new MigrateKVMAsync(libvirtComputingResource, dm, dconn, xmlDesc,
                     migrateStorage, migrateNonSharedInc,
                     command.isAutoConvergence(), vmName, command.getDestinationIp(), migrateDiskLabels);
+            if (tpm && command.getContextParam("vtpm.transaction") != null) {
+                TpmLiveMigration.recordIntent(to.getUuid(), command.getContextParam("vtpm.transaction"), destinationUri);
+            }
             migrateThread = executor.submit(worker);
             LibvirtVmMigrationControlWrapper.attach(command, migrateThread);
             executor.shutdown();
@@ -366,6 +369,9 @@ public final class LibvirtMigrateCommandWrapper extends CommandWrapper<MigrateCo
                 if (tpm) {
                     try {
                         TpmLiveMigration.retireSource(conn, destDomain, to.getUuid());
+                        if (command.getContextParam("vtpm.transaction") != null) {
+                            TpmLiveMigration.finishIntent(to.getUuid(), command.getContextParam("vtpm.transaction"));
+                        }
                     } catch (Exception cleanup) {
                         logger.warn("vTPM source state retained after successful transfer of {}; check before return", vmName);
                     }

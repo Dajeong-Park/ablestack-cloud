@@ -3634,7 +3634,8 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
             }
 
             try {
-                final Answer ma = _agentMgr.send(vm.getLastHostId(), mc);
+                final Answer ma = liveTpm ? sendTpmMigration(vm, mc, srcHostId, dstHostId)
+                        : _agentMgr.send(vm.getLastHostId(), mc);
                 if (ma == null || !ma.getResult()) {
                     final String details = ma != null ? ma.getDetails() : "null answer returned";
                     String msg = String.format("Migration command failed for VM %s on source host id=%s to destination host %s: %s",
@@ -3780,6 +3781,60 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
         if (blocker != null) {
             throw new CloudRuntimeException(blocker);
         }
+    }
+
+    private VirtualMachine.PowerState probeTpmOwner(VMInstanceVO vm, long hostId, String token, String peer) {
+        CheckVirtualMachineCommand probe = new CheckVirtualMachineCommand(vm.getInstanceName());
+        probe.setContextParam("vtpm.uuid", vm.getUuid());
+        if (token != null) {
+            probe.setContextParam("vtpm.transaction", token);
+            probe.setContextParam("vtpm.peer", peer);
+        }
+        try {
+            Answer answer = _agentMgr.send(hostId, probe);
+            if (answer instanceof CheckVirtualMachineAnswer && answer.getResult()) {
+                return ((CheckVirtualMachineAnswer) answer).getState();
+            }
+        } catch (AgentUnavailableException | OperationTimedoutException unavailable) {
+            logger.debug("Waiting for vTPM ownership proof from host {}", hostId);
+        }
+        return VirtualMachine.PowerState.PowerUnknown;
+    }
+
+    private Answer sendTpmMigration(VMInstanceVO vm, MigrateCommand command, long source, long target)
+            throws AgentUnavailableException {
+        String token = UUID.randomUUID().toString();
+        command.setContextParam("vtpm.transaction", token);
+        String failure = "vTPM: migration response unavailable";
+        try {
+            Answer answer = _agentMgr.send(source, command);
+            if (answer != null && answer.getResult()) { return answer; }
+            if (answer != null && answer.getDetails() != null) { failure = answer.getDetails(); }
+        } catch (AgentUnavailableException | OperationTimedoutException lost) {
+            logger.warn("vTPM migration response lost for VM {}, checking both hosts", vm.getId());
+        }
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(4);
+        VirtualMachine.PowerState previous = VirtualMachine.PowerState.PowerUnknown;
+        while (System.nanoTime() < deadline) {
+            VirtualMachine.PowerState src = probeTpmOwner(vm, source, null, null);
+            VirtualMachine.PowerState dst = probeTpmOwner(vm, target, null, null);
+            boolean resolved = (src == VirtualMachine.PowerState.PowerOff && dst == VirtualMachine.PowerState.PowerOn)
+                    || (src == VirtualMachine.PowerState.PowerOn && dst == VirtualMachine.PowerState.PowerOff);
+            if (resolved && src == previous
+                    && src == probeTpmOwner(vm, source, token, command.getDestinationIp())) {
+                logger.info("vTPM ownership reconciled VM {} source {} target {}", vm.getId(), src, dst);
+                if (src == VirtualMachine.PowerState.PowerOff) { return new Answer(command, true, null); }
+                throw new CloudRuntimeException(failure);
+            }
+            previous = resolved ? src : VirtualMachine.PowerState.PowerUnknown;
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        throw new AgentUnavailableException("vTPM: owner unresolved; retaining migration work without restart or cleanup", source);
     }
 
     private VirtualMachine.PowerState readMigrationPower(VMInstanceVO vm, long hostId) {
@@ -4752,6 +4807,10 @@ public class VirtualMachineManagerImpl extends ManagerBase implements VirtualMac
                 logger.warn("Unable to migrate {} to {} due to [{}]", vm.toString(), dest.getHost().toString(), e.getMessage(), e);
             }
 
+            if (vm.getHypervisorType() == HypervisorType.KVM
+                    && KvmTpmConfig.resolve(vmInstanceDetailsDao.listDetailsKeyPairs(vm.getId()), false).isEnabled()) {
+                throw new CloudRuntimeException("vTPM evacuation failed; refusing forced stop while ownership is unresolved");
+            }
             try {
                 advanceStop(vmUuid, true);
                 throw new CloudRuntimeException("Unable to migrate " + vm);
