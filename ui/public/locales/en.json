@@ -1,4 +1,13 @@
 {
+  "label.console.initial": "Initial console password",
+  "label.console.custom": "Specify password",
+  "label.console.generate": "Generate password",
+  "label.console.script": "Existing user data",
+  "message.console.no.provider": "The default network needs ConfigDrive or VirtualRouter User Data.",
+  "message.console.once": "First boot only via {provider}. SSH authentication is unchanged.",
+  "message.console.confirm": "My user data does not change the password or lock state of {account}.",
+  "message.console.invalid": "Confirm the user data setting. Use 8–64 printable ASCII characters without spaces for custom passwords.",
+  "message.console.profile": "Select only the verified account for this image checksum. Solaris profiles select the OS version.",
   "label.storage.volume.snapshots": "Volume snapshots",
   "label.bucket.usage": "Usage",
   "label.bucket.percent.used": "{percent}% used",

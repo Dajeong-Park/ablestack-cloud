@@ -89,6 +89,20 @@ public abstract class BaseDeployVMCmd extends BaseAsyncCreateCustomIdCmd impleme
             since="4.19.0.0")
     protected String password;
 
+    @Parameter(name = "passwordmanagement", type = CommandType.STRING, description = "First boot password management: mold or userdata")
+    private String passwordManagement;
+
+    @Parameter(name = "confirmuserdata", type = CommandType.BOOLEAN, description = "Confirm user data does not modify the console account")
+    private Boolean confirmUserData;
+
+    public String getPasswordManagement() {
+        return passwordManagement;
+    }
+
+    public boolean confirmsUserData() {
+        return Boolean.TRUE.equals(confirmUserData);
+    }
+
     //Owner information
     @Parameter(name = ApiConstants.ACCOUNT, type = CommandType.STRING, description = "an optional account for the virtual machine. Must be used with domainId.")
     protected String accountName;

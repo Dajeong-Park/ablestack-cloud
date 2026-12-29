@@ -1,4 +1,13 @@
 {
+  "label.console.initial": "최초 콘솔 비밀번호",
+  "label.console.custom": "직접 지정",
+  "label.console.generate": "자동 생성",
+  "label.console.script": "기존 사용자 데이터 사용",
+  "message.console.no.provider": "기본 네트워크에 ConfigDrive 또는 가상 라우터의 사용자 데이터 서비스가 필요합니다.",
+  "message.console.once": "{provider}로 첫 부팅 시에만 설정합니다. SSH 인증 설정은 유지됩니다.",
+  "message.console.confirm": "사용자 데이터에서 {account} 계정 암호나 잠금 상태를 변경하지 않음을 확인했습니다.",
+  "message.console.invalid": "사용자 데이터 확인란을 선택하세요. 직접 지정 시 공백 없는 영문·숫자·기호 8~64자를 사용하세요.",
+  "message.console.profile": "현재 이미지 체크섬에서 검증한 계정만 선택하세요. Solaris는 OS 버전을 선택합니다.",
   "label.storage.volume.snapshots": "볼륨 스냅샷",
   "label.bucket.usage": "사용량",
   "label.bucket.percent.used": "{percent}% 사용됨",

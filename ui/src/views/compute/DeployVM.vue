@@ -717,6 +717,20 @@
               style="margin-top: 12px" />
           </div>
         </div>
+        <div v-if="consoleAccount" class="network-form-group">
+          <h4>{{ $t('label.console.initial') }} · {{ consoleAccount }}</h4>
+          <a-alert v-if="!consoleProvider" type="warning" show-icon :message="$t('message.console.no.provider')" />
+          <template v-else>
+            <a-radio-group v-model:value="consoleMode">
+              <a-radio value="userdata">{{ $t('label.console.script') }}</a-radio>
+              <a-radio value="custom">{{ $t('label.console.custom') }}</a-radio>
+              <a-radio value="generate">{{ $t('label.console.generate') }}</a-radio>
+            </a-radio-group>
+            <a-input-password v-if="consoleMode === 'custom'" v-model:value="consoleSecret" autocomplete="new-password" :maxlength="64" :placeholder="$t('label.password')" />
+            <a-alert v-if="consoleMode !== 'userdata'" type="info" show-icon :message="$t('message.console.once', { provider: consoleProvider })" />
+            <a-checkbox v-if="consoleMode !== 'userdata'" v-model:checked="consoleConfirmed">{{ $t('message.console.confirm', { account: consoleAccount }) }}</a-checkbox>
+          </template>
+        </div>
       </section>
       <section v-if="wizardStepIds.has(11)" v-show="activeWizardSectionIds.has(11)" class="resource-create-section" data-wizard-step="11">
         <h3 class="network-form-group-label">{{ $t('label.security.groups') }}</h3>
@@ -1411,6 +1425,9 @@ export default {
       zone: {},
       sshKeyPairs: [],
       sshKeyPair: {},
+      consoleMode: 'userdata',
+      consoleSecret: '',
+      consoleConfirmed: false,
       userData: {},
       userDataParams: [],
       userDataParamCols: [
@@ -1487,6 +1504,24 @@ export default {
     }
   },
   computed: {
+    consoleAccount () {
+      const t = this.template
+      const [profile, digest] = (t?.details?.consoleprofile || '').split(':')
+      if (t?.hypervisor !== 'KVM' || t.passwordenabled || !digest || digest !== t.checksum || profile === 'off') return ''
+      return profile === 'solaris10' || profile === 'solaris11' ? 'solaris' : profile
+    },
+    consoleProvider () {
+      const id = this.defaultnetworkid || this.form.networkids?.[0]
+      const n = this.options.networks?.find(row => row.id === id) || this.networks?.find(row => row.id === id)
+      const provider = n?.service?.find(s => s.name === 'UserData')?.provider?.[0]?.name
+      return ['ConfigDrive', 'VirtualRouter'].includes(provider) ? provider : ''
+    },
+    consoleError () {
+      if (!this.consoleAccount || this.consoleMode === 'userdata') return ''
+      if (!this.consoleProvider) return 'message.console.no.provider'
+      if (!this.consoleConfirmed || (this.consoleMode === 'custom' && !/^[!-~]{8,64}$/.test(this.consoleSecret))) return 'message.console.invalid'
+      return ''
+    },
     wizardStages () {
       return groupResourceCreateStages('vm', this.wizardSections)
     },
@@ -2134,6 +2169,19 @@ export default {
     }
   },
   watch: {
+    'template.id' () {
+      this.consoleMode = 'userdata'
+      this.consoleConfirmed = false
+      this.consoleSecret = ''
+    },
+    consoleProvider () {
+      this.consoleConfirmed = false
+      if (!this.consoleProvider) this.consoleMode = 'userdata'
+    },
+    consoleMode () {
+      this.consoleSecret = ''
+      this.consoleConfirmed = false
+    },
     deploymentNetworkScope () {
       this.clearDeploymentNetworks()
       if (this.zoneSelected && this.zone?.id === this.zoneId) this.fetchNetwork()
@@ -2454,6 +2502,7 @@ export default {
         if (this.loading.diskOfferings || this.diskOfferingsError || this.rootDiskPlanIncomplete) return 'message.vm.wizard.storage.incomplete'
       }
       if (step >= 7 && step <= 9 && (this.loading.diskOfferings || this.diskOfferingsError || this.dataDiskPlanIncomplete)) return 'message.vm.wizard.storage.incomplete'
+      if (step === 10 && this.consoleError) return this.consoleError
       if (step === 10 && this.additionalIsoConfigDriveConflict) return 'message.additional.iso.configdrive.conflict'
       if (step === 17 && !this.form.licensesaccepted) return 'message.step.license.agreements.continue'
       return ''
@@ -3179,6 +3228,10 @@ export default {
             groupName = normalizeVmGroupName(values.group, existing?.value)
           } catch (error) { this.$message.error(this.$t(error.message)); return }
         }
+        if (this.consoleError) {
+          this.$message.error(this.$t(this.consoleError))
+          return
+        }
         if (this.additionalIsoConfigDriveConflict) {
           this.$notification.error({ message: this.$t('message.request.failed'), description: this.$t('message.additional.iso.configdrive.conflict') })
           return
@@ -3263,6 +3316,11 @@ export default {
         let networkIds = []
 
         let deployVmData = {}
+        if (this.consoleAccount && this.consoleMode !== 'userdata') {
+          deployVmData.passwordmanagement = 'mold'
+          deployVmData.confirmuserdata = this.consoleConfirmed
+          if (this.consoleMode === 'custom') deployVmData.password = this.consoleSecret
+        }
         // step 1 : select zone
         deployVmData.zoneid = values.zoneid
         deployVmData.podid = values.podid

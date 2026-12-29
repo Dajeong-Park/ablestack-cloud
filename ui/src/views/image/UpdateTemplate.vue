@@ -47,6 +47,13 @@
           <template #label><tooltip-label :title="$t('label.' + field)" :tooltip="$t('message.template.' + field)" /></template>
           <a-switch v-model:checked="form[field]" :aria-label="$t('label.' + field)" />
         </a-form-item>
+        <a-form-item v-if="resource.hypervisor === 'KVM' && resource.checksum?.length === 64 && !form.passwordenabled" :label="$t('label.console.initial')">
+          <a-select v-model:value="form.consoleprofile" :placeholder="$t('label.console.script')">
+            <a-select-option value="off">{{ $t('label.console.script') }}</a-select-option>
+            <a-select-option v-for="profile in consoleProfiles" :key="profile" :value="profile + ':' + resource.checksum">{{ profile }}</a-select-option>
+          </a-select>
+          <div>{{ $t('message.console.profile') }}</div>
+        </a-form-item>
         <a-form-item name="passwordenabled" ref="passwordenabled">
           <template #label>
             <tooltip-label :title="$t('label.passwordenabled')" :tooltip="apiParams.passwordenabled.description"/>
@@ -267,6 +274,7 @@ export default {
       userdatapolicylist: {},
       architectureTypes: {},
       originalOstypeid: null,
+      consoleProfiles: ['almalinux', 'cloud-user', 'debian', 'fedora', 'rocky', 'sles', 'ubuntu', 'freebsd', 'netbsd', 'openbsd', 'omnios', 'solaris10', 'solaris11'],
       detailsFields: [],
       details: {}
     }
@@ -335,7 +343,7 @@ export default {
         }
       }
       if (this.resource.hypervisor === 'KVM') {
-        this.detailsFields.push('rootDiskController')
+        this.detailsFields.push('rootDiskController', 'consoleprofile')
       } else if (this.resource.hypervisor === 'VMware' && !this.resource.deployasis) {
         this.detailsFields.push(...['rootDiskController', 'nicAdapter', 'keyboard'])
       }
@@ -535,6 +543,7 @@ export default {
         if (this.detailsFields.includes(key)) { params['details[0].' + key] = values[key]; continue }
         params[key] = values[key]
       }
+      if (this.form.consoleprofile) params['details[0].consoleprofile'] = this.form.passwordenabled ? 'off' : this.form.consoleprofile
       params.forceupdateostype = this.form.forceupdateostype || false
       const changed = this.canLinkUserData && ((this.userdataid || '') !== (this.resource.userdataid || '') || String(this.userdatapolicy || '').toUpperCase() !== String(this.resource.userdatapolicy || '').toUpperCase())
       const link = { templateid: this.resource.id, ignoreproject: true, ...(this.resource.projectid ? { projectid: this.resource.projectid } : {}), ...(this.userdataid ? { userdataid: this.userdataid, userdatapolicy: this.userdatapolicy || 'ALLOWOVERRIDE' } : {}) }

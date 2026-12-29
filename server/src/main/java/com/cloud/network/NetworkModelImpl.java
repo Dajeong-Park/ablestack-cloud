@@ -34,6 +34,9 @@ import java.util.TreeSet;
 import java.util.stream.Collectors;
 
 import javax.inject.Inject;
+
+import com.cloud.vm.ConsoleBootstrap;
+import com.cloud.vm.dao.VMInstanceDetailsDao;
 import javax.naming.ConfigurationException;
 
 import org.apache.cloudstack.acl.ControlledEntity.ACLType;
@@ -156,6 +159,9 @@ import com.cloud.vm.dao.NicSecondaryIpDao;
 import com.cloud.vm.dao.VMInstanceDao;
 
 public class NetworkModelImpl extends ManagerBase implements NetworkModel, Configurable {
+    @Inject
+    private VMInstanceDetailsDao consoleDetails;
+
     public static final String UNABLE_TO_USE_NETWORK = "Unable to use network with id= %s, permission denied";
     @Inject
     EntityManager _entityMgr;
@@ -2922,6 +2928,7 @@ public class NetworkModelImpl extends ManagerBase implements NetworkModel, Confi
 
         final List<String[]> vmData = new ArrayList<String[]>();
 
+        userData = ConsoleBootstrap.forProvider(consoleDetails, vmId, vmUuid, userData);
         if (userData != null) {
             vmData.add(new String[]{USERDATA_DIR, USERDATA_FILE, userData});
         }
