@@ -32,7 +32,7 @@
           v-if="reversed !== checked">
           <a-input
             v-model:value="fields[inputDecorator]"
-            @change="val => handleInputChangeTimed(val)" />
+            @change="handleInputChange" />
         </a-form-item>
       </a-row>
     </a-col>
@@ -89,7 +89,6 @@ export default {
     return {
       checked: false,
       inputValue: '',
-      inputUpdateTimer: null,
       fields: {}
     }
   },
@@ -106,12 +105,6 @@ export default {
     handleInputChange (e) {
       this.inputValue = e.target.value
       this.$emit('handle-checkinputpair-change', this.resourceKey, this.checked, this.inputValue)
-    },
-    handleInputChangeTimed (e) {
-      clearTimeout(this.inputUpdateTimer)
-      this.inputUpdateTimer = setTimeout(() => {
-        this.handleInputChange(e)
-      }, 500)
     }
   }
 }
